@@ -1,0 +1,14 @@
+# Arrow APK
+
+Android app source based on the original Arrow Mobile companion at [9320a95](https://github.com/Anmol2k5/Arrow/tree/9320a959e91979053ebcee92701153bc55aa89a7/mobile), with two separate ways to use Arrow:
+- **Paired PC:** existing QR pairing, text and push-to-talk, and the original PC-side confirmation gates. Requires the matching desktop Arrow build; this repo does not replace the desktop app.
+- **This Phone (Android 13+):** import a screenshot, tap a region, preview the exact crop, optionally include a pointer, and manually choose where to share it. Includes a local KV-cache lesson and a Quick Settings shortcut. It never uses desktop pairing credentials or starts screen capture. No built-in vision provider in this iteration.
+
+The new Android application ID is `com.arrowcompanion.apk` so it does not overwrite the previous companion. After installing, pair it again to use PC features. The existing desktop repository and its history are not changed. The Android Guide is one local Expo module using the same Java source as the separately buildable `phone-guide/` fallback.
+
+## Build
+Run from `mobile/`: `npm ci`, `npm run typecheck`, `npm test`, and `npx expo prebuild --platform android --no-install`. Use the Android SDK/Gradle versions selected by the generated Expo project. Run release assembly with appropriate signing, or `npx expo run:android` for local development. An Expo debug build may need Metro. Don't check in the generated native project or a signing key.
+
+A reproducible **separate Guide-only APK** is available by running `bash phone-guide/build.sh` with SDK 35 and Build Tools 35.0.1 installed; it does not contain PC companion features.
+
+Read [desktop pairing](docs/mobile-companion.md), [source provenance](docs/PROVENANCE.md), and the [Guide device test checklist](phone-guide/README.md) before shipping.
