@@ -33,7 +33,7 @@ jobs:
           retention-days: 7
   companion:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: mobile
@@ -54,3 +54,72 @@ jobs:
           npx --no-install expo prebuild --platform android --no-install
           npx --no-install expo-modules-autolinking resolve --platform android | grep -F dev.arrow.apk.PhoneGuideModule
           npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/arrow-android-bundle"
+      - name: Set up Android SDK for the combined build
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006'
+          if [[ ! -e "$ANDROID_HOME/platforms/android-37" ]]; then
+            if [[ -w "$ANDROID_HOME/platforms" ]]; then
+              ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+            else
+              sudo ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+            fi
+          fi
+          test -f "$ANDROID_HOME/platforms/android-37/android.jar"
+      - name: Assemble combined ARM64 Android test APK
+        env:
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          cd android
+          ./gradlew :app:assembleRelease --no-daemon --console=plain -PreactNativeArchitectures=arm64-v8a
+      - name: Verify signature, contents and manifest
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          test -s "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          apkanalyzer manifest print "$apk" > "$RUNNER_TEMP/arrow-manifest.xml"
+          python3 - "$apk" "$RUNNER_TEMP/arrow-manifest.xml" <<'PY'
+          import sys, zipfile
+          from xml.etree import ElementTree as ET
+          apk, manifest = sys.argv[1:]
+          ns = '{http://schemas.android.com/apk/res/android}'
+          root = ET.parse(manifest).getroot()
+          assert root.get('package') == 'com.arrowcompanion.apk'
+          app = root.find('application')
+          def component(tag, name):
+              return next(x for x in app.findall(tag) if x.get(ns+'name') == name)
+          provider = component('provider', 'dev.arrow.phone.CropProvider')
+          assert provider.get(ns+'authorities') == 'com.arrowcompanion.apk.crop'
+          assert provider.get(ns+'exported') == 'false'
+          assert provider.get(ns+'grantUriPermissions') == 'true'
+          guide = component('activity', 'dev.arrow.phone.MainActivity')
+          assert any(x.get(ns+'name') == 'android.intent.action.SEND' for x in guide.findall('intent-filter/action'))
+          tile = component('service', 'dev.arrow.phone.GuideTile')
+          assert tile.get(ns+'permission') == 'android.permission.BIND_QUICK_SETTINGS_TILE'
+          perms = {x.get(ns+'name') for x in root.findall('uses-permission')}
+          assert not perms.intersection({'android.permission.SYSTEM_ALERT_WINDOW',
+                                        'android.permission.READ_EXTERNAL_STORAGE',
+                                        'android.permission.WRITE_EXTERNAL_STORAGE'})
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              assert z.testzip() is None
+              assert 'assets/index.android.bundle' in names and 'classes.dex' in names
+              assert any(n.startswith('lib/arm64-v8a/') and n.endswith('.so') for n in names)
+          print('Combined APK package, guide components, bundled app, and ARM64 verified.')
+          PY
+          mkdir -p "$RUNNER_TEMP/arrow-combined"
+          cp "$apk" "$RUNNER_TEMP/arrow-combined/Arrow-Combined-ARM64-test.apk"
+          cd "$RUNNER_TEMP/arrow-combined"
+          sha256sum Arrow-Combined-ARM64-test.apk > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name != 'pull_request'
+        with:
+          name: arrow-combined-arm64-test
+          path: ${{ runner.temp }}/arrow-combined/
+          if-no-files-found: error
+          retention-days: 7
