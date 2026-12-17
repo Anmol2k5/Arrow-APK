@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "Arrow APK",
+    "slug": "arrow-mobile",
+    "version": "0.1.0",
+    "scheme": "arrow",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "ios": {
+      "bundleIdentifier": "com.arrowcompanion.mobile",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Arrow connects to the PC you pair on your network."
+      }
+    },
+    "android": {
+      "package": "com.arrowcompanion.apk",
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Arrow to scan the pairing QR code shown on your PC.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Arrow to record your voice while you hold to talk.",
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}

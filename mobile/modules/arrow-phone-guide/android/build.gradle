@@ -1,0 +1,19 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'dev.arrow.phoneguide'
+version = '0.2.0'
+android {
+  namespace 'dev.arrow.phoneguide'
+  sourceSets {
+    main {
+      java.srcDir '../../../../phone-guide/src'
+      res.srcDir '../../../../phone-guide/res'
+    }
+  }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+}
