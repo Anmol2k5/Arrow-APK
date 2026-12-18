@@ -21,6 +21,10 @@ public final class MainActivity extends Activity {
  LinearLayout column; TextView status, subtitle; EditText question; Button send, copy; Preview preview;
  LinearLayout lesson, importPanel; EditText[] fields; TextView result; Bitmap screenshot;
  Button analyze, cancelAnalyze; TextView visionStatus, visionAnswer; VisionPreview visionPreview;
+ final LocalOcrEngine localOcr=LocalOcrFactory.create();
+ final OcrSession ocrSession=new OcrSession();
+ Button readText,chooseScript;TextView ocrStatus,ocrResult;
+ boolean useDevanagari;
  final ExecutorService visionWorker=Executors.newSingleThreadExecutor();
  Future<?> visionJob; AlertDialog reviewDialog; GuideVisionClient activeClient;
  int visionRevision, relayRevision; String relayUrl="",relayToken="";
@@ -44,6 +48,35 @@ public final class MainActivity extends Activity {
   status=text(column,"Share a screenshot to Arrow from your phone, or pick one here.",15,MUTED,false);
   preview=new Preview();preview.setVisibility(View.GONE);column.addView(preview,new LinearLayout.LayoutParams(-1,dp(280)));
   importPanel=new LinearLayout(this);importPanel.setOrientation(LinearLayout.VERTICAL);column.addView(importPanel);
+  text(importPanel,"Read selected text",20,INK,true);
+  String ocrHelp=localOcr==null?"Local text recognition isn’t bundled in this build."
+   :"OCR reads only pixels inside the outline on your phone. It does not send or copy the crop or recognized text. The Google SDK may send performance metrics.";
+  text(importPanel,ocrHelp,13,MUTED,false);
+  if(localOcr!=null&&localOcr.supportsDevanagari()){
+   LinearLayout ocrRow=row(importPanel,"Read text offline",()->recognizeSelection(),"Script: Latin",()->switchOcrScript());
+   readText=(Button)ocrRow.getChildAt(0);chooseScript=(Button)ocrRow.getChildAt(1);
+  }else if(localOcr!=null){
+   readText=button(importPanel,"Read Latin text offline",()->recognizeSelection());
+  }
+  ocrStatus=text(importPanel,"",14,MUTED,false);
+  ocrStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+  ocrResult=text(importPanel,"",16,INK,false);
+  ocrResult.setSaveEnabled(false);ocrResult.setTextIsSelectable(true);
+  ocrResult.setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP);
+  ocrResult.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
+   public boolean onCreateActionMode(ActionMode mode,Menu menu){return true;}
+   public boolean onPrepareActionMode(ActionMode mode,Menu menu){
+    for(int i=menu.size()-1;i>=0;i--){
+     int item=menu.getItem(i).getItemId();
+     if(item!=android.R.id.copy&&item!=android.R.id.selectAll)menu.removeItem(item);
+    }
+    return true;
+   }
+   public boolean onActionItemClicked(ActionMode mode,MenuItem item){return false;}
+   public void onDestroyActionMode(ActionMode mode){}
+  });
+  ocrResult.setVisibility(View.GONE);
+  refreshOcrControls();
   text(importPanel,"Ask about your selection",20,INK,true);
   question=input(importPanel,"Example: What does this setting do?",true,500);
   question.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -123,7 +156,7 @@ public final class MainActivity extends Activity {
  }
  void reset(String label){
   generation++; demo=false;passed=false;point=null;screenshot=null;
-  clearAnalysis();
+  clearAnalysis();clearOcr("");
   CropProvider.clear(this);export=null;
   preview.invalidate();preview.setVisibility(View.GONE);importPanel.setVisibility(View.GONE);lesson.setVisibility(View.GONE);lesson.removeAllViews();
   fields=null;result=null;question.setText("");question.clearFocus();status.setText(label);
@@ -227,6 +260,59 @@ public final class MainActivity extends Activity {
     }catch(RuntimeException e){CropProvider.clear(this);status.setText("Couldn’t open the share chooser.");}
    });
   });
+ }
+ void refreshOcrControls(){
+  if(readText!=null)readText.setEnabled(screenshot!=null&&point!=null&&!demo&&!ocrSession.busy());
+ }
+ void clearOcr(String statusText){
+  ocrSession.invalidate();
+  if(ocrStatus!=null)ocrStatus.setText(statusText);
+  if(ocrResult!=null){ocrResult.setText("");ocrResult.setVisibility(View.GONE);}
+  refreshOcrControls();
+ }
+ void switchOcrScript(){
+  useDevanagari=!useDevanagari;
+  chooseScript.setText(useDevanagari?"Script: हिंदी":"Script: Latin");
+  clearOcr(ocrSession.busy()?"Waiting for the previous read to stop.":"");
+ }
+ void recognizeSelection(){
+  if(localOcr==null||screenshot==null||point==null||demo||ocrSession.busy())return;
+  final long ticket=ocrSession.begin();
+  ocrStatus.setText("Reading the selected area on this phone…");
+  ocrResult.setText("");ocrResult.setVisibility(View.GONE);
+  refreshOcrControls();
+  final Bitmap crop;
+  try{
+   crop=renderCrop(screenshot,GuideCore.crop(screenshot.getWidth(),screenshot.getHeight(),point[0],point[1]),2048);
+  }catch(RuntimeException e){
+   finishOcr(ticket,null);
+   return;
+  }
+  try{
+   localOcr.recognize(crop,useDevanagari,recognized->{
+    crop.recycle();
+    finishOcr(ticket,recognized);
+   });
+  }catch(RuntimeException e){
+   crop.recycle();
+   finishOcr(ticket,null);
+  }
+ }
+ void finishOcr(long ticket,String recognized){
+  boolean publish=ocrSession.finish(ticket);
+  if(isDestroyed()||isFinishing())return;
+  refreshOcrControls();
+  if(!publish){
+   if(String.valueOf(ocrStatus.getText()).startsWith("Waiting for the previous read"))ocrStatus.setText("");
+   return;
+  }
+  if(recognized==null){ocrStatus.setText("Couldn’t read text on this phone. Try again.");return;}
+  if(recognized.trim().isEmpty()){ocrStatus.setText("No text found in the outlined area.");return;}
+  int stop=Math.min(recognized.length(),16000);
+  if(stop<recognized.length()&&Character.isHighSurrogate(recognized.charAt(stop-1)))stop--;
+  ocrResult.setText(recognized.substring(0,stop));
+  ocrResult.setVisibility(View.VISIBLE);
+  ocrStatus.setText(stop<recognized.length()?"Recognized text on this phone (result shortened).":"Recognized text on this phone.");
  }
  static Bitmap renderCrop(Bitmap shot,int[] r,int maxSide){
   int w=r[2]-r[0],h=r[3]-r[1];float scale=Math.min(1f,maxSide/(float)Math.max(w,h));
@@ -403,10 +489,12 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onPause(){
   if(visionJob!=null||reviewDialog!=null){clearAnalysis();visionStatus.setText("Analysis stopped while Phone Guide is not in front.");}
+  if(ocrSession.visibleWork()){clearOcr("Read canceled when Phone Guide left the foreground.");}
+  else if(ocrResult.getVisibility()==View.VISIBLE){clearOcr("");}
   super.onPause();
  }
  @Override protected void onDestroy(){
-  generation++;clearAnalysis();relayUrl="";relayToken="";
+  generation++;clearAnalysis();ocrSession.invalidate();relayUrl="";relayToken="";
   worker.shutdownNow();visionWorker.shutdownNow();main.removeCallbacksAndMessages(null);CropProvider.clear(this);super.onDestroy();
  }
  final class Preview extends View {
@@ -444,7 +532,7 @@ public final class MainActivity extends Activity {
    else if(screenshot!=null){
     float[] f=GuideCore.fit(screenshot.getWidth(),screenshot.getHeight(),getWidth(),getHeight());
     float[] next=GuideCore.hit(f,e.getX(),e.getY());
-    if(next!=null){generation++;CropProvider.clear(MainActivity.this);point=next;clearAnalysis();send.setEnabled(true);status.setText("Selected. Review the outlined crop before sending.");invalidate();}
+    if(next!=null){generation++;CropProvider.clear(MainActivity.this);point=next;clearAnalysis();clearOcr(ocrSession.busy()?"Waiting for the previous read to stop.":"");send.setEnabled(true);status.setText("Selected. Review the outlined crop before sending.");invalidate();}
    }
    return true;
   }

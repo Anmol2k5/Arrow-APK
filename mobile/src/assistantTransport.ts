@@ -1,0 +1,234 @@
+export type AssistantMessage = { role: 'user' | 'assistant'; content: string };
+
+type Reader = {
+  read(): Promise<{ value?: Uint8Array; done: boolean }>;
+  cancel(): Promise<unknown>;
+  releaseLock(): void;
+};
+
+type StreamResponse = {
+  ok: boolean;
+  status: number;
+  redirected?: boolean;
+  headers: { get(name: string): string | null };
+  body: { getReader(): Reader } | null;
+};
+
+type StreamingFetch = (url: string, init: RequestInit) => Promise<StreamResponse>;
+
+type Options = {
+  endpoint: string;
+  token: string;
+  messages: readonly AssistantMessage[];
+  signal?: AbortSignal;
+  onDelta?: (text: string) => void;
+  /** Injected only by deterministic transport tests. Production uses Expo's native fetch. */
+  fetchImpl?: StreamingFetch;
+  timeoutMs?: number;
+};
+
+const MAX_REQUEST_BYTES = 160_000;
+const MAX_MESSAGES = 24;
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_HISTORY_CHARS = 24_000;
+const MAX_STREAM_BYTES = 384_000;
+const MAX_LINE_BYTES = 100_000;
+const MAX_ANSWER_CHARS = 8_000;
+const MAX_EVENTS = 8_001;
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+class ChatError extends Error {}
+
+export function assistantChatEndpoint(value: string): string {
+  const raw = value.trim();
+  if (raw.length > 2048 || !/^https:\/\//i.test(raw) || /[\\\u0000-\u0020\u007f#?]/u.test(raw)
+    || /^https:\/\/[^/]*@/i.test(raw)) {
+    throw new ChatError('Enter the HTTPS relay URL.');
+  }
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password
+      || url.search || url.hash || !['/', '/v1/guide', '/v1/chat'].includes(url.pathname)) {
+      throw new Error();
+    }
+    url.pathname = '/v1/chat';
+    return url.toString();
+  } catch {
+    throw new ChatError('Use the HTTPS relay origin, /v1/guide, or /v1/chat URL.');
+  }
+}
+
+function requestBody(messages: readonly AssistantMessage[]): string {
+  if (!Array.isArray(messages) || !messages.length || messages.length > MAX_MESSAGES) {
+    throw new ChatError('The conversation is too long. Start a new chat.');
+  }
+  let totalChars = 0;
+  const clean = messages.map(item => {
+    if (!item || (item.role !== 'user' && item.role !== 'assistant')
+      || typeof item.content !== 'string' || item.content.length > 2 * MAX_MESSAGE_CHARS + 200
+      || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\uD800-\uDFFF]/u.test(item.content)) {
+      throw new ChatError('A conversation message is invalid or too long.');
+    }
+    const content = item.content.trim();
+    const chars = [...content].length;
+    if (!chars || chars > MAX_MESSAGE_CHARS) throw new ChatError('A conversation message is invalid or too long.');
+    totalChars += chars;
+    if (totalChars > MAX_HISTORY_CHARS) throw new ChatError('The conversation is too long. Start a new chat.');
+    return { role: item.role, content };
+  });
+  if (clean.at(-1)?.role !== 'user') throw new ChatError('Write a message first.');
+  const body = JSON.stringify({ messages: clean });
+  if (new TextEncoder().encode(body).byteLength > MAX_REQUEST_BYTES) {
+    throw new ChatError('The conversation is too long. Start a new chat.');
+  }
+  return body;
+}
+
+function statusError(status: number): ChatError {
+  if (status === 401 || status === 403) return new ChatError('Relay access denied. Check the relay token.');
+  if (status === 429) return new ChatError('Relay limit reached. Try again later.');
+  if (status === 413) return new ChatError('The conversation is too long. Start a new chat.');
+  if (status >= 300 && status < 400) return new ChatError('The relay redirected the request. Check its HTTPS URL.');
+  return new ChatError('The relay could not start chat.');
+}
+
+const invalidStream = () => new ChatError('The relay returned an invalid chat stream.');
+const truncatedStream = () => new ChatError('The reply stopped before it finished. Try again.');
+
+async function readStream(reader: Reader, onDelta: Options['onDelta'], cancelled: () => boolean): Promise<string> {
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const line = new Uint8Array(MAX_LINE_BYTES);
+  let lineLength = 0;
+  let bytes = 0;
+  let events = 0;
+  let answer = '';
+  let ended = false;
+  let answerChars = 0;
+
+  const finishLine = () => {
+    if (lineLength === 0) return;
+    const payload = utf8.decode(line.subarray(0, lineLength)).trim();
+    lineLength = 0;
+    if (!payload) return;
+    if (ended || ++events > MAX_EVENTS) throw invalidStream();
+    const parsed: unknown = JSON.parse(payload);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalidStream();
+    const e = parsed as Record<string, unknown>;
+    switch (e.type) {
+      case 'delta':
+        if (Object.keys(e).length !== 2 || typeof e.text !== 'string'
+          || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\uD800-\uDFFF]/u.test(e.text)) throw invalidStream();
+        answerChars += [...e.text].length;
+        if (answerChars > MAX_ANSWER_CHARS) throw invalidStream();
+        answer += e.text;
+        if (e.text && !cancelled()) onDelta?.(e.text);
+        break;
+      case 'done':
+        if (Object.keys(e).length !== 1) throw invalidStream();
+        ended = true;
+        break;
+      case 'error':
+        if (Object.keys(e).length !== 2 || typeof e.message !== 'string') throw invalidStream();
+        // A relay error might contain upstream messages or credentials: render a fixed fallback only.
+        throw new ChatError('The relay could not finish the reply. Try again.');
+      default:
+        throw invalidStream();
+    }
+  };
+
+  while (!cancelled()) {
+    const next = await reader.read();
+    if (cancelled()) throw new ChatError('Chat stopped.');
+    if (next.done) {
+      // Require each event, including the terminal marker, to arrive as a complete NDJSON line.
+      if (lineLength || !ended) throw truncatedStream();
+      if (!answer.trim()) throw new ChatError('The relay returned an empty reply.');
+      return answer;
+    }
+    const chunk = next.value;
+    if (!(chunk instanceof Uint8Array)) throw invalidStream();
+    bytes += chunk.byteLength;
+    if (bytes > MAX_STREAM_BYTES) throw invalidStream();
+    try {
+      for (const byte of chunk) {
+        if (byte === 10) {
+          finishLine();
+        } else {
+          if (lineLength === line.byteLength) throw invalidStream();
+          line[lineLength++] = byte;
+        }
+      }
+    } catch (error) {
+      if (error instanceof ChatError) throw error;
+      throw invalidStream();
+    }
+  }
+  throw new ChatError('Chat stopped.');
+}
+
+export async function streamAssistantChat({
+  endpoint, token, messages, signal, onDelta, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS,
+}: Options): Promise<string> {
+  const url = assistantChatEndpoint(endpoint);
+  const auth = token.trim();
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(auth)) {
+    throw new ChatError('Enter a relay token of 32 to 128 letters, digits, hyphens, or underscores.');
+  }
+  const body = requestBody(messages);
+  if (signal?.aborted) throw new ChatError('Chat stopped.');
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120_000) {
+    throw new ChatError('Invalid chat timeout.');
+  }
+  const abort = new AbortController();
+  let rejectAbort!: (reason: ChatError) => void;
+  const interrupt = new Promise<never>((_, reject) => { rejectAbort = reject; });
+  const stop = (message: string) => {
+    rejectAbort(new ChatError(message));
+    abort.abort();
+  };
+  const cancelFromUser = () => stop('Chat stopped.');
+  signal?.addEventListener('abort', cancelFromUser, { once: true });
+  const timer = setTimeout(() => stop('The reply timed out. Try again.'), timeoutMs);
+  const request = async () => {
+    // React Native's global fetch can buffer response bodies. Expo's Android native fetch streams.
+    const send = fetchImpl ?? (await import('expo/fetch')).fetch;
+    if (abort.signal.aborted) throw new ChatError('Chat stopped.');
+    const response = await send(url, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: abort.signal,
+      headers: {
+        Authorization: 'Bearer ' + auth,
+        'Content-Type': 'application/json',
+        Accept: 'application/x-ndjson',
+      },
+      body,
+    });
+    if (response.redirected) throw statusError(307);
+    if (!response.ok) throw statusError(response.status);
+    const mime = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (mime !== 'application/x-ndjson' || !response.body) throw invalidStream();
+    const reader = response.body.getReader();
+    const cancelReader = () => { void reader.cancel().catch(() => {}); };
+    abort.signal.addEventListener('abort', cancelReader, { once: true });
+    try {
+      return await readStream(reader, onDelta, () => abort.signal.aborted);
+    } finally {
+      abort.signal.removeEventListener('abort', cancelReader);
+      cancelReader();
+      reader.releaseLock();
+    }
+  };
+  try {
+    return await Promise.race([request(), interrupt]);
+  } catch (error) {
+    if (error instanceof ChatError) throw error;
+    // Do not include transport errors, request URLs, remote bodies, or raw token strings.
+    throw new ChatError('Could not contact the chat relay. Check the HTTPS URL and connection.');
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancelFromUser);
+    abort.abort();
+  }
+}

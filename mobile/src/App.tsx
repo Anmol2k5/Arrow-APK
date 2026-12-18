@@ -2,7 +2,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, AppState, Image, KeyboardAvoidingView, Linking, Platform, Pressable,
+  ActivityIndicator, Alert, AppState, BackHandler, Image, KeyboardAvoidingView, Linking, Platform, Pressable,
   ScrollView, StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -12,6 +12,7 @@ import { parsePairingLink } from './protocol';
 import type { Device, Screen } from './protocol';
 import { PushToTalk } from './PushToTalk';
 import { openPhoneGuide, phoneGuideAvailable } from './phoneGuide';
+import { AssistantChat } from './AssistantChat';
 
 const color = {
   page: '#f3f1eb', paper: '#ffffff', text: '#171928', muted: '#56596b', navy: '#242342',
@@ -64,13 +65,13 @@ function ScreenPreview({ screen, click, disabled }: { screen: Screen; click?: ()
   );
 }
 
-function Remote() {
+function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPairingLinkUsed: () => void }) {
   const [permission, requestPermission] = useCameraPermissions();
   const [device, setDevice] = useState<Device | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>('unpaired');
   const [working, setWorking] = useState<OperationKind | null>(null);
   const [loading, setLoading] = useState(true);
-  const [link, setLink] = useState('');
+  const [link, setLink] = useState(pairingLink);
   const [scanning, setScanning] = useState(false);
   const [question, setQuestion] = useState('');
   const [includeScreen, setIncludeScreen] = useState(false);
@@ -147,24 +148,24 @@ function Remote() {
     }).finally(() => {
       if (ownership.current) setLoading(false);
     });
-    const fromLink = (url: string) => {
-      if (url.startsWith('arrow://pair?') && ownership.current) setLink(url);
-    };
-    const listen = Linking.addEventListener('url', ({ url }) => fromLink(url));
-    Linking.getInitialURL().then((url) => {
-      if (url) fromLink(url);
-    }).catch(() => {});
     return () => {
       ownership.current = false;
+      currentOffer.current = undefined;
       const current = operation.current;
       operation.current = null;
       if (current) {
         clearTimeout(current.timeout);
         current.controller.abort();
       }
-      listen.remove();
     };
   }, []);
+
+  useEffect(() => {
+    if (pairingLink) {
+      setLink(pairingLink);
+      onPairingLinkUsed();
+    }
+  }, [pairingLink, onPairingLinkUsed]);
 
   useEffect(() => {
     if (!device || status === 'expired') return;
@@ -306,7 +307,7 @@ function Remote() {
       {
         text: 'Click on PC',
         onPress: () => {
-          if (currentOffer.current !== offer || AppState.currentState !== 'active') return;
+          if (!ownership.current || currentOffer.current !== offer || AppState.currentState !== 'active') return;
           const current = begin('click', 10_000);
           if (!current) return;
           clearClickOffer();
@@ -322,8 +323,7 @@ function Remote() {
   const connected = status === 'connected';
   const statusText = { unpaired: 'Unpaired', checking: 'Checking connection', connected: 'Connected', offline: 'Offline', expired: 'Pairing required' }[status];
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar style="dark" />
+    <View style={styles.safe}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.safe}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
           <View style={styles.header}>
@@ -438,16 +438,78 @@ function Remote() {
           {error.length > 0 && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
         </ScrollView>
       </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+function ArrowHome() {
+  const [mode, setMode] = useState<'ask'|'pc'>('ask');
+  const [pairingLink, setPairingLink] = useState('');
+  useEffect(() => {
+    let mounted = true;
+    const fromLink = (url: string) => {
+      if (mounted && url.startsWith('arrow://pair?')) {
+        setPairingLink(url);
+        setMode('pc');
+      }
+    };
+    const listener = Linking.addEventListener('url', ({ url }) => fromLink(url));
+    Linking.getInitialURL().then((url) => { if (url) fromLink(url); }).catch(() => {});
+    return () => { mounted = false; listener.remove(); };
+  }, []);
+  useEffect(() => {
+    if (mode !== 'pc') return;
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => { setMode('ask'); return true; });
+    return () => listener.remove();
+  }, [mode]);
+  return (
+    <SafeAreaView style={styles.safe}>
+      <StatusBar style="dark" />
+      <View accessibilityRole="tablist" style={styles.modeBar}>
+        {(['ask', 'pc'] as const).map((next) => (
+          <Pressable key={next} accessibilityRole="tab" accessibilityState={{ selected: mode === next }}
+            onPress={() => setMode(next)} style={[styles.modeTab, mode === next && styles.selectedModeTab]}>
+            <Text style={styles.modeText}>{next === 'ask' ? 'This Phone' : 'Paired PC'}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <KeyboardAvoidingView accessibilityElementsHidden={mode !== 'ask'}
+        importantForAccessibility={mode === 'ask' ? 'auto' : 'no-hide-descendants'}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={[styles.safe, mode !== 'ask' && styles.hiddenMode]}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+          <View style={styles.header}>
+            <View style={styles.brandMark} accessibilityElementsHidden><Text style={styles.brandGlyph}>↗</Text></View>
+            <Text style={styles.brand}>Arrow</Text>
+          </View>
+          <AssistantChat active={mode === 'ask'} />
+          {phoneGuideAvailable && (
+            <View style={styles.panel}>
+              <Text accessibilityRole="header" style={styles.label}>Phone Guide</Text>
+              <Text style={styles.body}>Import a screenshot and ask about a selected region. The Guide’s relay settings are separate.</Text>
+              <Button title="Open Phone Guide" secondary onPress={() => {
+                void openPhoneGuide().catch(() => Alert.alert('Phone Guide', 'Could not open the Android guide.'));
+              }} />
+            </View>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+      {mode === 'pc' && <Remote pairingLink={pairingLink} onPairingLinkUsed={() => setPairingLink('')} />}
     </SafeAreaView>
   );
 }
 
 export default function App() {
-  return <SafeAreaProvider><Remote /></SafeAreaProvider>;
+  return <SafeAreaProvider><ArrowHome /></SafeAreaProvider>;
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: color.page },
+  hiddenMode: { display: 'none' },
+  modeBar: { flexDirection: 'row', alignSelf: 'center', gap: 8, paddingHorizontal: 20, paddingTop: 8 },
+  modeTab: { flexShrink: 1, minHeight: 45, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12 },
+  selectedModeTab: { backgroundColor: color.soft },
+  modeText: { color: color.navy, fontSize: 15, fontWeight: '700' },
   content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, paddingBottom: 32, gap: 16 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8, paddingBottom: 10 },
   brandMark: { width: 44, height: 44, borderRadius: 14, backgroundColor: color.navy, alignItems: 'center', justifyContent: 'center' },

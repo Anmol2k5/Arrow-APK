@@ -45,8 +45,8 @@ class FakeOpener:
 
 
 @contextmanager
-def serve(upstream, capacity=12):
-    server = RelayServer(("127.0.0.1", 0), CONF, upstream, capacity)
+def serve(upstream, capacity=12, chat_upstream=None):
+    server = RelayServer(("127.0.0.1", 0), CONF, upstream, capacity, chat_upstream)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

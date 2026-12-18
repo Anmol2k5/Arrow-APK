@@ -2,6 +2,7 @@
 import base64
 import binascii
 from collections import deque
+from contextlib import closing
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
@@ -11,6 +12,8 @@ import json
 import math
 import os
 import re
+import select
+import socket
 import threading
 import time
 import urllib.error
@@ -20,6 +23,18 @@ MAX_BODY = 1_500_000
 MAX_IMAGE = 1_000_000
 MAX_UPSTREAM = 512_000
 MAX_SIDE = 1600
+MAX_CHAT_BODY = 160_000
+MAX_CHAT_MESSAGES = 24
+MAX_CHAT_MESSAGE = 4_000
+MAX_CHAT_HISTORY = 24_000
+MAX_CHAT_OUTPUT = 8_000
+MAX_SSE_LINE = 128_000
+MAX_CHAT_DURATION = 45
+CHAT_IDLE = 15
+CHAT_INSTRUCTIONS = (
+    "You are Arrow, a text-only assistant. Answer naturally and accurately in the user's language. "
+    "You cannot see the phone or use tools in this mode. Never claim to have operated it."
+)
 MODEL = "gpt-5-mini"
 URL = "https://api.openai.com/v1/responses"
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
@@ -131,6 +146,29 @@ def validate_request(document):
     return question, url
 
 
+def validate_chat(document):
+    obj = parse_json(document)
+    if not isinstance(obj, dict) or obj.keys() != {"messages"}:
+        raise Invalid("Expected messages.")
+    messages = obj["messages"]
+    if not isinstance(messages, list) or not 1 <= len(messages) <= MAX_CHAT_MESSAGES:
+        raise Invalid("Provide between 1 and 24 messages.")
+    result = []
+    total = 0
+    for message in messages:
+        if (not isinstance(message, dict) or message.keys() != {"role", "content"}
+                or message["role"] not in ("user", "assistant")):
+            raise Invalid("Expected only user and assistant text messages.")
+        content = clean_text(message["content"], MAX_CHAT_MESSAGE)
+        total += len(content)
+        if total > MAX_CHAT_HISTORY:
+            raise Invalid("Chat history is too large.")
+        result.append({"role": message["role"], "content": content})
+    if result[-1]["role"] != "user":
+        raise Invalid("The last message must be from the user.")
+    return result
+
+
 def validate_answer(value):
     if not isinstance(value, dict) or value.keys() != {"answer", "highlight"}:
         raise Invalid("Invalid model response.")
@@ -220,6 +258,89 @@ def make_upstream(key, opener=None):
     return request
 
 
+def chat_payload(messages):
+    return {
+        "model": MODEL,
+        "instructions": CHAT_INSTRUCTIONS,
+        "input": messages,
+        "reasoning": {"effort": "minimal"},
+        "max_output_tokens": 1200,
+        "store": False,
+        "stream": True,
+    }
+
+
+def sse_events(response, deadline, disconnected):
+    # Process SSE as bounded records delimited by a blank line. A missing
+    # completion event never becomes a successful answer.
+    fields = []
+    consumed = 0
+    while not disconnected() and time.monotonic() < deadline:
+        raw = response.readline(MAX_SSE_LINE + 1)
+        if not raw:
+            raise UpstreamFailure
+        consumed += len(raw)
+        if consumed > MAX_UPSTREAM or len(raw) > MAX_SSE_LINE:
+            raise UpstreamFailure
+        row = raw.rstrip(b"\r\n")
+        if not row:
+            if fields:
+                event = parse_json(b"\n".join(fields))
+                fields.clear()
+                if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                    raise UpstreamFailure
+                yield event
+        elif row.startswith(b"data:"):
+            data = row[5:]
+            fields.append(data[1:] if data.startswith(b" ") else data)
+    raise UpstreamFailure
+
+
+def make_chat_upstream(key, opener=None):
+    opener = opener if opener is not None else urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect()
+    )
+
+    def request(messages, disconnected):
+        deadline = time.monotonic() + MAX_CHAT_DURATION
+        call = urllib.request.Request(
+            URL, method="POST",
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                     "Accept": "text/event-stream"},
+            data=json.dumps(chat_payload(messages)).encode(),
+        )
+        size = 0
+        try:
+            with opener.open(call, timeout=CHAT_IDLE) as response:
+                if response.headers.get_content_type() != "text/event-stream":
+                    raise UpstreamFailure
+                for event in sse_events(response, deadline, disconnected):
+                    kind = event["type"]
+                    if kind == "response.output_text.delta":
+                        delta = event.get("delta")
+                        if not isinstance(delta, str) or any(
+                            ord(c) < 32 and c not in "\n\r\t" or 0xd800 <= ord(c) <= 0xdfff
+                            for c in delta
+                        ):
+                            raise UpstreamFailure
+                        size += len(delta)
+                        if size > MAX_CHAT_OUTPUT:
+                            raise UpstreamFailure
+                        if delta:
+                            yield delta
+                    elif kind == "response.completed":
+                        if size == 0 or event.get("response", {}).get("status") != "completed":
+                            raise UpstreamFailure
+                        return
+                    elif kind in ("response.failed", "response.incomplete", "error",
+                                  "response.refusal.delta", "response.refusal.done"):
+                        raise UpstreamFailure
+        except (OSError, ValueError, AttributeError, http.client.HTTPException) as exc:
+            raise UpstreamFailure from exc
+
+    return request
+
+
 class Limit:
     def __init__(self, capacity=12):
         self.history = deque()
@@ -254,9 +375,10 @@ class Config:
 class RelayServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, config, upstream=None, capacity=12):
+    def __init__(self, address, config, upstream=None, capacity=12, chat_upstream=None):
         self.token = ("Bearer " + config.relay_token).encode("ascii")
         self.upstream = upstream if upstream is not None else make_upstream(config.openai_key)
+        self.chat_upstream = chat_upstream if chat_upstream is not None else make_chat_upstream(config.openai_key)
         self.rate = Limit(capacity)
         self.connections = threading.BoundedSemaphore(4)
         super().__init__(address, RelayHandler)
@@ -310,7 +432,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def do_POST(self):
-        if self.path != "/v1/guide":
+        if self.path not in ("/v1/guide", "/v1/chat"):
             self._reply(404, {"error": "Not found."})
             return
         auth = self.headers.get_all("Authorization") or []
@@ -324,7 +446,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._reply(400, {"error": "A single Content-Length is required."})
             return
         size = int(lengths[0])
-        if not 1 <= size <= MAX_BODY:
+        is_chat = self.path == "/v1/chat"
+        if not 1 <= size <= (MAX_CHAT_BODY if is_chat else MAX_BODY):
             self._reply(413, {"error": "Request is too large."})
             return
         if self.headers.get_content_type() != "application/json":
@@ -334,7 +457,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 raise Invalid("Incomplete request.")
-            question, image_url = validate_request(raw)
+            validated = validate_chat(raw) if is_chat else validate_request(raw)
         except TimeoutError:
             self._reply(408, {"error": "Request timed out."})
             return
@@ -344,12 +467,59 @@ class RelayHandler(BaseHTTPRequestHandler):
         if not self.server.rate.allow():
             self._reply(429, {"error": "Relay rate limit reached. Try again in a minute."})
             return
+        if is_chat:
+            self._stream_chat(validated)
+            return
         try:
-            result = validate_answer(self.server.upstream(question, image_url))
+            result = validate_answer(self.server.upstream(*validated))
         except (Invalid, UpstreamFailure):
             self._reply(502, {"error": "Vision provider did not return a guide."})
             return
         self._reply(200, result)
+
+
+    def _client_disconnected(self):
+        try:
+            readable, _, _ = select.select((self.request,), (), (), 0)
+            # For a direct connection this catches a closed client before the
+            # next model event. A proxy may report closure later.
+            return bool(readable) and not self.request.recv(1, socket.MSG_PEEK)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
+    def _stream_chat(self, messages):
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def emit(event):
+            self.wfile.write(json.dumps(event, ensure_ascii=True).encode() + b"\n")
+            self.wfile.flush()
+
+        context = self.server.chat_upstream(messages, self._client_disconnected)
+        try:
+            with closing(context):
+                for text in context:
+                    if self._client_disconnected():
+                        return
+                    emit({"type": "delta", "text": text})
+                if not self._client_disconnected():
+                    emit({"type": "done"})
+        except UpstreamFailure:
+            try:
+                if not self._client_disconnected():
+                    emit({"type": "error", "message": "Chat provider did not finish the answer."})
+            except OSError:
+                pass
+        except OSError:
+            # Closing the provider generator aborts its HTTP response.
+            pass
 
 
 def main():

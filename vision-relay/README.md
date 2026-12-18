@@ -1,6 +1,6 @@
 # Arrow This Phone vision relay
 
-This is a single-owner relay for the optional screenshot guide. It listens on
+This is a single-owner relay for standalone text chat and the optional screenshot guide. It listens on
 loopback and sends a question and the exact approved screenshot crop to the
 [OpenAI Responses vision API](https://developers.openai.com/api/docs/guides/images-vision)
 using `gpt-5-mini`. It returns advice and an optional highlight, not tool calls
@@ -26,7 +26,7 @@ python3 relay.py
 
 The listener is deliberately fixed to `127.0.0.1`. Put it behind an HTTPS
 reverse proxy you own, with a certificate trusted by the test device. Expose
-only `POST /v1/guide`, forward the Authorization header, and enter the
+only `POST /v1/guide` and `POST /v1/chat`, forward the Authorization header, and enter the
 HTTPS endpoint and relay token in Arrow. Never expose the local HTTP port
 or disable Android TLS certificate verification. Disable proxy access logs
 or ensure they omit headers, bodies and identities; disable request-body
@@ -59,10 +59,47 @@ The highlight may be `null` if there is no reliable target; model output is
 textual advice with no guarantee of correctness. Non-success responses expose
 only sanitized error strings; clients must treat them as errors.
 
+## Standalone text chat
+
+`POST /v1/chat` uses the same relay bearer as the guide. Send JSON with a
+fixed Content-Length and no extra fields:
+
+```json
+{"messages":[{"role":"user","content":"Help me plan my study session."}]}
+```
+
+The relay accepts 1–24 text messages with roles `user` or `assistant`; the
+final message must be `user`. Limit: 4,000 characters per message, 24,000
+characters of combined history and 160,000 encoded request bytes. It sends
+only that history to OpenAI over HTTPS with Responses streaming, no tools,
+and `store:false`. Chat and screenshot analysis share the rate limit.
+
+The response starts with HTTP 200, `application/x-ndjson; charset=utf-8`,
+and one JSON event per line, flushed as it arrives:
+
+```jsonl
+{"type":"delta","text":"Start with "}
+{"type":"delta","text":"one 25-minute review block."}
+{"type":"done"}
+```
+
+After streaming starts, failures finish with one
+`{"type":"error","message":"Chat provider did not finish the answer."}`
+event instead of `done`. A connection closed without a terminal event is
+also incomplete. Auth, malformed requests and rate-limit failures use a
+non-200 status with a sanitized JSON error (a saturated socket pool may
+return an empty 503). Use response streaming with no buffering or caching at
+the proxy. The relay sends `X-Accel-Buffering: no`, but proxy configuration
+may still require disabling buffering explicitly. Allow a proxy read timeout
+long enough for streamed responses. Provider socket idle timeout is 15
+seconds; a 45-second deadline is checked between records. Client disconnects
+close the upstream at the next detected socket drop, write failure or
+upstream read timeout. A proxy can delay disconnect propagation.
+
 ## Privacy and tests
 
-No screenshots, questions, replies or tokens are written to disk or logged by
-this relay. The HTTPS host and OpenAI receive the question and previewed
+No screenshots, questions, chat histories, replies or tokens are written to disk or logged by
+this relay. The HTTPS host and OpenAI receive either the text-chat history or the screenshot question and previewed
 crop. `store:false` asks the Responses API not to store application state; it
 does not guarantee zero third-party retention. The provider's current
 [data controls](https://developers.openai.com/api/docs/guides/your-data) still
@@ -71,5 +108,5 @@ content. The relay will not connect to another provider, follow redirects,
 execute model suggestions, or require PC pairing.
 
 Run `python3 -B -m unittest -v` from this directory. Tests exercise a real
-loopback HTTP relay against a deterministic in-process simulated provider.
+loopback HTTP relay against deterministic simulated image and streaming providers.
 No live provider key, external provider traffic or Android device is needed.
