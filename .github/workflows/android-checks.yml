@@ -58,7 +58,13 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006'
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n1)"
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;27.1.12297006'
+          dirname "$sdkmanager" >> "$GITHUB_PATH"
           if [[ ! -e "$ANDROID_HOME/platforms/android-37" ]]; then
             if [[ -w "$ANDROID_HOME/platforms" ]]; then
               ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
