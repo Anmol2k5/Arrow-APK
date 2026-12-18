@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET"/>
  <application>
   <activity android:name="dev.arrow.phone.MainActivity" android:label="Arrow Phone Guide" android:enabled="@bool/arrow_guide_supported" android:exported="true" android:launchMode="singleTop" android:theme="@style/ArrowPhoneGuideTheme" android:windowSoftInputMode="adjustResize" android:enableOnBackInvokedCallback="false">
    <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="image/*"/></intent-filter>

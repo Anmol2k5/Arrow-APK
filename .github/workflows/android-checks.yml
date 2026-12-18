@@ -1,7 +1,7 @@
 name: Arrow Android checks
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/phone-vision']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -14,6 +14,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Test the phone vision relay without live credentials
+        run: python3 -B -m unittest discover -s vision-relay -v
       - name: Build and verify the Guide-only test APK
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
@@ -107,7 +109,9 @@ jobs:
           tile = component('service', 'dev.arrow.phone.GuideTile')
           assert tile.get(ns+'permission') == 'android.permission.BIND_QUICK_SETTINGS_TILE'
           perms = {x.get(ns+'name') for x in root.findall('uses-permission')}
+          assert 'android.permission.INTERNET' in perms
           assert not perms.intersection({'android.permission.SYSTEM_ALERT_WINDOW',
+                                        'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
                                         'android.permission.READ_EXTERNAL_STORAGE',
                                         'android.permission.WRITE_EXTERNAL_STORAGE'})
           with zipfile.ZipFile(apk) as z:

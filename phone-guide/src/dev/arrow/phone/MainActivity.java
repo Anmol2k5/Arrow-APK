@@ -6,6 +6,8 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.*;
 import android.text.InputFilter;
+import android.text.TextWatcher;
+import android.text.Editable;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
@@ -18,6 +20,11 @@ public final class MainActivity extends Activity {
  final Handler main=new Handler(Looper.getMainLooper());
  LinearLayout column; TextView status, subtitle; EditText question; Button send, copy; Preview preview;
  LinearLayout lesson, importPanel; EditText[] fields; TextView result; Bitmap screenshot;
+ Button analyze, cancelAnalyze; TextView visionStatus, visionAnswer; VisionPreview visionPreview;
+ final ExecutorService visionWorker=Executors.newSingleThreadExecutor();
+ Future<?> visionJob; AlertDialog reviewDialog; GuideVisionClient activeClient;
+ int visionRevision, relayRevision; String relayUrl="",relayToken="";
+ static final int VISION_MAX_SIDE=1024, VISION_MAX_BYTES=750000;
  int generation, heads=4; boolean demo=false, passed=false; Uri export; float[] point;
  @Override public void onCreate(Bundle state){
   super.onCreate(state);
@@ -39,15 +46,31 @@ public final class MainActivity extends Activity {
   importPanel=new LinearLayout(this);importPanel.setOrientation(LinearLayout.VERTICAL);column.addView(importPanel);
   text(importPanel,"Ask about your selection",20,INK,true);
   question=input(importPanel,"Example: What does this setting do?",true,500);
-  text(importPanel,"The box is the only area Arrow will share. Choose a trusted app when you’re ready.",13,MUTED,false);
+  question.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+  text(importPanel,"Analyze sends only the reviewed crop and question to your configured relay. Arrow never taps for you.",13,MUTED,false);
+  LinearLayout analyzeRow=row(importPanel,"Analyze in Arrow",()->prepareAnalysis(),"Vision settings",()->configureVision());
+  analyze=(Button)analyzeRow.getChildAt(0);analyze.setEnabled(false);
+  cancelAnalyze=button(importPanel,"Cancel analysis",()->{clearAnalysis();visionStatus.setText("Analysis canceled. A request already sent cannot be recalled.");});
+  cancelAnalyze.setVisibility(View.GONE);
+  visionStatus=text(importPanel,"",14,MUTED,false);
+  visionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+  visionPreview=new VisionPreview();visionPreview.setVisibility(View.GONE);
+  importPanel.addView(visionPreview,new LinearLayout.LayoutParams(-1,dp(170)));
+  visionAnswer=text(importPanel,"",16,INK,false);visionAnswer.setTextIsSelectable(true);visionAnswer.setVisibility(View.GONE);
+  visionAnswer.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+  question.addTextChangedListener(new TextWatcher() {
+   public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+   public void onTextChanged(CharSequence s,int start,int before,int count){clearAnalysis();}
+   public void afterTextChanged(Editable e){}
+  });
   LinearLayout shareRow=row(importPanel,"Share crop…",()->shareCrop(),"Copy question",()->copyQuestion());
   send=(Button)shareRow.getChildAt(0); copy=(Button)shareRow.getChildAt(1);
   button(importPanel,"Clear screenshot",()->reset("Screenshot cleared. Pick or share another."));
   importPanel.setVisibility(View.GONE);
   lesson=new LinearLayout(this);lesson.setOrientation(LinearLayout.VERTICAL);column.addView(lesson);
   lesson.setVisibility(View.GONE);
-  row(column,"End / clear",()->reset("Session cleared."),"Add shortcut",()->addTile());
-  text(column,"The sample tutor runs offline. Arrow does not read your live screen, click, or contact an AI service itself.",13,MUTED,false);
+  row(column,"End / clear",()->{relayUrl="";relayToken="";relayRevision++;reset("Session cleared.");},"Add shortcut",()->addTile());
+  text(column,"The sample tutor runs offline. Arrow does not capture your live screen, change other apps, or use your PC pairing for Phone Guide.",13,MUTED,false);
   receive(getIntent());
  }
  int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -100,6 +123,7 @@ public final class MainActivity extends Activity {
  }
  void reset(String label){
   generation++; demo=false;passed=false;point=null;screenshot=null;
+  clearAnalysis();
   CropProvider.clear(this);export=null;
   preview.invalidate();preview.setVisibility(View.GONE);importPanel.setVisibility(View.GONE);lesson.setVisibility(View.GONE);lesson.removeAllViews();
   fields=null;result=null;question.setText("");question.clearFocus();status.setText(label);
@@ -131,7 +155,7 @@ public final class MainActivity extends Activity {
     if(ticket!=generation||isDestroyed())return;
     if(loaded==null){status.setText("Couldn’t open that image. Try a smaller PNG, JPG or WebP.");return;}
     screenshot=loaded; preview.setVisibility(View.VISIBLE);preview.invalidate();importPanel.setVisibility(View.VISIBLE);send.setEnabled(false);
-    status.setText("Tap the control you want to ask about. Only the outlined area can be shared.");
+    status.setText("Tap the control you want to ask about. Only the outlined area can be analyzed or shared.");
    });
   });
  }
@@ -154,8 +178,7 @@ public final class MainActivity extends Activity {
   int[] r=GuideCore.crop(shot.getWidth(),shot.getHeight(),point[0],point[1]);
   final int cx=Math.round(point[0]*(shot.getWidth()-1))-r[0], cy=Math.round(point[1]*(shot.getHeight()-1))-r[1];
   final int ticket=generation;
-  Bitmap raw=Bitmap.createBitmap(r[2]-r[0],r[3]-r[1],Bitmap.Config.ARGB_8888);
-  new Canvas(raw).drawBitmap(shot,new Rect(r[0],r[1],r[2],r[3]),new Rect(0,0,raw.getWidth(),raw.getHeight()),new Paint(3));
+  Bitmap raw=renderCrop(shot,r,2048);
   Bitmap marked=raw.copy(Bitmap.Config.ARGB_8888,true);
   if(marked==null){status.setText("Couldn’t create a marked preview.");return;}
   Canvas canvas=new Canvas(marked);Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);ink.setStyle(Paint.Style.STROKE);
@@ -168,12 +191,13 @@ public final class MainActivity extends Activity {
   image.setContentDescription("Exact outgoing image preview");box.addView(image,new LinearLayout.LayoutParams(-1,dp(200)));
   CheckBox include=new CheckBox(this);include.setText("Include pointer");include.setChecked(true);image.setImageBitmap(marked);box.addView(include);
   include.setOnCheckedChangeListener((v,on)->image.setImageBitmap(on?marked:raw));
-  new AlertDialog.Builder(this).setTitle("Review screenshot crop").setView(box)
+  AlertDialog shareReview=new AlertDialog.Builder(this).setTitle("Review screenshot crop").setView(box)
     .setNegativeButton("Cancel",null)
     .setPositiveButton("Choose app",(dialog,which)->{
      if(ticket!=generation||!q.equals(prompt())){status.setText("Selection changed. Review the crop again.");return;}
      exportCrop(include.isChecked()?marked:raw,q,ticket);
-    }).show();
+    }).create();
+  secureDialog(shareReview);shareReview.show();
  }
  void exportCrop(Bitmap crop,String q,int ticket){
   send.setEnabled(false);
@@ -204,6 +228,154 @@ public final class MainActivity extends Activity {
    });
   });
  }
+ static Bitmap renderCrop(Bitmap shot,int[] r,int maxSide){
+  int w=r[2]-r[0],h=r[3]-r[1];float scale=Math.min(1f,maxSide/(float)Math.max(w,h));
+  Bitmap raw=Bitmap.createBitmap(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)),Bitmap.Config.ARGB_8888);
+  new Canvas(raw).drawBitmap(shot,new Rect(r[0],r[1],r[2],r[3]),new Rect(0,0,raw.getWidth(),raw.getHeight()),new Paint(3));
+  return raw;
+ }
+ static void secureDialog(AlertDialog d){
+  Window window=d.getWindow();if(window!=null)window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+ }
+ void configureVision(){
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(8),dp(18),dp(4));
+  text(box,"Use a trusted Arrow vision relay. It receives the approved crop and question and sends them to its configured AI provider. Enter only a relay token, not a provider API key.",14,MUTED,false);
+  EditText endpoint=input(box,"HTTPS relay URL",false,512);
+  endpoint.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+  endpoint.setText(relayUrl);
+  EditText token=input(box,"Relay access token",false,128);
+  token.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+  token.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+  token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+  token.setText(relayToken);
+  text(box,"Settings stay in memory for this session. End / clear forgets them.",13,MUTED,false);
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("Vision settings").setView(box)
+   .setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
+  secureDialog(d);d.show();
+  d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   String u=endpoint.getText().toString().trim(), t=token.getText().toString().trim();
+   if(!u.isEmpty()&&!t.matches("[A-Za-z0-9_-]{32,128}")){
+    token.setError("Enter your relay access token (32–128 characters).");return;
+   }
+   try{if(!u.isEmpty())new GuideVisionClient(u,t);}
+   catch(IllegalArgumentException e){endpoint.setError("Enter a valid HTTPS relay URL without a query or credentials.");return;}
+   relayUrl=u;relayToken=u.isEmpty()?"":t;relayRevision++;clearAnalysis();d.dismiss();
+   visionStatus.setText(relayUrl.isEmpty()?"Vision relay not set up. You can still share the crop manually.":"Relay configured. Analyze in Arrow opens a review preview before it sends anything.");
+  });
+ }
+ void clearAnalysis(){
+  visionRevision++;
+  if(reviewDialog!=null){AlertDialog d=reviewDialog;reviewDialog=null;d.dismiss();}
+  if(visionJob!=null){visionJob.cancel(true);visionJob=null;}
+  if(activeClient!=null){GuideVisionClient c=activeClient;activeClient=null;c.cancel();}
+  if(analyze!=null)analyze.setEnabled(screenshot!=null&&point!=null);
+  if(cancelAnalyze!=null)cancelAnalyze.setVisibility(View.GONE);
+  if(visionStatus!=null)visionStatus.setText("");
+  if(visionAnswer!=null){visionAnswer.setText("");visionAnswer.setVisibility(View.GONE);}
+  if(visionPreview!=null)visionPreview.show(null,null);
+ }
+ boolean currentAnalysis(int revision,int selection,int connection,String task){
+  return !isFinishing()&&!isDestroyed()&&revision==visionRevision&&selection==generation&&connection==relayRevision
+   &&task.equals(question.getText().toString().trim());
+ }
+ void prepareAnalysis(){
+  if(screenshot==null||point==null)return;
+  String q=question.getText().toString().trim();
+  if(q.isEmpty()){question.setError("Type a question first.");return;}
+  if(relayUrl.isEmpty()){visionStatus.setText("Set up a vision relay in Vision settings, or keep using Share crop.");return;}
+  clearAnalysis();
+  int revision=visionRevision,selection=generation,connection=relayRevision;
+  String target=relayUrl,token=relayToken;
+  Bitmap shot=screenshot;
+  int[] crop=GuideCore.crop(shot.getWidth(),shot.getHeight(),point[0],point[1]);
+  analyze.setEnabled(false);
+  cancelAnalyze.setVisibility(View.VISIBLE);
+  visionStatus.setText("Preparing the crop locally…");
+  visionJob=visionWorker.submit(()->{
+   byte[] png=null;Bitmap exact=null;
+   try{
+    for(int side:new int[]{VISION_MAX_SIDE,720,540}){
+     if(Thread.currentThread().isInterrupted())return;
+     Bitmap raw=renderCrop(shot,crop,side);
+     ByteArrayOutputStream out=new ByteArrayOutputStream();
+     boolean encoded=raw.compress(Bitmap.CompressFormat.PNG,100,out);
+     raw.recycle();
+     if(encoded&&out.size()<=VISION_MAX_BYTES){
+      png=out.toByteArray();exact=BitmapFactory.decodeByteArray(png,0,png.length);break;
+     }
+    }
+   }catch(RuntimeException ignored){}
+   byte[] payload=png;Bitmap decoded=exact;
+   main.post(()->{
+    if(!currentAnalysis(revision,selection,connection,q))return;
+    visionJob=null;analyze.setEnabled(true);cancelAnalyze.setVisibility(View.GONE);
+    if(payload==null||decoded==null){visionStatus.setText("Couldn’t prepare a preview. Try another screenshot.");return;}
+    visionStatus.setText("Review the crop and question before sending.");
+    LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(8),dp(18),dp(4));
+    text(box,"Destination: "+target,13,MUTED,true);
+    text(box,"Only this crop and the question below will be sent. Your relay may share them with its AI provider.",13,MUTED,false);
+    ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setImageBitmap(decoded);
+    image.setContentDescription("Exact crop that will be sent");
+    box.addView(image,new LinearLayout.LayoutParams(-1,dp(175)));
+    TextView reviewedQuestion=text(box,q,14,INK,false);reviewedQuestion.setMaxLines(4);reviewedQuestion.setVerticalScrollBarEnabled(true);
+    reviewedQuestion.setMovementMethod(android.text.method.ScrollingMovementMethod.getInstance());
+    ScrollView pane=new ScrollView(this);pane.addView(box);
+    AlertDialog d=new AlertDialog.Builder(this).setTitle("Review before sending").setView(pane).setNegativeButton("Cancel",null)
+      .setPositiveButton("Send crop to relay",(dialog,which)->{
+       if(currentAnalysis(revision,selection,connection,q))sendAnalysis(revision,selection,connection,q,target,token,payload,decoded);
+      }).create();
+    reviewDialog=d;
+    d.setOnDismissListener(dialog->{
+     if(reviewDialog==d)reviewDialog=null;
+     if(currentAnalysis(revision,selection,connection,q)&&visionJob==null&&activeClient==null)visionStatus.setText("Nothing was sent.");
+    });
+    secureDialog(d);d.show();
+   });
+  });
+ }
+ void sendAnalysis(int revision,int selection,int connection,String q,String target,String token,byte[] payload,Bitmap approved){
+  final GuideVisionClient client;
+  try {client=new GuideVisionClient(target,token);}
+  catch(IllegalArgumentException ex){visionStatus.setText("The relay configuration is invalid.");return;}
+  activeClient=client;analyze.setEnabled(false);cancelAnalyze.setVisibility(View.VISIBLE);
+  visionStatus.setText("Waiting for the relay…");
+  visionJob=visionWorker.submit(()->{
+   GuideVisionClient.Result response=null;String message=null;
+   try{response=client.analyze(q,payload);}
+   catch(IOException|IllegalArgumentException ex){message="Couldn’t analyze the crop. Check the connection and relay settings, then try again.";}
+   GuideVisionClient.Result answer=response;String error=message;
+   main.post(()->{
+    if(!currentAnalysis(revision,selection,connection,q)||activeClient!=client)return;
+    visionJob=null;activeClient=null;analyze.setEnabled(true);cancelAnalyze.setVisibility(View.GONE);
+    if(answer==null){visionStatus.setText(error==null?"No answer was received.":error);return;}
+    visionStatus.setText("Arrow guidance · check the suggestion before acting");
+    visionPreview.show(approved,answer.highlight);
+    visionAnswer.setText(answer.answer);visionAnswer.setVisibility(View.VISIBLE);
+   });
+  });
+ }
+ final class VisionPreview extends View {
+  final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+  Bitmap image;GuideVisionClient.Highlight highlight;
+  VisionPreview(){super(MainActivity.this);}
+  void show(Bitmap approved,GuideVisionClient.Highlight mark){
+   image=approved;highlight=mark;
+   setContentDescription(mark==null?"Reviewed screenshot crop":"Reviewed screenshot crop with a suggested target box");
+   setVisibility(image==null?View.GONE:View.VISIBLE);invalidate();
+  }
+  @Override protected void onDraw(Canvas canvas){
+   super.onDraw(canvas);
+   if(image==null)return;
+   float[] b=GuideCore.fit(image.getWidth(),image.getHeight(),getWidth(),getHeight());if(b==null)return;
+   RectF area=new RectF(b[0],b[1],b[0]+b[2],b[1]+b[3]);
+   brush.setStyle(Paint.Style.FILL);canvas.drawBitmap(image,null,area,brush);
+   if(highlight==null)return;
+   canvas.save();canvas.clipRect(area);
+   RectF box=new RectF(b[0]+highlight.left*b[2],b[1]+highlight.top*b[3],b[0]+highlight.right*b[2],b[1]+highlight.bottom*b[3]);
+   brush.setStyle(Paint.Style.STROKE);brush.setStrokeWidth(dp(5));brush.setColor(INK);canvas.drawRect(box,brush);
+   brush.setStrokeWidth(dp(2));brush.setColor(0xff7fffe1);canvas.drawRect(box,brush);canvas.restore();
+  }
+ }
  void startSample(){
   reset("Offline sample · tap a row for a hint, or enter all four steps.");demo=true;heads=4;
   preview.setVisibility(View.VISIBLE);preview.invalidate(); lesson.setVisibility(View.VISIBLE); buildLesson();
@@ -229,7 +401,14 @@ public final class MainActivity extends Activity {
  @Override public void onBackPressed(){
   if(demo||screenshot!=null||preview.getVisibility()==View.VISIBLE){reset("Session cleared.");}else{reset("Session cleared.");super.onBackPressed();}
  }
- @Override protected void onDestroy(){generation++;worker.shutdownNow();main.removeCallbacksAndMessages(null);CropProvider.clear(this);super.onDestroy();}
+ @Override protected void onPause(){
+  if(visionJob!=null||reviewDialog!=null){clearAnalysis();visionStatus.setText("Analysis stopped while Phone Guide is not in front.");}
+  super.onPause();
+ }
+ @Override protected void onDestroy(){
+  generation++;clearAnalysis();relayUrl="";relayToken="";
+  worker.shutdownNow();visionWorker.shutdownNow();main.removeCallbacksAndMessages(null);CropProvider.clear(this);super.onDestroy();
+ }
  final class Preview extends View {
   final Paint paint=new Paint(3);float downX,downY;
   Preview(){super(MainActivity.this);setFocusable(true);setContentDescription("Screenshot. Tap a visible control to select it.");}
@@ -265,7 +444,7 @@ public final class MainActivity extends Activity {
    else if(screenshot!=null){
     float[] f=GuideCore.fit(screenshot.getWidth(),screenshot.getHeight(),getWidth(),getHeight());
     float[] next=GuideCore.hit(f,e.getX(),e.getY());
-    if(next!=null){generation++;CropProvider.clear(MainActivity.this);point=next;send.setEnabled(true);status.setText("Selected. Confirm the outlined crop before sharing.");invalidate();}
+    if(next!=null){generation++;CropProvider.clear(MainActivity.this);point=next;clearAnalysis();send.setEnabled(true);status.setText("Selected. Review the outlined crop before sending.");invalidate();}
    }
    return true;
   }

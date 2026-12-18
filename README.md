@@ -2,7 +2,7 @@
 
 Android app source based on the original Arrow Mobile companion at [9320a95](https://github.com/Anmol2k5/Arrow/tree/9320a959e91979053ebcee92701153bc55aa89a7/mobile), with two separate ways to use Arrow:
 - **Paired PC:** existing QR pairing, text and push-to-talk, and the original PC-side confirmation gates. Requires the matching desktop Arrow build; this repo does not replace the desktop app.
-- **This Phone (Android 13+):** import a screenshot, tap a region, preview the exact crop, optionally include a pointer, and manually choose where to share it. Includes a local KV-cache lesson and a Quick Settings shortcut. It never uses desktop pairing credentials or starts screen capture. No built-in vision provider in this iteration.
+- **This Phone (Android 13+):** import a screenshot, tap a region, and review the exact crop and question. With an optional, user-configured HTTPS vision relay, explicitly send the reviewed crop for an in-app answer and target highlight. Without a relay, manual sharing and the offline KV-cache lesson remain available. Provider API keys stay on the relay. This Phone never uses desktop pairing credentials, captures the screen in the background, or taps for you. See the [vision setup and test checklist](docs/phone-vision.md).
 
 The new Android application ID is `com.arrowcompanion.apk` so it does not overwrite the previous companion. After installing, pair it again to use PC features. The existing desktop repository and its history are not changed. The Android Guide is one local Expo module using the same Java source as the separately buildable `phone-guide/` fallback.
 
