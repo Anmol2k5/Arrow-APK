@@ -5,7 +5,12 @@ tags: [android, offline, consent]
 - launchApp:
     permissions:
       all: deny
-- tapOn: "Chat"
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-chat"
 - scrollUntilVisible:
     element: "Open live voice · OpenAI"
     direction: DOWN

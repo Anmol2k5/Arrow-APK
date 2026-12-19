@@ -8,8 +8,12 @@ tags:
     permissions:
       all: deny
     clearState: true
-- tapOn: "This Phone"
-- tapOn: "Chat"
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-chat"
 - scrollUntilVisible:
     element: "Preview Calculator"
     direction: DOWN

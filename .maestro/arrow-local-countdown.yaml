@@ -7,8 +7,12 @@ tags:
 - launchApp:
     permissions:
       all: deny
-- tapOn: "This Phone"
-- tapOn: "Chat"
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-chat"
 - scrollUntilVisible:
     element:
       text: "Start an Arrow countdown task"

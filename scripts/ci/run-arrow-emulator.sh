@@ -120,9 +120,14 @@ for flow in "${flows[@]}"; do
     fi
     if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; fi
   fi
-  # Only publish the committed flow and step number. Never upload a screen dump.
+  # The synthetic flow runs offline with no user account. Retain only the
+  # failing Maestro command, never view hierarchies or screenshots.
   line="$(grep -n -m1 -E 'FAILED|Assertion is false|Element not found' "$report/${name}.log" | cut -d: -f1 || true)"
-  echo "::error file=$flow::Maestro failed in $name (report line ${line:-unknown})" >&2; failed=1
+  command_line=""
+  if [[ "$line" =~ ^[0-9]+$ ]]; then
+    command_line="$(sed -n "${line}p" "$report/${name}.log" | LC_ALL=C tr -cd '[:alnum:] .,()_/-' | cut -c1-180)"
+  fi
+  echo "::error file=$flow::Maestro failed in $name (report line ${line:-unknown}) $command_line" >&2; failed=1
 done
 # Standard x86 retains the full suite; overlay x86 runs the common
 # instrumentation above and the targeted Android consent flow only.

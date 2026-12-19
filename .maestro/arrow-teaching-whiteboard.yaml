@@ -5,8 +5,12 @@ tags: [android, offline]
 - launchApp:
     permissions:
       all: deny
-- tapOn: "This Phone"
-- tapOn: "Skills"
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-skills"
 - scrollUntilVisible:
     element: "Open teaching whiteboard"
     direction: DOWN

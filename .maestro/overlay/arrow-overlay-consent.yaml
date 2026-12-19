@@ -5,19 +5,24 @@ tags: [android, offline, overlay]
 - launchApp:
     permissions:
       all: deny
-- tapOn: "This Phone"
-- tapOn: "Settings"
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-settings"
 - scrollUntilVisible:
     element:
-      id: "arrow-overlay-start"
+      id: ".*arrow-overlay-start"
     direction: DOWN
     timeout: 30000
 - assertVisible:
-    id: "arrow-overlay-start"
+    id: ".*arrow-overlay-start"
     enabled: false
 - assertNotVisible:
-    id: "arrow-overlay-stop"
-- tapOn: "Open Android overlay settings"
+    id: ".*arrow-overlay-stop"
+- tapOn:
+    id: ".*arrow-overlay-permission"
 # Stock emulator Settings is external. Do not change any permission from CI.
 - extendedWaitUntil:
     visible:
@@ -28,7 +33,7 @@ tags: [android, offline, overlay]
     visible: 'Shortcut off\. Android permission is needed before starting\.'
     timeout: 15000
 - assertVisible:
-    id: "arrow-overlay-start"
+    id: ".*arrow-overlay-start"
     enabled: false
 - assertNotVisible:
-    id: "arrow-overlay-stop"
+    id: ".*arrow-overlay-stop"

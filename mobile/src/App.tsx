@@ -684,7 +684,7 @@ function ArrowHome() {
         <Brand right={<Text style={styles.shellBadge}>PERSONAL ASSISTANT</Text>} />
         <View accessibilityRole="tablist" accessibilityLabel="Device" style={styles.modeBar}>
           {(['phone', 'pc'] as const).map((scope) => (
-            <Pressable key={scope} accessibilityRole="tab" accessibilityState={{ selected: nav.scope === scope }}
+            <Pressable key={scope} testID={`arrow-scope-${scope}`} accessibilityRole="tab" accessibilityState={{ selected: nav.scope === scope }}
               onPress={() => { Keyboard.dismiss(); dispatch({ type: 'scope', scope }); }}
               style={[styles.modeTab, nav.scope === scope && styles.selectedModeTab]}>
               <Text style={styles.modeText}>{scope === 'phone' ? 'This Phone' : 'Connected PC'}</Text>
@@ -823,7 +823,7 @@ function ArrowHome() {
       {!onPhone && <Remote pairingLink={pairingLink} onPairingLinkUsed={() => setPairingLink('')} />}
       {onPhone && !keyboardVisible && <View style={styles.footer}>
         <View accessibilityRole="tablist" accessibilityLabel="Phone navigation" style={styles.tabs}>
-          {phoneTabs.map((tab) => <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={tabs[tab]}
+          {phoneTabs.map((tab) => <Pressable key={tab} testID={`arrow-tab-${tab}`} accessibilityRole="tab" accessibilityLabel={tabs[tab]}
             accessibilityState={{ selected: nav.tab === tab }} onPress={() => go(tab)}
             style={[styles.tab, nav.tab === tab && styles.tabSelected]}>
             <Text accessible={false} importantForAccessibility="no" style={styles.tabIcon}>{tabHints[tab]}</Text>

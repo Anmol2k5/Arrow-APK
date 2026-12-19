@@ -5,8 +5,12 @@ tags: [android, offline]
 - launchApp:
     permissions:
       all: deny
-- tapOn: "This Phone"
-- tapOn: "Home"
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-home"
 - scrollUntilVisible:
     element: "Open phone commands"
     direction: DOWN
