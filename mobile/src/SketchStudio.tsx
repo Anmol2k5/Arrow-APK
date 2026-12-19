@@ -1,5 +1,5 @@
 import { requireOptionalNativeModule } from 'expo';
-import { useEffect,useRef,useState } from 'react';
+import { useEffect,useMemo,useRef,useState } from 'react';
 import { AccessibilityInfo,Alert,AppState,Platform,Text,TextInput,View,type GestureResponderEvent } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
 import { DrawingBoard, DrawingDescription } from './DrawingBoard';
@@ -9,6 +9,9 @@ import { blankSketch, appendPoint, boardPoint, brushColors, editSketch, editor, 
 import { emptyShelf, readSketchShelf, removeNamedSketch, saveNamedSketch, type SavedSketch, type SketchShelf } from './sketchStorageCore';
 import { SketchGenerationPanel } from './SketchGenerationPanel';
 import { SketchVoiceEditPanel } from './SketchVoiceEditPanel';
+import { BoardSession } from './TeachingWhiteboard';
+import { TeachingRequestPanel } from './TeachingRequestPanel';
+import type { TeachingLesson, LessonLocale } from './teachingLesson';
 import { DiagramBuilder } from './DiagramBuilder';
 
 type Native={
@@ -28,7 +31,10 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   const [state,setState]=useState(editor),[preview,setPreview]=useState<Point[]>([]),[brush,setBrush]=useState<DrawingColor>('ink');
   const [tool,setTool]=useState<SketchTool>('pen'),[width,setWidth]=useState(4),[label,setLabel]=useState(''),[selected,setSelected]=useState<string|null>(null);
   const [name,setName]=useState(''),[saveId,setSaveId]=useState<number|undefined>(),[shelf,setShelf]=useState<SketchShelf|null>(null);
-  const [mode,setMode]=useState<'edit'|'generate'|'diagrams'>('edit'),[replacement,setReplacement]=useState<DrawingScene|null>(null);
+  const [mode,setMode]=useState<'edit'|'generate'|'diagrams'|'explain'>('edit'),[replacement,setReplacement]=useState<DrawingScene|null>(null);
+  const [language,setLanguage]=useState<LessonLocale>('en-IN');
+  const [explanation,setExplanation]=useState<TeachingLesson|null>(null);
+  const [oneMark,setOneMark]=useState(false);
   const [voice,setVoice]=useState(false),[library,setLibrary]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const [size,measure]=useState({width:0,height:0}), [cursor,setCursor]=useState<number|null>(null),[reduced,setReduced]=useState(false);
   const mounted=useRef(false), focus=useRef(AppState.currentState==='active'), route=useRef(active), lock=useRef(false);
@@ -38,10 +44,12 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   const scene=state.scene, playing=cursor!==null;
   const pending=preview.length&&tool!=='erase'?makeMark(scene,tool,preview,brush,width,label):null;
   const shown=pending?{...scene,elements:[...scene.elements,pending]}:tool==='erase'&&preview.length?eraseSketch(scene,preview):scene;
+  const mark=scene.elements.find(e=>e.id===selected);
+  const context=useMemo(()=>oneMark&&mark?{...scene,elements:[mark]}:scene,[scene,oneMark,mark]);
   const t=cursor??drawingDurationMs(shown);
   function stopPlayback(){if(playback.current){clearInterval(playback.current);playback.current=null;}setCursor(null);}
   function cancelStroke(){live.current=null;setPreview([]);}
-  function suspend(){generation.current++;cancelStroke();stopPlayback();setMode('edit');setVoice(false);setReplacement(null);}
+  function suspend(){generation.current++;cancelStroke();stopPlayback();setMode('edit');setExplanation(null);setVoice(false);setReplacement(null);}
   useEffect(()=>{
     mounted.current=true;
     const blur=()=>{focus.current=false;suspend();};
@@ -144,6 +152,20 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   }
   const header={color:c.text,fontWeight:'700' as const,fontSize:18}, body={color:c.muted,lineHeight:20};
   const input={color:c.text,borderColor:c.border,borderWidth:1,borderRadius:10,padding:10,minHeight:44};
+  if(mode==='explain'){
+    const back=()=>{setExplanation(null);setMode('edit');};
+    if(explanation)return <BoardSession active={active} initial={explanation} locale={language} onClose={back}/>;
+    return <View style={{gap:10}}>
+      <DrawingBoard scene={context} timeMs={drawingDurationMs(context)}/>
+      <View style={row}>
+        <TeachButton label="English" selected={language==='en-IN'} onPress={()=>setLanguage('en-IN')}/>
+        <TeachButton label="हिन्दी" selected={language==='hi-IN'} onPress={()=>setLanguage('hi-IN')}/>
+        {mark&&<TeachButton label={oneMark?'Use full sketch':'Use selected mark only'} onPress={()=>setOneMark(!oneMark)}/>}
+      </View>
+      <TeachingRequestPanel key={language+String(oneMark)} diagram={context} locale={language}
+        onClose={back} onLesson={lesson=>{if(current())setExplanation(lesson);}}/>
+    </View>;
+  }
   return <View style={{gap:10}}>
     <Text accessibilityRole="header" style={header}>{mode==='edit'?scene.title:mode==='generate'?'Generate an animated sketch':'Graphs & diagrams'}</Text>
     {replacement?<><DrawingBoard scene={replacement} timeMs={drawingDurationMs(replacement)} />
@@ -181,6 +203,9 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
       {!!scene.elements.length&&<View style={row}>
         <TeachButton label="Generate an animated sketch" disabled={busy||playing} onPress={()=>setMode('generate')}/>
         <TeachButton label="Build a graph or diagram" disabled={busy||playing} onPress={()=>setMode('diagrams')}/>
+        <TeachButton label="Explain my sketch" disabled={busy||playing} onPress={()=>{
+          if(current()){setOneMark(false);setVoice(false);setMode('explain');}
+        }}/>
         <TeachButton label={voice?'Hide voice edit':'Edit sketch by voice'} disabled={busy||playing} onPress={()=>setVoice(!voice)}/>
       </View>}
       {!scene.elements.length&&<View style={row}><TeachButton label="Generate an animated sketch" disabled={busy} onPress={()=>setMode('generate')}/>
@@ -203,7 +228,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
           <TeachButton label={'Delete '+saved.name} disabled={busy} onPress={()=>removeSaved(saved)}/>
         </View>)}
       </View>}
-      <Text style={body}>Sketches stay on this phone unless you export. Export creates a static finished image, not an animation.</Text>
+      <Text style={body}>Export saves a still image. Explain can send drawing details only when you include them and approve the request.</Text>
       <View style={row}>{(['png','svg'] as const).map(format=><TeachButton key={format} label={`Save ${format.toUpperCase()} to Android Files`}
         disabled={!native||busy||!scene.elements.length} onPress={()=>exportFile(format)}/>)}</View>
     </>}

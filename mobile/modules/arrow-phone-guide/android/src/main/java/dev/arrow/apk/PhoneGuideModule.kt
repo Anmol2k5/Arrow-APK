@@ -99,6 +99,10 @@ class PhoneGuideModule : Module() {
       clearAppLaunch()
       voiceLaunch.pick(requireLaunchActivity()) { chosen -> promise.resolve(chosen) }
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("findLaunchApp") { name: String, promise: expo.modules.kotlin.Promise ->
+      clearAppLaunch()
+      voiceLaunch.findApp(requireLaunchActivity(), name) { chosen -> promise.resolve(chosen) }
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("previewVoiceLaunch") { target: String ->
       clearAppLaunch()
       voiceLaunch.preview(requireLaunchActivity(), target)

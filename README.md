@@ -37,3 +37,11 @@ Open **This Phone → Skills → Open teaching whiteboard** to play a bundled
 lesson without an internet connection or create a lesson with a reviewed
 request to your configured AI relay. Drawing, mark-up, and quizzes also work
 without voice. Read the [feature and device checklist](docs/android-phone-and-teach-validation.md).
+
+## Draw and Explain together
+
+Open **This Phone → Skills → Sketch Studio**. Draw or generate a scene, then choose **Edit sketch by voice**. Type or dictate “make the first arrow red”, “duplicate the red arrow” or “move it left”. Review each preview. “It” refers to the most recently edited mark, including a new copy. Undo returns to the previous version.
+
+Choose **Explain my sketch** for English or Hindi teaching. Use **Include drawing in request** to add labels and simplified geometry from the board or selected mark. Inspect the exact text before sending. Without that opt-in, only your question and lesson instructions go to the configured provider. Play, pause or replay the resulting whiteboard lesson, then return to your original sketch.
+
+For local phone use, see [phone commands](docs/phone-voice-commands.md), [workflow verification](docs/phone-workflow-planner.md) and the [optional floating menu](docs/android-reviewed-share-and-overlay.md).

@@ -17,9 +17,11 @@ import { keepInk, MAX_INK_LINES, type InkLine } from './teachingInk';
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:7};
 const initialFrame:TeachingFrame={index:0,timeMs:0,status:'ready'};
 const pace=(step:TeachingLesson['steps'][number])=>Math.max(1300,drawingDurationMs(step.scene),Math.min(18_000,step.caption.length*55));
-function BoardSession({active,onClose}:{active:boolean;onClose():void}){
-  const {colors:c}=useArrowTheme(),[lesson,setLesson]=useState<TeachingLesson>(()=>demoTeachingLesson());
-  const [source,setSource]=useState<LessonOrigin>('demo'),[language,setLanguage]=useState<TeachingLanguage>('en-IN');
+export function BoardSession({active,onClose,initial,locale='en-IN'}:{
+  active:boolean;onClose():void;initial?:TeachingLesson;locale?:TeachingLanguage;
+}){
+  const {colors:c}=useArrowTheme(),[lesson,setLesson]=useState<TeachingLesson>(()=>initial??demoTeachingLesson());
+  const [source,setSource]=useState<LessonOrigin>(initial?'ai':'demo'),[language,setLanguage]=useState<TeachingLanguage>(locale);
   const [frame,setFrame]=useState<TeachingFrame>(initialFrame),[reduce,setReduce]=useState(false);
   const [ink,setInk]=useState(false),[lines,setLines]=useState<Record<number,readonly InkLine[]>>({});
   const [answers,setAnswers]=useState<Record<number,number>>({});
@@ -82,7 +84,7 @@ function BoardSession({active,onClose}:{active:boolean;onClose():void}){
     frame.status==='finished'?'Lesson complete. Choose a step to revisit.':
     frame.status==='playing'?'Playing':frame.status==='paused'?'Paused':'Ready';
   return <View style={{gap:12}}>
-    {form?<TeachingRequestPanel key={form} locale={language} contextCaption={form==='followup'?step.caption:undefined}
+    {form?<TeachingRequestPanel key={form} locale={language} diagram={form==='followup'?step.scene:undefined} contextCaption={form==='followup'?step.caption:undefined}
       onClose={()=>setForm(null)} onLesson={next=>{if(!foreground())return;remember();switchTo(next,'ai');}}/>:localPanel?<>
       {localPanel==='library'?<SavedLessonShelf current={{lesson,origin:source,locale:language}} foreground={foreground}
         onLoad={(entry,name,id,savedAt)=>{if(foreground()){remember();switchTo(entry.lesson,entry.origin,0,name,entry.locale,{id,savedAt});}}}
@@ -141,7 +143,7 @@ function BoardSession({active,onClose}:{active:boolean;onClose():void}){
         {(source!=='demo'||savedName)&&<TeachButton label="Open offline lesson" onPress={()=>{setLast(null);switchTo(demoTeachingLesson(),'demo',0,null,'en-IN');}}/>}
       </View>
     </>}
-    <TeachButton label="Close teaching whiteboard" onPress={onClose}/>
+    <TeachButton label={initial?'Return to my sketch':'Close teaching whiteboard'} onPress={onClose}/>
   </View>;
 }
 export function TeachingWhiteboard({active,requested}:{active:boolean;requested?:boolean}){

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EMPTY_REVIEW, PHONE_REVIEW_MS, PHONE_COMMAND_LIMIT, phoneCommand, pickedApp, spokenYouTubeDraft, youtubeSearch, reviewStep, launchReview } from '../src/phoneCommandCore.ts';
+import { appSearchDraft, EMPTY_REVIEW, PHONE_REVIEW_MS, PHONE_COMMAND_LIMIT, phoneCommand, pickedApp, spokenYouTubeDraft, youtubeSearch, reviewStep, launchReview } from '../src/phoneCommandCore.ts';
 
 const uuid = 'ad64373c-956a-41e8-8348-c2bfb1fd18fa';
 const choice = { id: 'picked:' + uuid, label: 'Audio Notes', packageName: 'dev.example.app' };
@@ -121,4 +121,13 @@ test('search preview binds the exact words and official package separately from 
   const reviewed=resolve(search,packet), amended=reviewStep(reviewed,{type:'invalidate'});
   assert.equal(reviewStep(amended,{type:'confirm',revision:reviewed.revision,now:101}),amended);
   assert.equal(confirm(reviewed).phase,'opening');
+});
+
+test('unknown launcher names become local filter drafts only, never authority to launch',()=>{
+  for(const [text,name] of [['open Google Maps','google maps'],['मैप्स खोलो','मैप्स'],['WhatsApp kholo','whatsapp']]){
+    assert.equal(appSearchDraft(text),name);
+    assert.equal(phoneCommand(text),null);
+  }
+  for(const text of ['open camera','open com.any.app','open youtube and tap','open Mail aur delete','open https://a','send hello','open '+'x'.repeat(49)])
+    assert.equal(appSearchDraft(text),null);
 });

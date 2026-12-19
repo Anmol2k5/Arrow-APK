@@ -36,6 +36,7 @@ public final class SessionActivity extends Activity {
     private Button confirm,find;
     private final ArrayList<Button> rows=new ArrayList<>();
     private Button picked;
+    private CatalogReview catalog;
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
@@ -98,6 +99,12 @@ public final class SessionActivity extends Activity {
         }));
         if(scene==0)body.addView(button("Practice a message draft",()->{
             if(!live() || verifying)return;gate.invalidate();unmark();DraftPracticeDialog.open(this);
+        }));
+        if(scene==0 && "agent".equals(mode))body.addView(button("Review catalog search",()->{
+            if(!live() || verifying)return;
+            gate.invalidate();unmark();
+            if(catalog!=null)catalog.close();
+            catalog=new CatalogReview(this,goal,deadline);
         }));
         body.addView(label("Synthetic private field (never observed or returned)",12));
         EditText privateField=new EditText(this);privateField.setSingleLine(true);
@@ -184,6 +191,7 @@ public final class SessionActivity extends Activity {
     private void stale(){gate.invalidate();unmark();status.setText("Target changed or expired. Nothing tapped.");}
     private void end(String result){
         if(ended||gate==null)return;
+        if(catalog!=null)catalog.close();
         int count=gate.verified();ended=true;gate.stop();main.removeCallbacksAndMessages(null);
         setResult(RESULT_OK,new Intent().putExtra("nonce",id).putExtra("outcome",result).putExtra("verifiedSteps",count));finish();
     }

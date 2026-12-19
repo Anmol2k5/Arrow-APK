@@ -42,3 +42,7 @@ Android SDK. Physical/emulator interaction is a separate test; a passing compile
 and a mock must not be recorded as successful device interaction. A cooperating
 app tests cross-package handoff but is not generic inspection, independent external
 calculator verification, a cross-app overlay or unrestricted Android automation.
+
+### Catalog practice
+
+During an Agent session, open **Review catalog search**. The separate app offers a synthetic catalog entry followed by an independent scroll approval. It checks the text and the live row bounds after each action. Close the catalog to resume the two-step test. This practice never counts toward the navigation receipt and cannot enter text or scroll in other apps.

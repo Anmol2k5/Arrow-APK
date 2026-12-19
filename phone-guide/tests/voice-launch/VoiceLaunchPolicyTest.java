@@ -21,6 +21,10 @@ public final class VoiceLaunchPolicyTest {
     assert s.get("app-info:wrong")==null;
     String replacement=s.set("second");assert s.get(id)==null && s.get(info)==null;
     s.clear();assert s.get(replacement)==null;
+    assert VoiceLaunchPolicy.appFilter("Google Maps");
+    assert VoiceLaunchPolicy.appFilter("मैप्स");
+    for(String name:new String[]{""," x","org.example","https://example.com","bad\nname","x".repeat(49)})
+      assert !VoiceLaunchPolicy.appFilter(name);
     for(String safe:new String[]{"camera","video-camera","youtube","calculator","settings","wifi-settings","bluetooth-settings","display-settings","battery-settings"})assert VoiceLaunchPolicy.fixed(safe);
     for(String other:new String[]{"open","com.any.app","shell","capture","android.intent.action.SEND","sms:"})assert !VoiceLaunchPolicy.fixed(other);
     assert VoiceLaunchPolicy.cleanLabel(" A\n\u202E\tB ").equals("A B");

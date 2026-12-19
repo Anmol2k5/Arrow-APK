@@ -85,3 +85,18 @@ test('native lifecycle errors during playback do not leave a phantom speaking ow
  h.emit({id,phase:'speaking'});assert.equal(starts,1);h.pending.get(id).no({code:'VOICE_CANCELED'});
  assert.equal(await p,'stopped');h.emit({id,phase:'speaking'});assert.equal(starts,1);h.session.stop();assert.deepEqual(h.stops,[]);
 });
+
+test('a drawing follow-up includes only opted-in geometry, visible labels and bounded stroke samples',()=>{
+ const demo=demoTeachingLesson().steps[0].scene;
+ const scene={...demo,title:'private document name',elements:[...demo.elements,
+   {kind:'stroke',id:'privateId',startMs:0,durationMs:200,color:'blue',points:Array.from({length:100},(_,i)=>[i/100,.75])}]};
+ const plain=teachingRequestText('Why?', 'en-IN');
+ assert.doesNotMatch(plain,/"drawing":/);
+ const prompt=teachingRequestText('Why?', 'hi-IN', undefined, scene);
+ const data=JSON.parse(prompt.split('\n').at(-1));
+ assert.equal(data.drawing[0].kind,'arrow');assert.equal(data.drawing[1].text,'1. East');
+ assert.equal(data.drawing.at(-1).sample.length,12);
+ assert.deepEqual(data.drawing.at(-1).sample.at(-1),[.99,.75]);
+ assert.doesNotMatch(prompt,/privateId|private document name/);
+ assert.throws(()=>teachingRequestText('Why?', 'en-IN',undefined,{...scene,elements:[]}));
+});

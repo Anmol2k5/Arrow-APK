@@ -40,6 +40,10 @@ public final class VoiceLaunchPolicy {
     catch(UnsupportedEncodingException impossible) {throw new IllegalStateException(impossible);}
   }
   static final String PICKED="picked:", INFO="app-info:";
+  static boolean appFilter(String name) {
+    return name!=null && name.length()<=48 && name.matches("[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N} +'-]*")
+        && name.equals(name.trim());
+  }
   static boolean fixed(String target) {
     return "camera".equals(target) || "video-camera".equals(target) || "settings".equals(target)
         || "bluetooth-settings".equals(target) || "wifi-settings".equals(target)

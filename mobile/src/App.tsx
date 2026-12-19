@@ -562,16 +562,20 @@ function ArrowHome() {
   }, [onPhone, nav.tab]);
 
   const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'>();
+  const locating = useRef<typeof shortcut>(undefined);
   const offsets = useRef<Partial<Record<'Draw'|'Explain'|'Control',number>>>({});
   function locate(tool:'Draw'|'Explain'|'Control', y:number) {
     offsets.current[tool]=y;
-    if(shortcut===tool) phoneScroll.current?.scrollTo({y,animated:false});
+    if(shortcut===tool && locating.current===tool){
+      locating.current=undefined;
+      phoneScroll.current?.scrollTo({y,animated:false});
+    }
   }
   useEffect(() => {
     if(!shortcut)return;
     const frame=requestAnimationFrame(()=>{
       const y=offsets.current[shortcut];
-      if(y!==undefined)phoneScroll.current?.scrollTo({y,animated:false});
+      if(y!==undefined)locate(shortcut,y);
     });
     return ()=>cancelAnimationFrame(frame);
   },[shortcut]);
@@ -583,6 +587,7 @@ function ArrowHome() {
       if(destination==='Ask')go('chat');
       if(destination==='Control'||destination==='Draw'||destination==='Explain'){
         go(destination==='Control'?'home':'skills');
+        locating.current=destination;
         setShortcut(destination);
       }
     }
@@ -595,6 +600,7 @@ function ArrowHome() {
   },[]);
 
   function go(tab: PhoneTab) {
+    locating.current=undefined;
     setShortcut(undefined);
     Keyboard.dismiss();
     setFocusTasks(false);

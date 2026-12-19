@@ -4,6 +4,8 @@ On **This Phone → Home → Open phone commands**, tap **Speak command** or typ
 
 - “Open camera” / “camera kholo” / “कैमरा खोलो”: open the photo viewfinder. “Open video camera” opens video mode. Neither captures media.
 - “Open settings”, “open calculator”, “open YouTube”: preview the destination. Arrow reports unavailable when it cannot find a supported destination.
+- “WiFi kholo”, “ब्लूटूथ खोलो”, “Open display settings” and “Open battery saver” open the matching page after approval. The inspector stays off for these commands.
+- For “open Google Maps” or another launcher name, choose **Find** to filter the local app list. Pick a result, preview it and confirm the package. Cancel if the name matches several apps or the package looks wrong.
 - Tap **Choose an installed app** and pick a launcher. Use its exact label or “open selected app”. No installed-app list is sent to a provider. If the chosen label conflicts with a built-in name, use “open selected app” explicitly.
 - **Prepare YouTube search** opens an editable local draft. Or say “search YouTube for C++ tutorials” / “YouTube par Hindi songs search karo”. Review the exact query and the external app before tapping **Open search in YouTube**. Only the installed official YouTube app receives it; no browser fallback, autoplay or control of results. YouTube may send the query to its servers or save it to your account.
 - “Open selected app info”: open Android’s own App info page for the selected package. Arrow does not toggle settings.

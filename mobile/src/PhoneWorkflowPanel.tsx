@@ -218,7 +218,7 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
           {state.phase==='review'&&state.preview&&<>
             <Text selectable style={tone}>Exact destination: {state.preview.label} ({state.preview.packageName})</Text>
             {step?.kind==='youtube_search'&&<Text selectable style={tone}>Exact search words: {step.query}</Text>}
-            {btn('Approve and open this step' ,()=>void run(state),{primary:true})}
+            {btn('Approve and open this step',()=>void run(state),{primary:true})}
             {btn('Cancel step preview',()=>{if(current.current===state)change({type:'blur'});})}
           </>}
           {state.phase==='dispatching'&&<Text accessibilityLiveRegion="polite" style={body}>Waiting for Android to accept this one action…</Text>}

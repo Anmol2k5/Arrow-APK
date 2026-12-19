@@ -21,6 +21,18 @@ tags: [android, offline, fixture]
 - tapOn: "Open fixture review"
 - tapOn: "Open test fixture"
 - assertVisible: "Find target"
+- scrollUntilVisible:
+    element: "Review catalog search"
+    direction: DOWN
+- tapOn: "Review catalog search"
+- tapOn: "Approve catalog entry"
+- assertVisible: "Entry verified.*"
+- tapOn: "Approve catalog scroll"
+- assertVisible: "Scroll verified.*"
+- tapOn: "Close catalog"
+- scrollUntilVisible:
+    element: "Fixture catalog"
+    direction: UP
 - tapOn: "Find target"
 - tapOn: "Change layout"
 - assertVisible: "Layout changed. Review the new target."

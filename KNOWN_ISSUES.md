@@ -7,7 +7,7 @@
 - The optional live Android inspector is read-only Bluetooth Settings only.
   Screenshot-based OCR matching works on images voluntarily imported by the
   user. No broad external window collection, external gestures, continuous
-  recording, secure-screen data, system overlay or security-dialog bypass.
+  recording, secure-screen data or security-dialog bypass. Only the optional overlay build can show a temporary floating shortcut.
 - The manual task planner can classify one goal into approved Settings guides.
   It does not autonomously orchestrate external applications, send messages,
   or report independent completion. The calculator runs inside Arrow.

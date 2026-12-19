@@ -4,10 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
 import { nextPhoneSpeechId, stopPhoneSpeech } from './phoneSpeechOwner';
-import { EMPTY_REVIEW, PHONE_COMMAND_LIMIT, PHONE_REVIEW_MS, YOUTUBE_QUERY_LIMIT, previewToken, spokenYouTubeDraft, youtubeSearch, type PhoneCommand, phoneCommand, pickedApp, reviewStep, type PickedApp } from './phoneCommandCore';
+import { appSearchDraft, EMPTY_REVIEW, PHONE_COMMAND_LIMIT, PHONE_REVIEW_MS, YOUTUBE_QUERY_LIMIT, previewToken, spokenYouTubeDraft, youtubeSearch, type PhoneCommand, phoneCommand, pickedApp, reviewStep, type PickedApp } from './phoneCommandCore';
 
 type Launcher = {
   pickLaunchApp(): Promise<unknown>;
+  findLaunchApp?(name:string): Promise<unknown>;
   previewVoiceLaunch(target: string): Promise<unknown>;
   previewYouTubeSearch(query: string): Promise<unknown>;
   confirmVoiceLaunch(token: string): Promise<boolean>;
@@ -85,6 +86,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     setSearch(null);
     const command = phoneCommand(input, selection);
     if (!command) {
+      if(appSearchDraft(input)&&launcher.findLaunchApp){setNote('Check the local search below, then choose a matching app.');return;}
       setNote('No exact shortcut matched. Try “open camera”, “camera kholo”, or “open selected app”. Only one action at a time.');
       return;
     }
@@ -123,14 +125,18 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     if (live.current) dispatch({ type: 'finished', revision: next.revision, accepted });
   }
 
-  async function chooseApp() {
+  async function chooseApp(filter?:string) {
     if (!foreground() || !launcher?.pickLaunchApp || waitingPicker.current || current.current.phase === 'opening') return;
     clear(); const id = ++pick.current; waitingPicker.current = true; setPicking(true);
     try {
-      const selected = pickedApp(await launcher.pickLaunchApp());
+      const selected = pickedApp(filter ? await launcher.findLaunchApp?.(filter) : await launcher.pickLaunchApp());
       // A picker is allowed to return across its own Android focus change. This is
       // a name/handle only: no pending microphone or approval survives that change.
-      if (live.current && id === pick.current && selected) { setSelection(selected); setNote('App selected. Nothing has opened.'); }
+      if (live.current && id === pick.current && selected) {
+        setSelection(selected);
+        setDraft('open selected app');
+        setNote('App selected. Review the destination with Preview command.');
+      }
     } catch { if (live.current && id === pick.current) setNote('No launcher picker is available.'); }
     finally { if (live.current && id === pick.current) { waitingPicker.current = false; setPicking(false); } }
   }
@@ -169,6 +175,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     try { await speech.finishDictation(id); } catch { if (voice.current === id) { cancelVoice(); setNote('Dictation stopped.'); } }
   }
   if (!active || !launcher?.confirmVoiceLaunch || !launcher?.previewVoiceLaunch || !launcher?.cancelVoiceLaunch) return null;
+  const filter=launcher.findLaunchApp && !phoneCommand(draft,selection) && search===null ? appSearchDraft(draft) : null;
   const busy = mic !== 'off' || picking || review.phase === 'opening';
   const btn = (label: string, action: () => void, disabled = false, primary = false) =>
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={action}
@@ -199,7 +206,8 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
         </>}
       </View> : <Text style={[s.body, { color: colors.muted }]}>Type a command here. Offline speech needs Android 13+ and an installed language.</Text>}
       {mic !== 'off' && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{mic === 'listening' ? 'Listening on this phone…' : mic === 'starting' ? 'Preparing on-device microphone…' : 'Processing locally…'}</Text>}
-      {btn('Preview command', () => void prepare(draft), busy || !draft.trim())}
+      {filter ? btn('Find “'+filter+'” on this phone',()=>void chooseApp(filter),busy)
+        :btn('Preview command', () => void prepare(draft), busy || !draft.trim())}
       {!!launcher.previewYouTubeSearch && <>
         {search === null ? btn('Prepare YouTube search', () => {
           dispatch({ type: 'invalidate' }); setNote(''); setSearch('');

@@ -235,9 +235,13 @@ public final class VoiceLaunchController {
     } catch(RuntimeException e) {return false;}
   }
   /** Opening the chooser neither selects a default nor opens an app. The app list never crosses JS. */
-  public void pick(Activity a,PickResult result) {pick(a,false,result);}
-  public void pickShare(Activity a,PickResult result) {pick(a,true,result);}
-  private void pick(Activity a,boolean share,PickResult result) {
+  public void pick(Activity a,PickResult result) {pick(a,false,"",result);}
+  public void pickShare(Activity a,PickResult result) {pick(a,true,"",result);}
+  public void findApp(Activity a,String name,PickResult result) {
+    if(!VoiceLaunchPolicy.appFilter(name)){result.done(null);return;}
+    pick(a,false,name,result);
+  }
+  private void pick(Activity a,boolean share,String name,PickResult result) {
     stop();if(!foreground(a)){result.done(null);return;}
     callback=result;final int current=++generation;
     work=pickerThread.submit(()->{
@@ -247,14 +251,23 @@ public final class VoiceLaunchController {
       } catch(RuntimeException e){main.post(()->{if(current==generation)finish(null);});return;}
       main.post(()->{if(current!=generation)return;
         if(!foreground(a)||values.isEmpty()){finish(null);return;}
-        try{show(a,share,values);}catch(RuntimeException e){finish(null);}
+        try{show(a,share,values,name);}catch(RuntimeException e){finish(null);}
       });
     });
   }
-  private void show(Activity a,boolean share,List<Choice> choices) {
+  private void show(Activity a,boolean share,List<Choice> choices,String name) {
     LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);
     EditText filter=new EditText(a);filter.setSingleLine();filter.setHint("Search by app or package");
-    ListView list=new ListView(a);body.addView(filter);body.addView(list);
+    filter.setSaveEnabled(false);
+    if(Build.VERSION.SDK_INT>=26)filter.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    ListView list=new ListView(a);
+    list.setFilterTouchesWhenObscured(true);
+    body.addView(filter);
+    TextView empty=new TextView(a);
+    empty.setText("No matching app. Edit the name or cancel.");
+    body.addView(empty);
+    list.setEmptyView(empty);
+    body.addView(list);
     ArrayAdapter<Choice> adapter=new ArrayAdapter<Choice>(a,android.R.layout.simple_list_item_2,android.R.id.text1,new ArrayList<>(choices)) {
       @Override public View getView(int position,View row,ViewGroup parent) {
         View v=super.getView(position,row,parent);Choice item=getItem(position);
@@ -274,6 +287,15 @@ public final class VoiceLaunchController {
         String q=s.toString().trim().toLowerCase(Locale.ROOT);adapter.setNotifyOnChange(false);adapter.clear();
         for(Choice c:choices)if(c.label.toLowerCase(Locale.ROOT).contains(q)||c.pkg.toLowerCase(Locale.ROOT).contains(q))adapter.add(c);
         adapter.notifyDataSetChanged();
+        // Scroll only this local picker. A match never counts as the user's selection.
+        int exact=-1;
+        for(int i=0;i<adapter.getCount();i++){
+          if(adapter.getItem(i).label.equalsIgnoreCase(q)){
+            if(exact>=0){exact=-1;break;}
+            exact=i;
+          }
+        }
+        list.setSelectionFromTop(Math.max(0,exact),0);
       }
     });
     dialog=new AlertDialog.Builder(a).setTitle(share?"Choose an app to receive your text":"Choose an app for Arrow").setView(body).setNegativeButton("Cancel",(d,w)->finish(null)).create();
@@ -287,6 +309,11 @@ public final class VoiceLaunchController {
       Map<String,String> selected=new HashMap<>();selected.put("id",(share?shareSelection:selection).set(new Selection(c,packageStamp)));selected.put("label",c.label);selected.put("packageName",c.pkg);
       finish(selected);
     });
+    if(!name.isEmpty()){
+      filter.setText(name);
+      filter.setSelection(name.length());
+      showing.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
     showing.show();
   }
   private void finish(Map<String,String> chosen) {

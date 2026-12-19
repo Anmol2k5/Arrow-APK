@@ -45,15 +45,27 @@ export function pickedApp(raw: unknown): PickedApp | null {
   } catch { return null; }
 }
 
-// Fail closed on narrative requests, chained actions, approximate app names and duplicate names.
-export function phoneCommand(input: unknown, picked: PickedApp | null = null): PhoneCommand | null {
+function requestedApp(input:unknown){
   let text = exactText(input);
   if (!text) return null;
   text = text.replace(/[.!।]$/u, '').trim();
-  let name: string;
   const en = /^(?:please )?(?:open|launch|start) (.+)$/u.exec(text);
   const hi = /^(.+?) (?:kholo|khol do|open karo|chalu karo|खोलो|खोल दो|खोलें|ओपन करो|चालू करो)$/u.exec(text);
-  if (en) name = en[1]; else if (hi) name = hi[1]; else return null;
+  return en?.[1] ?? hi?.[1] ?? null;
+}
+
+// A proposed local picker filter, never a launch target or a package identifier.
+export function appSearchDraft(input:unknown):string|null {
+  const name=requestedApp(input);
+  if(!name||name.length>48||!/^[\p{L}\p{N}][\p{L}\p{N}\p{M} +'-]*$/u.test(name))return null;
+  if(/(?:^| )(and|then|send|type|tap|call|open|launch|delete|password|otp|aur|और|फिर)(?: |$)/u.test(name))return null;
+  return phoneCommand(input)===null?name:null;
+}
+
+// Fail closed on narrative requests, chained actions, approximate app names and duplicate names.
+export function phoneCommand(input: unknown, picked: PickedApp | null = null): PhoneCommand | null {
+  const name=requestedApp(input);
+  if(!name)return null;
   const built = defs.find(d => (d[3] as readonly string[]).includes(name));
   const saved = pickedApp(picked);
   if (saved && (name === 'my selected app' || name === 'chosen app' || name === 'selected app'

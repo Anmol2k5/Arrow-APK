@@ -180,7 +180,7 @@ export function prepareSketchEdit(scene:DrawingScene,id:string|null,command:stri
   let summary:string;
   let elements=source.elements;
   if(op.kind==='duplicate'){
-    const copy=originalOffset(mark);
+    const copy=offsetCopy(mark);
     let number=1;
     while(elements.some(e=>e.id==='copy'+number))number++;
     nextId='copy'+number;
@@ -199,7 +199,7 @@ export function prepareSketchEdit(scene:DrawingScene,id:string|null,command:stri
   if(!result)throw Error('The edit cannot fit on this board.');
   return Object.freeze({scene,result,id,nextId,summary});
 }
-function originalOffset(mark:DrawingElement){
+function offsetCopy(mark:DrawingElement){
   for(const direction of ['right','left','down','up'] as const){
     const copy=move(mark,{kind:'move',direction,distance:.06});
     if(copy!==mark)return copy;
