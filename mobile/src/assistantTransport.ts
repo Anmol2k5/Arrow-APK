@@ -1,4 +1,9 @@
 export type AssistantMessage = { role: 'user' | 'assistant'; content: string };
+export const ASSISTANT_PROVIDERS = ['openai', 'anthropic', 'gemini'] as const;
+export type AssistantProvider = typeof ASSISTANT_PROVIDERS[number];
+export const ASSISTANT_PROVIDER_LABELS: Record<AssistantProvider, string> = {
+  openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini',
+};
 
 type Reader = {
   read(): Promise<{ value?: Uint8Array; done: boolean }>;
@@ -20,6 +25,7 @@ type Options = {
   endpoint: string;
   token: string;
   messages: readonly AssistantMessage[];
+  provider?: AssistantProvider;
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
   /** Injected only by deterministic transport tests. Production uses Expo's native fetch. */
@@ -38,6 +44,11 @@ const MAX_EVENTS = 8_001;
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 class ChatError extends Error {}
+export class AssistantProviderUnavailableError extends ChatError {
+  constructor() {
+    super('The selected provider is unavailable on this relay. No other provider was tried.');
+  }
+}
 
 export function assistantChatEndpoint(value: string): string {
   const raw = value.trim();
@@ -58,7 +69,7 @@ export function assistantChatEndpoint(value: string): string {
   }
 }
 
-function requestBody(messages: readonly AssistantMessage[]): string {
+function requestBody(messages: readonly AssistantMessage[], provider: AssistantProvider): string {
   if (!Array.isArray(messages) || !messages.length || messages.length > MAX_MESSAGES) {
     throw new ChatError('The conversation is too long. Start a new chat.');
   }
@@ -77,7 +88,7 @@ function requestBody(messages: readonly AssistantMessage[]): string {
     return { role: item.role, content };
   });
   if (clean.at(-1)?.role !== 'user') throw new ChatError('Write a message first.');
-  const body = JSON.stringify({ messages: clean });
+  const body = JSON.stringify(provider === 'openai' ? { messages: clean } : { messages: clean, provider });
   if (new TextEncoder().encode(body).byteLength > MAX_REQUEST_BYTES) {
     throw new ChatError('The conversation is too long. Start a new chat.');
   }
@@ -87,6 +98,7 @@ function requestBody(messages: readonly AssistantMessage[]): string {
 function statusError(status: number): ChatError {
   if (status === 401 || status === 403) return new ChatError('Relay access denied. Check the relay token.');
   if (status === 429) return new ChatError('Relay limit reached. Try again later.');
+  if (status === 503) return new AssistantProviderUnavailableError();
   if (status === 413) return new ChatError('The conversation is too long. Start a new chat.');
   if (status >= 300 && status < 400) return new ChatError('The relay redirected the request. Check its HTTPS URL.');
   return new ChatError('The relay could not start chat.');
@@ -167,14 +179,15 @@ async function readStream(reader: Reader, onDelta: Options['onDelta'], cancelled
 }
 
 export async function streamAssistantChat({
-  endpoint, token, messages, signal, onDelta, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS,
+  endpoint, token, messages, provider = 'openai', signal, onDelta, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS,
 }: Options): Promise<string> {
   const url = assistantChatEndpoint(endpoint);
   const auth = token.trim();
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(auth)) {
     throw new ChatError('Enter a relay token of 32 to 128 letters, digits, hyphens, or underscores.');
   }
-  const body = requestBody(messages);
+  if (!ASSISTANT_PROVIDERS.includes(provider)) throw new ChatError('Choose a supported chat provider.');
+  const body = requestBody(messages, provider);
   if (signal?.aborted) throw new ChatError('Chat stopped.');
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120_000) {
     throw new ChatError('Invalid chat timeout.');

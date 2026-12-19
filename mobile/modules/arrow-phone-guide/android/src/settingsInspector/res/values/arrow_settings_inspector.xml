@@ -1,0 +1,5 @@
+<resources>
+    <bool name="arrow_settings_inspector_enabled">true</bool>
+    <string name="arrow_settings_inspector_label">Arrow Bluetooth Settings Inspector</string>
+    <string name="arrow_settings_inspector_description">Reads one Bluetooth Settings screen only after you start an inspection in Arrow. Does not tap, change settings, record the screen, store screen data, or send it to a provider.</string>
+</resources>

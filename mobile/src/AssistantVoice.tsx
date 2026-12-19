@@ -2,6 +2,7 @@ import { requireOptionalNativeModule } from 'expo';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { loadAssistantLocalPreferences } from './AssistantLocalData';
 
 type VoiceLanguage = 'en-IN' | 'hi-IN';
 type VoiceModule = {
@@ -148,6 +149,20 @@ export function AssistantVoice({ active, reply, onTranscript, ref }: {
     }
   }
 
+  async function useSavedLanguage() {
+    if (!current.current.active || pending.current) return;
+    const preferences = await loadAssistantLocalPreferences();
+    if (!mounted.current || !current.current.active || pending.current) return;
+    if (preferences.language === 'hindi' || preferences.language === 'english') {
+      setLanguage(preferences.language === 'hindi' ? 'hi-IN' : 'en-IN');
+      setNotice('Applied the saved on-device voice language.');
+    } else {
+      setNotice(preferences.language === 'hinglish'
+        ? 'Android provides a Hindi or English voice. Pick one; typed chat can still use Hinglish.'
+        : 'No local voice language is saved. Choose English or Hindi here.');
+    }
+  }
+
   if (!voice) return null;
   const busy = phase !== 'idle';
   return (
@@ -157,6 +172,7 @@ export function AssistantVoice({ active, reply, onTranscript, ref }: {
       <View style={styles.row}>
         <Control title="English (India)" disabled={!active || busy} selected={language === 'en-IN'} onPress={() => setLanguage('en-IN')} />
         <Control title="हिन्दी (भारत)" disabled={!active || busy} selected={language === 'hi-IN'} onPress={() => setLanguage('hi-IN')} />
+        <Control title="Use saved language" disabled={!active || busy} onPress={() => { void useSavedLanguage(); }} />
       </View>
       <View style={styles.row}>
         {busy ? <Control title={phase === 'speaking' ? 'Stop speaking' : 'Cancel voice'} onPress={() => cancel('Voice stopped.')} />

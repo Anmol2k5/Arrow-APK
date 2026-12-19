@@ -9,6 +9,7 @@
   <intent><action android:name="android.settings.WIFI_SETTINGS"/></intent>
  </queries>
  <application>
+  <activity android:name="dev.arrow.apk.DeviceFixtureActivity" android:label="Arrow Device Engine Lab" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.phone.MainActivity" android:label="Arrow Phone Guide" android:enabled="@bool/arrow_guide_supported" android:exported="true" android:launchMode="singleTop" android:theme="@style/ArrowPhoneGuideTheme" android:windowSoftInputMode="adjustResize" android:enableOnBackInvokedCallback="false">
    <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="image/*"/></intent-filter>
   </activity>

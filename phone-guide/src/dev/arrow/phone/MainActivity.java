@@ -30,6 +30,17 @@ public final class MainActivity extends Activity {
  int visionRevision, relayRevision; String relayUrl="",relayToken="";
  static final int VISION_MAX_SIDE=1024, VISION_MAX_BYTES=750000;
  int generation, heads=4; boolean demo=false, passed=false; Uri export; float[] point;
+ final GuideProgress guided=new GuideProgress();
+ SavedGuideRecipes savedRecipes;
+ LinearLayout guidedPanel;
+ TextView guidedInstruction,guidedStatus;
+ Button guidedNext, guidedStop;
+ final Runnable guidedExpiry=()->{
+  if(guided.expire(SystemClock.elapsedRealtime())){
+   reset("Guided session expired; prior screenshot cleared.");
+   showGuided("Timed out. Start a new task if needed.");
+  }
+ };
  @Override public void onCreate(Bundle state){
   super.onCreate(state);
   getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
@@ -45,6 +56,16 @@ public final class MainActivity extends Activity {
   text(column,"Phone Guide",34,INK,true);
   subtitle=text(column,"Get help with a screenshot. No PC pairing required.",16,MUTED,false);
   row(column,"Pick screenshot",()->pick(),"Try sample",()->startSample());
+  button(column,"Guided tasks · Bluetooth / Battery Saver",()->chooseGuided());
+  savedRecipes=new SavedGuideRecipes(getNoBackupFilesDir().toPath().resolve("arrow-manual-recipes-v1"));
+  button(column,"Saved manual workflows",()->showSavedRecipes());
+  guidedPanel=new LinearLayout(this);guidedPanel.setOrientation(LinearLayout.VERTICAL);column.addView(guidedPanel);
+  guidedInstruction=text(guidedPanel,"",16,INK,true);
+  guidedStatus=text(guidedPanel,"",14,MUTED,false);
+  guidedStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+  guidedNext=button(guidedPanel,"I checked this step",()->advanceGuided());
+  guidedStop=button(guidedPanel,"Stop guide and clear screenshot",()->stopGuided("Guided task stopped."));
+  guidedPanel.setVisibility(View.GONE);
   status=text(column,"Share a screenshot to Arrow from your phone, or pick one here.",15,MUTED,false);
   preview=new Preview();preview.setVisibility(View.GONE);column.addView(preview,new LinearLayout.LayoutParams(-1,dp(280)));
   importPanel=new LinearLayout(this);importPanel.setOrientation(LinearLayout.VERTICAL);column.addView(importPanel);
@@ -102,7 +123,7 @@ public final class MainActivity extends Activity {
   importPanel.setVisibility(View.GONE);
   lesson=new LinearLayout(this);lesson.setOrientation(LinearLayout.VERTICAL);column.addView(lesson);
   lesson.setVisibility(View.GONE);
-  row(column,"End / clear",()->{relayUrl="";relayToken="";relayRevision++;reset("Session cleared.");},"Add shortcut",()->addTile());
+  row(column,"End / clear",()->{relayUrl="";relayToken="";relayRevision++;stopGuided("Session cleared.");},"Add shortcut",()->addTile());
   text(column,"The sample tutor runs offline. Arrow does not capture your live screen, change other apps, or use your PC pairing for Phone Guide.",13,MUTED,false);
   receive(getIntent());
  }
@@ -155,19 +176,23 @@ public final class MainActivity extends Activity {
   }catch(RuntimeException e){reset("Share one valid screenshot at a time.");}
  }
  void reset(String label){
+  guided.discard();
   generation++; demo=false;passed=false;point=null;screenshot=null;
   clearAnalysis();clearOcr("");
   CropProvider.clear(this);export=null;
   preview.invalidate();preview.setVisibility(View.GONE);importPanel.setVisibility(View.GONE);lesson.setVisibility(View.GONE);lesson.removeAllViews();
   fields=null;result=null;question.setText("");question.clearFocus();status.setText(label);
+  if(guided.recipe()!=null)showGuided("Pick a new screenshot for this step.");
  }
  void importUri(Uri uri){
   reset("Opening screenshot…");
   if(uri==null||!"content".equals(uri.getScheme())||uri.getAuthority()==null||
      CropProvider.authority(this).equals(uri.getAuthority())){status.setText("Choose a screenshot from your gallery or files.");return;}
   final int ticket=generation;
+  final long guidedTicket=guided.beginImport(SystemClock.elapsedRealtime());
   worker.execute(()->{
    Bitmap decoded=null;
+   String fingerprint=null;
    try {
     byte[] bytes;
     try(InputStream in=getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()){
@@ -182,15 +207,137 @@ public final class MainActivity extends Activity {
      float scale=Math.min(1f,2048f/Math.max(w,h));
      decoder.setTargetSize(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
     });
+    if(guidedTicket!=0)fingerprint=pixelFingerprint(decoded);
    }catch(Exception e){ /* No contents or URIs in logs. */ }
    final Bitmap loaded=decoded;
+   final String identity=fingerprint;
    main.post(()->{
-    if(ticket!=generation||isDestroyed())return;
+    if(ticket!=generation||isDestroyed()){if(loaded!=null)loaded.recycle();return;}
     if(loaded==null){status.setText("Couldn’t open that image. Try a smaller PNG, JPG or WebP.");return;}
     screenshot=loaded; preview.setVisibility(View.VISIBLE);preview.invalidate();importPanel.setVisibility(View.VISIBLE);send.setEnabled(false);
     status.setText("Tap the control you want to ask about. Only the outlined area can be analyzed or shared.");
+    if(guidedTicket!=0){
+     GuideProgress.ImportResult outcome=guided.finishImport(guidedTicket,identity,SystemClock.elapsedRealtime());
+     if(outcome==GuideProgress.ImportResult.STALE&&guided.recipe()==null){
+      reset("This task expired; screenshot cleared.");
+      showGuided("Timed out. Start a new task if needed.");
+     }else if(outcome==GuideProgress.ImportResult.ACCEPTED){
+      showGuided("New screenshot loaded. Review it yourself before confirming; this does not verify the setting.");
+     }else{
+      reset("Pick a fresh screenshot to continue this task.");
+      showGuided(outcome==GuideProgress.ImportResult.REPEATED
+       ?"This screenshot was already used. Pick a fresh capture."
+       :"This screenshot could not be used. Pick a fresh capture.");
+     }
+    }
    });
   });
+ }
+
+ static String pixelFingerprint(Bitmap bitmap) throws Exception {
+  java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+  int width=bitmap.getWidth(),height=bitmap.getHeight();
+  digest.update(java.nio.ByteBuffer.allocate(8).putInt(width).putInt(height).array());
+  int[] row=new int[width];
+  java.nio.ByteBuffer encoded=java.nio.ByteBuffer.allocate(width*4);
+  for(int y=0;y<height;y++){
+   if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+   bitmap.getPixels(row,0,width,0,y,width,1);
+   encoded.clear();
+   for(int pixel:row)encoded.putInt(pixel);
+   digest.update(encoded.array());
+  }
+  StringBuilder out=new StringBuilder(64);
+  for(byte b:digest.digest()){out.append(Character.forDigit((b&255)>>>4,16));out.append(Character.forDigit(b&15,16));}
+  return out.toString();
+ }
+ void chooseGuided(){
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Choose a manual guide")
+   .setItems(new String[]{"Bluetooth headphones","Battery Saver"},(d,i)->startGuided(GuideProgress.Recipe.values()[i]))
+   .setNegativeButton("Cancel",null).create();
+  dialog.show();secureDialog(dialog);
+ }
+ void showSavedRecipes(){
+  if(!hasWindowFocus()||isFinishing()||isDestroyed())return;
+  final java.util.EnumSet<GuideProgress.Recipe> current;
+  try{current=savedRecipes.load();}
+  catch(IOException|RuntimeException failure){
+   AlertDialog damaged=new AlertDialog.Builder(this).setTitle("Saved workflows unavailable")
+    .setMessage("Arrow couldn’t read your saved workflows. Reset removes only saved recipe shortcuts.")
+    .setPositiveButton("Reset shortcuts",(d,w)->changeSavedRecipe(null,false))
+    .setNegativeButton("Close",null).create();
+   damaged.show();secureDialog(damaged);return;
+  }
+  GuideProgress.Recipe[] options=GuideProgress.Recipe.values();
+  String[] names=new String[options.length];
+  for(int i=0;i<options.length;i++)names[i]=options[i].title+(current.contains(options[i])?" · saved":" · not saved");
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Manual workflows · on this phone")
+   .setItems(names,(d,i)->showSavedRecipeOptions(options[i],current.contains(options[i])))
+   .setNegativeButton("Close",null).create();
+  dialog.show();secureDialog(dialog);
+ }
+ void showSavedRecipeOptions(GuideProgress.Recipe recipe,boolean saved){
+  AlertDialog.Builder review=new AlertDialog.Builder(this).setTitle(recipe.title)
+   .setMessage(saved
+    ?"Start from step 1. Arrow does not reopen old screenshots, continue an earlier session, or change any settings."
+    :"Save a shortcut to this manual recipe on this phone. Only the recipe choice is saved, not your progress, screenshots or questions.")
+   .setNegativeButton("Cancel",null);
+  if(saved)review.setPositiveButton("Start from step 1",(d,w)->startGuided(recipe))
+   .setNeutralButton("Remove shortcut",(d,w)->changeSavedRecipe(recipe,false));
+  else review.setPositiveButton("Save shortcut",(d,w)->changeSavedRecipe(recipe,true));
+  AlertDialog dialog=review.create();
+  dialog.show();secureDialog(dialog);
+ }
+ void changeSavedRecipe(GuideProgress.Recipe recipe,boolean save){
+  if(isFinishing()||isDestroyed())return;
+  String outcome;
+  try{
+   if(recipe==null)savedRecipes.clear();else savedRecipes.set(recipe,save);
+   outcome=save?"Workflow shortcut saved.":"Workflow shortcut removed.";
+  }catch(IOException|RuntimeException failure){outcome="Couldn’t update saved workflows.";}
+  Toast.makeText(this,outcome,Toast.LENGTH_SHORT).show();
+ }
+ void startGuided(GuideProgress.Recipe recipe){
+  guided.start(recipe,SystemClock.elapsedRealtime());
+  reset("Choose a new screenshot for this guided step.");
+  scheduleGuidedExpiry();
+ }
+ void showGuided(String message){
+  GuideProgress.Recipe recipe=guided.recipe();
+  if(recipe==null&&(message==null||message.isEmpty())){guidedPanel.setVisibility(View.GONE);return;}
+  guidedPanel.setVisibility(View.VISIBLE);
+  guidedInstruction.setVisibility(recipe==null?View.GONE:View.VISIBLE);
+  guidedNext.setVisibility(recipe==null?View.GONE:View.VISIBLE);
+  guidedStop.setVisibility(recipe==null?View.GONE:View.VISIBLE);
+  if(recipe!=null){
+   int step=guided.step();
+   guidedInstruction.setText(recipe.title+" · "+(step+1)+"/"+recipe.steps.length+"\n"+recipe.steps[step]
+    +"\nUse ordinary Settings screenshots only. Exclude passwords, OTPs and other private details.");
+   guidedNext.setText(step+1==recipe.steps.length?"I checked the result":"I checked this step");
+   guidedNext.setEnabled(guided.ready());
+  }
+  guidedStatus.setText(message);
+ }
+ void advanceGuided(){
+  GuideProgress.Advance action=guided.advance(SystemClock.elapsedRealtime());
+  if(action==GuideProgress.Advance.NEXT){
+   reset("Screenshot cleared. Choose a fresh screenshot after the next step.");
+   scheduleGuidedExpiry();
+  }else if(action==GuideProgress.Advance.DONE){
+   stopGuided("Marked complete by you. Arrow did not verify or change the setting.");
+  }else if(action==GuideProgress.Advance.WAITING){
+   showGuided("First choose a fresh screenshot and check it yourself.");
+  }else if(action==GuideProgress.Advance.EXPIRED){
+   stopGuided("Guided task expired. Start again if needed.");
+  }
+ }
+ void stopGuided(String label){
+  guided.stop();main.removeCallbacks(guidedExpiry);
+  reset(label);showGuided(label);
+ }
+ void scheduleGuidedExpiry(){
+  main.removeCallbacks(guidedExpiry);
+  if(guided.recipe()!=null)main.postDelayed(guidedExpiry,Math.max(1L,guided.remainingMs(SystemClock.elapsedRealtime())));
  }
  String prompt(){
   String q=question.getText().toString().trim();
@@ -463,6 +610,7 @@ public final class MainActivity extends Activity {
   }
  }
  void startSample(){
+  guided.stop();main.removeCallbacks(guidedExpiry);showGuided("");
   reset("Offline sample · tap a row for a hint, or enter all four steps.");demo=true;heads=4;
   preview.setVisibility(View.VISIBLE);preview.invalidate(); lesson.setVisibility(View.VISIBLE); buildLesson();
  }
@@ -488,12 +636,19 @@ public final class MainActivity extends Activity {
   if(demo||screenshot!=null||preview.getVisibility()==View.VISIBLE){reset("Session cleared.");}else{reset("Session cleared.");super.onBackPressed();}
  }
  @Override protected void onPause(){
+  main.removeCallbacks(guidedExpiry);
   if(visionJob!=null||reviewDialog!=null){clearAnalysis();visionStatus.setText("Analysis stopped while Phone Guide is not in front.");}
   if(ocrSession.visibleWork()){clearOcr("Read canceled when Phone Guide left the foreground.");}
   else if(ocrResult.getVisibility()==View.VISIBLE){clearOcr("");}
   super.onPause();
  }
+ @Override protected void onResume(){
+  super.onResume();
+  if(guided.expire(SystemClock.elapsedRealtime()))stopGuided("Guided task expired. Start again if needed.");
+  else scheduleGuidedExpiry();
+ }
  @Override protected void onDestroy(){
+  guided.stop();
   generation++;clearAnalysis();ocrSession.invalidate();relayUrl="";relayToken="";
   worker.shutdownNow();visionWorker.shutdownNow();main.removeCallbacksAndMessages(null);CropProvider.clear(this);super.onDestroy();
  }

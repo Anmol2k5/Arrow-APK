@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+report="$(realpath -m "${1:?Pass a test-report directory}")"
+mkdir -p "$report"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+(
+  cd mobile
+  npm run typecheck 2>&1 | tee "$report/typescript.log"
+  node --test --test-reporter=tap tests/*.test.mjs 2>&1 | tee "$report/app-tests.tap"
+)
+python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tests.log"
+
+{
+  guide=phone-guide/src/dev/arrow/phone
+  javac=(java -m jdk.compiler/com.sun.tools.javac.Main)
+  if command -v javac >/dev/null; then javac=(javac); fi
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes}.java \
+    phone-guide/tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes}Test.java
+  for test in GuideCore OcrSession GuideProgress SavedGuideRecipes; do
+    java -ea -cp "$work/java" "dev.arrow.phone.${test}Test"
+  done
+} 2>&1 | tee "$report/guide-jvm.log"
+
+download() {
+  local url="$1" digest="$2" target="$3"
+  curl --fail --silent --show-error --location --retry 2 --max-time 180 "$url" -o "$target"
+  printf '%s  %s\n' "$digest" "$target" | sha256sum -c -
+}
+{
+  download 'https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar' \
+    dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79 "$work/android-json.jar"
+  ARROW_ANDROID_JSON_JAR="$work/android-json.jar" bash phone-guide/tests/vision-transport/run.sh
+} 2>&1 | tee "$report/guide-transport.log"
+{
+  download 'https://github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip' \
+    1adb6f1a5845ba0aa5a59e412e44c8e405236b957de1a9683619f1dca3b16932 "$work/kotlin.zip"
+  unzip -q "$work/kotlin.zip" -d "$work"
+  native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
+  "$work/kotlinc/bin/kotlinc" -jvm-target 17 -include-runtime -d "$work/native-tests.jar" \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine}.kt \
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest}.kt
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest; do
+    java -ea -cp "$work/native-tests.jar" "dev.arrow.apk.${test}Kt"
+  done
+} 2>&1 | tee "$report/native-policy.log"

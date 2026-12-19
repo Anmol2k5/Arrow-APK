@@ -21,6 +21,11 @@ This tracker translates the approved Android assistant brief into verifiable sli
 
 ## Later milestones and boundaries
 
+- Integrated follow-up: preserve the Device Engine Lab, offer an optional read-only Bluetooth Settings inspection, and keep a short, foreground local walkthrough with current-observation validation and human completion. See [Settings inspection](docs/android-settings-inspector.md) and [screenshot-guided recipes](docs/android-guidance-flow.md).
+- Standalone Ask can select OpenAI, Anthropic, or Gemini explicitly through an owner-configured relay. OpenAI still serves screenshot guidance. Changing the provider clears the session and never falls back automatically. The alternate providers have wire-contract mock coverage, not live service verification.
+- Device-local privacy preferences and redacted activity are opt-in and explicitly deletable. They are not automatically included in chat, shared with the PC, or sent to a provider.
+- The walkthrough is a bounded local guide, not a model-directed actuator. This slice does not silently capture screens, perform external gestures, overlay other apps, or execute autonomous workflows.
+
 - M2 first code checkpoint: explicit Hindi/English Android dictation into an editable draft and read-aloud with an installed offline voice. No provider speech fallback; physical device, audio focus, and language pack behavior remain unverified. Also adds exact draft phrases that suggest a settings preview without invoking an action, and fails closed unless Android resolves a unique system handler.
 - M3 first code checkpoint: optionally bundle [local OCR](docs/phone-local-ocr.md) for the selected screenshot crop, without sending it or auto-copying the text. Both bundled recognizer source variants compiled against official AAR classpaths, and the Guide-only package and OCR lifecycle tests passed. The OCR-enabled combined package and device recognition still need verification.
 - M5 first code checkpoint: user-saved prompt templates are held in platform-backed local storage. Use loads an editable draft without sending or acting. Create, edit, delete and reset are explicit. This is not unattended automation or background memory.

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { assistantChatEndpoint, streamAssistantChat } from '../src/assistantTransport.ts';
+import {
+  AssistantProviderUnavailableError, assistantChatEndpoint, streamAssistantChat,
+} from '../src/assistantTransport.ts';
 
 const token = 'fake-relay-testing-only_token_0123';
 const endpoint = 'https://relay.example.com/v1/guide';
@@ -60,6 +62,35 @@ test('rejects invalid auth and request before attempting fetch', async () => {
   const many = Array.from({ length: 7 }, () => ({ role: 'user', content: 'A'.repeat(4000) }));
   await assert.rejects(call(unexpected, { messages: many }), /conversation is too long/);
   assert.equal(calls, 0);
+});
+
+test('sends provider only for an explicit non-default selection', async () => {
+  for (const provider of [undefined, 'openai', 'anthropic', 'gemini']) {
+    const expect = provider === 'anthropic' || provider === 'gemini' ? { messages, provider } : { messages };
+    assert.equal(await call(async (url, init) => {
+      assert.equal(url, 'https://relay.example.com/v1/chat');
+      assert.equal(init.body, JSON.stringify(expect));
+      return response();
+    }, { provider }), 'नमस्ते 👋');
+  }
+  for (const provider of [null, 'OpenAI', 'unknown', 'gemini\n', { name: 'gemini' }]) {
+    await assert.rejects(call(async () => { assert.fail('invalid provider must not be sent'); }, { provider }),
+      /supported chat provider/);
+  }
+});
+
+test('an unavailable provider uses a safe fixed 503 message without a fallback request', async () => {
+  let calls = 0;
+  await assert.rejects(call(async (_url, init) => {
+    calls++;
+    assert.equal(JSON.parse(init.body).provider, 'anthropic');
+    return response('untrusted relay data', { status: 503 });
+  }, { provider: 'anthropic' }), error => (
+    error instanceof AssistantProviderUnavailableError
+      && /No other provider was tried/.test(error.message)
+      && !error.message.includes('untrusted relay data')
+  ));
+  assert.equal(calls, 1);
 });
 
 test('rejects missing terminal record, terminal records without newline, malformed UTF-8, and trailing events', async () => {

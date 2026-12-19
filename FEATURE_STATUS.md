@@ -1,0 +1,26 @@
+# Arrow AI Android feature completion matrix
+
+Compared against the full 27-section master brief. “Verified” refers only to the evidence stated, not to a device run. This source candidate retains the integrated Git tree and adds the features below. No candidate APK or Play release is represented here.
+
+| Master-brief area | Status | Implemented and evidence / remaining gap |
+| --- | --- | --- |
+| Existing Arrow project and signed distribution (§1–2, §22–24) | PARTIALLY IMPLEMENTED | Resumed exact integrated source, includes native modules, dependency lock, versionCode 2 and release workflow. APK, installation, update, signing result and CI remain pending. |
+| Standalone local entry; no PC dependency (§3–4) | IMPLEMENTED, DEVICE TEST REQUIRED | This Phone is separate from Connected PC. Offline capabilities start without pairing; live model features require a configured HTTPS relay. Expo Android production export passed. |
+| Screen inspection and Device Engine (§4–5) | PARTIALLY IMPLEMENTED | Optional bounded native read-only Bluetooth Settings inspection and owned fixture. Uses actual bounds, validates window identity/freshness and filters sensitive/unknown nodes. Not a general searchable UI inspector or OEM qualification. |
+| Screenshot intelligence (§6) | PARTIALLY IMPLEMENTED | Import/share, local region crop, offline bundled Latin/Devanagari OCR option, explicitly approved HTTPS visual question, result box. Vision requires relay credentials; live capture and automatic region selection are not included. |
+| Guide (§7) | PARTIALLY IMPLEMENTED | Native screenshot recipes for Bluetooth and Battery Saver; bounds-based pairing target preview; user confirms with fresh screenshot. No live cross-app overlay or generic live step verification. |
+| Agent and security (§8–10) | PARTIALLY IMPLEMENTED | Official confirmed Settings handoffs, bounded in-Arrow guide coordinator, manual verification, cancellation and one confirmed owned fixture tap. No arbitrary external action executor, model-driven loop, broad screen harvesting, assistant self-approval or sensitive operation automation. |
+| Voice (§11) | IMPLEMENTED, DEVICE TEST REQUIRED (limited) | Editable hi-IN/en-IN offline dictation, local read-aloud and interrupt, paired push-to-talk preserved. Installed engines/voices required. Hinglish typed chat supported as text; mixed-language speech, duplex, waveform and wake word not verified/implemented. |
+| Floating assistant (§12) | NOT IMPLEMENTED | Existing Quick Settings tile opens Phone Guide; it is not a floating UI or automation notification. |
+| Providers (§13) | IMPLEMENTED, CREDENTIALS REQUIRED (limited) | OpenAI, Anthropic and Gemini streaming text through owner relay; OpenAI vision separately. Tested mock contracts and no fallback. No live credentials, further/custom provider integrations, or model usage UI. |
+| Chat (§14) | PARTIALLY IMPLEMENTED | Streaming, stop, edit, regenerate, in-session search and clear, inert headings/lists/code and explicit Copy message/Copy code. No durable conversation manager, arbitrary remote attachments, or full Markdown. Native copy needs device validation. |
+| Local memory (§15) | PARTIALLY IMPLEMENTED | User-enabled encrypted language and style preferences, deletion and default private mode. No broad profile, cross-session chat summaries or retrieval. |
+| Skills and routines (§16) | PARTIALLY IMPLEMENTED | Existing prompt shelf; new explicitly saved shortcuts for the two manual recipes, reopened at step 1; verified JVM persistence logic. New offline calculator verifies 125 × 8 = 1000, accepts Hindi digits and indicates rounded divisions. This is not control of a separate Calculator app. No general programmable routine editor. |
+| Activity (§17) | PARTIALLY IMPLEMENTED | Optional bounded redacted records for available guide/lab/workflow paths, no raw transcript/screen/keys. Does not provide full per-step telemetry, exports or coverage of all modes. |
+| Paired PC (§18) | IMPLEMENTED, DEVICE TEST REQUIRED | Existing QR, desktop chat/push-to-talk, visible verified gesture boundary, reconnect/forget. Physical phone + matching desktop still needs verification. |
+| UI and UX (§19) | PARTIALLY IMPLEMENTED | Distinct phone/PC entry, existing task controls, styled chat. No five-tab redesign, full theme system, or all requested motion/accessibility polish. |
+| Offline and performance (§20–21) | PARTIALLY IMPLEMENTED | Manual guide, offline OCR/voice where supported, saved prompts/recipes, calculator and local data. No offline LLM, startup/battery benchmarks or fully resumable tasks. |
+| Automated test coverage (§23) | PARTIALLY IMPLEMENTED | Original 42 app and 20 relay cases kept; eight additional app tests and recipe JVM tests. Device and live-provider test matrix not signed off. |
+| Session continuity and delivery (§25–27) | PARTIALLY IMPLEMENTED | Exact parent commit/tree, repeatable source archive and build steps, tests, permissions, known gaps and consolidated manual checklist documented. Actual APK and device session are outstanding. |
+
+See [consolidated device test checklist](docs/consolidated-android-validation.md), [provider configuration](vision-relay/README.md), [privacy and permission boundaries](docs/android-settings-inspector.md) and [build/resume instructions](RESUME.md).

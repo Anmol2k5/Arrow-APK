@@ -62,7 +62,7 @@ only sanitized error strings; clients must treat them as errors.
 ## Standalone text chat
 
 `POST /v1/chat` uses the same relay bearer as the guide. Send JSON with a
-fixed Content-Length and no extra fields:
+fixed Content-Length and only the fields shown below:
 
 ```json
 {"messages":[{"role":"user","content":"Help me plan my study session."}]}
@@ -70,9 +70,29 @@ fixed Content-Length and no extra fields:
 
 The relay accepts 1–24 text messages with roles `user` or `assistant`; the
 final message must be `user`. Limit: 4,000 characters per message, 24,000
-characters of combined history and 160,000 encoded request bytes. It sends
-only that history to OpenAI over HTTPS with Responses streaming, no tools,
-and `store:false`. Chat and screenshot analysis share the rate limit.
+characters of combined history and 160,000 encoded request bytes. With no
+provider (or explicit `"openai"`), the relay sends only that history to
+the OpenAI Responses streaming endpoint with no tools and `store:false`.
+Chat and screenshot analysis share the rate limit.
+
+An app may explicitly add `"provider":"anthropic"` or `"provider":"gemini"`
+to the JSON object, after the user selects the destination. Enable these
+independently with server-only environment pairs:
+
+| Provider | API key | Model ID |
+| --- | --- | --- |
+| Anthropic | `ANTHROPIC_API_KEY` | `ARROW_ANTHROPIC_MODEL` |
+| Gemini | `GEMINI_API_KEY` | `ARROW_GEMINI_MODEL` |
+
+Use a supported model ID from the respective account; there is no default
+model for an optional provider. Leave both variables absent to disable that
+provider. An invalid or partial configuration fails at server startup;
+requesting a disabled provider returns a sanitized HTTP 503 before opening
+a stream. Only the official HTTPS [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
+and [Gemini API](https://ai.google.dev/api/generate-content) endpoints are used.
+There is no automatic fallback, user-specified endpoint, tool invocation or
+client-side key. The separate screenshot guide still uses only OpenAI and
+still needs `OPENAI_API_KEY`.
 
 The response starts with HTTP 200, `application/x-ndjson; charset=utf-8`,
 and one JSON event per line, flushed as it arrives:
@@ -99,13 +119,9 @@ upstream read timeout. A proxy can delay disconnect propagation.
 ## Privacy and tests
 
 No screenshots, questions, chat histories, replies or tokens are written to disk or logged by
-this relay. The HTTPS host and OpenAI receive either the text-chat history or the screenshot question and previewed
-crop. `store:false` asks the Responses API not to store application state; it
-does not guarantee zero third-party retention. The provider's current
-[data controls](https://developers.openai.com/api/docs/guides/your-data) still
-apply. Do not upload banking, passwords, OTPs, private chats or other sensitive
-content. The relay will not connect to another provider, follow redirects,
-execute model suggestions, or require PC pairing.
+this relay. The HTTPS host and the explicitly selected chat provider receive the text-chat history; for screenshot guidance, the host and OpenAI receive the screenshot question and previewed crop. `store:false` asks the Responses API not to store application state; it
+does not guarantee zero third-party retention. [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data) apply to OpenAI traffic. The optional providers’ own retention and account policies apply to their text requests. Do not upload banking, passwords, OTPs, private chats or other sensitive
+content. The relay only connects to the selected provider. It does not follow redirects, execute suggestions, or require PC pairing.
 
 Run `python3 -B -m unittest -v` from this directory. Tests exercise a real
 loopback HTTP relay against deterministic simulated image and streaming providers.

@@ -11,8 +11,11 @@ import { ask, clickTarget, ConnectionError, deleteDevice, loadDevice, pair, prob
 import { parsePairingLink } from './protocol';
 import type { Device, Screen } from './protocol';
 import { PushToTalk } from './PushToTalk';
-import { openPhoneGuide, phoneGuideAvailable } from './phoneGuide';
+import { deviceFixtureAvailable, openDeviceFixture, openPhoneGuide, phoneGuideAvailable } from './phoneGuide';
 import { AssistantChat } from './AssistantChat';
+import { OfflineCalculator } from './OfflineCalculator';
+import { BluetoothInspector } from './BluetoothInspector';
+import { AssistantLocalData, recordAssistantLocalActivity } from './AssistantLocalData';
 
 const color = {
   page: '#f3f1eb', paper: '#ffffff', text: '#171928', muted: '#56596b', navy: '#242342',
@@ -483,15 +486,34 @@ function ArrowHome() {
             <Text style={styles.brand}>Arrow</Text>
           </View>
           <AssistantChat active={mode === 'ask'} />
+          <OfflineCalculator active={mode === 'ask'} />
+          {deviceFixtureAvailable && (
+            <View style={styles.panel}>
+              <Text accessibilityRole="header" style={styles.label}>Device Engine Lab</Text>
+              <Text style={styles.body}>Try pointing and approving one action inside Arrow’s local demo. It does not interact with other apps.</Text>
+              <Button title="Open local lab" secondary onPress={() => {
+                void openDeviceFixture().then(
+                  () => { void recordAssistantLocalActivity('device_lab', 'opened'); },
+                  () => { void recordAssistantLocalActivity('device_lab', 'failed'); Alert.alert('Device Engine Lab', 'Could not open the local demo.'); },
+                );
+              }} />
+              <BluetoothInspector active={mode === 'ask'} />
+            </View>
+          )}
+
           {phoneGuideAvailable && (
             <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Phone Guide</Text>
               <Text style={styles.body}>Import a screenshot and ask about a selected region. The Guide’s relay settings are separate.</Text>
               <Button title="Open Phone Guide" secondary onPress={() => {
-                void openPhoneGuide().catch(() => Alert.alert('Phone Guide', 'Could not open the Android guide.'));
+                void openPhoneGuide().then(
+                  () => { void recordAssistantLocalActivity('phone_guide', 'opened'); },
+                  () => { void recordAssistantLocalActivity('phone_guide', 'failed'); Alert.alert('Phone Guide', 'Could not open the Android guide.'); },
+                );
               }} />
             </View>
           )}
+          <AssistantLocalData active={mode === 'ask'} />
         </ScrollView>
       </KeyboardAvoidingView>
       {mode === 'pc' && <Remote pairingLink={pairingLink} onPairingLinkUsed={() => setPairingLink('')} />}

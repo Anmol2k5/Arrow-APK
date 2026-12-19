@@ -16,3 +16,8 @@ Run from `mobile/`: `npm ci`, `npm run typecheck`, `npm test`, and `npx expo pre
 A reproducible **separate Guide-only APK** is available by running `bash phone-guide/build.sh` with SDK 35 and Build Tools 35.0.1 installed; it does not contain PC companion features.
 
 Read [desktop pairing](docs/mobile-companion.md), [source provenance](docs/PROVENANCE.md), and the [Guide device test checklist](phone-guide/README.md) before shipping.
+
+## Integrated Android candidate
+
+See [feature status](FEATURE_STATUS.md), [test evidence](TEST_REPORT.md),
+[build and resume](RESUME.md) and [known issues](KNOWN_ISSUES.md).

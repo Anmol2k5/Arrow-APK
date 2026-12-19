@@ -3,7 +3,7 @@ import base64
 import binascii
 from collections import deque
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import hmac
@@ -37,6 +37,10 @@ CHAT_INSTRUCTIONS = (
 )
 MODEL = "gpt-5-mini"
 URL = "https://api.openai.com/v1/responses"
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+CHAT_PROVIDERS = ("openai", "anthropic", "gemini")
+MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
 INSTRUCTIONS = (
     "You are Arrow, a read-only phone screenshot tutor. Use only the provided crop. "
@@ -146,10 +150,13 @@ def validate_request(document):
     return question, url
 
 
-def validate_chat(document):
+def validate_chat(document, *, with_provider=False):
     obj = parse_json(document)
-    if not isinstance(obj, dict) or obj.keys() != {"messages"}:
-        raise Invalid("Expected messages.")
+    if not isinstance(obj, dict) or obj.keys() not in ({"messages"}, {"messages", "provider"}):
+        raise Invalid("Expected messages and an optional provider.")
+    provider = obj.get("provider", "openai")
+    if not isinstance(provider, str) or provider not in CHAT_PROVIDERS:
+        raise Invalid("Unsupported chat provider.")
     messages = obj["messages"]
     if not isinstance(messages, list) or not 1 <= len(messages) <= MAX_CHAT_MESSAGES:
         raise Invalid("Provide between 1 and 24 messages.")
@@ -166,7 +173,7 @@ def validate_chat(document):
         result.append({"role": message["role"], "content": content})
     if result[-1]["role"] != "user":
         raise Invalid("The last message must be from the user.")
-    return result
+    return (provider, result) if with_provider else result
 
 
 def validate_answer(value):
@@ -277,7 +284,7 @@ def sse_events(response, deadline, disconnected):
     consumed = 0
     while not disconnected() and time.monotonic() < deadline:
         raw = response.readline(MAX_SSE_LINE + 1)
-        if not raw:
+        if not raw or time.monotonic() >= deadline or disconnected():
             raise UpstreamFailure
         consumed += len(raw)
         if consumed > MAX_UPSTREAM or len(raw) > MAX_SSE_LINE:
@@ -287,7 +294,7 @@ def sse_events(response, deadline, disconnected):
             if fields:
                 event = parse_json(b"\n".join(fields))
                 fields.clear()
-                if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                if not isinstance(event, dict):
                     raise UpstreamFailure
                 yield event
         elif row.startswith(b"data:"):
@@ -296,46 +303,125 @@ def sse_events(response, deadline, disconnected):
     raise UpstreamFailure
 
 
-def make_chat_upstream(key, opener=None):
+def make_chat_request(provider, key, model, messages):
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if provider == "openai":
+        url, payload = URL, chat_payload(messages)
+        headers["Authorization"] = "Bearer " + key
+    elif provider == "anthropic":
+        url = ANTHROPIC_URL
+        headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+        payload = {"model": model, "max_tokens": 1200, "stream": True,
+                   "system": CHAT_INSTRUCTIONS, "messages": messages}
+    else:
+        url = GEMINI_URL + model + ":streamGenerateContent?alt=sse"
+        headers["x-goog-api-key"] = key
+        payload = {
+            "systemInstruction": {"parts": [{"text": CHAT_INSTRUCTIONS}]},
+            "generationConfig": {"maxOutputTokens": 1200, "candidateCount": 1},
+            "contents": [{"role": "model" if m["role"] == "assistant" else "user",
+                          "parts": [{"text": m["content"]}]} for m in messages],
+        }
+    return urllib.request.Request(url, method="POST", headers=headers,
+                                  data=json.dumps(payload).encode())
+
+
+def provider_chunks(response, provider, deadline, disconnected):
+    anthropic_stop = None
+    for event in sse_events(response, deadline, disconnected):
+        kind = event.get("type")
+        if "error" in event or kind == "error":
+            raise UpstreamFailure
+        if provider == "openai":
+            if not isinstance(kind, str):
+                raise UpstreamFailure
+            if kind == "response.output_text.delta":
+                yield event.get("delta")
+            elif kind == "response.completed":
+                if event.get("response", {}).get("status") != "completed":
+                    raise UpstreamFailure
+                return
+            elif kind in ("response.failed", "response.incomplete",
+                          "response.refusal.delta", "response.refusal.done"):
+                raise UpstreamFailure
+        elif provider == "anthropic":
+            if not isinstance(kind, str):
+                raise UpstreamFailure
+            if kind == "content_block_start":
+                block = event.get("content_block", {})
+                if block.get("type") == "text" and block.get("text"):
+                    yield block["text"]
+                elif block.get("type") not in ("text", "thinking", "redacted_thinking"):
+                    raise UpstreamFailure
+            elif kind == "content_block_delta":
+                delta = event.get("delta", {})
+                if delta.get("type") == "text_delta":
+                    yield delta.get("text")
+                elif delta.get("type") not in ("thinking_delta", "signature_delta"):
+                    raise UpstreamFailure
+            elif kind == "message_delta":
+                anthropic_stop = event.get("delta", {}).get("stop_reason")
+                if anthropic_stop not in (None, "end_turn", "stop_sequence"):
+                    raise UpstreamFailure
+            elif kind == "message_stop":
+                if anthropic_stop not in ("end_turn", "stop_sequence"):
+                    raise UpstreamFailure
+                return
+        else:
+            if event.get("promptFeedback", {}).get("blockReason"):
+                raise UpstreamFailure
+            candidates = event.get("candidates", [])
+            if not isinstance(candidates, list) or len(candidates) > 1:
+                raise UpstreamFailure
+            if not candidates:
+                continue
+            candidate = candidates[0]
+            finish = candidate.get("finishReason")
+            if finish not in (None, "STOP"):
+                raise UpstreamFailure
+            parts = candidate.get("content", {}).get("parts", [])
+            if not isinstance(parts, list):
+                raise UpstreamFailure
+            for part in parts:
+                if part.get("thought") is True:
+                    continue
+                if "text" not in part or not part.keys() <= {"text", "thought", "thoughtSignature"}:
+                    raise UpstreamFailure
+                yield part["text"]
+            if finish == "STOP":
+                return
+
+
+def make_chat_upstream(key, opener=None, *, provider="openai", model=MODEL):
+    if provider not in CHAT_PROVIDERS or not isinstance(model, str) or not MODEL_ID_RE.fullmatch(model):
+        raise Invalid("Invalid chat provider configuration.")
     opener = opener if opener is not None else urllib.request.build_opener(
         urllib.request.ProxyHandler({}), NoRedirect()
     )
 
     def request(messages, disconnected):
         deadline = time.monotonic() + MAX_CHAT_DURATION
-        call = urllib.request.Request(
-            URL, method="POST",
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
-                     "Accept": "text/event-stream"},
-            data=json.dumps(chat_payload(messages)).encode(),
-        )
+        call = make_chat_request(provider, key, model, messages)
         size = 0
         try:
+            if disconnected():
+                raise UpstreamFailure
             with opener.open(call, timeout=CHAT_IDLE) as response:
                 if response.headers.get_content_type() != "text/event-stream":
                     raise UpstreamFailure
-                for event in sse_events(response, deadline, disconnected):
-                    kind = event["type"]
-                    if kind == "response.output_text.delta":
-                        delta = event.get("delta")
-                        if not isinstance(delta, str) or any(
-                            ord(c) < 32 and c not in "\n\r\t" or 0xd800 <= ord(c) <= 0xdfff
-                            for c in delta
-                        ):
-                            raise UpstreamFailure
-                        size += len(delta)
-                        if size > MAX_CHAT_OUTPUT:
-                            raise UpstreamFailure
-                        if delta:
-                            yield delta
-                    elif kind == "response.completed":
-                        if size == 0 or event.get("response", {}).get("status") != "completed":
-                            raise UpstreamFailure
-                        return
-                    elif kind in ("response.failed", "response.incomplete", "error",
-                                  "response.refusal.delta", "response.refusal.done"):
+                for delta in provider_chunks(response, provider, deadline, disconnected):
+                    if not isinstance(delta, str) or any(
+                        ord(c) < 32 and c not in "\n\r\t" or 0xd800 <= ord(c) <= 0xdfff for c in delta
+                    ):
                         raise UpstreamFailure
-        except (OSError, ValueError, AttributeError, http.client.HTTPException) as exc:
+                    size += len(delta)
+                    if size > MAX_CHAT_OUTPUT:
+                        raise UpstreamFailure
+                    if delta:
+                        yield delta
+                if size == 0:
+                    raise UpstreamFailure
+        except (OSError, ValueError, AttributeError, TypeError, http.client.HTTPException) as exc:
             raise UpstreamFailure from exc
 
     return request
@@ -360,8 +446,12 @@ class Limit:
 
 @dataclass(frozen=True)
 class Config:
-    relay_token: str
-    openai_key: str
+    relay_token: str = field(repr=False)
+    openai_key: str = field(repr=False)
+    anthropic_key: str = field(default="", repr=False)
+    anthropic_model: str = ""
+    gemini_key: str = field(default="", repr=False)
+    gemini_model: str = ""
 
     def __post_init__(self):
         if not TOKEN_RE.fullmatch(self.relay_token):
@@ -372,6 +462,16 @@ class Config:
             raise Invalid("Configure OPENAI_API_KEY on the server.")
 
 
+        for provider in ("anthropic", "gemini"):
+            key = getattr(self, provider + "_key")
+            model = getattr(self, provider + "_model")
+            if key or model:
+                if not key or len(key) > 512 or not all(32 < ord(c) < 127 for c in key):
+                    raise Invalid(f"Configure a valid {provider} API key and model together on the server.")
+                if not MODEL_ID_RE.fullmatch(model):
+                    raise Invalid(f"Configure a valid {provider} model ID on the server.")
+
+
 class RelayServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -379,6 +479,13 @@ class RelayServer(ThreadingHTTPServer):
         self.token = ("Bearer " + config.relay_token).encode("ascii")
         self.upstream = upstream if upstream is not None else make_upstream(config.openai_key)
         self.chat_upstream = chat_upstream if chat_upstream is not None else make_chat_upstream(config.openai_key)
+        self.chat_providers = {"openai": self.chat_upstream}
+        for provider in ("anthropic", "gemini"):
+            key = getattr(config, provider + "_key")
+            if key:
+                self.chat_providers[provider] = make_chat_upstream(
+                    key, provider=provider, model=getattr(config, provider + "_model")
+                )
         self.rate = Limit(capacity)
         self.connections = threading.BoundedSemaphore(4)
         super().__init__(address, RelayHandler)
@@ -457,18 +564,21 @@ class RelayHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             if len(raw) != size:
                 raise Invalid("Incomplete request.")
-            validated = validate_chat(raw) if is_chat else validate_request(raw)
+            validated = validate_chat(raw, with_provider=True) if is_chat else validate_request(raw)
         except TimeoutError:
             self._reply(408, {"error": "Request timed out."})
             return
         except Invalid as exc:
             self._reply(400, {"error": str(exc)})
             return
+        if is_chat and validated[0] not in self.server.chat_providers:
+            self._reply(503, {"error": "Selected chat provider is not configured on this relay."})
+            return
         if not self.server.rate.allow():
             self._reply(429, {"error": "Relay rate limit reached. Try again in a minute."})
             return
         if is_chat:
-            self._stream_chat(validated)
+            self._stream_chat(*validated)
             return
         try:
             result = validate_answer(self.server.upstream(*validated))
@@ -489,7 +599,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         except OSError:
             return True
 
-    def _stream_chat(self, messages):
+    def _stream_chat(self, provider, messages):
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
@@ -502,7 +612,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(event, ensure_ascii=True).encode() + b"\n")
             self.wfile.flush()
 
-        context = self.server.chat_upstream(messages, self._client_disconnected)
+        context = self.server.chat_providers[provider](messages, self._client_disconnected)
         try:
             with closing(context):
                 for text in context:
@@ -524,7 +634,11 @@ class RelayHandler(BaseHTTPRequestHandler):
 
 def main():
     try:
-        config = Config(os.environ.get("ARROW_RELAY_TOKEN", ""), os.environ.get("OPENAI_API_KEY", ""))
+        config = Config(
+            os.environ.get("ARROW_RELAY_TOKEN", ""), os.environ.get("OPENAI_API_KEY", ""),
+            os.environ.get("ANTHROPIC_API_KEY", ""), os.environ.get("ARROW_ANTHROPIC_MODEL", ""),
+            os.environ.get("GEMINI_API_KEY", ""), os.environ.get("ARROW_GEMINI_MODEL", ""),
+        )
         port = int(os.environ.get("ARROW_RELAY_PORT", "8787"))
         if not 1024 <= port <= 65535:
             raise Invalid("ARROW_RELAY_PORT must be between 1024 and 65535.")

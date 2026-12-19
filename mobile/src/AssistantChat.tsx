@@ -1,19 +1,27 @@
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { requireOptionalNativeModule } from 'expo';
 import {
-  ActivityIndicator, Alert, AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 
-import { assistantChatEndpoint, streamAssistantChat, type AssistantMessage } from './assistantTransport';
+import {
+  ASSISTANT_PROVIDERS, ASSISTANT_PROVIDER_LABELS, AssistantProviderUnavailableError,
+  assistantChatEndpoint, streamAssistantChat, type AssistantMessage, type AssistantProvider,
+} from './assistantTransport';
 import { ApprovedActions } from './ApprovedActions';
 import { AssistantVoice, type VoiceControls } from './AssistantVoice';
 import { PromptSkills } from './PromptSkills';
+import { chatPresentation } from './chatPresentation';
+
+const clipboard = Platform.OS === 'android'
+  ? requireOptionalNativeModule<{ copyPlainText(text: string): Promise<void> }>('ArrowChatClipboard') : null;
 
 const color = {
   paper: '#ffffff', text: '#171928', muted: '#56596b', navy: '#242342',
   accent: '#5141c9', border: '#dcdbe5', soft: '#ece8fd', error: '#9e382d',
 };
 
-type Relay = { endpoint: string; token: string };
+type Relay = { endpoint: string; token: string; provider: AssistantProvider };
 type ReplyState = 'streaming' | 'complete' | 'stopped' | 'failed';
 type ChatEntry = AssistantMessage & { id: number; state: ReplyState };
 type Request = { controller: AbortController; reply: number; timer: ReturnType<typeof setTimeout> };
@@ -29,24 +37,33 @@ function Action({ title, onPress, disabled = false, primary = false }: {
   );
 }
 
-function relaySettings(value: string, token: string): Relay {
+function relaySettings(value: string, token: string, provider: AssistantProvider, prior: Relay | null): Relay {
   const endpoint = assistantChatEndpoint(value);
-  const secret = token.trim();
+  const secret = token.trim() || (prior?.endpoint === endpoint ? prior.token : '');
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(secret)) throw new Error('Enter the relay access token, not a model API key.');
-  return { endpoint, token: secret };
+  return { endpoint, token: secret, provider };
 }
 
-function MessageBody({ content }: { content: string }) {
-  // Deliberately render inert text. Show triple-backtick blocks in a distinct
-  // style without resolving URLs or enabling model-controlled actions.
-  const sections = content.split(/(```[^\n]*\n[\s\S]*?(?:```|$))/u);
+function MessageBody({ content, format, onCopyCode }: {
+  content: string; format: boolean; onCopyCode?: (text: string) => void;
+}) {
+  // User messages remain verbatim; model formatting never enables links, HTML
+  // or model-controlled actions. Native selection remains available as a fallback.
+  const sections = useMemo(() => format ? chatPresentation(content) : [], [content, format]);
+  if (!format) return <Text selectable style={styles.messageText}>{content}</Text>;
   return (
     <View style={styles.messageBody}>
-      {sections.map((section, i) => (
-        section && <Text key={i} selectable style={i % 2 ? [styles.messageText, styles.code] : styles.messageText}>
-          {i % 2 ? section.slice(section.indexOf('\n') + 1).replace(/```$/u, '') : section}
-        </Text>
-      ))}
+      {sections.map((section, i) => section.kind === 'code'
+        ? <View key={i} style={styles.codePanel}>
+            {!!section.language && <Text style={styles.codeLanguage}>{section.language}</Text>}
+            <Text selectable style={[styles.messageText, styles.code]}>{section.text}</Text>
+            {onCopyCode && section.text.trim().length > 0
+              && <Action title="Copy code" onPress={() => onCopyCode(section.text)} />}
+          </View>
+        : <Text key={i} selectable accessibilityRole={section.kind === 'heading' ? 'header' : undefined}
+            style={[styles.messageText, section.kind === 'heading' && styles.messageHeading]}>
+            {section.text}
+          </Text>)}
     </View>
   );
 }
@@ -71,6 +88,7 @@ export function AssistantChat({ active }: { active: boolean }) {
   const [editingSettings, setEditingSettings] = useState(false);
   const [endpoint, setEndpoint] = useState('');
   const [token, setToken] = useState('');
+  const [pendingProvider, setPendingProvider] = useState<AssistantProvider>('openai');
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [draft, setDraft] = useState('');
   const [loadedSkill, setLoadedSkill] = useState(false);
@@ -81,6 +99,7 @@ export function AssistantChat({ active }: { active: boolean }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const sequence = useRef(0);
+  const clipboardEvent = useRef(0);
   const voice = useRef<VoiceControls | null>(null);
   const composer = useRef<ComponentRef<typeof TextInput> | null>(null);
   const operation = useRef<Request | null>(null);
@@ -116,10 +135,14 @@ export function AssistantChat({ active }: { active: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (!active) stop('Reply stopped when you switched modes.');
+    if (!active) {
+      clipboardEvent.current++;
+      stop('Reply stopped when you switched modes.');
+    }
   }, [active]);
 
   function clearChat() {
+    clipboardEvent.current++;
     voice.current?.stop();
     stop();
     setEntries([]);
@@ -132,10 +155,27 @@ export function AssistantChat({ active }: { active: boolean }) {
     setNotice('Conversation cleared from this phone.');
   }
 
+  async function copyText(text: string, kind: 'Message' | 'Code') {
+    if (!clipboard || !composerState.current.active || AppState.currentState !== 'active') return;
+    const request = ++clipboardEvent.current;
+    let success = false;
+    try {
+      await clipboard.copyPlainText(text);
+      success = true;
+    } catch {
+      // Do not surface native exception details alongside private chat.
+    }
+    if (mounted.current && clipboardEvent.current === request && composerState.current.active
+      && AppState.currentState === 'active') {
+      setNotice(success ? kind + ' copied to the Android clipboard.' : 'Couldn’t copy. You can select the text instead.');
+    }
+  }
+
   function dismissSettings() {
     setEditingSettings(false);
     setEndpoint('');
     setToken('');
+    setPendingProvider('openai');
     setError('');
   }
 
@@ -144,6 +184,7 @@ export function AssistantChat({ active }: { active: boolean }) {
     stop();
     setEndpoint(relay?.endpoint ?? '');
     setToken('');
+    setPendingProvider(relay?.provider ?? 'openai');
     setError('');
     setNotice('');
     setEditingSettings(true);
@@ -151,12 +192,16 @@ export function AssistantChat({ active }: { active: boolean }) {
 
   function applySettings() {
     try {
-      const next = relaySettings(endpoint, token);
-      // Clear old conversation context on destination or account changes. It must not silently move with the user.
-      clearChat();
+      const next = relaySettings(endpoint, token, pendingProvider, relay);
+      const changed = !relay || relay.endpoint !== next.endpoint
+        || relay.provider !== next.provider || relay.token !== next.token;
+      // Neither history nor an unsent draft can silently move to a different destination, account or provider.
+      if (changed) clearChat();
       setRelay(next);
       dismissSettings();
-      setNotice('Relay saved for this app session. Nothing was sent.');
+      setNotice(changed && relay
+        ? 'Relay settings saved. This chat and draft were cleared. Nothing was sent.'
+        : 'Relay settings saved for this app session. Nothing was sent.');
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Check your relay settings.');
     }
@@ -170,7 +215,7 @@ export function AssistantChat({ active }: { active: boolean }) {
   }
 
   async function sendConversation(input: ChatEntry[]) {
-    if (!active || !relay || operation.current || !mounted.current || AppState.currentState !== 'active') return;
+    if (!active || !relay || editingSettings || operation.current || !mounted.current || AppState.currentState !== 'active') return;
     const messages = boundedConversation(input);
     if (messages[messages.length - 1]?.role !== 'user') return;
     voice.current?.stop();
@@ -188,7 +233,7 @@ export function AssistantChat({ active }: { active: boolean }) {
     setEntries([...input.slice(-47), { id: reply, role: 'assistant', content: '', state: 'streaming' }]);
     try {
       const content = await streamAssistantChat({
-        endpoint: relay.endpoint, token: relay.token, messages, signal: controller.signal,
+        endpoint: relay.endpoint, token: relay.token, provider: relay.provider, messages, signal: controller.signal,
         onDelta: (delta) => {
           if (operation.current !== request || !mounted.current || controller.signal.aborted) return;
           setEntries((items) => items.map((entry) => entry.id === reply
@@ -199,11 +244,13 @@ export function AssistantChat({ active }: { active: boolean }) {
       setEntries((items) => items.map((entry) => entry.id === reply
         ? { ...entry, content, state: 'complete' } : entry));
       setNotice('Reply complete.');
-    } catch {
+    } catch (failure) {
       if (operation.current !== request || !mounted.current || controller.signal.aborted) return;
       setEntries((items) => items.map((entry) => entry.id === reply ? { ...entry, state: 'failed' } : entry));
       setNotice('');
-      setError('Arrow couldn’t finish the reply. Check the relay connection and access token, then try again.');
+      setError(failure instanceof AssistantProviderUnavailableError
+        ? failure.message
+        : 'Arrow couldn’t finish the reply. Check the relay connection and access token, then try again.');
     } finally {
       clearTimeout(request.timer);
       if (operation.current === request) {
@@ -275,20 +322,37 @@ export function AssistantChat({ active }: { active: boolean }) {
       <View style={styles.panel}>
         <Text style={styles.label}>{relay ? 'Configured relay' : 'Set up a trusted relay'}</Text>
         <Text style={styles.body}>{relay
-          ? 'Send uses the configured relay and its model. Recent messages are included for context. No screen or PC context is sent.'
+          ? 'Send passes the message and recent chat to your relay for the selected provider. No screen or PC context is sent.'
           : 'Use your own HTTPS Arrow relay and its access token. Never paste a model API key here.'}</Text>
-        {relay && <Text selectable style={styles.destination}>{relay.endpoint}</Text>}
+        {relay && (
+          <Text selectable style={styles.destination}>{ASSISTANT_PROVIDER_LABELS[relay.provider]} via {relay.endpoint}</Text>
+        )}
         {!editingSettings && <Action title={relay ? 'Relay settings' : 'Configure relay'} onPress={configure} />}
         {editingSettings && (
           <View style={styles.section}>
-            <Text style={styles.body}>Relay settings live only in this session. Changing the relay clears local chat before you can send to the new destination.</Text>
+            <Text style={styles.body}>Settings live only in this session. Saving a different provider, relay or token clears this chat and draft. Provider API keys belong on the relay.</Text>
+            <View accessibilityRole="radiogroup" accessibilityLabel="Chat provider" style={styles.row}>
+              {ASSISTANT_PROVIDERS.map(provider => (
+                <Pressable key={provider} accessibilityRole="radio"
+                  accessibilityState={{ checked: provider === pendingProvider }}
+                  onPress={() => setPendingProvider(provider)}
+                  style={({ pressed }) => [
+                    styles.button, provider === pendingProvider && styles.primary, pressed && styles.pressed,
+                  ]}>
+                  <Text style={[styles.buttonText, provider === pendingProvider && styles.primaryText]}>
+                    {ASSISTANT_PROVIDER_LABELS[provider]}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
             <TextInput accessibilityLabel="HTTPS chat relay URL" autoCapitalize="none" autoCorrect={false}
               autoComplete="off" importantForAutofill="no" keyboardType="url" maxLength={512}
               placeholder="https://your-relay.example" placeholderTextColor={color.muted} style={styles.input}
               value={endpoint} onChangeText={setEndpoint} />
             <TextInput accessibilityLabel="Relay access token" autoCapitalize="none" autoCorrect={false}
               autoComplete="off" importantForAutofill="no" secureTextEntry maxLength={128}
-              placeholder="Relay access token" placeholderTextColor={color.muted} style={styles.input}
+              placeholder={relay ? 'Leave blank for the same relay' : 'Relay access token'}
+              placeholderTextColor={color.muted} style={styles.input}
               value={token} onChangeText={setToken} />
             <View style={styles.row}>
               <Action title="Save relay" primary onPress={applySettings} />
@@ -321,19 +385,24 @@ export function AssistantChat({ active }: { active: boolean }) {
         {visible.map((entry) => (
           <View key={entry.id} style={[styles.message, entry.role === 'user' && styles.userMessage]}>
             <Text style={styles.label}>{entry.role === 'user' ? 'You' : 'Arrow'}</Text>
-            {entry.content ? <MessageBody content={entry.content} />
+            {entry.content ? <MessageBody content={entry.content} format={entry.role === 'assistant'}
+              onCopyCode={clipboard && active && !editingSettings && !working && entry.state !== 'streaming'
+                ? (code) => void copyText(code, 'Code') : undefined} />
               : entry.state === 'streaming' ? <ActivityIndicator color={color.accent} accessibilityLabel="Waiting for reply" />
               : <Text style={styles.body}>No reply text.</Text>}
             {entry.state === 'stopped' && <Text style={styles.body}>Stopped · partial reply</Text>}
             {entry.state === 'failed' && <Text style={styles.body}>Couldn’t finish reply</Text>}
-            {entry.role === 'user' && !working &&
-              <Action title="Edit message" disabled={editingSettings} onPress={() => {
+            {(!working && (entry.role === 'user' || (!!clipboard && !!entry.content.trim()))) && <View style={styles.row}>
+              {!!clipboard && active && !editingSettings && !!entry.content.trim()
+                && <Action title="Copy message" onPress={() => void copyText(entry.content, 'Message')} />}
+              {entry.role === 'user' && <Action title="Edit message" disabled={editingSettings} onPress={() => {
                 setEditingEntry(entry.id);
                 setDraft(entry.content);
                 setLoadedSkill(false);
                 setSearching(false);
                 setSearch('');
               }} />}
+            </View>}
           </View>
         ))}
         </ScrollView>}
@@ -346,6 +415,9 @@ export function AssistantChat({ active }: { active: boolean }) {
             const next = existing.trimEnd() ? existing.trimEnd() + ' ' + text : text;
             return next.slice(0, 4_000).replace(/[\uD800-\uDBFF]$/u, '');
           })} />
+        {relay && !editingSettings && (
+          <Text style={styles.body}>Send to {ASSISTANT_PROVIDER_LABELS[relay.provider]} via {relay.endpoint}</Text>
+        )}
         <View style={styles.row}>
           {working ? <Action title="Stop reply" onPress={() => stop()} /> : <>
             <Action title={editingEntry === null ? 'Send message' : 'Send edit'} primary
@@ -383,7 +455,10 @@ const styles = StyleSheet.create({
   userMessage: { backgroundColor: color.soft },
   messageText: { color: color.text, fontSize: 16, lineHeight: 23 },
   messageBody: { gap: 7 },
-  code: { fontFamily: 'monospace', backgroundColor: color.soft, padding: 8, borderRadius: 8 },
+  messageHeading: { fontWeight: '800', fontSize: 17 },
+  codePanel: { backgroundColor: color.soft, padding: 8, borderRadius: 8, gap: 4 },
+  codeLanguage: { color: color.muted, fontSize: 13 },
+  code: { fontFamily: 'monospace' },
   history: { maxHeight: 350 },
   historyContent: { gap: 8 },
   error: { color: color.error, fontSize: 15, lineHeight: 22 },

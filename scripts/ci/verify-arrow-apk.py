@@ -1,0 +1,91 @@
+"""Fail closed on an unexpected ABI, package, component, permission or missing release payload."""
+import re
+import sys
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+apk, manifest, inspector = sys.argv[1:]
+ns = '{http://schemas.android.com/apk/res/android}'
+root = ET.parse(manifest).getroot()
+assert root.get('package') == 'com.arrowcompanion.apk', 'Unexpected app identity'
+uses = root.find('uses-sdk')
+assert uses is not None and uses.get(ns + 'targetSdkVersion') == '36'
+app = root.find('application')
+assert app is not None and app.get(ns + 'debuggable', 'false') == 'false'
+assert app.get(ns + 'testOnly', 'false') == 'false'
+assert any(n.get(ns + 'name') == 'android.intent.category.LAUNCHER'
+           for n in app.findall('activity/intent-filter/category')), 'No launch activity'
+
+
+def component(tag, name):
+    matches = [node for node in app.findall(tag) if node.get(ns + 'name') == name]
+    assert len(matches) == 1, f'Missing or duplicate {name}'
+    return matches[0]
+
+
+provider = component('provider', 'dev.arrow.phone.CropProvider')
+assert provider.get(ns + 'authorities') == 'com.arrowcompanion.apk.crop'
+assert provider.get(ns + 'exported') == 'false'
+assert provider.get(ns + 'grantUriPermissions') == 'true'
+guide = component('activity', 'dev.arrow.phone.MainActivity')
+assert any(n.get(ns + 'name') == 'android.intent.action.SEND' for n in guide.findall('intent-filter/action'))
+lab = component('activity', 'dev.arrow.apk.DeviceFixtureActivity')
+assert lab.get(ns + 'exported') == 'false'
+tile = component('service', 'dev.arrow.phone.GuideTile')
+assert tile.get(ns + 'permission') == 'android.permission.BIND_QUICK_SETTINGS_TILE'
+service = component('service', 'dev.arrow.apk.BluetoothSettingsObserver')
+action = 'android.accessibilityservice.AccessibilityService'
+accessibility = [node.get(ns + 'name') for node in app.findall('service')
+                 if any(a.get(ns + 'name') == action for a in node.findall('intent-filter/action'))]
+assert accessibility == ['dev.arrow.apk.BluetoothSettingsObserver']
+assert service.get(ns + 'permission') == 'android.permission.BIND_ACCESSIBILITY_SERVICE'
+assert any(n.get(ns + 'name') == 'android.accessibilityservice'
+           and n.get(ns + 'resource') for n in service.findall('meta-data'))
+xmltree = Path(inspector).read_text()
+assert re.search(r'packageNames[^\n]*="com\.android\.settings"', xmltree)
+for attr in ('canPerformGestures', 'canTakeScreenshot'):
+    assert re.search(rf'{attr}[^\n]*=(?:\(type 0x12\)\s*)?(?:false|0x0+)(?:\s|$)', xmltree), attr
+permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permission')}
+assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
+assert not permissions.intersection({
+    'android.permission.SYSTEM_ALERT_WINDOW',
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
+    'android.permission.READ_EXTERNAL_STORAGE',
+    'android.permission.WRITE_EXTERNAL_STORAGE',
+    'android.permission.MANAGE_EXTERNAL_STORAGE',
+    'android.permission.QUERY_ALL_PACKAGES',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
+}), 'Unexpected privileged permission'
+queries = {node.get(ns+'name') for node in root.findall('./queries/intent/action')}
+assert {'android.speech.RecognitionService', 'android.intent.action.TTS_SERVICE',
+        'android.settings.BLUETOOTH_SETTINGS', 'android.settings.DISPLAY_SETTINGS',
+        'android.settings.BATTERY_SAVER_SETTINGS', 'android.settings.WIFI_SETTINGS'} <= queries
+
+with zipfile.ZipFile(apk) as archive:
+    names = archive.namelist()
+    assert len(names) == len(set(names)), 'Duplicate ZIP member'
+    assert archive.testzip() is None
+    with archive.open('assets/index.android.bundle') as bundle:
+        assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
+    libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]
+    assert {n.split('/')[1] for n in libraries} == {'arm64-v8a'}
+    assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so'} <= {Path(n).name for n in libraries}
+    for name in libraries:
+        with archive.open(name) as lib:
+            elf = lib.read(20)
+        assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == 183, name
+    dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
+    for marker in (
+        b'Ldev/arrow/apk/PhoneGuideModule;',
+        b'Ldev/arrow/apk/LocalAssistantVoice;',
+        b'Ldev/arrow/apk/BluetoothSettingsObserver;',
+        b'Ldev/arrow/apk/DeviceFixtureActivity;',
+        b'Ldev/arrow/apk/clipboard/ArrowChatClipboardModule;',
+        b'openApprovedSetting',
+    ):
+        assert any(marker in item for item in dex), marker
+    models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
+    for script in ('/Latn_ctc/', '/Deva_ctc/'):
+        assert any(script in n and n.endswith('lstm_model.fb') for n in models), script
+print('Verified release Hermes bundle, ARM64 ELF libraries, Bluetooth inspector scope, OCR models, native modules and manifest.')
