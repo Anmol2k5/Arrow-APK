@@ -58,3 +58,16 @@ Primary licensing references: [MIT Mobilerun orchestration](https://github.com/d
 - Test additional OpenRouter or owner-configured compatible endpoints only if
   available. These are text adapters; local compatible inference runs on
   the relay host, not on the phone.
+- In the manual Battery Saver task, request the first Android power-state
+  reading while Arrow is visible, leave Arrow and change the setting yourself,
+  return promptly and separately request the second read. Distinguish the
+  observed value from self-reported goal completion. See
+  [Battery Saver verification](android-battery-verification.md).
+- Check the bilingual Display timeout recipe remains available alongside old
+  saved guides; changing the setting is always manual. Check official app
+  shortcut previews for a supported Calculator and YouTube install, Cancel,
+  and timeout/focus loss. The status only says Android accepted a launch;
+  Arrow must not claim that it observed the app or completed any task in it.
+- For a local conversation, enter and search a user-written summary without
+  sending it. Check v1 storage is preserved on upgrade, then review the exact
+  redacted activity export and cancel the Android share sheet.

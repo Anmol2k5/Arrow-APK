@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <uses-permission android:name="android.permission.INTERNET"/>
  <queries>
+  <!-- Visibility only for the exact manual app-shortcut targets. -->
+  <package android:name="com.google.android.youtube"/>
+  <package android:name="com.google.android.calculator"/>
+  <package android:name="com.android.calculator2"/>
   <intent><action android:name="android.speech.RecognitionService"/></intent>
   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
   <intent><action android:name="android.settings.BLUETOOTH_SETTINGS"/></intent>

@@ -50,6 +50,18 @@ final class ScreenTextTargetsTest {
                 GuideProgress.ImportResult.REPEATED;
         assert guide.setPaused(true, 114);
         assert !guide.setPaused(false, 100 + GuideProgress.SESSION_MS) && guide.recipe() == null;
+        guide.start(GuideProgress.Recipe.DISPLAY, 100);
+        assert guide.recipe().title.contains("स्क्रीन टाइमआउट") && guide.recipe().steps.length == 2;
+        assert guide.advance(101) == GuideProgress.Advance.WAITING;
+        assert guide.finishImport(guide.beginImport(102), "a".repeat(64), 103) ==
+                GuideProgress.ImportResult.ACCEPTED;
+        assert guide.advance(104) == GuideProgress.Advance.NEXT;
+        assert guide.finishImport(guide.beginImport(105), "a".repeat(64), 106) ==
+                GuideProgress.ImportResult.REPEATED;
+        assert guide.advance(107) == GuideProgress.Advance.WAITING;
+        assert guide.finishImport(guide.beginImport(108), "b".repeat(64), 109) ==
+                GuideProgress.ImportResult.ACCEPTED;
+        assert guide.advance(110) == GuideProgress.Advance.DONE && guide.recipe() == null;
         System.out.println("PASS: exact OCR lookup, sensitive-query checks, ambiguity, clipping, two-point crops, and paused guide freshness.");
     }
 }

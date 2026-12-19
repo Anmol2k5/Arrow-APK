@@ -7,6 +7,12 @@ import android.content.ActivityNotFoundException
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.ViewTreeObserver
+import java.util.UUID
 import android.provider.Settings
 import dev.arrow.phone.MainActivity
 import dev.arrow.phoneguide.R
@@ -15,6 +21,58 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class PhoneGuideModule : Module() {
+  private data class AppLaunchTicket(
+    val token: String,
+    val target: String,
+    val activity: Activity,
+    val component: ComponentName,
+    val expiresAt: Long,
+    val observer: ViewTreeObserver,
+    val focus: ViewTreeObserver.OnWindowFocusChangeListener,
+    val timeout: Runnable
+  )
+
+  private val launchHandler = Handler(Looper.getMainLooper())
+  private var launchTicket: AppLaunchTicket? = null
+
+  private fun clearAppLaunch() {
+    val previous = launchTicket ?: return
+    launchTicket = null
+    launchHandler.removeCallbacks(previous.timeout)
+    if (previous.observer.isAlive) previous.observer.removeOnWindowFocusChangeListener(previous.focus)
+  }
+
+  private fun requireLaunchActivity(): Activity {
+    val activity = checkNotNull(appContext.currentActivity) { "Open Arrow to use app shortcuts." }
+    check(activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed) {
+      "Open Arrow to use app shortcuts."
+    }
+    return activity
+  }
+
+  private fun launcherIntent(): Intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+
+  private fun resolveApprovedApp(activity: Activity, target: String): ComponentName {
+    val packages = when (target) {
+      "youtube" -> listOf("com.google.android.youtube")
+      "calculator" -> listOf("com.google.android.calculator", "com.android.calculator2")
+      else -> throw IllegalArgumentException("This app shortcut is not supported.")
+    }
+    val destination = packages.flatMap { pkg ->
+      // MAIN/LAUNCHER does not require CATEGORY_DEFAULT. Match only the fixed package name.
+      @Suppress("DEPRECATION")
+      val handlers = activity.packageManager.queryIntentActivities(launcherIntent().setPackage(pkg), 0)
+      handlers.mapNotNull { candidate ->
+        val info = candidate.activityInfo ?: return@mapNotNull null
+        if (info.packageName != pkg || !info.exported || !info.enabled || !info.applicationInfo.enabled ||
+          (!info.permission.isNullOrEmpty() && activity.checkSelfPermission(info.permission) != PackageManager.PERMISSION_GRANTED)
+        ) return@mapNotNull null
+        ComponentName(info.packageName, info.name)
+      }
+    }.distinct().singleOrNull() ?: throw IllegalStateException("A unique supported launcher is unavailable.")
+    return destination
+  }
+
   private fun inspectorEnabled(): Boolean =
     Build.VERSION.SDK_INT >= 33 &&
       appContext.reactContext?.resources?.getBoolean(R.bool.arrow_settings_inspector_enabled) == true
@@ -99,6 +157,67 @@ class PhoneGuideModule : Module() {
 
     AsyncFunction("stopBluetoothInspection") {
       if (inspectorEnabled()) BluetoothSettingsObserver.stop()
+    }.runOnQueue(Queues.MAIN)
+
+    // One foreground-only, read-only Android signal. No broadcast receiver, storage,
+    // configuration changes, app-launch side effects, or extra permissions.
+    AsyncFunction("readBatterySaverState") {
+      val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
+      check(activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed) {
+        "Open Arrow to check Battery Saver."
+      }
+      val power = checkNotNull(activity.getSystemService(PowerManager::class.java)) {
+        "Android Battery Saver state is unavailable."
+      }
+      power.isPowerSaveMode
+    }.runOnQueue(Queues.MAIN)
+
+    // Return only an inert package preview plus an ephemeral one-use token, never an Intent.
+    AsyncFunction("previewApprovedApp") { target: String ->
+      clearAppLaunch()
+      val activity = requireLaunchActivity()
+      val component = resolveApprovedApp(activity, target)
+      check(requireLaunchActivity() === activity) { "Open Arrow to use app shortcuts." }
+      val observer = activity.window.decorView.viewTreeObserver
+      check(observer.isAlive) { "Open Arrow to use app shortcuts." }
+      val token = UUID.randomUUID().toString()
+      val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+        if (!focused && launchTicket?.token == token) clearAppLaunch()
+      }
+      val timeout = Runnable { if (launchTicket?.token == token) clearAppLaunch() }
+      launchTicket = AppLaunchTicket(
+        token, target, activity, component, SystemClock.elapsedRealtime() + 15_000, observer, focus, timeout
+      )
+      observer.addOnWindowFocusChangeListener(focus)
+      launchHandler.postDelayed(timeout, 15_000)
+      mapOf("token" to token, "packageName" to component.packageName)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("cancelApprovedAppPreview") { token: String ->
+      if (launchTicket?.token == token) clearAppLaunch()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("confirmApprovedApp") { token: String ->
+      val preview = checkNotNull(launchTicket?.takeIf { it.token == token }) {
+        "This app shortcut preview is no longer available."
+      }
+      clearAppLaunch() // Consume before attempting any handoff, even if resolution fails.
+      val activity = requireLaunchActivity()
+      check(activity === preview.activity && SystemClock.elapsedRealtime() < preview.expiresAt) {
+        "This app shortcut preview expired."
+      }
+      val destination = resolveApprovedApp(activity, preview.target)
+      check(destination == preview.component && requireLaunchActivity() === activity) {
+        "The app shortcut destination changed. Preview again."
+      }
+      try {
+        activity.startActivity(launcherIntent().setComponent(destination))
+      } catch (_: ActivityNotFoundException) {
+        throw IllegalStateException("The app shortcut is unavailable.")
+      } catch (_: SecurityException) {
+        throw IllegalStateException("Android didn’t accept the app shortcut.")
+      }
+      true // Android accepted startActivity; Arrow does not observe the target's screen.
     }.runOnQueue(Queues.MAIN)
 
     // Only these user-facing system screens can be opened through this bridge.

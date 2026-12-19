@@ -3,6 +3,7 @@ import type { AssistantMessage } from './assistantTransport';
 export const ARCHIVE_KEY = 'arrow.assistant.conversation-archive.v1';
 export const MAX_ARCHIVE = 8;
 export const MAX_ARCHIVE_TITLE = 64;
+export const MAX_ARCHIVE_SUMMARY = 650;
 const MAX_CONTENT = 8_000;
 const MAX_ROW_BYTES = 28_000;
 const MAX_ARCHIVE_BYTES = 92_000;
@@ -13,17 +14,18 @@ const secret = /(?:-----BEGIN [^\n-]{0,40}PRIVATE KEY-----|\bBearer[ \t]+[\w.+~=
 const size = (value: string) => value.length <= MAX_ARCHIVE_BYTES
   ? new TextEncoder().encode(value).byteLength : Infinity;
 export type ArchiveRow = {
-  id: number; title: string; pinned: boolean; savedAt: number; messages: AssistantMessage[];
+  id: number; title: string; pinned: boolean; savedAt: number; messages: AssistantMessage[]; summary?: string;
 };
-export type ConversationArchive = { version: 1; nextId: number; conversations: ArchiveRow[] };
+export type ConversationArchive = { version: 2; nextId: number; conversations: ArchiveRow[] };
 export type ArchiveStorage = { get(): Promise<string | null>; put(raw: string): Promise<void>; remove(): Promise<void> };
 export type ArchiveOperation =
   | { kind: 'save'; title: string; messages: AssistantMessage[]; now: number }
   | { kind: 'rename'; id: number; title: string }
   | { kind: 'pin'; id: number; pinned: boolean }
+  | { kind: 'summary'; id: number; text: string }
   | { kind: 'delete'; id: number };
 export class ArchiveError extends Error {}
-const empty = (): ConversationArchive => ({ version: 1, nextId: 1, conversations: [] });
+const empty = (): ConversationArchive => ({ version: 2, nextId: 1, conversations: [] });
 const invalid = () => new ArchiveError('Saved conversations couldn’t be read. Retry or delete all saved conversations to reset storage.');
 const safeInteger = (x: unknown, min: number): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= min;
 function exact(row: unknown, keys: string[]): row is Record<string, unknown> {
@@ -35,6 +37,12 @@ function cleanTitle(title: string): string {
     throw new ArchiveError('Enter a single-line title between 1 and 64 characters.');
   if (secret.test(title)) throw new ArchiveError('Remove the recognizable credential before saving.');
   return title.trim();
+}
+function cleanSummary(text: string): string {
+  if (typeof text !== 'string' || controls.test(text) || text.trim().length > MAX_ARCHIVE_SUMMARY)
+    throw new ArchiveError('Use no more than 650 characters in the local summary.');
+  if (secret.test(text)) throw new ArchiveError('Remove the recognizable credential before saving.');
+  return text.replace(/\r\n?/g, '\n').trim();
 }
 function cleanMessages(list: unknown, forbiddenSecret?: string): AssistantMessage[] {
   if (!Array.isArray(list) || !list.length || list.length > MAX_MESSAGES)
@@ -62,21 +70,29 @@ export function decodeArchive(raw: string | null): ConversationArchive {
   if (size(raw) > MAX_ARCHIVE_BYTES) throw invalid();
   try {
     const item: unknown = JSON.parse(raw);
-    if (!exact(item, ['version', 'nextId', 'conversations']) || item.version !== 1 || !safeInteger(item.nextId, 1)
+    if (!exact(item, ['version', 'nextId', 'conversations']) || (item.version !== 1 && item.version !== 2) || !safeInteger(item.nextId, 1)
       || !Array.isArray(item.conversations) || item.conversations.length > MAX_ARCHIVE)
       throw invalid();
     const nextId = item.nextId;
+    const sourceVersion = item.version;
     const ids = new Set<number>();
     const conversations = item.conversations.map((row: unknown): ArchiveRow => {
-      if (!exact(row, ['id', 'title', 'pinned', 'savedAt', 'messages']) || !safeInteger(row.id, 1)
+      if (!(exact(row, ['id', 'title', 'pinned', 'savedAt', 'messages']) ||
+        (sourceVersion === 2 && exact(row, ['id', 'title', 'pinned', 'savedAt', 'messages', 'summary']))) || !safeInteger(row.id, 1)
         || row.id >= nextId || ids.has(row.id) || typeof row.title !== 'string' ||
         cleanTitle(row.title) !== row.title || typeof row.pinned !== 'boolean' || !safeInteger(row.savedAt, 0)
         || row.savedAt > 8_640_000_000_000_000)
         throw invalid();
       ids.add(row.id);
-      return { id: row.id, title: row.title, pinned: row.pinned, savedAt: row.savedAt, messages: cleanMessages(row.messages) };
+      let summary: string | undefined;
+      if (Object.hasOwn(row, 'summary')) {
+        if (typeof row.summary !== 'string' || !row.summary || cleanSummary(row.summary) !== row.summary) throw invalid();
+        summary = row.summary;
+      }
+      return { id: row.id, title: row.title, pinned: row.pinned, savedAt: row.savedAt, messages: cleanMessages(row.messages),
+        ...(summary === undefined ? {} : { summary }) };
     });
-    return { version: 1, nextId, conversations };
+    return { version: 2, nextId, conversations };
   } catch { throw invalid(); }
 }
 export function changeArchive(state: ConversationArchive, op: ArchiveOperation): ConversationArchive {
@@ -86,16 +102,24 @@ export function changeArchive(state: ConversationArchive, op: ArchiveOperation):
     const row: ArchiveRow = {
       id: state.nextId, pinned: false, title: cleanTitle(op.title), messages: cleanMessages(op.messages), savedAt: op.now,
     };
-    return { version: 1, nextId: state.nextId + 1, conversations: [...state.conversations, row] };
+    return { version: 2, nextId: state.nextId + 1, conversations: [...state.conversations, row] };
   }
   if (!state.conversations.some((row) => row.id === op.id)) throw new ArchiveError('That conversation changed. Reload and try again.');
   if (op.kind === 'delete') return { ...state, conversations: state.conversations.filter((row) => row.id !== op.id) };
+  if (op.kind === 'summary') {
+    const text = cleanSummary(op.text);
+    return { ...state, conversations: state.conversations.map((row) => {
+      if (row.id !== op.id) return row;
+      const { summary: _, ...remaining } = row;
+      return text ? { ...remaining, summary: text } : remaining;
+    }) };
+  }
   const updates = op.kind === 'rename' ? { title: cleanTitle(op.title) } : { pinned: op.pinned };
   return { ...state, conversations: state.conversations.map((row) => row.id === op.id ? { ...row, ...updates } : row) };
 }
 export function searchArchive(state: ConversationArchive, query: string): ArchiveRow[] {
   const q = query.trim().toLocaleLowerCase();
-  return state.conversations.filter((row) => !q || row.title.toLocaleLowerCase().includes(q) ||
+  return state.conversations.filter((row) => !q || row.title.toLocaleLowerCase().includes(q) || row.summary?.toLocaleLowerCase().includes(q) ||
     row.messages.some((message) => message.content.toLocaleLowerCase().includes(q)))
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.savedAt - a.savedAt || b.id - a.id);
 }

@@ -4,13 +4,22 @@ export type TaskGoal = 'find' | 'check' | 'change';
 export type TaskProposal = Readonly<{ v: 1; target: SettingsActionId; goal: TaskGoal }>;
 export type TaskFinding = 'seen' | 'not-seen';
 export type TaskResult = 'done' | 'not-done' | 'unsure';
+export type BatteryRead = Readonly<{
+  before: boolean | null;
+  after: boolean | null;
+  pending: 'before' | 'after' | null;
+  unavailable: boolean;
+}>;
+type ActiveGuide = { rev: number; due: number; plan: TaskProposal; battery?: BatteryRead };
+const blankBattery: BatteryRead = Object.freeze({ before: null, after: null, pending: null, unavailable: false });
+
 export type TaskPhoneState =
   | Readonly<{ phase: 'idle'; rev: number }>
   | Readonly<{ phase: 'planning'; rev: number; due: number }>
   | Readonly<{ phase: 'failed'; rev: number }>
-  | Readonly<{ phase: 'preview' | 'observe'; rev: number; due: number; plan: TaskProposal }>
-  | Readonly<{ phase: 'verify'; rev: number; due: number; plan: TaskProposal; finding: 'seen' }>
-  | Readonly<{ phase: 'finished'; rev: number; plan: TaskProposal; outcome: TaskResult }>;
+  | Readonly<ActiveGuide & { phase: 'preview' | 'observe' }>
+  | Readonly<ActiveGuide & { phase: 'verify'; finding: 'seen' }>
+  | Readonly<{ phase: 'finished'; rev: number; plan: TaskProposal; outcome: TaskResult; battery?: BatteryRead }>;
 export type TaskPhoneEvent =
   | { type: 'request'; now: number }
   | { type: 'choose'; now: number; plan: unknown }
@@ -18,6 +27,9 @@ export type TaskPhoneEvent =
   | { type: 'fail' | 'accept'; now: number; rev: number }
   | { type: 'observe'; now: number; rev: number; finding: TaskFinding }
   | { type: 'verify'; now: number; rev: number; outcome: TaskResult }
+  | { type: 'battery-request'; now: number; rev: number; stage: 'before' | 'after' }
+  | { type: 'battery-read'; now: number; rev: number; stage: 'before' | 'after'; value: unknown }
+  | { type: 'battery-interrupt'; now: number; rev: number }
   | { type: 'stop' | 'tick'; now: number };
 
 export const INITIAL_TASK_PHONE: TaskPhoneState = Object.freeze({ phase: 'idle', rev: 0 });
@@ -91,7 +103,11 @@ export function reduceTaskPhone(state: TaskPhoneState, event: TaskPhoneEvent): T
   if (event.type === 'choose') {
     if (!terminal(state)) return state;
     const plan = proposalValue(event.plan);
-    return plan ? Object.freeze({ phase: 'preview', rev: next, due: now + TASK_PHONE_WINDOW_MS, plan }) : state;
+    return plan ? Object.freeze({
+      phase: 'preview', rev: next, due: now + TASK_PHONE_WINDOW_MS, plan,
+      // Only the built-in manual selection can offer OS reads; no relay proposal has this capability.
+      ...(plan.target === 'battery-saver' && plan.goal === 'change' ? { battery: blankBattery } : {}),
+    }) : state;
   }
   if (!('rev' in event) || event.rev !== state.rev) return state;
   if (state.phase === 'planning' && (event.type === 'receive' || event.type === 'fail')) {
@@ -102,13 +118,36 @@ export function reduceTaskPhone(state: TaskPhoneState, event: TaskPhoneEvent): T
   if (state.phase === 'preview' && event.type === 'accept') {
     return Object.freeze({ ...state, phase: 'observe', rev: next });
   }
+  if ((state.phase === 'observe' || state.phase === 'verify') && state.battery) {
+    const { battery } = state;
+    if (event.type === 'battery-request') {
+      const before = state.phase === 'observe' && event.stage === 'before' && battery.before === null;
+      const after = state.phase === 'verify' && event.stage === 'after' && battery.before !== null && battery.after === null;
+      if (battery.pending || (!before && !after)) return state;
+      return Object.freeze({ ...state, rev: next, battery: Object.freeze({
+        ...battery, pending: event.stage, unavailable: false,
+      }) });
+    }
+    if (event.type === 'battery-read' && battery.pending === event.stage) {
+      const ok = typeof event.value === 'boolean';
+      return Object.freeze({ ...state, rev: next, battery: Object.freeze({
+        ...battery, ...(ok ? { [event.stage]: event.value } : {}), pending: null, unavailable: !ok,
+      }) });
+    }
+    if (event.type === 'battery-interrupt' && battery.pending) {
+      return Object.freeze({ ...state, rev: next, battery: Object.freeze({
+        ...battery, pending: null, unavailable: true,
+      }) });
+    }
+    if (battery.pending && (event.type === 'observe' || event.type === 'verify')) return state;
+  }
   if (state.phase === 'observe' && event.type === 'observe') {
-    if (event.finding === 'not-seen') return Object.freeze({ phase: 'finished', rev: next, plan: state.plan, outcome: 'not-done' });
+    if (event.finding === 'not-seen') return Object.freeze({ phase: 'finished', rev: next, plan: state.plan, battery: state.battery, outcome: 'not-done' });
     if (event.finding === 'seen') return Object.freeze({ ...state, phase: 'verify', rev: next, finding: 'seen' });
   }
   if (state.phase === 'verify' && event.type === 'verify'
     && (event.outcome === 'done' || event.outcome === 'not-done' || event.outcome === 'unsure')) {
-    return Object.freeze({ phase: 'finished', rev: next, plan: state.plan, outcome: event.outcome });
+    return Object.freeze({ phase: 'finished', rev: next, plan: state.plan, battery: state.battery, outcome: event.outcome });
   }
   return state;
 }

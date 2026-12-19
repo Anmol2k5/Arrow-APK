@@ -18,7 +18,7 @@ CI script: `bash scripts/ci/run-arrow-tests.sh <report-directory>` after `npm ci
 
 ## Expanded integration validation
 
-- Local frozen dependency tree retained; TypeScript, **76 app tests**, **27
+- Local frozen dependency tree retained; TypeScript, **84 app tests**, **27
   mock/fixture relay tests**, and **12 APK packaging regression tests** passed. Preserves
   the original suites. New relay tests include a true local HTTP/SSE backend
   fixture, not a live commercial model.
@@ -35,3 +35,10 @@ CI script: `bash scripts/ci/run-arrow-tests.sh <report-directory>` after `npm ci
   format. Run 50453744064 verified the signer and alignment but found AAPT2 had renamed the inspector XML. The verifier now follows the final manifest resource ID, tested on an optimized APK fixture. The integrated product build must be evaluated
   by their own exact GitHub run. No physical Android, live ASR, OEM or live
   credentialed model verification performed.
+
+Local recheck includes manual Battery Saver stale-read and verification tests,
+Display guide fresh evidence and saved preference compatibility, v1 archive
+migration and exact redacted export. Device behavior remains separate.
+
+Includes three app shortcut approval tests for fixed targets and challenge
+expiry/replay prevention. Physical OEM launcher acceptance remains pending.

@@ -9,3 +9,7 @@ Saved conversations are encrypted with Android's device-backed SecureStore, scop
 Prompt skills can be favorited and duplicated into a draft-only editor. Activity logging remains off by default and stores only category, result and a minute timestamp when explicitly enabled. Activity can be filtered or deleted without changing saved conversation snapshots.
 
 JVM/unit tests are not proof of physical device storage or Android backup behavior; the bundled release still needs one consolidated device pass.
+
+A saved snapshot can also contain a **user-written local summary**. The summary is shown in the preview and searchable here, but it is never loaded into chat context or sent to a provider. Saving a blank summary removes it. Earlier saved snapshots remain readable without a storage rewrite; their format is upgraded when you next edit the archive.
+
+In **Activity → Review redacted export**, the app previews the exact text for all currently saved entries regardless of filters. The report contains only UTC dates, allowlisted activity categories, and outcomes. It gives no exact times, conversation/device content, credentials, or recipients. **Open share sheet** rechecks the exact reviewed text before passing it to Android; the app does not choose a recipient or send it itself.

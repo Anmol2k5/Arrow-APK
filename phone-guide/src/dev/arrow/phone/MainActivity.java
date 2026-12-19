@@ -62,7 +62,7 @@ public final class MainActivity extends Activity {
   text(column,"Phone Guide",34,INK,true);
   subtitle=text(column,"Get help with a screenshot. No PC pairing required.",16,MUTED,false);
   row(column,"Pick screenshot",()->pick(),"Try sample",()->startSample());
-  button(column,"Guided tasks · Bluetooth / Battery Saver",()->chooseGuided());
+  button(column,"Guided Settings tasks",()->chooseGuided());
   savedRecipes=new SavedGuideRecipes(getNoBackupFilesDir().toPath().resolve("arrow-manual-recipes-v1"));
   button(column,"Saved manual workflows",()->showSavedRecipes());
   guidedPanel=new LinearLayout(this);guidedPanel.setOrientation(LinearLayout.VERTICAL);column.addView(guidedPanel);
@@ -266,8 +266,11 @@ public final class MainActivity extends Activity {
   return out.toString();
  }
  void chooseGuided(){
+  GuideProgress.Recipe[] recipes=GuideProgress.Recipe.values();
+  String[] names=new String[recipes.length];
+  for(int i=0;i<recipes.length;i++)names[i]=recipes[i].title;
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Choose a manual guide")
-   .setItems(new String[]{"Bluetooth headphones","Battery Saver"},(d,i)->startGuided(GuideProgress.Recipe.values()[i]))
+   .setItems(names,(d,i)->startGuided(recipes[i]))
    .setNegativeButton("Cancel",null).create();
   dialog.show();secureDialog(dialog);
  }
@@ -335,7 +338,7 @@ public final class MainActivity extends Activity {
    guidedPrevious.setEnabled(step>0&&!guided.paused());
    guidedPause.setText(guided.paused()?"Resume":"Pause");
    guidedOpen.setEnabled(!guided.paused());
-   guidedOpen.setText(recipe==GuideProgress.Recipe.BLUETOOTH?"Open Bluetooth Settings":"Open Battery Saver Settings");
+   guidedOpen.setText(recipe.settingsButton);
   }
   guidedStatus.setText(message);
  }
@@ -343,8 +346,11 @@ public final class MainActivity extends Activity {
   GuideProgress.Recipe recipe=guided.recipe();
   if(recipe==null||guided.paused()||!hasWindowFocus()||isFinishing()||isDestroyed())return;
   if(guided.expire(SystemClock.elapsedRealtime())){stopGuided("Guided task expired.");return;}
-  String action=recipe==GuideProgress.Recipe.BLUETOOTH
-   ?android.provider.Settings.ACTION_BLUETOOTH_SETTINGS:android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS;
+  String action=switch(recipe){
+   case BLUETOOTH -> android.provider.Settings.ACTION_BLUETOOTH_SETTINGS;
+   case BATTERY -> android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS;
+   case DISPLAY -> android.provider.Settings.ACTION_DISPLAY_SETTINGS;
+  };
   Intent request=new Intent(action);
   android.content.pm.PackageManager manager=getPackageManager();
   var handlers=new java.util.HashSet<ComponentName>();

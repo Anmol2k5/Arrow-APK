@@ -20,3 +20,13 @@
   lookup, in-app navigation and launcher access, opt-in conversation snapshots,
   offline voice controls, and new mock-tested provider options. See the
   matrix for actual scope. No physical handset or paid provider call yet.
+
+- A further integration pass added a bilingual manual Display timeout recipe,
+  user-initiated native Battery Saver before/after readback, user-written local
+  conversation summaries with lossless v1 migration, and reviewed redacted
+  activity export. Original guides, workspaces, data path and permissions
+  remain intact.
+
+- Added fixed, individually confirmed Play/AOSP Calculator and YouTube app
+  openings. Foreground focus, exact native target, expiry and one-use guard
+  are checked before tossing the intent to Android; no privileged action.

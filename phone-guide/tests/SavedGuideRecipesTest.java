@@ -10,6 +10,7 @@ public final class SavedGuideRecipesTest {
   Path home=Files.createTempDirectory("arrow-saved-recipes");
   Path record=home.resolve("saved");
   GuideProgress.Recipe a=GuideProgress.Recipe.BLUETOOTH,b=GuideProgress.Recipe.BATTERY;
+  GuideProgress.Recipe c=GuideProgress.Recipe.DISPLAY;
   try{
    SavedGuideRecipes first=new SavedGuideRecipes(record);
    assert first.load().isEmpty()&&!Files.exists(record);
@@ -21,6 +22,17 @@ public final class SavedGuideRecipesTest {
    assert new SavedGuideRecipes(record).load().equals(EnumSet.of(b));
    first.set(b,false);
    assert first.load().isEmpty()&&!Files.exists(record);
+   // Upgrading the existing one-byte v1 store preserves both pre-existing bits.
+   Files.write(record,new byte[]{3});
+   assert first.load().equals(EnumSet.of(a,b));
+   first.set(c,true);
+   assert new SavedGuideRecipes(record).load().equals(EnumSet.of(a,b,c));
+   assert Files.readAllBytes(record)[0]==7&&Files.size(record)==1;
+   first.set(c,false);
+   assert first.load().equals(EnumSet.of(a,b))&&Files.readAllBytes(record)[0]==3;
+   Files.write(record,new byte[]{8});
+   try{first.load();throw new AssertionError("Unknown recipe bit was accepted");}
+   catch(IOException expected){}
    Files.write(record,new byte[]{1,2});
    try{first.load();throw new AssertionError("Malformed state was accepted");}
    catch(IOException expected){}

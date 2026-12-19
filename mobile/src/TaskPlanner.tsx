@@ -1,14 +1,29 @@
+import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { getSettingsAction, SETTINGS_ACTIONS } from './assistantPlan';
 import { ASSISTANT_PROVIDER_LABELS, streamAssistantChat, type AssistantProvider } from './assistantTransport';
 import {
   buildTaskPlannerMessage, INITIAL_TASK_PHONE, normalizeTaskGoal, reduceTaskPhone, TASK_GOAL_MAX,
-  TASK_PLAN_REQUEST_MS, type TaskPhoneEvent, type TaskGoal,
+  TASK_PLAN_REQUEST_MS, type BatteryRead, type TaskPhoneEvent, type TaskGoal,
 } from './TaskPlanning';
 
 type Relay = Readonly<{ endpoint: string; token: string; provider: AssistantProvider }>;
 type InputEvent = TaskPhoneEvent extends infer E ? E extends { now: number } ? Omit<E, 'now'> : never : never;
+
+const batteryDevice = Platform.OS === 'android'
+  ? requireOptionalNativeModule<{ readBatterySaverState?(): Promise<boolean> }>('ArrowPhoneGuide')
+  : null;
+const batteryLabel = (value: boolean) => value ? 'on' : 'off';
+
+function BatteryResult({ data }: { data: BatteryRead }) {
+  return <Text accessibilityLiveRegion="polite" style={styles.body}>{
+    data.after !== null && data.before !== null
+      ? `Android reported Battery Saver ${batteryLabel(data.before)} before and ${batteryLabel(data.after)} after. ${data.before === data.after ? 'No change observed.' : 'A change was observed.'}`
+      : data.before !== null ? `Android reported Battery Saver ${batteryLabel(data.before)} before your change.`
+        : ''
+  }</Text>;
+}
 
 const goalLabel: Record<TaskGoal, string> = { find: 'Find it', check: 'Check its state', change: 'Make a manual change' };
 const outcomeQuestion: Record<TaskGoal, string> = {
@@ -31,6 +46,7 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
   const [view, setView] = useState(INITIAL_TASK_PHONE);
   const current = useRef(INITIAL_TASK_PHONE);
   const request = useRef<AbortController | null>(null);
+  const reading = useRef<object | null>(null);
   const mounted = useRef(false);
   const context = useRef({ active, relay });
   context.current = { active, relay };
@@ -46,19 +62,31 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
   function stop() {
     request.current?.abort();
     request.current = null;
+    reading.current = null;
     apply({ type: 'stop' });
+  }
+
+  function interruptBatteryRead() {
+    if (!reading.current) return;
+    reading.current = null;
+    apply({ type: 'battery-interrupt', rev: current.current.rev });
   }
 
   useEffect(() => {
     mounted.current = true;
     const listener = AppState.addEventListener('change', (state) => {
-      if (state !== 'active' && current.current.phase === 'planning') stop();
-      if (state === 'active') apply({ type: 'tick' });
+      if (state !== 'active') {
+        if (current.current.phase === 'planning') stop();
+        interruptBatteryRead();
+      } else apply({ type: 'tick' });
     });
+    // Notification shade and other overlays can blur Android's window while AppState stays active.
+    const focus = AppState.addEventListener('blur', interruptBatteryRead);
     return () => {
       mounted.current = false;
       stop();
       listener.remove();
+      focus.remove();
     };
   }, []);
   useEffect(() => {
@@ -70,7 +98,7 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
     if (!('due' in view)) return;
     const timer = setTimeout(() => {
       const next = apply({ type: 'tick' });
-      if (next.phase === 'failed') request.current?.abort();
+      if (next.phase === 'failed') { request.current?.abort(); reading.current = null; }
     }, Math.max(0, view.due - performance.now()) + 10);
     return () => clearTimeout(timer);
   }, [view]);
@@ -102,8 +130,29 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
     }
   }
 
+  async function readBattery(rev: number, stage: 'before' | 'after') {
+    if (!batteryDevice?.readBatterySaverState || !context.current.active
+      || AppState.currentState !== 'active' || reading.current) return;
+    const old = current.current;
+    const pending = apply({ type: 'battery-request', rev, stage });
+    if (pending === old || (pending.phase !== 'observe' && pending.phase !== 'verify')
+      || pending.battery?.pending !== stage) return;
+    const token = {};
+    reading.current = token;
+    let value: unknown = null;
+    try { value = await batteryDevice.readBatterySaverState(); } catch { /* never expose native errors */ }
+    if (reading.current !== token) return;
+    reading.current = null;
+    if (context.current.active && AppState.currentState === 'active') {
+      apply({ type: 'battery-read', rev: pending.rev, stage, value });
+    } else {
+      apply({ type: 'battery-interrupt', rev: pending.rev });
+    }
+  }
+
   if (!active || Platform.OS !== 'android') return null;
   const settings = 'plan' in view ? getSettingsAction(view.plan.target) : null;
+  const battery = 'battery' in view ? view.battery : undefined;
   const choosing = view.phase === 'idle' || view.phase === 'failed' || view.phase === 'finished';
   return <View style={styles.panel}>
     <Text accessibilityRole="header" style={styles.title}>Manual task planner</Text>
@@ -118,9 +167,10 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
       {choosing && <>
         {view.phase === 'failed' && <Text accessibilityLiveRegion="polite" style={styles.body}>No current, supported plan. Choose a setting below or send a clearer goal.</Text>}
         {view.phase === 'finished' && <Text accessibilityLiveRegion="polite" style={styles.body}>{
-          view.outcome === 'done' ? 'You reported that this task succeeded. Arrow did not independently check Android.'
+          view.outcome === 'done' ? 'You reported that this task succeeded. This is your confirmation, separate from any Android reading.'
             : view.outcome === 'not-done' ? 'Not complete. No device changes were made by Arrow.'
               : 'Result uncertain. Arrow did not mark this task complete.'}</Text>}
+        {view.phase === 'finished' && battery && (battery.before !== null || battery.after !== null) && <BatteryResult data={battery} />}
         <Text style={styles.body}>Choose a goal, then a setting. This path works offline.</Text>
         <View style={styles.row}>
           {(Object.keys(goalLabel) as TaskGoal[]).map((id) => (
@@ -146,17 +196,34 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
       </>}
       {view.phase === 'observe' && settings && <>
         <Text style={styles.body}>{settings.guide} Open Settings yourself. Return here after checking the screen.</Text>
+        {battery && batteryDevice?.readBatterySaverState && <>
+          {battery.before === null && <>
+            <Text style={styles.body}>Before making any change, you can ask Android for the current Battery Saver state. This stays on your device.</Text>
+            <Button title="Read Battery Saver before change" disabled={!!battery.pending}
+              onPress={() => void readBattery(view.rev, 'before')} />
+          </>}
+          {battery.before !== null && <BatteryResult data={battery} />}
+          {battery.unavailable && <Text accessibilityLiveRegion="polite" style={styles.body}>Couldn’t read Android’s state. You can retry or continue manually.</Text>}
+        </>}
         <View style={styles.row}>
-          <Button title="I see the relevant control" onPress={() => apply({ type: 'observe', rev: view.rev, finding: 'seen' })} />
-          <Button title="I don’t see it" onPress={() => apply({ type: 'observe', rev: view.rev, finding: 'not-seen' })} />
+          <Button title="I see the relevant control" disabled={!!battery?.pending}
+            onPress={() => apply({ type: 'observe', rev: view.rev, finding: 'seen' })} />
+          <Button title="I don’t see it" disabled={!!battery?.pending}
+            onPress={() => apply({ type: 'observe', rev: view.rev, finding: 'not-seen' })} />
         </View>
       </>}
       {view.phase === 'verify' && <>
+        {battery && battery.before !== null && <>
+          {battery.after === null && <Button title="Read Battery Saver after my change" disabled={!!battery.pending}
+            onPress={() => void readBattery(view.rev, 'after')} />}
+          {battery.after !== null && <BatteryResult data={battery} />}
+          {battery.unavailable && <Text accessibilityLiveRegion="polite" style={styles.body}>Couldn’t read Android’s state. You can retry or finish manually.</Text>}
+        </>}
         <Text style={styles.body}>{outcomeQuestion[view.plan.goal]}</Text>
         <View style={styles.row}>
-          <Button title="Yes" onPress={() => apply({ type: 'verify', rev: view.rev, outcome: 'done' })} />
-          <Button title="No" onPress={() => apply({ type: 'verify', rev: view.rev, outcome: 'not-done' })} />
-          <Button title="Not sure" onPress={() => apply({ type: 'verify', rev: view.rev, outcome: 'unsure' })} />
+          <Button title="Yes" disabled={!!battery?.pending} onPress={() => apply({ type: 'verify', rev: view.rev, outcome: 'done' })} />
+          <Button title="No" disabled={!!battery?.pending} onPress={() => apply({ type: 'verify', rev: view.rev, outcome: 'not-done' })} />
+          <Button title="Not sure" disabled={!!battery?.pending} onPress={() => apply({ type: 'verify', rev: view.rev, outcome: 'unsure' })} />
         </View>
       </>}
     </>}

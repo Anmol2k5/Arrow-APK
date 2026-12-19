@@ -23,6 +23,19 @@ export type AssistantLocalState = {
   activity: LocalActivityEntry[];
 };
 
+/** Exact text to review before using the OS share sheet; all values are allowlisted. */
+export function formatRedactedActivity(state: AssistantLocalState): string | null {
+  if (state.privacyMode || !state.activityEnabled || !state.activity.length) return null;
+  const rows = state.activity.slice(-MAX_LOCAL_ACTIVITY).flatMap((entry) => {
+    if (!belongs(assistantLocalActivityKinds, entry.kind) || !belongs(assistantLocalActivityStatuses, entry.status) ||
+      !Number.isSafeInteger(entry.minute) || entry.minute < 0 || entry.minute * 60_000 > 8_640_000_000_000_000) return [];
+    const date = new Date(entry.minute * 60_000).toISOString().split('T')[0];
+    return [date + ' UTC | ' + entry.kind.replaceAll('_', ' ') + ' | ' + entry.status];
+  });
+  if (!rows.length) return null;
+  return ['Arrow · Redacted activity', 'Each row: UTC date | activity category | result', ...rows].join('\n');
+}
+
 export type AssistantLocalMutation =
   | { kind: 'privacy'; enabled: boolean }
   | { kind: 'memory'; enabled: boolean }

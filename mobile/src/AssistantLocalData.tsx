@@ -1,9 +1,9 @@
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import {
   ASSISTANT_LOCAL_DATA_KEY, AssistantLocalDataError, assistantLanguages, assistantResponseStyles,
-  createAssistantLocalData, assistantLocalActivityStatuses, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
+  createAssistantLocalData, formatRedactedActivity, assistantLocalActivityStatuses, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
   type LocalActivityStatus,
 } from './assistantLocalDataCore';
 
@@ -52,6 +52,9 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
   const [open, setOpen] = useState(defaultOpen);
   const [status, setStatus] = useState<LocalActivityStatus | 'all'>('all');
   const [today, setToday] = useState(false);
+  const [exportPreview, setExportPreview] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const sharePending = useRef(false);
   const [state, setState] = useState<AssistantLocalState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -85,6 +88,7 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
     if (!active || !open) {
       epoch.current++;
       setState(null);
+      setExportPreview(null);
       setError('');
       setNotice('');
       return;
@@ -95,6 +99,7 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
       else {
         epoch.current++;
         setState(null);
+        setExportPreview(null);
         setNotice('');
       }
     });
@@ -107,7 +112,8 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
   }, [active, open, refresh]);
 
   async function run(mutation: AssistantLocalMutation | 'erase', success?: string) {
-    if (!isForeground() || queueing.current) return;
+    if (!isForeground() || queueing.current || sharePending.current) return;
+    setExportPreview(null);
     const revision = ++epoch.current;
     queueing.current = true;
     setBusy(true);
@@ -137,6 +143,30 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
       { text: 'Cancel', style: 'cancel' },
       { text: button, style: 'destructive', onPress: () => { void run(operation, success); } },
     ]);
+  }
+
+  async function shareReviewed() {
+    if (exportPreview === null || !isForeground() || queueing.current || sharePending.current) return;
+    const reviewed = exportPreview, revision = epoch.current;
+    sharePending.current = true;
+    setSharing(true);
+    setError('');
+    try {
+      const latest = formatRedactedActivity(await repository.load());
+      if (!isForeground() || revision !== epoch.current) return;
+      if (latest !== reviewed) {
+        setExportPreview(null);
+        setNotice('Activity changed. Review an updated export before sharing.');
+        return;
+      }
+      setExportPreview(null);
+      await Share.share({ title: 'Arrow redacted activity', message: reviewed });
+    } catch {
+      if (isForeground() && revision === epoch.current) setError('Couldn’t open sharing on this device.');
+    } finally {
+      sharePending.current = false;
+      setSharing(false);
+    }
   }
 
   const heading = section === 'activity' ? 'Local activity' : section === 'settings' ? 'Local memory and privacy' : 'Local memory and activity';
@@ -210,6 +240,18 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
                       'Delete entry', { kind: 'delete_activity', index, expected: entry }, 'Activity entry deleted.',
                     )} />
                   </View>)}
+                  <Action title="Review redacted export" disabled={busy || sharing} onPress={() => {
+                    if (isForeground()) setExportPreview(formatRedactedActivity(state));
+                  }} />
+                  {exportPreview !== null && <View style={styles.activityRow}>
+                    <Text accessibilityRole="header" style={styles.label}>Exactly what the share sheet will receive</Text>
+                    <Text style={styles.body}>All currently saved entries, regardless of filters. No chat text, apps, recipient data, or exact times.</Text>
+                    <Text selectable style={styles.body}>{exportPreview}</Text>
+                    <View style={styles.row}>
+                      <Action title="Open share sheet" disabled={busy || sharing} onPress={() => { void shareReviewed(); }} />
+                      <Action title="Cancel export" disabled={sharing} onPress={() => setExportPreview(null)} />
+                    </View>
+                  </View>}
                   <Action title="Clear activity entries" disabled={busy} onPress={() => confirm(
                     'Clear activity entries?', 'Future activity can still be added while this setting is on.',
                     'Clear entries', { kind: 'clear_activity' }, 'Activity entries cleared.',

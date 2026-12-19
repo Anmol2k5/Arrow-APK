@@ -61,6 +61,8 @@ assert not permissions.intersection({
     'android.permission.QUERY_ALL_PACKAGES',
     'android.permission.REQUEST_INSTALL_PACKAGES',
 }), 'Unexpected privileged permission'
+visible_packages = {node.get(ns + 'name') for node in root.findall('./queries/package')}
+assert {'com.google.android.youtube', 'com.google.android.calculator', 'com.android.calculator2'} <= visible_packages
 queries = {node.get(ns+'name') for node in root.findall('./queries/intent/action')}
 assert {'android.speech.RecognitionService', 'android.intent.action.TTS_SERVICE',
         'android.settings.BLUETOOTH_SETTINGS', 'android.settings.DISPLAY_SETTINGS',
@@ -87,6 +89,9 @@ with zipfile.ZipFile(apk) as archive:
         b'Ldev/arrow/apk/DeviceFixtureActivity;',
         b'Ldev/arrow/apk/clipboard/ArrowChatClipboardModule;',
         b'openApprovedSetting',
+        b'readBatterySaverState',
+        b'previewApprovedApp',
+        b'confirmApprovedApp',
     ):
         assert any(marker in item for item in dex), marker
     models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]

@@ -7,19 +7,25 @@ import java.util.Set;
 final class GuideProgress {
  static final long STEP_MS=5*60_000L, SESSION_MS=15*60_000L;
  enum Recipe {
-  BLUETOOTH("Bluetooth headphones",new String[]{
+  BLUETOOTH("Bluetooth headphones","Open Bluetooth Settings",new String[]{
    "Open Settings and find Bluetooth or Connected devices. फिर उस पेज का नया screenshot चुनें.",
    "Put the headphones in pairing mode and tap Pair new device yourself. नया screenshot चुनें, निजी जानकारी न जोड़ें.",
    "Select your headphones yourself. Check the device shows Connected, then choose a new screenshot of that result."
   }),
-  BATTERY("Battery Saver",new String[]{
+  BATTERY("Battery Saver","Open Battery Saver Settings",new String[]{
    "Open Settings and find Battery. Battery पेज का नया screenshot चुनें.",
    "Open Battery Saver yourself. Check the switch and decide whether to change it. नया screenshot चुनें.",
    "Check the final Battery Saver state yourself, then choose a new screenshot showing that state."
+  }),
+  DISPLAY("Display timeout · स्क्रीन टाइमआउट","Open Display Settings · डिस्प्ले सेटिंग्स",new String[]{
+   "Open Display Settings. Find Screen timeout (sometimes called Sleep). Choose a fresh screenshot of the Display page. डिस्प्ले सेटिंग्स में स्क्रीन टाइमआउट या स्लीप ढूँढें और इस पेज का नया स्क्रीनशॉट चुनें।",
+   "Open Screen timeout yourself and check the current value without changing it. Choose a different screenshot showing the options. स्क्रीन टाइमआउट खोलकर चुनी हुई अवधि देखें, उसे बदलें नहीं, और विकल्पों का नया स्क्रीनशॉट चुनें।"
   });
-  final String title;
+  final String title,settingsButton;
   final String[] steps;
-  Recipe(String title,String[] steps){this.title=title;this.steps=steps;}
+  Recipe(String title,String settingsButton,String[] steps){
+   this.title=title;this.settingsButton=settingsButton;this.steps=steps;
+  }
  }
  enum ImportResult {ACCEPTED, REPEATED, STALE, INVALID}
  enum Advance {NEXT, DONE, WAITING, EXPIRED, STOPPED}

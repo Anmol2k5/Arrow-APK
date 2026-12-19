@@ -8,9 +8,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.EnumSet;
 
-/** Saves only two allowlisted recipe flags: no evidence, progress, names or user text. */
+/** Saves only allowlisted recipe flags: no evidence, progress, names or user text. */
 final class SavedGuideRecipes {
  private static final Object LOCK=new Object();
+ private static final int KNOWN_FLAGS=0b111;
  private final Path path;
  SavedGuideRecipes(Path path){this.path=path;}
 
@@ -40,7 +41,7 @@ final class SavedGuideRecipes {
  private int read() throws IOException{
   try(InputStream input=Files.newInputStream(path)){
    int value=input.read();
-   if(value<1||value>3||input.read()!=-1)throw new IOException("Invalid saved recipe flags");
+   if(value<1||(value&~KNOWN_FLAGS)!=0||input.read()!=-1)throw new IOException("Invalid saved recipe flags");
    return value;
   }catch(NoSuchFileException missing){return 0;}
  }
@@ -48,6 +49,7 @@ final class SavedGuideRecipes {
   switch(recipe){
    case BLUETOOTH:return 1;
    case BATTERY:return 2;
+   case DISPLAY:return 4;
    default:throw new IllegalArgumentException("Recipe unavailable.");
   }
  }

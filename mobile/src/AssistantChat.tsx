@@ -15,6 +15,7 @@ import { chatPresentation } from './chatPresentation';
 import { ConversationArchive } from './ConversationArchive';
 import { prepareArchiveMessages, type ArchiveRow } from './conversationArchiveCore';
 import { TaskPlanner } from './TaskPlanner';
+import { ManualAppShortcuts } from './ManualAppShortcuts';
 import { RelayConnectionTest } from './RelayConnectionTest';
 import { recordAssistantLocalActivity } from './AssistantLocalData';
 
@@ -481,6 +482,7 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
         hasActiveCredential={(text) => !!relay?.token && text.includes(relay.token)} onLoad={loadArchived} />
       {!hideSkillShelf && <PromptSkills active={active} canLoad={!editingSettings && !working} onLoadDraft={useSkillDraft} />}
       <TaskPlanner active={active && !editingSettings} relay={relay} />
+      <ManualAppShortcuts active={active && !editingSettings} />
       <ApprovedActions active={active} draft={loadedSkill ? undefined : draft} />
     </View>
   );

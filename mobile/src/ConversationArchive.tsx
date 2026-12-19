@@ -4,7 +4,7 @@ import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, Tex
 
 import type { AssistantMessage } from './assistantTransport';
 import {
-  ARCHIVE_KEY, ArchiveError, createArchiveStore, MAX_ARCHIVE, MAX_ARCHIVE_TITLE, searchArchive,
+  ARCHIVE_KEY, ArchiveError, createArchiveStore, MAX_ARCHIVE, MAX_ARCHIVE_SUMMARY, MAX_ARCHIVE_TITLE, searchArchive,
   type ArchiveRow, type ConversationArchive as ArchiveState,
 } from './conversationArchiveCore';
 
@@ -13,7 +13,7 @@ const store = createArchiveStore({
   put: (raw) => SecureStore.setItemAsync(ARCHIVE_KEY, raw, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
   remove: () => SecureStore.deleteItemAsync(ARCHIVE_KEY),
 });
-type Editor = { kind: 'save'; title: string; messages: AssistantMessage[] } | { kind: 'rename'; id: number; title: string };
+type Editor = { kind: 'save'; title: string; messages: AssistantMessage[] } | { kind: 'rename'; id: number; title: string } | { kind: 'summary'; id: number; text: string };
 type Props = {
   active: boolean;
   canSave: boolean;
@@ -97,11 +97,11 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
   }
   function saveEditor() {
     if (!editor) return;
-    if (hasActiveCredential(editor.title)) {
+    if (hasActiveCredential(editor.kind === 'summary' ? editor.text : editor.title)) {
       setError('Remove the active relay credential before saving.');
       return;
     }
-    const op = editor.kind === 'rename' ? { kind: 'rename' as const, id: editor.id, title: editor.title }
+    const op = editor.kind === 'summary' ? { kind: 'summary' as const, id: editor.id, text: editor.text } : editor.kind === 'rename' ? { kind: 'rename' as const, id: editor.id, title: editor.title }
       : { kind: 'save' as const, title: editor.title, messages: editor.messages, now: Date.now() };
     void run(() => store.change(op), () => setEditor(null));
   }
@@ -136,7 +136,7 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
           <Text style={styles.body}>{data.conversations.length}/{MAX_ARCHIVE} saved</Text>
         </View>
         {data.conversations.length > 0 && <TextInput style={styles.input} value={query} onChangeText={setQuery} maxLength={120}
-          accessibilityLabel="Search saved conversations" placeholder="Search titles and messages" placeholderTextColor="#56596b" />}
+          accessibilityLabel="Search saved conversations" placeholder="Search titles, summaries, and messages" placeholderTextColor="#56596b" />}
         {!results.length && <Text style={styles.body}>{query.trim() ? 'No saved conversations match.' : 'No snapshots shown.'}</Text>}
         {results.map((row) => (
           <View key={row.id} style={styles.card}>
@@ -153,10 +153,22 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
           </View>
         ))}
       </>}
-      {editor && <View style={styles.card}>
+      {editor?.kind === 'summary' && <View style={styles.card}>
+        <Text style={styles.label}>Local summary</Text>
+        <Text style={styles.body}>Write or update your own summary. It stays in saved conversations and never becomes chat or relay context. Save a blank summary to remove it.</Text>
+        <TextInput value={editor.text} editable={!busy} multiline maxLength={MAX_ARCHIVE_SUMMARY}
+          onChangeText={(text) => setEditor((previous) => previous?.kind === 'summary' ? { ...previous, text } : previous)}
+          style={[styles.input, styles.summaryInput]} accessibilityLabel="Local conversation summary"
+          placeholder="What should you remember about this conversation?" placeholderTextColor="#56596b" />
+        <View style={styles.row}>
+          <Button title={editor.text.trim() ? 'Save summary on this phone' : 'Remove summary'} disabled={busy} onPress={saveEditor} />
+          <Button title="Cancel" disabled={busy} onPress={() => setEditor(null)} />
+        </View>
+      </View>}
+      {editor && editor.kind !== 'summary' && <View style={styles.card}>
         {editor.kind === 'save' && <Text style={styles.body}>Save {editor.messages.length} complete messages, not your draft or partial replies. Don’t save private or sensitive text you don’t want to keep.</Text>}
         <TextInput value={editor.title} editable={!busy} maxLength={MAX_ARCHIVE_TITLE}
-          onChangeText={(title) => setEditor((previous) => previous && { ...previous, title })}
+          onChangeText={(title) => setEditor((previous) => previous && previous.kind !== 'summary' ? { ...previous, title } : previous)}
           style={styles.input} accessibilityLabel="Conversation title" placeholder="Conversation title" placeholderTextColor="#56596b" />
         <View style={styles.row}>
           <Button title={editor.kind === 'save' ? 'Save snapshot on this phone' : 'Save new title'} disabled={!editor.title.trim() || busy} onPress={saveEditor} />
@@ -165,6 +177,9 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
       </View>}
       {selected && <View style={styles.card}>
         <Text style={styles.label}>{selected.title}</Text>
+        {!!selected.summary && <Text selectable style={styles.body}>Local summary: {selected.summary}</Text>}
+        <Button title={selected.summary ? 'Edit local summary' : 'Add local summary'} disabled={busy}
+          onPress={() => setEditor({ kind: 'summary', id: selected.id, text: selected.summary ?? '' })} />
         <ScrollView nestedScrollEnabled style={styles.transcript} keyboardShouldPersistTaps="handled">
           {selected.messages.map((message, i) => <Text key={i} selectable style={styles.body}>
             {message.role === 'user' ? 'You' : 'Arrow'}: {message.content}{'\n'}
@@ -188,4 +203,5 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' },
   input: { minHeight: 48, padding: 10, borderWidth: 1, borderColor: '#dcdbe5', borderRadius: 12, color: '#171928' },
   transcript: { maxHeight: 300 },
+  summaryInput: { minHeight: 90, maxHeight: 170, textAlignVertical: 'top' },
 });
