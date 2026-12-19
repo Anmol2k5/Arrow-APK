@@ -3,6 +3,9 @@
 // rather than act like a 404. Prefer the publishing repository for ONLY this
 // pinned marker and implementation. All unrelated repository rules stay intact.
 gradle.beforeSettings { settings ->
+    // Changing an empty repo list disables Gradle's implicit default Plugin Portal.
+    def dir = settings.settingsDir
+    if (dir.name != 'gradle-plugin' || dir.parentFile?.name != '@react-native') return
     settings.pluginManagement.repositories.maven {
         name = 'ArrowPinnedFoojayPluginPortal'
         url = 'https://plugins.gradle.org/m2/'
