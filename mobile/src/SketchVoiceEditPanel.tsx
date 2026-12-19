@@ -9,7 +9,7 @@ import { isCurrentSketchEdit, prepareSketchEdit, type SketchEditReview } from '.
 import { useSketchForeground } from './SketchForeground';
 
 export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
-  active:boolean;scene:DrawingScene;selectedId:string|null;onApply:(scene:DrawingScene)=>void;
+  active:boolean;scene:DrawingScene;selectedId:string|null;onApply:(scene:DrawingScene,nextId:string|null)=>void;
 }){
   const {colors:c}=useArrowTheme();
   const [draft,setDraft]=useState(''),latest=useRef('');
@@ -36,14 +36,13 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   }
   function apply(value:SketchEditReview){
     if(value!==approved.current||!isCurrentSketchEdit(value,owner.current.scene,owner.current.id,fg.owns()))return;
-    revoke();onApply(value.result);
+    revoke();onApply(value.result,value.nextId);
   }
   if(!active)return null;
   const currentReview=isCurrentSketchEdit(review,scene,selectedId,fg.ready)?review:null;
   return <View style={{gap:8}}>
-    <Text accessibilityRole="header" style={{fontWeight:'700',color:c.text}}>Voice edit selected mark</Text>
-    {!!selected?<>
-      <Text style={{color:c.muted}}>Selected: {selected.kind} · {selected.id}. Say or type “make it blue”, “move left”, or “इसे ऊपर ले जाओ”. Edits stay on this phone.</Text>
+    <Text accessibilityRole="header" style={{fontWeight:'700',color:c.text}}>Edit by name or selection</Text>
+    <Text style={{color:c.muted}}>{selected?'Selected '+selected.kind+' · '+selected.id+'. ':''}Try “make the first arrow red”, “duplicate the blue circle”, “rotate right” or “इसे बड़ा करो”. After applying, “it” refers to the edited mark. Edits stay on this phone.</Text>
       {!currentReview?<AssistantVoice key={snapshot.revision} active={fg.ready} reply="" dictationOnly onTranscript={edit}/>:null}
       <TextInput accessibilityLabel="Sketch edit command" value={draft} onChangeText={edit} maxLength={120}
         placeholder="e.g. make it blue" placeholderTextColor={c.muted} style={{minHeight:44,paddingHorizontal:10,color:c.text,
@@ -56,6 +55,6 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
         <TeachButton label="Cancel sketch edit" onPress={revoke}/>
       </>:<TeachButton label="Review sketch edit" disabled={!fg.ready||!draft.trim()} onPress={prepare}/>}
       {!!notice&&<Text accessibilityLiveRegion="polite" style={{color:c.error}}>{notice}</Text>}
-    </>:<Text style={{color:c.muted}}>Select a shape, arrow, label or stroke before editing.</Text>}
+
   </View>;
 }

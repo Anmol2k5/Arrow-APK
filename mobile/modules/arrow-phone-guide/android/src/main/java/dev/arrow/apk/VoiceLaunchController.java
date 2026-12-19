@@ -180,9 +180,17 @@ public final class VoiceLaunchController {
         if(options.size()!=1)throw unavailable();c=options.get(0);i=launcher();
         label="youtube".equals(target)?"YouTube":"Calculator";
       } else {
-        i=new Intent("settings".equals(target)? Settings.ACTION_SETTINGS:
-             "camera".equals(target)?MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA:MediaStore.INTENT_ACTION_VIDEO_CAMERA);
-        c=resolveSystem(a,i); label="settings".equals(target)?"Settings":"camera".equals(target)?"Camera":"Video camera";
+        switch(target) {
+          case "settings": i=new Intent(Settings.ACTION_SETTINGS); label="Settings"; break;
+          case "bluetooth-settings": i=new Intent(Settings.ACTION_BLUETOOTH_SETTINGS); label="Bluetooth settings"; break;
+          case "wifi-settings": i=new Intent(Settings.ACTION_WIFI_SETTINGS); label="Wi-Fi settings"; break;
+          case "display-settings": i=new Intent(Settings.ACTION_DISPLAY_SETTINGS); label="Display settings"; break;
+          case "battery-settings": i=new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS); label="Battery saver settings"; break;
+          case "camera": i=new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA); label="Camera"; break;
+          case "video-camera": i=new Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA); label="Video camera"; break;
+          default: throw unavailable();
+        }
+        c=resolveSystem(a,i);
       }
       subject=c.pkg;
     } else throw unavailable();

@@ -30,6 +30,10 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.LinearLayout;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
 
 import java.lang.ref.WeakReference;
 import java.util.Collections;
@@ -45,7 +49,19 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
     private static boolean running;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<Activity> visible = Collections.newSetFromMap(new IdentityHashMap<>());
-    private Button window;
+    private LinearLayout window;
+    // Private, in-process handoff only. No links, intent extras or saved state.
+    private static String pending;
+    private static long expires;
+    public static synchronized String takeDestination() {
+        String value = pending;
+        pending = null;
+        return SystemClock.elapsedRealtime() < expires ? value : null;
+    }
+    private static synchronized void select(String destination) {
+        pending = destination;
+        expires = SystemClock.elapsedRealtime() + 10000L;
+    }
     private boolean registered, active, closing;
     private long started = -1;
     private final Runnable tick = new Runnable() {
@@ -124,7 +140,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, CHANNEL)
             .setContentTitle("Arrow floating shortcut is on")
-            .setContentText("Open Arrow or stop the shortcut. No screen access.")
+            .setContentText("Choose a tool or stop the shortcut. No screen access.")
             .setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .addAction(new Notification.Action.Builder(null, "Stop shortcut", off).build()).build();
@@ -145,38 +161,94 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         if (window != null) return true;
         WindowManager wm = getSystemService(WindowManager.class);
         if (wm == null) {finishShortcut();return false;}
-        Button b = new Button(this);
-        b.setText("Arrow"); b.setAllCaps(false); b.setTextSize(12); b.setTextColor(Color.WHITE);
-        b.setPadding(0, 0, 0, 0); b.setMinWidth(0); b.setMinHeight(0);
-        b.setContentDescription("Open Arrow. Long press to stop floating shortcut.");
-        b.setFilterTouchesWhenObscured(true);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setFilterTouchesWhenObscured(true);
         GradientDrawable shape = new GradientDrawable();
-        shape.setColor(0xff302263); shape.setCornerRadius(dp(22)); b.setBackground(shape);
-        b.setOnClickListener(v -> launchOnly());
-        b.setOnLongClickListener(v -> { finishShortcut(); return true; });
-        WindowManager.LayoutParams layout = new WindowManager.LayoutParams(dp(56), dp(56),
+        shape.setColor(0xff302263);
+        shape.setCornerRadius(dp(18));
+        panel.setBackground(shape);
+        Button handle = button("Arrow");
+        handle.setContentDescription("Arrow tools. Drag to move or long press to stop.");
+        panel.addView(handle, -1, dp(56));
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        for (String route : new String[]{"Ask", "Control", "Draw", "Explain", "Stop"}) {
+            Button action = button(route);
+            action.setOnClickListener(v -> {
+                if ("Stop".equals(route)) finishShortcut();
+                else launchOnly(route);
+            });
+            menu.addView(action, -1, dp(48));
+        }
+        menu.setVisibility(View.GONE);
+        panel.addView(menu, -1, -2);
+        WindowManager.LayoutParams layout = new WindowManager.LayoutParams(dp(56), -2,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT);
-        layout.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        layout.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
         layout.x = dp(8);
-        try { wm.addView(b, layout); window = b; return true; }
+        handle.setOnClickListener(v -> {
+            boolean expand = menu.getVisibility() != View.VISIBLE;
+            menu.setVisibility(expand ? View.VISIBLE : View.GONE);
+            layout.width = dp(expand ? 116 : 56);
+            position(wm, layout, expand);
+        });
+        handle.setOnLongClickListener(v -> { finishShortcut(); return true; });
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            private float x, y;
+            private int left, top;
+            private boolean moved;
+            private final int slop = ViewConfiguration.get(ArrowShortcutOverlayService.this).getScaledTouchSlop();
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    x=e.getRawX(); y=e.getRawY(); left=layout.x; top=layout.y; moved=false;
+                } else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    float dx=e.getRawX()-x, dy=e.getRawY()-y;
+                    if (moved || Math.hypot(dx,dy)>slop) {
+                        moved=true; v.cancelLongPress(); v.setPressed(false);
+                        layout.x=left-Math.round(dx); layout.y=top+Math.round(dy);
+                        position(wm, layout, menu.getVisibility()==View.VISIBLE);
+                    }
+                }
+                return moved;
+            }
+        });
+        try { wm.addView(panel, layout); window = panel; return true; }
         catch (RuntimeException e) { finishShortcut(); return false; }
+    }
+    private Button button(String label) {
+        Button b = new Button(this);
+        b.setText(label); b.setAllCaps(false); b.setTextSize(13); b.setTextColor(Color.WHITE);
+        b.setPadding(0,0,0,0); b.setMinWidth(0); b.setMinHeight(0);
+        b.setFilterTouchesWhenObscured(true); b.setBackgroundColor(Color.TRANSPARENT);
+        return b;
+    }
+    private void position(WindowManager wm, WindowManager.LayoutParams layout, boolean expanded) {
+        if (window == null) return;
+        android.util.DisplayMetrics screen = getResources().getDisplayMetrics();
+        int limit = Math.max(0, (screen.heightPixels - dp(expanded ? 296 : 56))/2 - dp(36));
+        layout.y = Math.max(-limit, Math.min(limit, layout.y));
+        layout.x = Math.max(0, Math.min(screen.widthPixels - layout.width, layout.x));
+        try { wm.updateViewLayout(window,layout); }
+        catch (RuntimeException e) { finishShortcut(); }
     }
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    private void launchOnly() {
+    private void launchOnly(String route) {
         if (window == null || !active || closing || !updateWindow() || window == null) return;
         try {
             Intent i = getPackageManager().getLaunchIntentForPackage(getPackageName());
             if (i != null && i.getComponent() != null && getPackageName().equals(i.getComponent().getPackageName())) {
+                select(route);
                 startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             }
-        } catch (RuntimeException ignored) { /* No retry or fallback from the background. */ }
+        } catch (RuntimeException ignored) { select(null); }
         finishShortcut();
     }
     private void removeWindow() {
-        Button prior = window; window = null;
+        View prior = window; window = null;
         if (prior == null) return;
         WindowManager wm = getSystemService(WindowManager.class);
         if (wm != null) try { wm.removeViewImmediate(prior); } catch (IllegalArgumentException ignored) { }

@@ -125,6 +125,9 @@ class PhoneGuideModule : Module() {
     OnActivityDestroys { onMain { voiceLaunch.clear() } }
     OnDestroy { onMain { voiceLaunch.destroy() } }
 
+    AsyncFunction("takeShortcutDestination") {
+      ArrowShortcutOverlayService.takeDestination()
+    }
     AsyncFunction("systemShortcutStatus") {
       val context = checkNotNull(appContext.reactContext)
       mapOf("available" to ArrowShortcutOverlayService.available(context),
@@ -215,6 +218,11 @@ class PhoneGuideModule : Module() {
 
     AsyncFunction("startBluetoothInspection") {
       BluetoothSettingsObserver.begin(requireInspectorActivity())
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("finishPairingCheck") { id: String, verify: Boolean ->
+      if (verify) requireInspectorActivity()
+      BluetoothSettingsObserver.finishPairingCheck(id, verify)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("stopBluetoothInspection") {

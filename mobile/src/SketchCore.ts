@@ -1,7 +1,7 @@
 // A sketch provider proposes inert marks only. Edit commands are local, bounded,
-// and operate on the selected mark; spoken text is never provider input.
+// and operate on a uniquely identified mark; spoken text is never provider input.
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
-import { drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
+import { BOARD_H, BOARD_W, drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 
 export type SketchForm = {prompt:string; relay:string; token:string; provider:AssistantProvider};
 export type SketchReview = Readonly<{endpoint:string;token:string;provider:AssistantProvider;message:string}>;
@@ -47,7 +47,9 @@ export async function requestGeneratedSketch(review:SketchReview, signal:AbortSi
 export type SketchOperation =
   | {kind:'recolor';color:DrawingColor}
   | {kind:'move';direction:'left'|'right'|'up'|'down';distance:.06|.14}
-  | {kind:'delete'};
+  | {kind:'resize';factor:1.25|0.8}
+  | {kind:'rotate';clockwise:boolean}
+  | {kind:'duplicate'} | {kind:'delete'};
 const names:ReadonlyArray<readonly [DrawingColor,readonly string[]]>= [
   ['ink',['ink','black','dark','kala','kaala','काला','काली']],
   ['blue',['blue','neela','nila','neeli','नीला','नीली']],
@@ -69,20 +71,25 @@ function normalize(input:string){
 export function parseSketchEditCommand(input:string):SketchOperation|null {
   if(!input||input.length>120||INVALID_TEXT.test(input))return null;
   const s=normalize(input);
+  if(['make it bigger','make it larger','enlarge','bada karo','इसे बड़ा करो','बड़ा करो'].includes(s))return {kind:'resize',factor:1.25};
+  if(['make it smaller','shrink','chhota karo','इसे छोटा करो','छोटा करो'].includes(s))return {kind:'resize',factor:0.8};
+  if(['rotate right','rotate it right','rotate clockwise','इसे दाएँ घुमाओ'].includes(s))return {kind:'rotate',clockwise:true};
+  if(['rotate left','rotate it left','rotate counterclockwise','इसे बाएँ घुमाओ'].includes(s))return {kind:'rotate',clockwise:false};
+  if(['duplicate','duplicate it','copy it','इसकी कॉपी बनाओ'].includes(s))return {kind:'duplicate'};
   if(['delete','remove','delete it','remove it','delete selected mark','remove selected mark','hatao','isko hatao','इसे हटाओ','हटा दो','इसे हटा दो','हटाओ'].includes(s))return {kind:'delete'};
   for(const [color,aliases] of names) for(const alias of aliases) {
     if([alias,'recolor '+alias,'color '+alias,'make it '+alias,'change color to '+alias,alias+' karo','isko '+alias+' karo',alias+' कर दो','इसे '+alias+' कर दो',alias+' करो','इसे '+alias+' करो'].includes(s))
       return {kind:'recolor',color};
   }
   for(const [direction,aliases] of directions) for(const alias of aliases) {
-    if(['move '+alias,alias+' karo','isko '+alias+' karo',alias+' ले जाओ','इसे '+alias+' ले जाओ',alias+' करो'].includes(s))
+    if(['move '+alias,'move it '+alias,alias+' karo','isko '+alias+' karo',alias+' ले जाओ','इसे '+alias+' ले जाओ',alias+' करो'].includes(s))
       return {kind:'move',direction,distance:.06};
     if(['move far '+alias,'move '+alias+' more','thoda zyada '+alias+' karo','ज़्यादा '+alias+' ले जाओ','ज्यादा '+alias+' ले जाओ'].includes(s))
       return {kind:'move',direction,distance:.14};
   }
   return null;
 }
-export type SketchEditReview = Readonly<{scene:DrawingScene;result:DrawingScene;id:string;summary:string}>;
+export type SketchEditReview = Readonly<{scene:DrawingScene;result:DrawingScene;id:string|null;nextId:string|null;summary:string}>;
 const offsetClamp=(delta:number,low:number,high:number)=>Math.min(high,Math.max(low,delta));
 const coordClamp=(v:number)=>Math.max(0,Math.min(1,v));
 function move(e:DrawingElement, op:Extract<SketchOperation,{kind:'move'}>):DrawingElement {
@@ -103,21 +110,101 @@ function move(e:DrawingElement, op:Extract<SketchOperation,{kind:'move'}>):Drawi
   if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label')return {...e,x:coordClamp(e.x+dx),y:coordClamp(e.y+dy)};
   return e;
 }
+
+// Match an entire instruction. Multiple matches never fall back to the selection.
+function resolveEdit(elements:DrawingElement[],selected:string|null,input:string){
+  if(!input || input.length>120 || INVALID_TEXT.test(input))return null;
+  const direct=parseSketchEditCommand(input);
+  if(direct)return {mark:elements.find(e=>e.id===selected),op:direct};
+  const s=normalize(input);
+  const match=/^(make|move|rotate|delete|duplicate|remove) (?:the )?(.+)$/.exec(s);
+  if(!match)return null;
+  const [,verb,rest]=match;
+  const single=['delete','duplicate','remove'].includes(verb);
+  const parts=rest.split(' ');
+  for(let i=single?parts.length:1;i<=parts.length;i++){
+    const arg=parts.slice(i).join(' ');
+    if(!single && (!arg || arg.startsWith('it ')))continue;
+    const op=parseSketchEditCommand(single?verb:verb==='make'?'make it '+arg:verb+' '+arg);
+    if(!op)continue;
+    let ref=parts.slice(0,i).join(' ');
+    const order=/^(first|last|second|third) (.+)$/.exec(ref);
+    if(order)ref=order[2];
+    const color=names.find(([,aliases])=>aliases.some(a=>ref.startsWith(a+' ')));
+    if(color)ref=ref.slice(color[1].find(a=>ref.startsWith(a+' '))!.length+1);
+    const matches=elements.filter(e=>{
+      if(color&&e.color!==color[0])return false;
+      return ref===e.kind||ref==='mark'||ref==='#'+e.id.toLowerCase()||
+        (e.kind==='rect'&&['box','rectangle'].includes(ref))||
+        (e.kind==='ellipse'&&['circle','oval'].includes(ref))||
+        (e.kind==='label'&&ref==='label '+normalize(e.text));
+    });
+    if(!order&&matches.length>1)throw Error('Several marks match. Say first or last, specify a color, or select one and say “it”.');
+    const index=order?['first','second','third'].indexOf(order[1]):0;
+    return {mark:matches[index<0?matches.length-1:index],op};
+  }
+  return null;
+}
+
+function transform(mark:DrawingElement,op:Extract<SketchOperation,{kind:'resize'|'rotate'}>):DrawingElement {
+  if(mark.kind==='label'){
+    if(op.kind==='rotate')throw Error('Labels stay upright. Rotate a shape or stroke instead.');
+    return {...mark,size:Math.round((mark.size??20)*op.factor),w:mark.w*op.factor};
+  }
+  // Use physical board units so quarter turns preserve lengths on a 16:9 board.
+  const points:Point[]=mark.kind==='stroke'?mark.points:'x1' in mark?
+    [[mark.x1,mark.y1],[mark.x2,mark.y2]]:[[mark.x,mark.y],[mark.x+mark.w,mark.y+mark.h]];
+  const center=(values:number[])=>(Math.min(...values)+Math.max(...values))/2;
+  const cx=center(points.map(p=>p[0])),cy=center(points.map(p=>p[1]));
+  const changed=points.map(([x,y]):Point=>{
+    const dx=x-cx,dy=y-cy;
+    if(op.kind==='resize')return [cx+op.factor*dx,cy+op.factor*dy];
+    const sign=op.clockwise?1:-1;
+    return [cx-sign*dy*BOARD_H/BOARD_W,cy+sign*dx*BOARD_W/BOARD_H];
+  });
+  if(mark.kind==='stroke')return {...mark,points:changed};
+  const [[x1,y1],[x2,y2]]=changed;
+  if('x1' in mark)return {...mark,x1,y1,x2,y2};
+  return {...mark,x:Math.min(x1,x2),y:Math.min(y1,y2),w:Math.abs(x1-x2),h:Math.abs(y1-y2)};
+}
 export function prepareSketchEdit(scene:DrawingScene,id:string|null,command:string):SketchEditReview{
   const source=parseDrawingScene(scene);
-  const mark=source?.elements.find(e=>e.id===id);
-  if(!source||!mark)throw Error('Select a mark on the sketch first.');
-  const op=parseSketchEditCommand(command);
-  if(!op)throw Error('Try “make it blue”, “move left”, “delete”, “इसे नीला कर दो”, or “इसे ऊपर ले जाओ”.');
+  if(!source)throw Error('Check the drawing first.');
+  const resolved=resolveEdit(source.elements,id,command);
+  if(!resolved)throw Error('Try “make the first arrow red”, “move it left”, “duplicate”, or “इसे बड़ा करो”.');
+  const {mark,op}=resolved;
+  if(!mark)throw Error('Select a mark on the sketch or name a matching shape.');
   if(op.kind==='delete'&&source.elements.length===1)throw Error('A sketch needs at least one mark. Add another before deleting this one.');
-  const summary=op.kind==='delete'?'Delete '+mark.kind+' '+mark.id+'?':
-    op.kind==='recolor'?'Change '+mark.kind+' '+mark.id+' to '+op.color+'?':
-    'Move '+mark.kind+' '+mark.id+' '+op.direction+'?';
-  const changes=op.kind==='delete'?null:op.kind==='recolor'?{...mark,color:op.color}:move(mark,op);
-  if(changes===mark||(op.kind==='recolor'&&mark.color===op.color))throw Error('That mark is already there or already using that color.');
-  const result=parseDrawingScene({...source,elements:source.elements.flatMap(e=>e.id!==mark.id?[e]:changes?[changes]:[])});
+  const target=mark.kind+' '+mark.id;
+  let nextId:string|null=mark.id;
+  let summary:string;
+  let elements=source.elements;
+  if(op.kind==='duplicate'){
+    const copy=originalOffset(mark);
+    let number=1;
+    while(elements.some(e=>e.id==='copy'+number))number++;
+    nextId='copy'+number;
+    elements=[...elements,{...copy,id:nextId,startMs:drawingDurationMs(source)}];
+    summary='Duplicate '+target+'?';
+  }else if(op.kind==='delete'){
+    elements=elements.filter(e=>e.id!==mark.id);nextId=null;summary='Delete '+target+'?';
+  }else{
+    const change=op.kind==='recolor'?{...mark,color:op.color}:op.kind==='move'?move(mark,op):transform(mark,op);
+    if(change===mark||(op.kind==='recolor'&&mark.color===op.color))throw Error('That mark is already there or already using that color.');
+    elements=elements.map(e=>e.id===mark.id?change:e);
+    summary=op.kind==='recolor'?'Change '+target+' to '+op.color+'?':op.kind==='move'?'Move '+target+' '+op.direction+'?':
+      op.kind==='resize'?'Scale '+target+' to '+Math.round(op.factor*100)+'%?':'Rotate '+target+' 90° '+(op.clockwise?'clockwise':'counterclockwise')+'?';
+  }
+  const result=parseDrawingScene({...source,elements});
   if(!result)throw Error('The edit cannot fit on this board.');
-  return Object.freeze({scene,result,id:mark.id,summary});
+  return Object.freeze({scene,result,id,nextId,summary});
+}
+function originalOffset(mark:DrawingElement){
+  for(const direction of ['right','left','down','up'] as const){
+    const copy=move(mark,{kind:'move',direction,distance:.06});
+    if(copy!==mark)return copy;
+  }
+  throw Error('No room for a separate copy.');
 }
 export function isCurrentSketchEdit(
   review:SketchEditReview|null,scene:DrawingScene,id:string|null,focused:boolean,

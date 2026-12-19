@@ -17,6 +17,10 @@ fun main() {
   // Move the controls independently; geometry follows bounds, not an encoded position.
   val moved = checkNotNull(BluetoothObservationPolicy.inspect(listOf(title,pair.copy(bounds=Rect(200,320,530,470))),viewport))
   check(moved.pairNewDevice?.bounds == BluetoothObservationPolicy.Normalized(0.25, 0.675, 1.0, 1.0))
+  check(BluetoothObservationPolicy.pairingPosition(observed) == "middle")
+  check(BluetoothObservationPolicy.pairingPosition(moved) == "bottom")
+  check(BluetoothObservationPolicy.pairingPosition(observed.copy(elements=observed.elements + target)) == null)
+  check(BluetoothObservationPolicy.pairingPosition(observed.copy(pairNewDevice=null)) == null)
   val hindi = BluetoothObservationPolicy.inspect(listOf(title.copy(text="ब्लूटूथ"),
     pair.copy(text="नया डिवाइस जोड़ें")),viewport)
   check(hindi?.pairNewDevice?.kind == BluetoothObservationPolicy.Kind.PAIR_NEW_DEVICE)

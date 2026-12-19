@@ -24,4 +24,7 @@ tags:
 - assertVisible: "Explain the water cycle"
 - assertNotVisible: "Waiting for reply"
 - openLink: "arrow://open/skills"
-- assertVisible: "Offline Calculator"
+- scrollUntilVisible:
+    element: "Offline Calculator"
+    direction: DOWN
+    timeout: 15000

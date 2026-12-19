@@ -13,6 +13,8 @@ test('final spoken and typed localized single commands resolve only to public la
   for (const [phrase, target] of [
     ['Open CAMERA.', 'camera'], ['please launch   camera', 'camera'], ['camera kholo', 'camera'], ['कैमरा खोल दो।', 'camera'],
     ['वीडियो कैमरा खोलें', 'video-camera'], ['video camera open karo', 'video-camera'], ['वीडियो मोड खोलो', 'video-camera'],
+    ['open bluetooth','bluetooth-settings'], ['ब्लूटूथ खोलो','bluetooth-settings'], ['wifi kholo','wifi-settings'],
+    ['open display settings','display-settings'], ['बैटरी सेवर खोलो','battery-settings'],
     ['open phone settings', 'settings'], ['सेटिंग्स खोलो', 'settings'], ['launch YouTube', 'youtube'],
     ['यू ट्यूब खोलो', 'youtube'], ['कैलकुलेटर खोलो', 'calculator'], ['start calculator', 'calculator'],
   ]) assert.equal(phoneCommand(phrase)?.target, target, phrase);

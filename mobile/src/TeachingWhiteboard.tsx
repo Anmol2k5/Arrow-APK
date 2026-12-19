@@ -144,8 +144,9 @@ function BoardSession({active,onClose}:{active:boolean;onClose():void}){
     <TeachButton label="Close teaching whiteboard" onPress={onClose}/>
   </View>;
 }
-export function TeachingWhiteboard({active}:{active:boolean}){
+export function TeachingWhiteboard({active,requested}:{active:boolean;requested?:boolean}){
   const {colors:c}=useArrowTheme(),[open,setOpen]=useState(false);
+  useEffect(()=>{if(requested&&active)setOpen(true);},[requested,active]);
   return <View style={{backgroundColor:c.paper,borderWidth:1,borderColor:c.border,borderRadius:16,padding:15,gap:10}}>
     <Text accessibilityRole="header" style={{fontWeight:'700',fontSize:18,color:c.text}}>Teaching whiteboard</Text>
     {open?<BoardSession active={active} onClose={()=>setOpen(false)}/>:<>

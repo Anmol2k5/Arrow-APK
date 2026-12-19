@@ -134,7 +134,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     const exporter=native, packet=JSON.stringify(compileDrawingScene(validated));
     void operation(async()=>{
       const written=await exporter.exportSketch(packet,format);
-      if(mounted.current)setNotice(written?format.toUpperCase()+' saved to the chosen file.':'Export cancelled; no drawing was written.');
+      if(mounted.current)setNotice(written?format.toUpperCase()+' saved and verified in Android Files.':'Export cancelled; no drawing was written.');
     });
   }
   function replay(){
@@ -185,11 +185,11 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
       </View>}
       {!scene.elements.length&&<View style={row}><TeachButton label="Generate an animated sketch" disabled={busy} onPress={()=>setMode('generate')}/>
         <TeachButton label="Build a graph or diagram" disabled={busy} onPress={()=>setMode('diagrams')}/></View>}
-      {voice&&!!scene.elements.length&&<><Text style={body}>Select a mark to target it.</Text><View style={row}>
+      {voice&&!!scene.elements.length&&<><Text style={body}>Name a mark or select one below.</Text><View style={row}>
         {scene.elements.map((e,i)=><TeachButton key={e.id} label={e.kind==='label'?e.text:`Mark ${i+1}: ${e.kind}`}
           selected={selected===e.id} onPress={()=>setSelected(e.id)}/>)}</View>
         <SketchVoiceEditPanel active={active&&focus.current&&!playing&&!busy} scene={scene} selectedId={selected&&scene.elements.some(m=>m.id===selected)?selected:null}
-          onApply={v=>{if(current()){setState(h=>h.scene===scene?editSketch(h,v):h);setVoice(false);}}}/></>}
+          onApply={(v,nextId)=>{if(current()){setState(h=>h.scene===scene?editSketch(h,v):h);setSelected(nextId);}}}/></>}
       <Text accessibilityRole="header" style={header}>Save or export</Text>
       <TextInput accessibilityLabel="Saved sketch name" value={name} maxLength={72} style={input} editable={!busy}
         onChangeText={setName} placeholder="Name this drawing" placeholderTextColor={c.muted}/>
@@ -213,8 +213,9 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     }}/>
   </View>;
 }
-export function SketchStudio({active}:{active:boolean}){
+export function SketchStudio({active,requested}:{active:boolean;requested?:boolean}){
   const {colors:c}=useArrowTheme(),[open,setOpen]=useState(false);
+  useEffect(()=>{if(requested&&active)setOpen(true);},[requested,active]);
   if(Platform.OS!=='android')return null;
   return <View style={{borderRadius:16,padding:14,backgroundColor:c.paper,borderColor:c.border,borderWidth:1,gap:10}}>
     <Text accessibilityRole="header" style={{color:c.text,fontWeight:'700',fontSize:18}}>Sketch Studio</Text>

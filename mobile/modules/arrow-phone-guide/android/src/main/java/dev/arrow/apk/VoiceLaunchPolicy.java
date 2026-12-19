@@ -42,6 +42,8 @@ public final class VoiceLaunchPolicy {
   static final String PICKED="picked:", INFO="app-info:";
   static boolean fixed(String target) {
     return "camera".equals(target) || "video-camera".equals(target) || "settings".equals(target)
+        || "bluetooth-settings".equals(target) || "wifi-settings".equals(target)
+        || "display-settings".equals(target) || "battery-settings".equals(target)
         || "youtube".equals(target) || "calculator".equals(target);
   }
   static String cleanLabel(CharSequence raw) {

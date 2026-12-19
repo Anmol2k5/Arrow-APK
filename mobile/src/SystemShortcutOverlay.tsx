@@ -5,6 +5,7 @@ import { useArrowTheme } from './arrowTheme';
 
 type Status = Readonly<{ available: boolean; allowed: boolean; running: boolean }>;
 type Native = {
+  takeShortcutDestination?():Promise<string|null>;
   systemShortcutStatus(): Promise<Status>;
   openSystemShortcutPermission(): Promise<boolean>;
   startSystemShortcut(): Promise<boolean>;
@@ -12,6 +13,10 @@ type Native = {
 };
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<Native>('ArrowPhoneGuide') : null;
 const EMPTY: Status = { available: false, allowed: false, running: false };
+
+export async function takeShortcutDestination() {
+  try { return await native?.takeShortcutDestination?.(); } catch { return null; }
+}
 
 export function SystemShortcutOverlay({ active }: { active: boolean }) {
   const { colors } = useArrowTheme();
@@ -61,7 +66,7 @@ export function SystemShortcutOverlay({ active }: { active: boolean }) {
     </Pressable>;
   return <View testID="arrow-system-shortcut" style={[styles.panel, { borderColor: colors.border, backgroundColor: colors.paper }]}>
     <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Floating shortcut</Text>
-    <Text style={{ color: colors.muted }}>Optional Android shortcut for up to 10 minutes. It only reopens Arrow and never reads your screen, listens or touches another app. Android can hide it on protected screens.</Text>
+    <Text style={{ color: colors.muted }}>Optional Android shortcut for up to 10 minutes. Drag to move. Tap for Ask, Control, Draw or Explain. Each opens its tool inside Arrow. The shortcut cannot read your screen, listen or touch another app. Android can hide it on protected screens.</Text>
     <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>
       {status.running ? 'Shortcut on. Long press it to stop, or use this panel.' :
         status.allowed ? 'Android permission is on. Shortcut is off.' : 'Shortcut off. Android permission is needed before starting.'}

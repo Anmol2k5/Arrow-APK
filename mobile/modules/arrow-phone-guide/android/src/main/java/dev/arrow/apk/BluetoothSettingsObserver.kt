@@ -401,6 +401,16 @@ class BluetoothSettingsObserver : AccessibilityService() {
       )
     }
 
+    // Consume only the observation this workflow requested. Never expose raw UI.
+    fun finishPairingCheck(id: String, verify: Boolean): String? {
+      requireMain()
+      status() // expire old grants and locked-screen results first
+      if (pending?.id != id && saved?.id != id) return null
+      val result = saved?.result
+      stop()
+      return if (verify && result != null) BluetoothObservationPolicy.pairingPosition(result) else null
+    }
+
     fun stop() {
       requireMain()
       setStopped("stopped")

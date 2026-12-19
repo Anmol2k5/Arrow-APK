@@ -6,7 +6,7 @@ if [[ ! -x "$sdkmanager" ]]; then
   sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n1)"
 fi
 test -x "$sdkmanager"
-"$sdkmanager" --sdk_root="$ANDROID_HOME" --install 'platforms;android-37.0' 'build-tools;36.0.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.30.5' 'platform-tools'
+bash "$(dirname "$0")/install-sdk-packages.sh" "$sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.30.5' 'platform-tools'
 # Android's SDK package name includes .0; Expo/AGP may look for the SDK under 37.
 if [[ ! -e "$ANDROID_HOME/platforms/android-37" ]]; then
   if [[ -w "$ANDROID_HOME/platforms" ]]; then

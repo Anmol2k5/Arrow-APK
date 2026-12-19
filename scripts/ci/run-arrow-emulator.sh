@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Only starts/operates our own temporary AVD, never an attached user's phone.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "::error::Emulator setup or check failed on line $LINENO" >&2' ERR
 cd "$(dirname "$0")/../.."
 : "${ANDROID_HOME:?}"
 report="$(realpath -m "${1:?Report directory}")"
@@ -21,7 +22,7 @@ image='system-images;android-35;google_apis;x86_64'
 if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   echo 'This job requires an accessible KVM device; no emulator test ran.' >&2; exit 2
 fi
-"$sdkmanager" --sdk_root="$ANDROID_HOME" --install emulator "$image" > "$report/emulator-sdk.log"
+bash "$(dirname "$0")/install-sdk-packages.sh" "$sdkmanager" emulator "$image" > "$report/emulator-sdk.log"
 # The launcher sets search paths for the bundled QEMU/Qt libraries. Checking
 # the bare QEMU binary with ldd bypasses that setup and reports false misses.
 if "$emulator" -version > "$report/emulator-version.txt" 2>&1; then
@@ -76,7 +77,8 @@ failed=0
 if ! timeout 150 "${ad[@]}" shell am instrument -w dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
    ! grep -q 'arrow_result=PASS:' "$report/instrumentation.txt" ||
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/instrumentation.txt"; then
-  echo "Android instrumentation failed" >&2; failed=1
+  reason="$(grep -oE 'Could not (activate|find) [A-Za-z ]+' "$report/instrumentation.txt" | head -1 || true)"
+  echo "::error::Android instrumentation failed. ${reason:-See instrumentation report}" >&2; failed=1
 fi
 cat "$report/instrumentation.txt"
 export ANDROID_SERIAL="$serial"
@@ -106,7 +108,7 @@ for flow in "${flows[@]}"; do
   name="$(basename "$flow" .yaml)"
   # Synthetic test-only app state; do not run this against physical devices.
   if ! wait_for_runner_device || ! "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
-    echo "Emulator not ready for $name" >&2; failed=1; continue
+    echo "::error::Emulator not ready for $name" >&2; failed=1; continue
   fi
   if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; fi
   # Retry only a logged transport failure, never an assertion or app crash.
@@ -118,7 +120,9 @@ for flow in "${flows[@]}"; do
     fi
     if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; fi
   fi
-  echo "Failed: $name" >&2; failed=1
+  # Only publish the committed flow and step number. Never upload a screen dump.
+  line="$(grep -n -m1 -E 'FAILED|Assertion is false|Element not found' "$report/${name}.log" | cut -d: -f1 || true)"
+  echo "::error file=$flow::Maestro failed in $name (report line ${line:-unknown})" >&2; failed=1
 done
 # Standard x86 retains the full suite; overlay x86 runs the common
 # instrumentation above and the targeted Android consent flow only.

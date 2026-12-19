@@ -2,17 +2,22 @@
 // a URI or intent, launch a component, or grant the next step permission.
 import { assistantChatEndpoint, ASSISTANT_PROVIDERS, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
 import { calculateOffline } from './offlineArithmetic.ts';
-import { launchReview, PHONE_REVIEW_MS, pickedApp, type PickedApp, type LaunchReview } from './phoneCommandCore.ts';
+import { youtubeSearch, launchReview, PHONE_REVIEW_MS, pickedApp, type PickedApp, type LaunchReview } from './phoneCommandCore.ts';
 
 const targets = {
   camera: ['Camera', 'Open the system photo viewfinder. Arrow will not capture.'],
   'video-camera': ['Video camera', 'Open the video viewfinder. Arrow will not record.'],
   settings: ['Settings', 'Open system Settings. Arrow will not change anything.'],
+  'bluetooth-settings':['Bluetooth settings','Open Bluetooth settings without inspecting or changing them.'],
+  'wifi-settings':['Wi-Fi settings','Open Wi-Fi settings without changing networks.'],
+  'display-settings':['Display settings','Open display settings without changing them.'],
+  'battery-settings':['Battery saver settings','Open battery saver settings without switching power modes.'],
   calculator: ['Calculator', 'Open a supported calculator. Arrow will not enter values.'],
   youtube: ['YouTube', 'Open the official YouTube app. Arrow will not search or play anything.'],
 } as const;
 export type LaunchTarget = keyof typeof targets;
 export type WorkflowStep = Readonly<
+  { kind:'find_pairing_control' } | { kind:'youtube_search'; query:string } |
   { kind: 'open_app'; target: LaunchTarget } | { kind:'open_chosen_app' } | { kind: 'calculate'; expression: string } | { kind: 'read_note'; text: string }>;
 export type PhoneWorkflow = Readonly<{ title: string; steps: readonly WorkflowStep[] }>;
 const safeText = (s: unknown, max: number): s is string =>
@@ -30,6 +35,11 @@ export function parsePhoneWorkflow(value: unknown): PhoneWorkflow {
     if (!record(s)) throw bad();
     if (s.kind === 'open_app' && exactKeys(s,['kind','target']) && typeof s.target === 'string' && Object.hasOwn(targets,s.target)) {
       steps.push(Object.freeze({ kind:s.kind, target:s.target as LaunchTarget }));
+    } else if (s.kind==='youtube_search' && exactKeys(s,['kind','query']) && safeText(s.query,100)
+      && youtubeSearch(s.query) && !credInText.test(s.query) && !/[:/@]/.test(s.query)) {
+      steps.push(Object.freeze({kind:s.kind,query:s.query}));
+    } else if (s.kind==='find_pairing_control' && exactKeys(s,['kind'])) {
+      steps.push(Object.freeze({kind:s.kind}));
     } else if (s.kind === 'open_chosen_app' && exactKeys(s,['kind'])) {
       steps.push(Object.freeze({ kind:s.kind }));
     } else if (s.kind === 'calculate' && exactKeys(s,['kind','expression']) && typeof s.expression === 'string'
@@ -43,6 +53,8 @@ export function parsePhoneWorkflow(value: unknown): PhoneWorkflow {
 }
 
 export function describeWorkflowStep(step: WorkflowStep): { title:string; effect:string } {
+  if (step.kind==='youtube_search') return {title:'Search YouTube for “'+step.query+'”',effect:youtubeSearch(step.query)!.effect};
+  if (step.kind==='find_pairing_control') return {title:'Find Pair new device',effect:'Open Android Bluetooth Settings and check the visible pairing control once. Requires the optional read-only inspector. No pairing, settings changes or screen data sent. Return to Arrow within one minute.'};
   if (step.kind === 'open_app') { const [title,effect]=targets[step.target]; return {title:'Open '+title,effect}; }
   if (step.kind === 'open_chosen_app') return {title:'Open an app you choose',effect:'Arrow opens a local app picker. You choose the app, then separately review and approve opening it.'};
   if (step.kind === 'calculate') return {title:'Calculate '+step.expression,effect:'Evaluate on this phone without entering anything into another app.'};
@@ -61,8 +73,10 @@ export function prepareWorkflowRequest(input: ReviewInput): WorkflowRequest {
   return Object.freeze({ endpoint, token, provider:input.provider, prompt:[
     'Translate the goal into an ordered plan of 1 to 6 steps using only the following exact Arrow registry. This plans only; nothing executes.',
     'Return a single JSON object with version 1, a short title, and steps. Allowed step shapes:',
-    '{"kind":"open_app","target":"camera"} (target must be camera, video-camera, settings, calculator, or youtube);',
+    '{"kind":"open_app","target":"camera"} (target must be camera, video-camera, settings, bluetooth-settings, wifi-settings, display-settings, battery-settings, calculator, or youtube);',
     '{"kind":"open_chosen_app"} (the user, not the provider, chooses an installed app using the native picker, then approves opening it; no names, packages or parameters accepted);',
+    '{"kind":"youtube_search","query":"paper plane tutorial"} (plain search words, at most 100 characters, no links or personal data, only if explicitly asked to search YouTube);',
+    '{"kind":"find_pairing_control"} (only when asked to locate the Bluetooth Pair new device control, read-only, never pairs);',
     '{"kind":"calculate","expression":"125 * 8"} (exactly two decimal numbers and one operator + - * /);',
     '{"kind":"read_note","text":"A short plain-text instruction for the user to perform manually."}',
     'No other fields, URLs, packages, clicks, credentials, data collection, navigation destinations, purchases, messages, or automation. Unsupported requests can only produce a note honestly describing what Arrow cannot do. Do not claim any step completed.',
@@ -84,10 +98,13 @@ export async function requestPhoneWorkflow(review: WorkflowRequest, signal: Abor
   return parsePhoneWorkflow(raw);
 }
 
-type Phase = 'ready'|'picking'|'chosen'|'checking'|'review'|'dispatching'|'return'|'retry'|'local_result'|'done';
+type Phase = 'inspecting'|'evidence'|'verified'|'ready'|'picking'|'chosen'|'checking'|'review'|'dispatching'|'return'|'retry'|'local_result'|'done';
 type WorkflowState = Readonly<{ workflow:PhoneWorkflow; index:number; revision:number; phase:Phase;
-  observed:readonly ('local'|'user_confirmed')[]; preview?:LaunchReview; picked?:PickedApp; at?:number; result?:string }>;
+  observed:readonly ('local'|'user_confirmed'|'verified')[]; observation?:string; preview?:LaunchReview; picked?:PickedApp; at?:number; result?:string }>;
 type Event = { type:'blur'|'background'|'retry' } | {type:'pick'|'prepare'|'local'|'saw'|'continue'; revision:number}
+  | {type:'inspect';revision:number}
+  | {type:'started';revision:number;id:unknown}
+  | {type:'checked';revision:number;id:string;position:unknown}
   | {type:'chosen'; revision:number; raw:unknown}
   | {type:'resolved'; revision:number; raw:unknown; now:number} | {type:'confirm'; revision:number; now:number}
   | {type:'dispatched'; revision:number; accepted:boolean};
@@ -108,7 +125,22 @@ export function nextWorkflow(state: WorkflowState, event: Event): WorkflowState 
     return phase==='review'||phase==='checking'||phase==='chosen'?move('ready'):state;
   if (event.type === 'retry') return phase==='retry'?move('ready'):state;
   if (!('revision' in event) || event.revision !== state.revision || !step) return state;
-  if (step.kind==='open_app' || step.kind==='open_chosen_app') {
+  if (step.kind==='find_pairing_control') {
+    if(phase==='ready'&&event.type==='inspect')return move('inspecting');
+    if(phase==='inspecting'&&event.type==='started'){
+      return typeof event.id==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(event.id)
+        ? {...move('evidence'),observation:event.id} : move('retry');
+    }
+    if(phase==='evidence'&&event.type==='checked'&&state.observation===event.id){
+      const position=event.position;
+      return position==='top'||position==='middle'||position==='bottom'
+        ? {...move('verified'),result:'Found one enabled Pair new device control in the '+position+' third of the inspected screen. No device was paired.'}
+        : move('retry');
+    }
+    if(phase==='verified'&&event.type==='continue')return {...next(false),observed:[...observed,'verified']};
+    return state;
+  }
+  if (step.kind==='open_app' || step.kind==='open_chosen_app' || step.kind==='youtube_search') {
     const dynamic=step.kind==='open_chosen_app';
     if (dynamic && event.type==='pick' && (phase==='ready'||phase==='chosen')) return move('picking');
     if (dynamic && event.type==='chosen' && phase==='picking') {
@@ -117,7 +149,9 @@ export function nextWorkflow(state: WorkflowState, event: Event): WorkflowState 
     if (event.type==='prepare' && ((!dynamic && phase==='ready') || (dynamic && phase==='chosen' && state.picked)))
       return {...move('checking'),picked:state.picked};
     if (event.type==='resolved' && phase==='checking') {
-      const preview=step.kind==='open_app'
+      const preview=step.kind==='youtube_search'
+        ? launchReview(event.raw,'com.google.android.youtube','YouTube search',step.query)
+        : step.kind==='open_app'
         ? launchReview(event.raw,step.target==='youtube'?'com.google.android.youtube':undefined,targets[step.target][0])
         : state.picked ? launchReview(event.raw,state.picked.packageName,state.picked.label) : null;
       return preview && Number.isFinite(event.now) && event.now>=0 ? {...move('review'),preview,at:event.now}:move('retry');

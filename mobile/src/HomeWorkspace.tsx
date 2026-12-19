@@ -10,6 +10,7 @@ import { loadSkills, SKILL_STORE_KEY } from './promptSkillsCore';
 import { favoritePreviews, HOME_DRAFT_LIMIT, homeDraft, recentTitles } from './homeWorkspaceCore';
 
 type Props = {
+  control?:boolean; locate?:(y:number)=>void;
   active: boolean; onDraft(value: string): void; onChat(): void; onTasks(): void; onSkills(): void;
 };
 const skills = { getItem: () => SecureStore.getItemAsync(SKILL_STORE_KEY) };
@@ -29,7 +30,7 @@ function Control({ label, primary, disabled, onPress }: {
 
 /** Local composer. Neither tapping a template nor a launcher shortcut sends, records, or starts a task. */
 export function HomeWorkspace(props: Props) {
-  return <><HomeDrafts {...props} /><PhoneCommands active={props.active} /><ReviewedTextShare active={props.active} /><PhoneWorkflowPanel active={props.active} /></>;
+  return <><HomeDrafts {...props} /><View onLayout={e=>props.locate?.(e.nativeEvent.layout.y)}><PhoneCommands requested={props.control} active={props.active} /></View><ReviewedTextShare active={props.active} /><PhoneWorkflowPanel active={props.active} /></>;
 }
 
 function HomeDrafts({ active, onDraft, onChat, onSkills, onTasks }: Props) {

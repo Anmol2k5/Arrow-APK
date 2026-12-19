@@ -21,9 +21,10 @@ type Speech = {
 const launcher = Platform.OS === 'android' ? requireOptionalNativeModule<Launcher>('ArrowPhoneGuide') : null;
 const speech = Platform.OS === 'android' && Number(Platform.Version) >= 33 ? requireOptionalNativeModule<Speech>('ArrowLocalAssistantVoice') : null;
 
-export function PhoneCommands({ active }: { active: boolean }) {
+export function PhoneCommands({active,requested}:{active:boolean;requested?:boolean}){
   const { colors } = useArrowTheme();
   const [expanded, setExpanded] = useState(false);
+  useEffect(()=>{if(requested&&active)setExpanded(true);},[requested,active]);
   const [selection, setSelection] = useState<PickedApp | null>(null);
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState<string | null>(null);
@@ -182,7 +183,7 @@ export function PhoneCommands({ active }: { active: boolean }) {
       setExpanded(!expanded);
     })}
     {expanded && <>
-      <Text style={[s.body, { color: colors.muted }]}>Shortcuts: Camera, Video camera, Settings, YouTube, Calculator. For another app, choose its launcher first.</Text>
+      <Text style={[s.body, { color: colors.muted }]}>Open Camera, Video camera, Settings, Bluetooth, Wi-Fi, Display settings, Battery saver, YouTube or Calculator. For another app, choose its launcher first.</Text>
       {btn(selection ? 'Choose a different app' : 'Choose an installed app', () => void chooseApp(), busy)}
       {selection && <Text selectable style={{ color: colors.text }}>Selected: {selection.label} ({selection.packageName}). Say “open selected app” or “open selected app info”.</Text>}
       <TextInput accessibilityLabel="Local phone command" value={draft} editable={!busy} maxLength={PHONE_COMMAND_LIMIT}

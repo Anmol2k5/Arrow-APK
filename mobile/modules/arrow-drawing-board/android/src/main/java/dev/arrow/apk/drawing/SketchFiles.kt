@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.DocumentsContract
@@ -54,7 +53,7 @@ internal class SketchFiles {
     val f=file(a);val out=f.startWrite()
     try {out.write(data);f.finishWrite(out)}catch(e:Exception){f.failWrite(out);throw e}
   }
-  fun writeDocument(a:Activity,uri:Uri,bmp:Bitmap?,svg:ByteArray){
+  fun writeDocument(a:Activity,uri:Uri,data:ByteArray){
     require(uri.scheme=="content" && uri.query==null && uri.fragment==null && DocumentsContract.isDocumentUri(a,uri))
     val expected=when(uri.authority){
       "com.android.externalstorage.documents"->"com.android.externalstorage"
@@ -65,10 +64,12 @@ internal class SketchFiles {
     val provider=a.packageManager.resolveContentProvider(uri.authority!!,0)
     require(provider?.packageName==expected && (provider.applicationInfo.flags and
       (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0)
-    val stream=checkNotNull(a.contentResolver.openOutputStream(uri,"wt"))
-    stream.use {
-      if(bmp!=null)check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))
-      else {require(svg.size in 1..600_000);it.write(svg)}
+    require(data.size in 1..5_000_000)
+    checkNotNull(a.contentResolver.openOutputStream(uri,"wt")).use { it.write(data) }
+    // Providers can acknowledge a partial write. Read only our chosen document,
+    // compare incrementally and fail on truncation, changed bytes or a stale tail.
+    checkNotNull(a.contentResolver.openInputStream(uri)).use { input ->
+      ExportCheck.verify(data,input)
     }
   }
 }

@@ -8,7 +8,8 @@ tags: [android, offline, overlay]
 - tapOn: "This Phone"
 - tapOn: "Settings"
 - scrollUntilVisible:
-    element: "Open Android overlay settings"
+    element:
+      id: "arrow-overlay-start"
     direction: DOWN
     timeout: 30000
 - assertVisible:

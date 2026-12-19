@@ -19,7 +19,7 @@ import { NanoLocalText } from './NanoLocalText';
 import { PromptSkills } from './PromptSkills';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { SketchStudio } from './SketchStudio';
-import { SystemShortcutOverlay } from './SystemShortcutOverlay';
+import { SystemShortcutOverlay, takeShortcutDestination } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
@@ -561,7 +561,41 @@ function ArrowHome() {
     if (onPhone) phoneScroll.current?.scrollTo({ y: 0, animated: false });
   }, [onPhone, nav.tab]);
 
+  const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'>();
+  const offsets = useRef<Partial<Record<'Draw'|'Explain'|'Control',number>>>({});
+  function locate(tool:'Draw'|'Explain'|'Control', y:number) {
+    offsets.current[tool]=y;
+    if(shortcut===tool) phoneScroll.current?.scrollTo({y,animated:false});
+  }
+  useEffect(() => {
+    if(!shortcut)return;
+    const frame=requestAnimationFrame(()=>{
+      const y=offsets.current[shortcut];
+      if(y!==undefined)phoneScroll.current?.scrollTo({y,animated:false});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[shortcut]);
+  useEffect(() => {
+    let live=true;
+    async function route(){
+      const destination=await takeShortcutDestination();
+      if(!live||AppState.currentState!=='active')return;
+      if(destination==='Ask')go('chat');
+      if(destination==='Control'||destination==='Draw'||destination==='Explain'){
+        go(destination==='Control'?'home':'skills');
+        setShortcut(destination);
+      }
+    }
+    const subscription=AppState.addEventListener('change', state=>{
+      if(state==='active')void route();
+      else setShortcut(undefined);
+    });
+    if(AppState.currentState==='active')void route();
+    return ()=>{live=false;subscription.remove();};
+  },[]);
+
   function go(tab: PhoneTab) {
+    setShortcut(undefined);
     Keyboard.dismiss();
     setFocusTasks(false);
     dispatch({ type: 'tab', tab });
@@ -685,7 +719,7 @@ function ArrowHome() {
                 {phoneGuideAvailable && <Button title="Ask about a screen" secondary onPress={openGuide} />}
               </View>
             </View>
-            <HomeWorkspace active={activePhoneTab('home')} onDraft={(text) => {
+            <HomeWorkspace control={shortcut==='Control'} locate={y=>locate('Control',y)} active={activePhoneTab('home')} onDraft={(text) => {
               setExternalDraft({ id: ++draftSequence.current, text }); go('chat');
             }} onChat={() => go('chat')} onSkills={() => go('skills')} onTasks={openTaskPlan} />
             <View style={styles.panel}>
@@ -705,9 +739,9 @@ function ArrowHome() {
           </View>
           {nav.tab === 'skills' && <>
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
-            <TeachingWhiteboard active={activePhoneTab('skills')} />
+            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard requested={shortcut==='Explain'} active={activePhoneTab('skills')} /></View>
             <OfflineCalculator active={activePhoneTab('skills')} />
-            <SketchStudio active={activePhoneTab('skills')} />
+            <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={activePhoneTab('skills')} /></View>
             <NanoLocalText active={activePhoneTab('skills')} />
             {phoneGuideAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Phone Guide and saved workflows</Text>

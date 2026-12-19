@@ -128,3 +128,37 @@ test('symbolic open chosen app waits through the native chooser blur; picker res
   const reviewed=go(previewing,'resolved',{raw:bound,now:100});assert.equal(reviewed.phase,'review');
   assert.equal(go(reviewed,'blur').phase,'ready');assert.equal(go(reviewed,'confirm',{now:101}).phase,'dispatching');
 });
+
+test('pairing inspection blocks self-report, stale observations, false positives and step replay',()=>{
+ const plan=parsePhoneWorkflow({...fixture,steps:[{kind:'find_pairing_control'},fixture.steps[1]]});
+ const start=newWorkflow(plan,10);
+ const opening=go(start,'inspect');
+ assert.equal(go(opening,'background'),opening);
+ assert.equal(go(opening,'started',{id:'bad'}).phase,'retry');
+ const id=ticket.token, waiting=go(opening,'started',{id});
+ for(const event of ['local','saw','continue','inspect','confirm'])assert.equal(go(waiting,event),waiting);
+ assert.equal(go(waiting,'checked',{id:'other',position:'middle'}),waiting);
+ for(const position of [undefined,null,'paired','success',false,{}])
+   assert.equal(go(waiting,'checked',{id,position}).phase,'retry');
+ const result=go(waiting,'checked',{id,position:'bottom'});
+ assert.equal(result.phase,'verified');assert.match(result.result,/bottom/);assert.equal(result.index,0);
+ const next=go(result,'continue');
+ assert.deepEqual(next.observed,['verified']);assert.equal(next.index,1);assert.equal(next.phase,'ready');
+ assert.equal(go(next,'checked',{id,position:'top'}),next);
+ assert.throws(()=>parsePhoneWorkflow({...fixture,steps:[{kind:'find_pairing_control',id}]}));
+});
+test('search handoff binds the reviewed query to the official YouTube package and cannot claim success',()=>{
+ const query='paper plane tutorial';
+ const plan=parsePhoneWorkflow({...fixture,steps:[{kind:'youtube_search',query}]});
+ const checking=go(newWorkflow(plan,1),'prepare');
+ const raw={...ticket,packageName:'com.google.android.youtube',label:'YouTube search',query};
+ for(const change of [{query:'other'},{packageName:'example.app'},{label:'YouTube'}])
+   assert.equal(go(checking,'resolved',{raw:{...raw,...change},now:0}).phase,'retry');
+ const review=go(checking,'resolved',{raw,now:10});
+ assert.equal(review.phase,'review');
+ const launched=go(go(review,'confirm',{now:11}),'dispatched',{accepted:true});
+ assert.equal(launched.phase,'return');assert.deepEqual(launched.observed,[]);
+ assert.deepEqual(go(launched,'saw').observed,['user_confirmed']);
+ for(const q of ['https://example.com','me@example.org','a\nb','', 'a'.repeat(101)])
+   assert.throws(()=>parsePhoneWorkflow({...fixture,steps:[{kind:'youtube_search',query:q}]}));
+});

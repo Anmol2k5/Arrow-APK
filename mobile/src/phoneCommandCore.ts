@@ -13,6 +13,10 @@ const defs = [
   ['camera', 'Camera', 'Open the photo viewfinder. Arrow will not take a picture.', ['camera', 'कैमरा', 'कैमेरा']],
   ['video-camera', 'Video camera', 'Open the video viewfinder. Arrow will not record.', ['video camera', 'video mode', 'वीडियो कैमरा', 'वीडियो मोड']],
   ['settings', 'Settings', 'Open Android Settings. No settings will be changed.', ['settings', 'phone settings', 'सेटिंग्स', 'सेटिंग']],
+  ['bluetooth-settings','Bluetooth settings','Open Bluetooth settings without inspecting or changing them.', ['bluetooth','bluetooth settings','ब्लूटूथ','ब्लूटूथ सेटिंग्स']],
+  ['wifi-settings','Wi-Fi settings','Open Wi-Fi settings without changing networks.', ['wifi','wi-fi','wi fi','wifi settings','wi-fi settings','वाईफाई','वाई-फाई']],
+  ['display-settings','Display settings','Open display settings without changing them.', ['display settings','डिस्प्ले सेटिंग्स']],
+  ['battery-settings','Battery saver settings','Open battery saver settings without switching power modes.', ['battery saver','battery saver settings','बैटरी सेवर']],
   ['calculator', 'Calculator', 'Open the calculator; no numbers or keys will be entered.', ['calculator', 'कैलकुलेटर', 'कैलकुलेटर ऐप']],
   ['youtube', 'YouTube', 'Open YouTube. Arrow will not play or send anything.', ['youtube', 'you tube', 'यूट्यूब', 'यू ट्यूब']],
 ] as const;

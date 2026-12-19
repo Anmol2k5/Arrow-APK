@@ -3,11 +3,14 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
 import { ASSISTANT_PROVIDERS, ASSISTANT_PROVIDER_LABELS, type AssistantProvider } from './assistantTransport';
-import { describeWorkflowStep, newWorkflow, nextWorkflow, prepareWorkflowRequest, requestPhoneWorkflow,
+import { parsePhoneWorkflow, describeWorkflowStep, newWorkflow, nextWorkflow, prepareWorkflowRequest, requestPhoneWorkflow,
   type WorkflowRequest, type WorkflowState, type WorkflowEvent } from './phoneWorkflow';
 import { PHONE_REVIEW_MS, previewToken } from './phoneCommandCore';
 
 type Launch = {
+  previewYouTubeSearch(query:string):Promise<unknown>;
+  startBluetoothInspection():Promise<string>;
+  finishPairingCheck(id:string,verify:boolean):Promise<unknown>;
   pickLaunchApp?():Promise<unknown>;
   previewVoiceLaunch(target:string):Promise<unknown>;
   cancelVoiceLaunch(token:string):Promise<void>;
@@ -29,6 +32,7 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
   function cancelToken(token:string) { try { void launch?.cancelVoiceLaunch?.(token).catch(()=>{}); } catch { /* already gone */ } }
   function update(next:WorkflowState|null, consumed=false) {
     const old=current.current; current.current=next;
+    if(old?.observation && old!==next)void launch?.finishPairingCheck(old.observation,false).catch(()=>{});
     if (old?.preview && old!==next && !consumed) cancelToken(old.preview.token);
     if (alive.current) setState(next);
   }
@@ -97,16 +101,38 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
     if(alive.current && mountedAt() && current.current===picking)
       change({type:'chosen',revision:picking.revision,raw});
   }
+  const reading=useRef(false);
+  async function inspect(plan:WorkflowState) {
+    if(!foreground()||current.current!==plan||!launch?.startBluetoothInspection)return;
+    const started=change({type:'inspect',revision:plan.revision});
+    if(!started||started.phase!=='inspecting')return;
+    setNote('');
+    let id:string|undefined;
+    try{id=await launch.startBluetoothInspection();}catch{
+      if(current.current===started)setNote('Check Android 13+ and the optional Bluetooth inspector in Arrow Settings.');
+    }
+    if(current.current===started)change({type:'started',revision:started.revision,id});
+    else if(id)void launch.finishPairingCheck(id,false).catch(()=>{});
+  }
+  async function verify(plan:WorkflowState) {
+    if(!foreground()||reading.current||current.current!==plan||!plan.observation)return;
+    reading.current=true;
+    const id=plan.observation;
+    let position:unknown;
+    try{position=await launch?.finishPairingCheck(id,true);}catch{position=null;}
+    finally{reading.current=false;}
+    if(current.current===plan)change({type:'checked',revision:plan.revision,id,position:foreground()?position:null});
+  }
   async function preview(plan:WorkflowState) {
     if (!foreground() || current.current!==plan || !launch?.previewVoiceLaunch) return;
     const step=plan.workflow.steps[plan.index];
     const target=step?.kind==='open_app'?step.target:step?.kind==='open_chosen_app'?plan.picked?.id:null;
-    if(!target)return;
+    if(!target&&step?.kind!=='youtube_search')return;
     const checking=change({type:'prepare',revision:plan.revision});
     if (!checking || checking.phase!=='checking') return;
     setNote('');
     let raw:unknown;
-    try {raw=await launch.previewVoiceLaunch(target);} catch {raw=null;}
+    try {raw=step.kind==='youtube_search'?await launch.previewYouTubeSearch(step.query):await launch.previewVoiceLaunch(target!);} catch {raw=null;}
     if(!foreground() || current.current!==checking) {
       const token=previewToken(raw);if(token)cancelToken(token);return;
     }
@@ -137,6 +163,11 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
     <Text style={body}>Ask your selected AI provider for steps. Review them yourself. Only your taps can run them.</Text>
     {!open?btn('Open phone workflow planner',()=>{if(active&&mountedAt())setOpen(true);},{primary:true}):<>
       {!state&&!review&&<>
+        {btn('Try offline Bluetooth check',()=>{
+          if(!foreground()||current.current||flight.current)return;
+          wipeInputs(); setNote('');
+          update(newWorkflow(parsePhoneWorkflow({version:1,title:'Locate Bluetooth pairing',steps:[{kind:'find_pairing_control'}]}),++revision.current));
+        })}
         <TextInput accessibilityLabel="Phone workflow goal" style={input} placeholder="e.g. Calculate 125 × 8, then open the calculator"
           placeholderTextColor={c.muted} value={form.goal} maxLength={420} onChangeText={goal=>edit({goal})}/>
         <TextInput accessibilityLabel="Phone planner relay HTTPS address" style={input} placeholder="https://your-relay" keyboardType="url"
@@ -157,18 +188,26 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
       </>}
       {state&&<>
         <Text accessibilityRole="header" style={hdr}>Proposed workflow: {state.workflow.title}</Text>
-        <Text style={body}>The provider proposes these steps; it cannot approve or perform them here.</Text>
+        <Text style={body}>Review each proposed step. Only your approval can start it.</Text>
         {state.workflow.steps.map((item,index)=><Text key={index} style={index===state.index?tone:body}>
           {index+1}. {describeWorkflowStep(item).title}{index<state.index?' ✓':''}</Text>)}
         {state.phase==='done'?<Text accessibilityLiveRegion="polite" style={tone}>
-          Workflow complete. Android destinations marked by you: {state.observed.filter(x=>x==='user_confirmed').length}. Completed inside Arrow: {state.observed.filter(x=>x==='local').length}.
+          Workflow complete. Verified with Android: {state.observed.filter(x=>x==='verified').length}. Android destinations marked by you: {state.observed.filter(x=>x==='user_confirmed').length}. Completed inside Arrow: {state.observed.filter(x=>x==='local').length}.
         </Text>:description&&<View style={[s.card,{borderColor:c.border,backgroundColor:c.surface}]}>
           <Text accessibilityRole="header" style={hdr}>Step {state.index+1}: {description.title}</Text>
           <Text selectable style={body}>{description.effect}</Text>
-          {state.phase==='ready'&&(step?.kind==='open_app'
+          {state.phase==='ready'&&(step?.kind==='find_pairing_control'
+            ?btn('Approve one Bluetooth inspection',()=>void inspect(state),{primary:true})
+            :step?.kind==='open_app'||step?.kind==='youtube_search'
             ?btn('Preview Android step',()=>void preview(state),{primary:true})
             :step?.kind==='open_chosen_app'?btn('Choose an app for this step',()=>void pick(state),{primary:true,disabled:!launch.pickLaunchApp})
             :btn(step?.kind==='calculate'?'Run local calculation':'Mark note read',()=>{if(foreground()&&current.current===state)change({type:'local',revision:state.revision});},{primary:true}))}
+          {state.phase==='inspecting'&&<Text style={body}>Opening Bluetooth Settings…</Text>}
+          {state.phase==='evidence'&&btn('Check inspected screen',()=>void verify(state),{primary:true})}
+          {state.phase==='verified'&&<>
+            <Text accessibilityLiveRegion="polite" style={tone}>{state.result}</Text>
+            {btn('Continue after verified check',()=>{if(foreground()&&current.current===state)change({type:'continue',revision:state.revision});},{primary:true})}
+          </>}
           {state.phase==='picking'&&<Text accessibilityLiveRegion="polite" style={body}>Waiting for your local app selection…</Text>}
           {state.phase==='chosen'&&state.picked&&<>
             <Text selectable style={tone}>Selected: {state.picked.label} ({state.picked.packageName}). Nothing opened.</Text>
@@ -178,7 +217,8 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
           {state.phase==='checking'&&<Text accessibilityLiveRegion="polite" style={body}>Finding Android destination…</Text>}
           {state.phase==='review'&&state.preview&&<>
             <Text selectable style={tone}>Exact destination: {state.preview.label} ({state.preview.packageName})</Text>
-            {btn('Approve and open this step',()=>void run(state),{primary:true})}
+            {step?.kind==='youtube_search'&&<Text selectable style={tone}>Exact search words: {step.query}</Text>}
+            {btn('Approve and open this step' ,()=>void run(state),{primary:true})}
             {btn('Cancel step preview',()=>{if(current.current===state)change({type:'blur'});})}
           </>}
           {state.phase==='dispatching'&&<Text accessibilityLiveRegion="polite" style={body}>Waiting for Android to accept this one action…</Text>}

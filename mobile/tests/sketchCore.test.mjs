@@ -97,3 +97,27 @@ test('review binding fails for stale scene identity, changed selection, or backg
  assert.ok(!isCurrentSketchEdit(review,scene,'caption',true));
  assert.ok(!isCurrentSketchEdit(review,scene,'tip',false));
 });
+test('follow-ups bind to the named object, then the new copy, without touching unrelated marks',()=>{
+ const review=prepareSketchEdit(scene,null,'make the first arrow red');
+ assert.equal(review.nextId,'tip');
+ assert.equal(review.result.elements[1].color,'rose');
+ assert.ok(isCurrentSketchEdit(review,scene,null,true));
+ assert.ok(!isCurrentSketchEdit(review,scene,'box',true));
+ const copy=prepareSketchEdit(review.result,review.nextId,'duplicate the red arrow');
+ assert.equal(copy.nextId,'copy1');
+ const moved=prepareSketchEdit(copy.result,copy.nextId,'move it left');
+ assert.deepEqual(moved.result.elements.slice(0,3),review.result.elements);
+ assert.ok(moved.result.elements[3].x1<copy.result.elements[3].x1);
+ assert.throws(()=>prepareSketchEdit(copy.result,'tip','delete the red arrow'),/Several/);
+ assert.equal(prepareSketchEdit(copy.result,null,'delete the last arrow').result.elements.length,3);
+});
+test('quarter turns preserve physical length, size and shape limits fail closed',()=>{
+ const rotated=prepareSketchEdit(scene,null,'rotate the arrow right').result.elements[1];
+ const length=m=>Math.hypot((m.x2-m.x1)*640,(m.y2-m.y1)*360);
+ assert.ok(Math.abs(length(rotated)-length(arrow))<1e-6);
+ assert.equal(prepareSketchEdit(scene,'box','इसे बड़ा करो').result.elements[0].w,.375);
+ assert.throws(()=>prepareSketchEdit(scene,null,'rotate the label right'),/upright/);
+ assert.throws(()=>prepareSketchEdit(scene,'tip','move the circle left'),/matching/);
+ assert.throws(()=>prepareSketchEdit(scene,'tip','make the arrow red then delete'));
+ assert.throws(()=>prepareSketchEdit({...scene,elements:[{...shape,x:0}]},'box','make it bigger'),/fit/);
+});

@@ -45,6 +45,17 @@ internal object BluetoothObservationPolicy {
 
   data class Result(val elements: List<Element>, val pairNewDevice: Element?)
 
+  fun pairingPosition(result: Result): String? {
+    val match = result.elements.singleOrNull { it.kind == Kind.PAIR_NEW_DEVICE } ?: return null
+    if (match != result.pairNewDevice || !match.enabled || !match.bounds.valid()) return null
+    val center = (match.bounds.top + match.bounds.bottom) / 2
+    return when {
+      center < 1.0 / 3 -> "top"
+      center < 2.0 / 3 -> "middle"
+      else -> "bottom"
+    }
+  }
+
   private val aliases = mapOf(
     "bluetooth" to Kind.BLUETOOTH,
     "ब्लूटूथ" to Kind.BLUETOOTH,
