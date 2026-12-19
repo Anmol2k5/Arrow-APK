@@ -79,6 +79,10 @@ jobs:
             sudo chmod g+rw /dev/kvm
           fi
           test -w /dev/kvm
+      - name: Install emulator host audio runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0
       - name: Run fresh-install instrumentation and Maestro
         run: |
           out="$RUNNER_TEMP/arrow-emu-artifacts"

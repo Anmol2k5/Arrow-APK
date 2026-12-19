@@ -22,7 +22,13 @@ if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   echo 'This job requires an accessible KVM device; no emulator test ran.' >&2; exit 2
 fi
 "$sdkmanager" --sdk_root="$ANDROID_HOME" --install emulator "$image" > "$report/emulator-sdk.log"
-"$emulator" -version | head -10 > "$report/emulator-version.txt"
+qemu="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+ldd "$qemu" > "$report/emulator-host-libraries.txt"
+if grep -Fq 'not found' "$report/emulator-host-libraries.txt"; then
+  grep -F 'not found' "$report/emulator-host-libraries.txt" >&2
+  exit 2
+fi
+"$emulator" -version > "$report/emulator-version.txt" 2>&1
 "$sdkmanager" --sdk_root="$ANDROID_HOME" --list_installed > "$report/installed-sdk.txt"
 # Version-pinned official Maestro archive, not an installation script.
 curl -fsSL --retry 2 --max-time 240 \
