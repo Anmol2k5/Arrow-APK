@@ -106,3 +106,23 @@ No original test was removed. The final release candidate uses
 - Exact APK download, verification and hosted/emulator outcomes must be
   reported from their own build runs. A physical handset, real YouTube handler,
   live provider, Gemini Nano, and audible TTS have not been tested here.
+
+## Expanded phone workflow and drawing studio
+
+- Resumed the tested product checkpoint on the approved Android branch;
+  no baseline test files or supported features were removed.
+- Application tests: 217 passed, including 30 new workflow, sketch, overlay,
+  diagram, and saved lesson cases. The relay and packaging checks run
+  separately in the release workflow; they are not app tests.
+- Mocked React Native component traversal passed for reviewed phone actions,
+  offline teaching playback, drawing tools, brush/eraser/history, local
+  sketch storage, PNG/SVG bridge requests, reviewed creative generation and
+  foreground speech edits. The structured AI planner also exercised a
+  real local HTTPS mock relay.
+- Expo config tests require opt-in permission and exact service declaration
+  for the separate Overlay profile; Standard/Nano may not request overlay
+  permission. Android binaries and physical OS grant/revocation results are
+  evaluated separately.
+- No handset camera/app dispatch, actual Android PNG/SVG picker artifacts,
+  audible narrator, live service generation, AICore inference or Play
+  distribution verification is claimed by these local checks.

@@ -107,6 +107,14 @@ class PhoneGuideModule : Module() {
       clearAppLaunch()
       voiceLaunch.previewSearch(requireLaunchActivity(), query)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("pickTextShareApp") { promise: expo.modules.kotlin.Promise ->
+      clearAppLaunch()
+      voiceLaunch.pickShare(requireLaunchActivity()) { chosen -> promise.resolve(chosen) }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewTextShare") { target: String, text: String ->
+      clearAppLaunch()
+      voiceLaunch.previewShare(requireLaunchActivity(), target, text)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("cancelVoiceLaunch") { token: String ->
       voiceLaunch.cancel(token)
     }.runOnQueue(Queues.MAIN)
@@ -116,6 +124,22 @@ class PhoneGuideModule : Module() {
     OnActivityEntersBackground { onMain { voiceLaunch.stop() } }
     OnActivityDestroys { onMain { voiceLaunch.clear() } }
     OnDestroy { onMain { voiceLaunch.destroy() } }
+
+    AsyncFunction("systemShortcutStatus") {
+      val context = checkNotNull(appContext.reactContext)
+      mapOf("available" to ArrowShortcutOverlayService.available(context),
+        "allowed" to ArrowShortcutOverlayService.allowed(context),
+        "running" to ArrowShortcutOverlayService.running())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openSystemShortcutPermission") {
+      ArrowShortcutOverlayService.openPermissionSettings(requireLaunchActivity())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startSystemShortcut") {
+      ArrowShortcutOverlayService.start(requireLaunchActivity())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopSystemShortcut") {
+      ArrowShortcutOverlayService.stop(appContext.reactContext)
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("open") {
       check(Build.VERSION.SDK_INT >= 33) { "Phone Guide needs Android 13 or later." }

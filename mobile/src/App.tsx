@@ -18,6 +18,8 @@ import { OfflineCalculator } from './OfflineCalculator';
 import { NanoLocalText } from './NanoLocalText';
 import { PromptSkills } from './PromptSkills';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
+import { SketchStudio } from './SketchStudio';
+import { SystemShortcutOverlay } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
@@ -705,6 +707,7 @@ function ArrowHome() {
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
             <TeachingWhiteboard active={activePhoneTab('skills')} />
             <OfflineCalculator active={activePhoneTab('skills')} />
+            <SketchStudio active={activePhoneTab('skills')} />
             <NanoLocalText active={activePhoneTab('skills')} />
             {phoneGuideAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Phone Guide and saved workflows</Text>
@@ -750,6 +753,7 @@ function ArrowHome() {
                 <Button title="Open Android app settings" secondary onPress={() => { void Linking.openSettings().catch(() => Alert.alert('Settings', 'Could not open app settings.')); }} />
               </View>
             </View>
+            <SystemShortcutOverlay active={activePhoneTab('settings')} />
             <AssistantLocalData active={activePhoneTab('settings')} section="settings" />
             {deviceFixtureAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Advanced and diagnostics</Text>

@@ -1,6 +1,15 @@
 package dev.arrow.apk.drawing
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
+import android.graphics.Bitmap
+import expo.modules.kotlin.activityresult.AppContextActivityResultLauncher
+import expo.modules.kotlin.functions.Coroutine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import android.net.Uri
+import android.view.View
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -20,7 +29,52 @@ import org.json.JSONArray
 import kotlin.math.ceil
 
 class ArrowDrawingBoardModule : Module() {
+  private val sketchFiles = SketchFiles()
+  private lateinit var document: AppContextActivityResultLauncher<String,Uri?>
+  private fun foreground():Activity {
+    val a=checkNotNull(appContext.currentActivity)
+    check(a.hasWindowFocus() && !a.isFinishing && !a.isDestroyed &&
+      a.getSystemService(KeyguardManager::class.java)?.isDeviceLocked==false)
+    return a
+  }
   override fun definition() = ModuleDefinition {
+    RegisterActivityContracts { document=registerForActivityResult(SketchDocumentContract()) }
+    OnDestroy { sketchFiles.invalidate() }
+    AsyncFunction("loadSketchShelf") Coroutine { ->
+      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      withContext(Dispatchers.IO){sketchFiles.read(a)}
+    }
+    AsyncFunction("storeSketchShelf") Coroutine { json:String ->
+      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      withContext(Dispatchers.IO){sketchFiles.write(a,json)}
+    }
+    AsyncFunction("exportSketch") Coroutine { packet:String, format:String ->
+      require(format=="svg"||format=="png")
+      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      val token=sketchFiles.begin()
+      var bmp:Bitmap?=null
+      try {
+        val out=withContext(Dispatchers.Main.immediate){
+          check(foreground()===a)
+          val board=ArrowDrawingBoardView(a,appContext)
+          if(format=="svg") board.vectorExport(packet).toByteArray(Charsets.UTF_8)
+          else {
+            board.setExportPacket(packet)
+            val mode=View.MeasureSpec.EXACTLY
+            board.measure(View.MeasureSpec.makeMeasureSpec(1280,mode),View.MeasureSpec.makeMeasureSpec(720,mode))
+            board.layout(0,0,1280,720)
+            bmp=Bitmap.createBitmap(1280,720,Bitmap.Config.ARGB_8888)
+            board.draw(Canvas(checkNotNull(bmp))); ByteArray(0)
+          }
+        }
+        val uri=withContext(Dispatchers.Main.immediate){check(foreground()===a);document.launch(format)}
+        if(uri==null) false
+        else withContext(Dispatchers.IO){
+          check(sketchFiles.owns(token) && appContext.currentActivity===a && !a.isDestroyed && !a.isFinishing)
+          sketchFiles.writeDocument(a,uri,bmp,out); true
+        }
+      } finally { bmp?.recycle();sketchFiles.end(token) }
+    }
     Name("ArrowDrawingBoard")
     View(ArrowDrawingBoardView::class) {
       Prop("scenePacket") { view: ArrowDrawingBoardView, value: String -> view.setPacket(value) }
@@ -33,7 +87,7 @@ private sealed class Ink {
   data class Line(val contours: List<Contour>, val total: Float) : Ink()
   data class Label(val x: Float, val y: Float, val maxWidth: Float, val layout: StaticLayout) : Ink()
 }
-private data class Contour(val path: Path, val measure: PathMeasure, val length: Float)
+private data class Contour(val path: Path, val measure: PathMeasure, val length: Float, val points:List<Pair<Double,Double>>)
 private data class Mark(val start: Double, val duration: Double, val width: Float, val color: Int, val ink: Ink)
 
 /** A passive canvas. It receives no URLs, Intents, expressions or gesture callbacks. */
@@ -68,7 +122,8 @@ class ArrowDrawingBoardView(context: Context, appContext: AppContext) : ExpoView
       val token = o.getString("color"); require(token in allowed)
       val color = Color.parseColor(token)
       val ink = if (o.has("text")) {
-        val s = o.getString("text"); require(s.isNotBlank() && s.length<=160)
+        val s = o.getString("text"); require(s.isNotBlank() && s.length<=160 &&
+          s.none{(it.code<32 && it!='\n' && it!='\t') || it.code in 0x7f..0x9f || it.code==0xFFFE || it.code==0xFFFF})
         val x = number(o,"x",0.0,640.0).toFloat()
         val y = number(o,"y",0.0,360.0).toFloat()
         val w = number(o,"w",0.0,640.0).toFloat()
@@ -95,16 +150,17 @@ class ArrowDrawingBoardView(context: Context, appContext: AppContext) : ExpoView
         val contours = (0 until paths.length()).map { j ->
           val pts = paths.getJSONArray(j); require(pts.length() in 2..128)
           vertices += pts.length(); require(vertices<=5260)
-          val path = Path()
+          val path = Path(); val points=ArrayList<Pair<Double,Double>>()
           for (k in 0 until pts.length()) {
             val p = pts.getJSONArray(k); require(p.length()==2)
             // Arrow tips at the edge can extend one pen-head outside the viewBox.
             val x = p.getDouble(0); val y = p.getDouble(1)
             require(x.isFinite() && y.isFinite() && x in -32.0..672.0 && y in -32.0..392.0)
+            points.add(x to y)
             if (k==0) path.moveTo(x.toFloat(),y.toFloat()) else path.lineTo(x.toFloat(),y.toFloat())
           }
           val measure = PathMeasure(path,false)
-          Contour(path,measure,measure.length)
+          Contour(path,measure,measure.length,points)
         }
         Ink.Line(contours,contours.fold(0f){n,c->n+c.length})
       }
@@ -114,6 +170,44 @@ class ArrowDrawingBoardView(context: Context, appContext: AppContext) : ExpoView
   fun setPacket(packet: String) {
     marks = try { load(packet) } catch (_: Exception) { emptyList() }
     invalidate()
+  }
+  fun setExportPacket(packet:String) { marks=load(packet); cursor=180000.0 }
+  fun vectorExport(packet:String):String {
+    val out=java.io.StringWriter()
+    val xml=android.util.Xml.newSerializer()
+    val ns="http://www.w3.org/2000/svg"
+    xml.setOutput(out)
+    xml.startDocument("UTF-8",null)
+    xml.setPrefix("",ns)
+    fun tag(name:String,vararg attrs:Pair<String,Any>,body:(()->Unit)?=null) {
+      xml.startTag(ns,name)
+      attrs.forEach { (key,value)->xml.attribute(null,key,value.toString()) }
+      body?.invoke()
+      xml.endTag(ns,name)
+    }
+    tag("svg","viewBox" to "0 0 640 360","width" to 640,"height" to 360,"overflow" to "hidden") {
+      tag("rect","width" to 640,"height" to 360,"fill" to "#FFFCF7")
+      for(mark in load(packet)){
+        val tint="#%06X".format(java.util.Locale.ROOT,mark.color and 0xffffff)
+        when(val ink=mark.ink){
+          is Ink.Line -> for(c in ink.contours) tag("polyline","points" to c.points.joinToString(" "){(x,y)->"$x,$y"},
+            "fill" to "none","stroke" to tint,"stroke-width" to mark.width,"stroke-linecap" to "round","stroke-linejoin" to "round")
+          is Ink.Label -> {
+            tag("svg","x" to ink.x,"y" to ink.y,"width" to ink.maxWidth,"height" to ink.layout.height,"overflow" to "hidden"){
+              for(i in 0 until ink.layout.lineCount){
+                val layout=ink.layout
+                val line=layout.text.subSequence(layout.getLineStart(i),layout.getLineVisibleEnd(i)).toString()
+                val rtl=layout.getParagraphDirection(i)<0
+                tag("text","x" to (if(rtl)layout.getLineRight(i) else layout.getLineLeft(i)),"y" to layout.getLineBaseline(i),
+                  "text-anchor" to "start","direction" to (if(rtl)"rtl" else "ltr"),
+                  "font-family" to "sans-serif","font-weight" to 500,"font-size" to layout.paint.textSize,"fill" to tint){xml.text(line)}
+              }
+            }
+          }
+        }
+      }
+    }
+    xml.endDocument();return out.toString()
   }
   fun setCursor(ms: Double) {
     val next = if (ms.isFinite()) ms.coerceIn(0.0,180000.0) else 0.0

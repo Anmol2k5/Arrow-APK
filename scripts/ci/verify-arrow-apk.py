@@ -6,12 +6,13 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from apk_feature_profile import validate_nano_manifest
+from apk_overlay_profile import validate_overlay_manifest
 from apk_secret_guard import verify_no_obvious_secrets
 
 apk, manifest, inspector, *flags = sys.argv[1:]
 mode = flags[0] if flags else 'base'
 abi = flags[1] if len(flags) == 2 else 'arm64-v8a'
-if len(flags) > 2 or abi not in ('arm64-v8a', 'x86_64') or (abi == 'x86_64' and mode != 'base'):
+if len(flags) > 2 or abi not in ('arm64-v8a', 'x86_64') or (abi == 'x86_64' and mode not in ('base', 'overlay')):
     sys.exit('Unexpected APK profile / ABI')
 ns = '{http://schemas.android.com/apk/res/android}'
 root = ET.parse(manifest).getroot()
@@ -70,11 +71,11 @@ for attr in ('canPerformGestures', 'canTakeScreenshot'):
 permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permission')}
 assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
 try:
-    validate_nano_manifest(mode, permissions, uses.get(ns + 'minSdkVersion'))
+    validate_nano_manifest('base' if mode == 'overlay' else mode, permissions, uses.get(ns + 'minSdkVersion'))
+    validate_overlay_manifest(mode, root, permissions)
 except ValueError as error:
     sys.exit(f'Unexpected APK profile: {error}')
 assert not permissions.intersection({
-    'android.permission.SYSTEM_ALERT_WINDOW',
     'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
     'android.permission.READ_EXTERNAL_STORAGE',
     'android.permission.WRITE_EXTERNAL_STORAGE',
@@ -133,6 +134,8 @@ with zipfile.ZipFile(apk) as archive:
         b'confirmApprovedApp',
     ):
         assert any(marker in item for item in dex), marker
+    if mode == 'overlay':
+        assert any(b'Ldev/arrow/apk/ArrowShortcutOverlayService;' in item for item in dex), 'Missing overlay service bytecode'
     models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
     for script in ('/Latn_ctc/', '/Deva_ctc/'):
         assert any(script in n and n.endswith('lstm_model.fb') for n in models), script

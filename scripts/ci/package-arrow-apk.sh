@@ -9,6 +9,7 @@ profile="${ARROW_APK_PROFILE:-base}"
 case "$profile" in
   base) output=Arrow-AI-Complete-ARM64.apk ;;
   nano) output=Arrow-AI-Complete-ARM64-Nano.apk ;;
+  overlay) output=Arrow-AI-Complete-ARM64-Overlay.apk ;;
   *) printf 'Unsupported APK profile: %s\n' "$profile" >&2; exit 1 ;;
 esac
 gate=apk-input

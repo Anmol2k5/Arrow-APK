@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isCurrentSketchEdit, parseGeneratedSketch, parseSketchEditCommand, prepareSketchEdit, prepareSketchRequest, requestGeneratedSketch } from '../src/SketchCore.ts';
+const head={startMs:0,durationMs:1000,color:'blue'};
+const shape={...head,kind:'rect',id:'box',x:.1,y:.2,w:.3,h:.3};
+const arrow={...head,kind:'arrow',id:'tip',x1:.4,y1:.45,x2:.7,y2:.5};
+const label={...head,kind:'label',id:'caption',x:.1,y:.1,w:.3,text:'बल → गति'};
+const scene={version:1,title:'A sketch without a quiz',elements:[shape,arrow,label]};
+const raw=JSON.stringify(scene);
+const form={prompt:'A lighthouse under clouds',relay:'https://relay.example/',token:'AbCdEf0123456789AbCdEf0123456789',provider:'anthropic'};
+test('sketch request reviews the selected relay and exact independent prompt without history or tokens',()=>{
+ const r=prepareSketchRequest(form);
+ assert.ok(Object.isFrozen(r));
+ assert.equal(r.endpoint,'https://relay.example/v1/chat');
+ assert.equal(r.provider,'anthropic');
+ assert.ok(r.message.includes(form.prompt));
+ assert.ok(!r.message.includes(form.token));
+ assert.match(r.message,/not code, markdown, a lesson, or a quiz/);
+ assert.equal(r.token,form.token);
+});
+test('provider key, credential in the idea, invalid relay and implicit provider fallback are rejected',()=>{
+ for(const change of [{relay:'http://relay.example'}, {relay:'https://username@relay.example'}, {relay:'https://relay.example/?q=x'}, {provider:'misspelled'},
+  {token:'sk-'+form.token}, {prompt:'token '+form.token}, {prompt:'secret sk-'+form.token}, {prompt:'\u202E'},{prompt:' '},{prompt:'x'.repeat(401)}]){
+  assert.throws(()=>prepareSketchRequest({...form,...change}));
+ }
+});
+test('plain bounded sketch parses; code fences, commands, extra keys, bad Unicode and over-time scenes do not',()=>{
+ assert.deepEqual(parseGeneratedSketch(raw),scene);
+ for(const v of ['```json\n'+raw+'\n```',raw+' junk','x'.repeat(8001),
+  JSON.stringify({...scene,caption:'not wanted'}),JSON.stringify({...scene,elements:[{...shape,onLaunch:'gallery'}]}),
+  JSON.stringify({...scene,elements:[{...shape,startMs:15001,durationMs:1000}]}),
+  JSON.stringify({...scene,elements:[{...label,text:'x'.repeat(81)}]}),
+  JSON.stringify({...scene,title:'\uDFFF'}), JSON.stringify({...scene,elements:[]})]){
+   assert.throws(()=>parseGeneratedSketch(v),/usable drawing/);
+ }
+});
+test('exact reviewed transport gets one user message and no retry or fallback',async()=>{
+ const review=prepareSketchRequest(form);
+ let n=0;
+ const send=async args=>{
+  n++;
+  assert.equal(args.endpoint,review.endpoint); assert.equal(args.token,review.token);assert.equal(args.provider,review.provider);
+  assert.deepEqual(args.messages,[{role:'user',content:review.message}]);
+  assert.equal('onDelta' in args,false);
+  return raw;
+ };
+ assert.deepEqual(await requestGeneratedSketch(review,new AbortController().signal,send),scene);
+ assert.equal(n,1);
+ const abort=new AbortController();
+ abort.abort();
+ await assert.rejects(()=>requestGeneratedSketch(review,abort.signal,send),/stopped/);
+ assert.equal(n,1);
+ await assert.rejects(()=>requestGeneratedSketch(review,new AbortController().signal,async()=>{n++;throw Error('fixture');}),/fixture/);
+ assert.equal(n,2);
+});
+test('late sketch completion cannot survive focus cancellation',async()=>{
+ const abort=new AbortController();
+ let complete;
+ const pending=requestGeneratedSketch(prepareSketchRequest(form),abort.signal,()=>new Promise(r=>{complete=r;}));
+ abort.abort();
+ complete(raw);
+ await assert.rejects(pending,/stopped/);
+});
+test('Hindi, Hinglish and English commands match the full phrase; ambiguous multi-actions never execute',()=>{
+ assert.deepEqual(parseSketchEditCommand('इसे नीला कर दो।'),{kind:'recolor',color:'blue'});
+ assert.deepEqual(parseSketchEditCommand('isko laal karo'),{kind:'recolor',color:'rose'});
+ assert.deepEqual(parseSketchEditCommand('Move right more.'),{kind:'move',direction:'right',distance:.14});
+ assert.deepEqual(parseSketchEditCommand('इसे ऊपर ले जाओ'),{kind:'move',direction:'up',distance:.06});
+ assert.deepEqual(parseSketchEditCommand('इसे हटा दो'),{kind:'delete'});
+ for(const s of ['make it blue or violet','move left and delete','please do not delete','send message','change everything','login','move right; red'])assert.equal(parseSketchEditCommand(s),null);
+});
+test('edit preview works only on the selected mark and does not mutate prior geometry',()=>{
+ const before=JSON.stringify(scene);
+ const review=prepareSketchEdit(scene,'tip','make it purple');
+ assert.equal(review.id,'tip'); assert.equal(review.result.elements[1].color,'violet');
+ assert.deepEqual(review.result.elements[0],shape);
+ assert.equal(JSON.stringify(scene),before);
+ assert.deepEqual(prepareSketchEdit(scene,'caption','delete').result.elements,[shape,arrow]);
+ assert.throws(()=>prepareSketchEdit(scene,null,'delete'),/select a mark/i);
+ assert.throws(()=>prepareSketchEdit({...scene,elements:[shape]},'box','delete'),/at least one/);
+ assert.throws(()=>prepareSketchEdit(scene,'tip','make it blue'),/already/);
+});
+test('selected geometry translates without clipping and keeps its scale',()=>{
+ const edge={...shape,x:.65,y:.65};
+ const original={...scene,elements:[edge]};
+ const changed=prepareSketchEdit(original,'box','move right more').result.elements[0];
+ assert.ok(Math.abs(changed.x-.7)<1e-12);assert.equal(changed.w,.3);assert.equal(changed.y,.65);
+ const free={...head,kind:'stroke',id:'curve',points:[[.02,.2],[.1,.23],[.05,.3]]};
+ const moved=prepareSketchEdit({...scene,elements:[free]},'curve','move left').result.elements[0];
+ assert.equal(moved.points[0][0],0);
+ assert.ok(Math.abs(moved.points[1][0]-.08)<1e-12);
+});
+test('review binding fails for stale scene identity, changed selection, or background',()=>{
+ const review=prepareSketchEdit(scene,'tip','make it purple');
+ assert.ok(isCurrentSketchEdit(review,scene,'tip',true));
+ assert.ok(!isCurrentSketchEdit(review,{...scene},'tip',true));
+ assert.ok(!isCurrentSketchEdit(review,scene,'caption',true));
+ assert.ok(!isCurrentSketchEdit(review,scene,'tip',false));
+});

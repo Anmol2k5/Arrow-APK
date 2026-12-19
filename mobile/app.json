@@ -17,7 +17,7 @@
     },
     "android": {
       "package": "com.arrowcompanion.apk",
-      "versionCode": 4,
+      "versionCode": 5,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
@@ -41,7 +41,8 @@
         }
       ],
       "expo-secure-store",
-      "./plugins/withArrowShortcuts.cjs"
+      "./plugins/withArrowShortcuts.cjs",
+      "./plugins/withArrowAssistantOverlay.cjs"
     ]
   }
 }

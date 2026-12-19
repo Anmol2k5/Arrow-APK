@@ -7,6 +7,17 @@ import java.io.UnsupportedEncodingException;
 /** Only local, closed command IDs. A spoken/model-supplied package, URI or class is never an ID. */
 public final class VoiceLaunchPolicy {
   static final long PREVIEW_MS=15_000;
+  static final String SHARE="share:";
+  static boolean isShareText(String text) {
+    if(text==null||text.length()<1||text.length()>480||space(text.codePointAt(0))||space(text.codePointBefore(text.length())))return false;
+    for(int i=0;i<text.length();) {
+      int cp=text.codePointAt(i),type=Character.getType(cp);
+      if(Character.isISOControl(cp)||type==Character.FORMAT||type==Character.LINE_SEPARATOR||
+          type==Character.PARAGRAPH_SEPARATOR||type==Character.SURROGATE)return false;
+      i+=Character.charCount(cp);
+    }
+    return true;
+  }
   static final String YOUTUBE="com.google.android.youtube";
   // Current public app certificate hashes from youtube.com/.well-known/assetlinks.json.
   // Search uses no network to check pins and fails closed if YouTube changes signing identity.
@@ -48,12 +59,15 @@ public final class VoiceLaunchPolicy {
   static final class Selection<T> {
     private String id;
     private T value;
+    private final String prefix;
+    Selection(){this(PICKED);}
+    Selection(String prefix){this.prefix=prefix;}
     String set(T value) {
       if(value==null) throw new IllegalArgumentException();
-      id=UUID.randomUUID().toString(); this.value=value; return PICKED+id;
+      id=UUID.randomUUID().toString(); this.value=value; return prefix+id;
     }
     T get(String target) {
-      return id!=null && ((PICKED+id).equals(target)||(INFO+id).equals(target)) ? value:null;
+      return id!=null && ((prefix+id).equals(target)||(PICKED.equals(prefix)&&(INFO+id).equals(target))) ? value:null;
     }
     void clear() { id=null; value=null; }
   }

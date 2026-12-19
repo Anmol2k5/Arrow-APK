@@ -5,6 +5,8 @@ out="$(realpath -m "${1:?Artifact directory}")"
 report="$(realpath -m "${2:?Report directory}")"
 mkdir -p "$out" "$report"
 app="mobile/android/app/build/outputs/apk/release/app-release.apk"
+profile="${ARROW_APK_PROFILE:-base}"
+[[ "$profile" == base || "$profile" == overlay ]]
 tools="${ANDROID_HOME:?}/build-tools/37.0.0"
 apk="$out/Arrow-Emulator-x86_64.apk"
 fixture="$out/Arrow-Cooperative-Fixture.apk"
@@ -32,6 +34,6 @@ python3 scripts/ci/test_apk_fixture_boundaries.py "$report/Arrow-Cooperative-Fix
 path="$(python3 scripts/ci/apk-inspector-resource.py "$tools/aapt2" "$apk")"
 "$tools/aapt2" dump xmltree --file "$path" "$apk" > "$report/inspector-service-xml.txt"
 python3 scripts/ci/verify-arrow-apk.py "$apk" "$report/Arrow-Emulator-x86_64-manifest.xml" \
-  "$report/inspector-service-xml.txt" base x86_64 | tee "$report/emulator-apk-content.txt"
+  "$report/inspector-service-xml.txt" "$profile" x86_64 | tee "$report/emulator-apk-content.txt"
 cp "$report/git-revision.txt" "$out/"
 (cd "$out"; sha256sum *.apk > SHA256SUMS.txt; sha256sum --check SHA256SUMS.txt)

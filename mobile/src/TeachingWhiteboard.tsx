@@ -9,6 +9,9 @@ import { createTeachingPlayback, teachingDrawingTime, type TeachingFrame, type T
 import { TeachingRequestPanel } from './TeachingRequestPanel';
 import { TeachingInkOverlay } from './TeachingInkOverlay';
 import { TeachButton } from './TeachingControls';
+import { DiagramBuilder } from './DiagramBuilder';
+import { SavedLessonShelf } from './SavedLessonShelf';
+import type { LessonOrigin } from './savedLessonCore';
 import { keepInk, MAX_INK_LINES, type InkLine } from './teachingInk';
 
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:7};
@@ -16,19 +19,21 @@ const initialFrame:TeachingFrame={index:0,timeMs:0,status:'ready'};
 const pace=(step:TeachingLesson['steps'][number])=>Math.max(1300,drawingDurationMs(step.scene),Math.min(18_000,step.caption.length*55));
 function BoardSession({active,onClose}:{active:boolean;onClose():void}){
   const {colors:c}=useArrowTheme(),[lesson,setLesson]=useState<TeachingLesson>(()=>demoTeachingLesson());
-  const [source,setSource]=useState<'demo'|'ai'>('demo'),[language,setLanguage]=useState<TeachingLanguage>('en-IN');
+  const [source,setSource]=useState<LessonOrigin>('demo'),[language,setLanguage]=useState<TeachingLanguage>('en-IN');
   const [frame,setFrame]=useState<TeachingFrame>(initialFrame),[reduce,setReduce]=useState(false);
   const [ink,setInk]=useState(false),[lines,setLines]=useState<Record<number,readonly InkLine[]>>({});
   const [answers,setAnswers]=useState<Record<number,number>>({});
   const [form,setForm]=useState<'new'|'followup'|null>(null), [railWidth,setRailWidth]=useState(0);
-  const [last,setLast]=useState<{lesson:TeachingLesson;source:'demo'|'ai';index:number}|null>(null);
+  const [localPanel,setLocalPanel]=useState<'diagrams'|'library'|null>(null),[savedName,setSavedName]=useState<string|null>(null);
+  const [savedRef,setSavedRef]=useState<{id:number;savedAt:number}|null>(null);
+  const [last,setLast]=useState<{lesson:TeachingLesson;source:LessonOrigin;index:number;language:TeachingLanguage;name:string|null;ref:{id:number;savedAt:number}|null}|null>(null);
   const backTo=useRef(0);
   const clock=useRef<ReturnType<typeof createTeachingPlayback>|null>(null);
   const routeActive=useRef(active),windowFocused=useRef(AppState.currentState==='active');
   routeActive.current=active;
   const foreground=()=>routeActive.current&&windowFocused.current&&AppState.currentState==='active';
   function suspend(){
-    clock.current?.pause();setForm(null);setInk(false); // forget requests/credentials, retain only local lesson state
+    clock.current?.pause();setForm(null);setLocalPanel(null);setInk(false); // forget transient UI; retain only local lesson state
   }
   useEffect(()=>{if(!active)suspend();},[active]);
   useEffect(()=>{
@@ -63,11 +68,13 @@ function BoardSession({active,onClose}:{active:boolean;onClose():void}){
   const drawingClock=reduce?drawingDurationMs(step.scene):teachingDrawingTime(frame.timeMs,duration,drawingDurationMs(step.scene));
   const activeColor=c.accent, text={color:c.text}, body={color:c.muted,lineHeight:20};
   function select(index:number,time=0){if(!foreground())return;setInk(false);clock.current?.select(index,time);}
-  function switchTo(next:TeachingLesson,kind:'demo'|'ai',idx=0){
+  function switchTo(next:TeachingLesson,kind:LessonOrigin,idx=0,name:string|null=null,voiceLocale=language,ref:{id:number;savedAt:number}|null=null){
     if(!foreground())return;
     clock.current?.dispose();backTo.current=idx;
-    setFrame(initialFrame);setInk(false);setAnswers({});setLines({});setForm(null);setSource(kind);setLesson(next);
+    setFrame(initialFrame);setInk(false);setAnswers({});setLines({});setForm(null);setLocalPanel(null);setSavedName(name);setSavedRef(ref);setLanguage(voiceLocale);setSource(kind);setLesson(next);
   }
+  function remember(){setLast({lesson,source,index:i,language,name:savedName,ref:savedRef});}
+  function openLocalPanel(mode:'diagrams'|'library'){if(foreground()){clock.current?.pause();setInk(false);setLocalPanel(mode);}}
   function request(mode:'new'|'followup'){if(!foreground())return;clock.current?.pause();setInk(false);setForm(mode);}
   const status=frame.status==='voiceError'?'Offline narration unavailable or interrupted. Play silently or retry narration.':
     frame.status==='startingVoice'?'Waiting for the installed voice…':
@@ -76,9 +83,20 @@ function BoardSession({active,onClose}:{active:boolean;onClose():void}){
     frame.status==='playing'?'Playing':frame.status==='paused'?'Paused':'Ready';
   return <View style={{gap:12}}>
     {form?<TeachingRequestPanel key={form} locale={language} contextCaption={form==='followup'?step.caption:undefined}
-      onClose={()=>setForm(null)} onLesson={next=>{setLast({lesson,source,index:i});switchTo(next,'ai');}}/>:<>
-      <Text style={{color:c.accent,fontWeight:'700',letterSpacing:1}}>{source==='demo'?'OFFLINE LESSON':'AI-GENERATED LESSON'} · STEP {i+1} OF {lesson.steps.length}</Text>
-      <Text accessibilityRole="header" style={{...text,fontSize:22,fontWeight:'700'}}>{lesson.title}</Text>
+      onClose={()=>setForm(null)} onLesson={next=>{if(!foreground())return;remember();switchTo(next,'ai');}}/>:localPanel?<>
+      {localPanel==='library'?<SavedLessonShelf current={{lesson,origin:source,locale:language}} foreground={foreground}
+        onLoad={(entry,name,id,savedAt)=>{if(foreground()){remember();switchTo(entry.lesson,entry.origin,0,name,entry.locale,{id,savedAt});}}}
+        onRename={(id,savedAt,name)=>{if(foreground()){
+          if(savedRef?.id===id&&savedRef.savedAt===savedAt)setSavedName(name);
+          setLast(prev=>prev?.ref?.id===id&&prev.ref.savedAt===savedAt?{...prev,name}:prev);
+        }}}/>:
+        <DiagramBuilder active={active} buttonLabel="Open as offline lesson" onInsert={(_scene,next)=>{
+          if(foreground()){remember();switchTo(next,'diagram',0,null,'en-IN');}
+        }}/>}
+      <TeachButton label="Return to lesson" onPress={()=>setLocalPanel(null)}/>
+    </>:<>
+      <Text style={{color:c.accent,fontWeight:'700',letterSpacing:1}}>{savedName?'SAVED LESSON':source==='ai'?'AI-GENERATED LESSON':'OFFLINE LESSON'} · STEP {i+1} OF {lesson.steps.length}</Text>
+      <Text accessibilityRole="header" style={{...text,fontSize:22,fontWeight:'700'}}>{savedName??lesson.title}</Text>
       <View style={{width:'100%',aspectRatio:16/9,overflow:'hidden',borderRadius:12}}>
         <DrawingBoard scene={step.scene} timeMs={drawingClock}/>
         <TeachingInkOverlay key={i} enabled={ink&&!run} color={c.accent} lines={markings}
@@ -117,8 +135,10 @@ function BoardSession({active,onClose}:{active:boolean;onClose():void}){
       </View>}
       <View style={row}><TeachButton label="Ask about this step" onPress={()=>request('followup')}/>
         <TeachButton label="Create an AI lesson" onPress={()=>request('new')}/>
-        {last&&<TeachButton label="Back to previous lesson" onPress={()=>{switchTo(last.lesson,last.source,last.index);setLast(null);}}/>}
-        {source==='ai'&&<TeachButton label="Open offline lesson" onPress={()=>{setLast(null);switchTo(demoTeachingLesson(),'demo');}}/>}
+        <TeachButton label="Build offline diagram" onPress={()=>openLocalPanel('diagrams')}/>
+        <TeachButton label="Saved lessons" onPress={()=>openLocalPanel('library')}/>
+        {last&&<TeachButton label="Back to previous lesson" onPress={()=>{switchTo(last.lesson,last.source,last.index,last.name,last.language,last.ref);setLast(null);}}/>}
+        {(source!=='demo'||savedName)&&<TeachButton label="Open offline lesson" onPress={()=>{setLast(null);switchTo(demoTeachingLesson(),'demo',0,null,'en-IN');}}/>}
       </View>
     </>}
     <TeachButton label="Close teaching whiteboard" onPress={onClose}/>

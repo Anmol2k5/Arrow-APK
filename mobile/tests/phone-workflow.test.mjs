@@ -1,0 +1,130 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import https from 'node:https';
+import tls from 'node:tls';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {streamAssistantChat} from '../src/assistantTransport.ts';
+import {parsePhoneWorkflow,newWorkflow,nextWorkflow,prepareWorkflowRequest,requestPhoneWorkflow} from '../src/phoneWorkflow.ts';
+
+const fixture={version:1,title:'Prepare a photo and solve a question',steps:[
+  {kind:'calculate',expression:'125 × 8'},{kind:'open_app',target:'camera'},
+  {kind:'read_note',text:'Frame the subject yourself; Arrow has not captured anything.'},{kind:'open_app',target:'settings'},
+]};
+const token='abcfed0123456789_99630abc120foo0Xw';
+const ticket={token:'ad64373c-956a-41e8-8348-c2bfb1fd18fa',label:'Camera',packageName:'org.foo.camera'};
+const base=()=>newWorkflow(parsePhoneWorkflow(fixture),20);
+const go=(s,type,more={})=>nextWorkflow(s,{type,revision:s.revision,...more});
+
+test('strict registry accepts structured local computation, inert note and known app only, not arbitrary tooling',()=>{
+  assert.ok(Object.isFrozen(base().workflow.steps));
+  for(const step of [
+    {kind:'shell',cmd:'am start'},{kind:'open_app',target:'https://example.com'},{kind:'open_app',target:'com.android.camera'},
+    {kind:'open_app',target:'__proto__'},{kind:'open_app',target:'settings',action:'toggle wifi'},
+    {kind:'open_app',target:'youtube',query:'search without review'},
+    {kind:'open_chosen_app',target:'settings'},{kind:'open_chosen_app',label:'Fake camera'},{kind:'open_chosen_app',id:'picked:malicious'},{kind:'calculate',expression:'7/0'},{kind:'calculate',expression:'1+2+3'},
+    {kind:'read_note',text:'hello',onPress:'open app'},{kind:'read_note',text:'a\u202Eb'},{kind:'send_message',text:'hi'},
+  ]) assert.throws(()=>parsePhoneWorkflow({...fixture,steps:[step]}),/not return/);
+  for(const value of [null, {...fixture,steps:[]},{...fixture,steps:Array(7).fill(fixture.steps[0])},{...fixture,reviewed:true}]) {
+    assert.throws(()=>parsePhoneWorkflow(value),/not return/);
+  }
+});
+
+test('each action earns independent review and user-confirmed result; returning never advances on its own',()=>{
+  let s=base();
+  assert.equal(go(s,'confirm',{now:100}),s);
+  s=go(s,'local');assert.equal(s.result,'1000');assert.equal(s.phase,'local_result');
+  s=go(s,'continue'); assert.equal(s.index,1);
+  s=go(s,'prepare');assert.equal(go(s,'confirm',{now:100}),s);
+  s=go(s,'resolved',{raw:ticket,now:100});assert.equal(s.phase,'review');
+  const review=s;
+  s=go(s,'confirm',{now:110});assert.equal(s.phase,'dispatching');assert.equal(s.preview,undefined);
+  assert.equal(nextWorkflow(s,{type:'confirm',revision:review.revision,now:111}),s);
+  assert.equal(go(s,'saw'),s);
+  s=go(s,'dispatched',{accepted:true});assert.equal(s.phase,'return');
+  assert.equal(go(s,'blur'),s);assert.equal(go(s,'prepare'),s);assert.equal(go(s,'confirm',{now:120}),s);
+  s=go(s,'saw');assert.deepEqual(s.observed,['local','user_confirmed']);
+  s=go(s,'local');assert.equal(s.index,3);assert.equal(go(s,'confirm',{now:130}),s);
+});
+
+test('OS failure, stale focus and wrong Android resolution never turn into completion',()=>{
+  let s=go(go(base(),'local'),'continue');s=go(s,'prepare');
+  const blurred=go(s,'blur');
+  assert.equal(nextWorkflow(blurred,{type:'resolved',revision:s.revision,raw:ticket,now:40}),blurred);
+  assert.equal(go(s,'resolved',{raw:{...ticket,label:'Settings'},now:40}).phase,'retry');
+  s=go(s,'resolved',{raw:ticket,now:40});
+  assert.equal(go(s,'confirm',{now:40+12_000}).phase,'retry');
+  assert.equal(go(s,'confirm',{now:39}).phase,'retry');
+  const opening=go(s,'confirm',{now:42});
+  assert.equal(go(opening,'dispatched',{accepted:false}).phase,'retry');
+  assert.equal(go(opening,'saw'),opening);
+});
+
+test('planner request token stays in authorization, rejects credentials and does not try other providers',async()=>{
+  for (const goal of [token,'show sk-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','first\nsecond','abc\u202E']) {
+    assert.throws(()=>prepareWorkflowRequest({goal,endpoint:'https://relay.example',token,provider:'gemini'}));
+  }
+  const review=prepareWorkflowRequest({goal:'Open the camera',endpoint:'https://relay.example',token,provider:'gemini'});
+  assert.ok(!review.prompt.includes(token));let count=0;const a=new AbortController();
+  await assert.rejects(requestPhoneWorkflow(review,a.signal,async options=>{count++;assert.equal(options.provider,'gemini');
+    assert.deepEqual(options.messages,[{role:'user',content:review.prompt}]);a.abort();return JSON.stringify(fixture);
+  }),/stopped/);
+  assert.equal(count,1);
+});
+
+test('dynamic plan traverses real localhost HTTPS /v1/chat stream of the explicitly selected provider',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'arrow-workflow-tls-'));let server,oldCas;
+  try {
+    const cert=join(dir,'cert.pem'),key=join(dir,'key.pem');
+    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-days','1','-nodes','-keyout',key,'-out',cert,'-subj','/CN=localhost',
+      '-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'});
+    const ca=await readFile(cert,'utf8');oldCas=tls.getCACertificates('default');tls.setDefaultCACertificates([...oldCas,ca]);
+    const seen=[];
+    server=https.createServer({cert:ca,key:await readFile(key)},async(req,res)=>{
+      let raw='';for await(const b of req)raw+=b;const body=JSON.parse(raw);
+      seen.push({path:req.url,authorization:req.headers.authorization,body});
+      const dynamic = body.messages[0].content.includes('"Open Camera"')?
+        {version:1,title:'Open Camera',steps:[{kind:'open_app',target:'camera'}]} : fixture;
+      const m=JSON.stringify(dynamic);
+      res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8'});
+      res.write(JSON.stringify({type:'delta',text:m.slice(0,30)})+'\n');
+      res.end(JSON.stringify({type:'delta',text:m.slice(30)})+'\n'+JSON.stringify({type:'done'})+'\n');
+    });
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    const endpoint='https://127.0.0.1:'+server.address().port, provider='anthropic', signal=new AbortController().signal;
+    const transport=o=>streamAssistantChat({...o,fetchImpl:fetch});
+    const photo=prepareWorkflowRequest({goal:'Open Camera',endpoint,token,provider});
+    const combined=prepareWorkflowRequest({goal:'Calculate 125 × 8, open Camera, pause for a checklist, then open settings',endpoint,token,provider});
+    assert.equal((await requestPhoneWorkflow(photo,signal,transport)).steps.length,1);
+    assert.deepEqual((await requestPhoneWorkflow(combined,signal,transport)).steps,fixture.steps);
+    for(const [i,r] of [photo,combined].entries()){
+      assert.equal(seen[i].path,'/v1/chat');assert.equal(seen[i].authorization,'Bearer '+token);
+      assert.deepEqual(seen[i].body,{provider,messages:[{role:'user',content:r.prompt}]});
+    }
+  } finally {
+    if(server?.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+    if(oldCas)tls.setDefaultCACertificates(oldCas);
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
+test('symbolic open chosen app waits through the native chooser blur; picker result and exact receiver are separate from approval',()=>{
+  const flow=parsePhoneWorkflow({version:1,title:'Open user-chosen app',steps:[{kind:'open_chosen_app'}]});
+  const select={id:'picked:ad64373c-956a-41e8-8348-c2bfb1fd18fa',label:'Example app',packageName:'dev.example.launcher'};
+  const bound={...ticket,label:select.label,packageName:select.packageName};
+  const start=newWorkflow(flow,35);assert.equal(go(start,'prepare'),start);
+  const picking=go(start,'pick');assert.equal(picking.phase,'picking');assert.equal(go(picking,'blur'),picking);
+  assert.equal(go(picking,'confirm',{now:100}),picking);
+  const gone=go(picking,'background');
+  assert.equal(gone.phase,'ready');
+  assert.equal(nextWorkflow(gone,{type:'chosen',revision:picking.revision,raw:select}),gone);
+  assert.equal(go(picking,'chosen',{raw:null}).phase,'ready');
+  const chosen=go(picking,'chosen',{raw:select});assert.equal(chosen.phase,'chosen');assert.equal(go(chosen,'confirm',{now:100}),chosen);
+  const previewing=go(chosen,'prepare');
+  assert.equal(go(previewing,'resolved',{raw:{...bound,packageName:'dev.example.wrong'},now:100}).phase,'retry');
+  assert.equal(go(previewing,'resolved',{raw:{...bound,label:'Wrong name'},now:100}).phase,'retry');
+  const reviewed=go(previewing,'resolved',{raw:bound,now:100});assert.equal(reviewed.phase,'review');
+  assert.equal(go(reviewed,'blur').phase,'ready');assert.equal(go(reviewed,'confirm',{now:101}).phase,'dispatching');
+});

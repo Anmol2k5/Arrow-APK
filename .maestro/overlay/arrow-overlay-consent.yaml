@@ -1,0 +1,33 @@
+appId: com.arrowcompanion.apk
+name: Optional floating shortcut respects Android overlay consent
+tags: [android, offline, overlay]
+---
+- launchApp:
+    permissions:
+      all: deny
+- tapOn: "This Phone"
+- tapOn: "Settings"
+- scrollUntilVisible:
+    element: "Open Android overlay settings"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: "arrow-overlay-start"
+    enabled: false
+- assertNotVisible:
+    id: "arrow-overlay-stop"
+- tapOn: "Open Android overlay settings"
+# Stock emulator Settings is external. Do not change any permission from CI.
+- extendedWaitUntil:
+    visible:
+      id: 'com\.android\.settings:id/.*'
+    timeout: 15000
+- back
+- extendedWaitUntil:
+    visible: 'Shortcut off\. Android permission is needed before starting\.'
+    timeout: 15000
+- assertVisible:
+    id: "arrow-overlay-start"
+    enabled: false
+- assertNotVisible:
+    id: "arrow-overlay-stop"

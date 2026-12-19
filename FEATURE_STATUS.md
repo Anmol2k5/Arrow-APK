@@ -60,3 +60,20 @@ See [the expanded device checklist](docs/expanded-android-validation.md),
 
 See [phone and teaching verification](docs/android-phone-and-teach-validation.md),
 [voice commands](docs/phone-voice-commands.md) and [native handoff scope](docs/android-voice-app-destinations.md).
+
+## Expanded studio and phone workflow follow-up
+
+| Requirement | Product implementation and boundaries |
+| --- | --- |
+| Authorized Android interactions | Foreground, single-use reviews for real Android app, Camera, App info, Settings, official YouTube search and text handoff to a user-selected compatible app. Text handoff opens the exact approved receiver. Arrow cannot observe or claim that the receiver posted or completed anything. No arbitrary accessibility gestures, input injection or hidden screen access. |
+| Dynamic multi-step plan | The selected provider proposes typed steps after exact request review. Arrow validates locally; the user chooses any custom app on the phone, reviews/approves each Android action, and acknowledges handoff results before continuing. Local arithmetic verifies its result. Not an unattended agent. |
+| Floating assistant | Optional separate Overlay build. Android controls overlay permission and supports system suppression in protected surfaces. Separate explicit Start opens a visible, temporary shortcut that only returns to Arrow; stop or timeout ends it. Standard and Nano do not request overlay access. |
+| Independent creative sketch | Reviewed topic and selected HTTPS relay generate an inert drawing scene, no teaching format required. Preview animation then explicitly replace/edit or discard. Real provider quality must be checked separately. |
+| Voice-controlled edits | Foreground offline speech can fill an editable local command. Recolor, move or delete one selected mark after preview; approval expires on a changed selection or focus. No model or microphone request when the typed path is used. |
+| Editable drawing and brush tools | Sketch Studio supports brush styles, eraser, undo/redo and named editable local files. Private drawings are not part of the relay request. |
+| PNG/SVG | Android writes either a raster image or a vector document to a local user-selected file. No broad storage permission, executable SVG markup or automatic file sharing. |
+| Graphs and instructional diagrams | Bounded parameter inputs render mathematical graphs, physics, flowcharts and low-voltage resistor schematics. Output can animate in a lesson or be inserted in the editable studio. This is not general expression evaluation, simulation or CAD. |
+| Persistent lessons | Explicit named saves persist the validated lesson and replay position-independent drawing/captions offline. Speech requires a compatible offline Android voice; credentials, mic data and conversation history are not stored with lessons. |
+
+See the [device and build acceptance checklist](docs/android-studio-acceptance.md).
+Hardware hands-on verification and hosted artifact verification remain separate.

@@ -4,6 +4,7 @@
   <!-- User-invoked picker: only activities exposed as ordinary home-screen launchers.
        No QUERY_ALL_PACKAGES; no package list is returned to JavaScript or sent off-device. -->
   <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+  <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
   <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA"/></intent>
   <intent><action android:name="android.media.action.VIDEO_CAMERA"/></intent>
   <intent><action android:name="android.settings.SETTINGS"/></intent>

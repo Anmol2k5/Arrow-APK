@@ -2,6 +2,10 @@ name: Build Arrow AI ARM64 test APK
 on:
   workflow_dispatch:
     inputs:
+      assistant_overlay:
+        description: 'Build optional floating shortcut preview (separate permission and variant)'
+        type: boolean
+        default: false
       gemini_nano:
         description: 'Build optional Gemini Nano preview (AICore-compatible devices only)'
         type: boolean
@@ -23,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(github.event_name == 'push' && '["base","nano"]' || (inputs.gemini_nano && '["nano"]' || '["base"]')) }}
+        profile: ${{ fromJSON(github.event_name == 'push' && '["base","nano","overlay"]' || (inputs.assistant_overlay && '["overlay"]' || (inputs.gemini_nano && '["nano"]' || '["base"]'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     defaults:
@@ -33,6 +37,7 @@ jobs:
       CI: 'true'
       EXPO_NO_TELEMETRY: '1'
       ARROW_APK_PROFILE: ${{ matrix.profile }}
+      ARROW_ENABLE_ASSISTANT_OVERLAY: ${{ matrix.profile == 'overlay' && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -110,7 +115,7 @@ jobs:
         run: bash scripts/ci/package-arrow-apk.sh "$ARTIFACT_DIR" "$REPORT_DIR"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ env.ARROW_APK_PROFILE == 'nano' && 'Arrow-AI-Complete-ARM64-Nano' || 'Arrow-AI-Complete-ARM64' }}
+          name: ${{ matrix.profile == 'overlay' && 'Arrow-AI-Complete-ARM64-Overlay' || (matrix.profile == 'nano' && 'Arrow-AI-Complete-ARM64-Nano' || 'Arrow-AI-Complete-ARM64') }}
           path: ${{ env.ARTIFACT_DIR }}
           if-no-files-found: error
           compression-level: 0

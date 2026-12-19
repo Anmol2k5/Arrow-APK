@@ -39,6 +39,23 @@ public final class VoiceLaunchPolicyTest {
     assert !VoiceLaunchPolicy.fixed("youtube-search");
     assert VoiceLaunchPolicy.youtubeSigner("3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a");
     assert !VoiceLaunchPolicy.youtubeSigner(null) && !VoiceLaunchPolicy.youtubeSigner("0".repeat(64));
+    VoiceLaunchPolicy.Selection<String> share=new VoiceLaunchPolicy.Selection<>(VoiceLaunchPolicy.SHARE);
+    String r=share.set("recipient");
+    assert r.startsWith("share:") && share.get(r.replace("share:","picked:"))==null;
+    assert share.get(r.replace("share:","app-info:"))==null && "recipient".equals(share.get(r));
+    assert VoiceLaunchPolicy.isShareText("नोट & links = typed only 🚀");
+    assert VoiceLaunchPolicy.isShareText("x".repeat(480));
+    for(String value:new String[]{null,"","    ","a\nb"," a","x".repeat(481),"a\u202eb","a\udc00b"})
+      assert !VoiceLaunchPolicy.isShareText(value);
+    assert ArrowShortcutOverlayPolicy.valid(10,20,true,true,false);
+    assert ArrowShortcutOverlayPolicy.mayShow(10,20,true,true,false,false);
+    assert !ArrowShortcutOverlayPolicy.mayShow(10,20,true,true,false,true);
+    assert !ArrowShortcutOverlayPolicy.valid(10,20,false,true,false);
+    assert !ArrowShortcutOverlayPolicy.valid(10,20,true,false,false);
+    assert !ArrowShortcutOverlayPolicy.valid(10,20,true,true,true);
+    assert !ArrowShortcutOverlayPolicy.valid(10,9,true,true,false);
+    assert ArrowShortcutOverlayPolicy.valid(10,9+ArrowShortcutOverlayPolicy.MAX_MS,true,true,false);
+    assert !ArrowShortcutOverlayPolicy.valid(10,10+ArrowShortcutOverlayPolicy.MAX_MS,true,true,false);
     System.out.println("Native voice-launch policy: PASS (tickets, stale approval, expiry, owner, replacement, Unicode, closed commands, fixed-origin search and signer checks).");
   }
 }

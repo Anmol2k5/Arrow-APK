@@ -47,8 +47,8 @@ function Control({ title, onPress, disabled = false, selected }: {
   </Pressable>;
 }
 
-export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, ref }: {
-  active: boolean; sessionAllowed?: boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
+export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, dictationOnly = false, ref }: {
+  active: boolean; sessionAllowed?: boolean; dictationOnly?: boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
   onTranscript: (text: string) => void; onStopConversation?: () => void; ref?: Ref<VoiceControls>;
 }) {
   const [language, setLanguage] = useState<VoiceLanguage>('en-IN');
@@ -206,7 +206,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         return;
       }
       current.current.onTranscript(text);
-      setNotice('Dictation added. Review the text and tap Send if you want to share it with your relay.');
+      setNotice(dictationOnly ? 'Dictation added. Review the text before applying an edit.' : 'Dictation added. Review the text and tap Send if you want to share it with your relay.');
     } catch (failure) {
       if (owns(request)) setNotice(voiceProblem(failure, 'dictate'));
     } finally {
@@ -288,14 +288,14 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   return (
     <View style={styles.section}>
       <Text style={styles.label}>Voice on this phone</Text>
-      <Text style={styles.body}>Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.</Text>
-      {onStopConversation && voice.openRealtimeVoice && <Control title="Open live voice · OpenAI" disabled={!active || busy || !sessionAllowed}
+      <Text style={styles.body}>{dictationOnly ? 'On-device dictation fills the editable command. It never changes the drawing by itself.' : 'Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.'}</Text>
+      {!dictationOnly && onStopConversation && voice.openRealtimeVoice && <Control title="Open live voice · OpenAI" disabled={!active || busy || !sessionAllowed}
         onPress={() => {
           closeConversation();
           onStopConversation();
           void voice.openRealtimeVoice!().catch(() => setNotice('OpenAI live voice is unavailable on this device.'));
         }} />}
-      {onStopConversation && <View style={styles.session}>
+      {!dictationOnly && onStopConversation && <View style={styles.session}>
         <Text style={styles.body}>{conversationOn
           ? 'Voice conversation is on. Record each turn yourself and tap Send after review. New complete replies are read on this phone.'
           : 'Start a foreground conversation to read new complete replies aloud. No continuous microphone, screen or screenshot sharing.'}</Text>
@@ -314,12 +314,12 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         <Control title="हिन्दी (भारत)" disabled={!active || busy} selected={language === 'hi-IN'} onPress={() => chooseLanguage('hi-IN')} />
         <Control title="Use saved language" disabled={!active || busy} onPress={() => { void useSavedLanguage(); }} />
       </View>
-      <View style={styles.row}>
+      {!dictationOnly && <View style={styles.row}>
         {SPEECH_RATES.map((value, index) => <Control key={value} title={['Slower', 'Normal', 'Faster'][index]}
           selected={rate === value} disabled={!active || busy} onPress={() => setRate(value)} />)}
         <Control title="Find installed offline voices" disabled={!active || busy} onPress={() => void loadVoices()} />
-      </View>
-      {voices.length > 0 && <View style={styles.row}>
+      </View>}
+      {!dictationOnly && voices.length > 0 && <View style={styles.row}>
         <Control title="Best available voice" selected={!voiceName} disabled={!active || busy} onPress={() => setVoiceName(null)} />
         {voices.map((name, index) => <Control key={name} title={'Offline voice ' + (index + 1)}
           selected={name === voiceName} disabled={!active || busy} onPress={() => setVoiceName(name)} />)}
@@ -331,7 +331,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         {busy ? <Control title={phase === 'speaking' ? 'Stop speaking' : 'Cancel voice'} onPress={() => cancel('Voice stopped.')} />
           : <>
             <Control title="Dictate" disabled={!active} onPress={() => void dictate()} />
-            <Control title="Read last complete reply aloud" disabled={!active || !reply.trim()} onPress={() => void speak()} />
+            {!dictationOnly && <Control title="Read last complete reply aloud" disabled={!active || !reply.trim()} onPress={() => void speak()} />}
           </>}
       </View>
       {(busy || notice) && <Text accessibilityLiveRegion="polite" style={styles.body}>

@@ -82,8 +82,12 @@ cat "$report/instrumentation.txt"
 export ANDROID_SERIAL="$serial"
 # Run every committed flow, not just smoke tests added in this lane.
 shopt -s nullglob
-flows=(.maestro/*.yaml)
-(( ${#flows[@]} >= 3 ))
+profile="${ARROW_APK_PROFILE:-base}"
+case "$profile" in
+  base) flows=(.maestro/*.yaml); (( ${#flows[@]} >= 3 )) ;;
+  overlay) flows=(.maestro/overlay/*.yaml); (( ${#flows[@]} >= 1 )) ;;
+  *) echo "Unknown emulator profile." >&2; exit 4 ;;
+esac
 wait_for_runner_device() {
   local until=$((SECONDS+60))
   while [[ "$("${ad[@]}" get-state 2>/dev/null || true)" != device ]]; do
@@ -116,6 +120,9 @@ for flow in "${flows[@]}"; do
   fi
   echo "Failed: $name" >&2; failed=1
 done
+# Standard x86 retains the full suite; overlay x86 runs the common
+# instrumentation above and the targeted Android consent flow only.
+if [[ "$profile" == overlay ]]; then exit "$failed"; fi
 # Distinct from the synthetic calculator. Never install a replacement or attribute
 # Maestro's keypad taps to Arrow. An unavailable system package must remain visible.
 export PATH="$(dirname "$maestro"):$ANDROID_HOME/platform-tools:$PATH"

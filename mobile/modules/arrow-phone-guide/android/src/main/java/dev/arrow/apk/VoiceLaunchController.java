@@ -49,6 +49,7 @@ public final class VoiceLaunchController {
   private static final int SYSTEM_DEFAULT=PackageManager.MATCH_DEFAULT_ONLY | PackageManager.MATCH_SYSTEM_ONLY;
   private final Handler main=new Handler(Looper.getMainLooper());
   private final VoiceLaunchPolicy.Selection<Selection> selection=new VoiceLaunchPolicy.Selection<>();
+  private final VoiceLaunchPolicy.Selection<Selection> shareSelection=new VoiceLaunchPolicy.Selection<>(VoiceLaunchPolicy.SHARE);
   private final VoiceLaunchPolicy.Tickets<Plan> tickets=new VoiceLaunchPolicy.Tickets<>();
   private final ExecutorService pickerThread=Executors.newSingleThreadExecutor();
   private AlertDialog dialog; private Future<?> work; private PickResult callback;
@@ -58,6 +59,7 @@ public final class VoiceLaunchController {
   private static IllegalStateException unavailable() { return new IllegalStateException("No eligible foreground destination. Preview again."); }
   private static boolean foreground(Activity a) {return a!=null&&!a.isDestroyed()&&!a.isFinishing()&&a.hasWindowFocus();}
   private static boolean alive(Activity a) {return a!=null&&!a.isDestroyed()&&!a.isFinishing();}
+  private static Intent textSend() {return new Intent(Intent.ACTION_SEND).setType("text/plain");}
   private static Intent launcher() {return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);}
   private static final class Choice {
     final String label,pkg; final ComponentName component;
@@ -135,7 +137,20 @@ public final class VoiceLaunchController {
     if(!foreground(a) || target==null || target.length()>64)throw unavailable();
     Intent i;Choice c;String label;String subject;
     Selection saved=selection.get(target);
-    if("youtube-search".equals(target)) {
+    if(target.startsWith(VoiceLaunchPolicy.SHARE)) {
+      Selection recipient=shareSelection.get(target);
+      if(!VoiceLaunchPolicy.isShareText(query)||recipient==null)throw unavailable();
+      Choice picked=recipient.choice;
+      if(!recipient.packageStamp.equals(stamp(a,picked.pkg)))throw unavailable();
+      i=textSend().setPackage(picked.pkg);
+      c=null;
+      for(Choice candidate:list(a,i,PackageManager.MATCH_DEFAULT_ONLY,false)) {
+        if(candidate.component.equals(picked.component)&&candidate.label.equals(picked.label))c=candidate;
+      }
+      if(c==null)throw unavailable();
+      i.putExtra(Intent.EXTRA_TEXT,query); // No ClipData, streams, URI grants, recipient IDs or implied confirmation.
+      label=c.label;subject=c.pkg;
+    } else if("youtube-search".equals(target)) {
       // Validate before resolving. Never accept a URL, host, package or action from JS.
       Uri uri=Uri.parse(VoiceLaunchPolicy.youtubeURL(query));
       if(!officialYouTube(a.getPackageManager()))throw unavailable();
@@ -179,6 +194,10 @@ public final class VoiceLaunchController {
   public Map<String,String> preview(Activity a,String target) {
     return issue(a,target,null);
   }
+  public Map<String,String> previewShare(Activity a,String target,String text) {
+    if(target==null||!target.startsWith(VoiceLaunchPolicy.SHARE))throw unavailable();
+    return issue(a,target,text);
+  }
   public Map<String,String> previewSearch(Activity a,String query) {
     return issue(a,"youtube-search",query);
   }
@@ -191,7 +210,7 @@ public final class VoiceLaunchController {
     observer.addOnWindowFocusChangeListener(focus);
     timeout=()->cancel(token);main.postDelayed(timeout,VoiceLaunchPolicy.PREVIEW_MS);
     Map<String,String> out=new HashMap<>();out.put("token",token);out.put("label",p.label);
-    out.put("packageName",p.subjectPackage);if(p.query!=null)out.put("query",p.query);return out;
+    out.put("packageName",p.subjectPackage);if(p.query!=null)out.put(target.startsWith(VoiceLaunchPolicy.SHARE)?"text":"query",p.query);return out;
   }
   public void cancel(String token) {if(tickets.matches(token))invalidate();}
   private void invalidate() {
@@ -208,21 +227,23 @@ public final class VoiceLaunchController {
     } catch(RuntimeException e) {return false;}
   }
   /** Opening the chooser neither selects a default nor opens an app. The app list never crosses JS. */
-  public void pick(Activity a,PickResult result) {
+  public void pick(Activity a,PickResult result) {pick(a,false,result);}
+  public void pickShare(Activity a,PickResult result) {pick(a,true,result);}
+  private void pick(Activity a,boolean share,PickResult result) {
     stop();if(!foreground(a)){result.done(null);return;}
     callback=result;final int current=++generation;
     work=pickerThread.submit(()->{
       List<Choice> values;
-      try {values=list(a,launcher(),0,false);
+      try {values=list(a,share?textSend():launcher(),share?PackageManager.MATCH_DEFAULT_ONLY:0,false);
         values.sort(Comparator.comparing((Choice c)->c.label,String.CASE_INSENSITIVE_ORDER).thenComparing(c->c.pkg).thenComparing(c->c.component.getClassName()));
       } catch(RuntimeException e){main.post(()->{if(current==generation)finish(null);});return;}
       main.post(()->{if(current!=generation)return;
         if(!foreground(a)||values.isEmpty()){finish(null);return;}
-        try{show(a,values);}catch(RuntimeException e){finish(null);}
+        try{show(a,share,values);}catch(RuntimeException e){finish(null);}
       });
     });
   }
-  private void show(Activity a,List<Choice> choices) {
+  private void show(Activity a,boolean share,List<Choice> choices) {
     LinearLayout body=new LinearLayout(a);body.setOrientation(LinearLayout.VERTICAL);
     EditText filter=new EditText(a);filter.setSingleLine();filter.setHint("Search by app or package");
     ListView list=new ListView(a);body.addView(filter);body.addView(list);
@@ -247,7 +268,7 @@ public final class VoiceLaunchController {
         adapter.notifyDataSetChanged();
       }
     });
-    dialog=new AlertDialog.Builder(a).setTitle("Choose an app for Arrow").setView(body).setNegativeButton("Cancel",(d,w)->finish(null)).create();
+    dialog=new AlertDialog.Builder(a).setTitle(share?"Choose an app to receive your text":"Choose an app for Arrow").setView(body).setNegativeButton("Cancel",(d,w)->finish(null)).create();
     AlertDialog showing=dialog;
     showing.setOnDismissListener(d->{if(dialog==showing)finish(null);});
     list.setOnItemClickListener((v,row,pos,id)->{
@@ -255,7 +276,7 @@ public final class VoiceLaunchController {
       Choice c=adapter.getItem(pos);if(c==null)return;
       String packageStamp;
       try{packageStamp=stamp(a,c.pkg);}catch(RuntimeException stale){finish(null);return;}
-      Map<String,String> selected=new HashMap<>();selected.put("id",selection.set(new Selection(c,packageStamp)));selected.put("label",c.label);selected.put("packageName",c.pkg);
+      Map<String,String> selected=new HashMap<>();selected.put("id",(share?shareSelection:selection).set(new Selection(c,packageStamp)));selected.put("label",c.label);selected.put("packageName",c.pkg);
       finish(selected);
     });
     showing.show();
@@ -268,6 +289,6 @@ public final class VoiceLaunchController {
     finally{if(cb!=null)cb.done(chosen);}
   }
   public void stop(){invalidate();finish(null);}
-  public void clear(){stop();selection.clear();}
+  public void clear(){stop();selection.clear();shareSelection.clear();}
   public void destroy(){clear();pickerThread.shutdownNow();}
 }
