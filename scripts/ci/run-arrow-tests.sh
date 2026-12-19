@@ -9,6 +9,7 @@ trap 'rm -rf -- "$work"' EXIT
   npm run typecheck 2>&1 | tee "$report/typescript.log"
   node --test --test-reporter=tap tests/*.test.mjs 2>&1 | tee "$report/app-tests.tap"
 )
+python3 -B -m unittest discover -s scripts/ci -p "test_*.py" -v 2>&1 | tee "$report/apk-package-tests.log"
 python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tests.log"
 
 {
