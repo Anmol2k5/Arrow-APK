@@ -39,8 +39,11 @@ fi
 "$tools/apksigner" verify --verbose --print-certs "$apk"
 "$tools/zipalign" -c 4 "$apk"
 "$tools/aapt" dump badging "$apk" | grep -E '^(package|sdkVersion|targetSdkVersion|launchable-activity|uses-permission)'
-"${javac[@]}" -source 17 -target 17 -d "$work/test-classes" src/dev/arrow/phone/GuideCore.java tests/GuideCoreTest.java src/dev/arrow/phone/OcrSession.java tests/OcrSessionTest.java src/dev/arrow/phone/GuideProgress.java tests/GuideProgressTest.java
-java -ea -cp "$work/test-classes" dev.arrow.phone.GuideCoreTest
-java -ea -cp "$work/test-classes" dev.arrow.phone.OcrSessionTest
-java -ea -cp "$work/test-classes" dev.arrow.phone.GuideProgressTest
+guide=src/dev/arrow/phone
+"${javac[@]}" -source 17 -target 17 -d "$work/test-classes" \
+ "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}.java \
+ tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}Test.java
+for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets; do
+ java -ea -cp "$work/test-classes" "dev.arrow.phone.${test}Test"
+done
 sha256sum "$apk"

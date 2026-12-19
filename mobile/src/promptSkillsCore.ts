@@ -5,12 +5,12 @@ export const SKILL_STORE_KEY = 'arrow.assistant.prompt-skills.v1';
 const MAX_STORE_BYTES = 14_000;
 const MAX_ID = 1_000_000;
 
-export type Skill = { id: number; title: string; prompt: string };
+export type Skill = { id: number; title: string; prompt: string; favorite?: true };
 export type SkillShelf = { version: 1; nextId: number; skills: Skill[] };
 export type SkillInput = Pick<Skill, 'title' | 'prompt'>;
 export type SkillReader = { getItem(): Promise<string | null> };
 export type SkillStore = SkillReader & { setItem(value: string): Promise<void>; deleteItem(): Promise<void> };
-export type SkillMutation = { kind: 'create'; input: SkillInput } | { kind: 'update'; id: number; input: SkillInput } | { kind: 'delete'; id: number };
+export type SkillMutation = { kind: 'create'; input: SkillInput } | { kind: 'update'; id: number; input: SkillInput } | { kind: 'delete'; id: number } | { kind: 'favorite'; id: number; favorite: boolean };
 
 export class SkillError extends Error {}
 export const skillTemplates = [
@@ -64,12 +64,13 @@ export function decodeSkills(raw: string | null): SkillShelf {
     const nextId = item.nextId;
     const ids = new Set<number>();
     const skills = item.skills.map((row: unknown): Skill => {
-      if (!matchesKeys(row, ['id', 'title', 'prompt']) || !validId(row.id) || row.id >= nextId
+      if (!(matchesKeys(row, ['id', 'title', 'prompt']) ||
+        (matchesKeys(row, ['id', 'title', 'prompt', 'favorite']) && row.favorite === true)) || !validId(row.id) || row.id >= nextId
         || ids.has(row.id) || typeof row.title !== 'string' || typeof row.prompt !== 'string') throw damaged();
       ids.add(row.id);
       const { title, prompt } = cleanSkill({ title: row.title, prompt: row.prompt });
       if (title !== row.title || prompt !== row.prompt) throw damaged();
-      return { id: row.id, title, prompt };
+      return { id: row.id, title, prompt, ...(row.favorite === true ? { favorite: true as const } : {}) };
     });
     return { version: 1, nextId, skills };
   } catch { throw damaged(); }
@@ -93,8 +94,12 @@ export function changeSkills(shelf: SkillShelf, mutation: SkillMutation): SkillS
     throw new SkillError('That prompt changed. Reload the shelf and try again.');
   }
   if (mutation.kind === 'delete') return { ...shelf, skills: shelf.skills.filter((row) => row.id !== mutation.id) };
+  if (mutation.kind === 'favorite') {
+    return { ...shelf, skills: shelf.skills.map((row) => row.id === mutation.id
+      ? { id: row.id, title: row.title, prompt: row.prompt, ...(mutation.favorite ? { favorite: true as const } : {}) } : row) };
+  }
   const input = cleanSkill(mutation.input);
-  return { ...shelf, skills: shelf.skills.map((row) => row.id === mutation.id ? { id: row.id, ...input } : row) };
+  return { ...shelf, skills: shelf.skills.map((row) => row.id === mutation.id ? { ...row, ...input } : row) };
 }
 
 export async function loadSkills(store: SkillReader): Promise<SkillShelf> {

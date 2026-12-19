@@ -12,6 +12,10 @@ import { ApprovedActions } from './ApprovedActions';
 import { AssistantVoice, type VoiceControls } from './AssistantVoice';
 import { PromptSkills } from './PromptSkills';
 import { chatPresentation } from './chatPresentation';
+import { ConversationArchive } from './ConversationArchive';
+import { prepareArchiveMessages, type ArchiveRow } from './conversationArchiveCore';
+import { TaskPlanner } from './TaskPlanner';
+import { recordAssistantLocalActivity } from './AssistantLocalData';
 
 const clipboard = Platform.OS === 'android'
   ? requireOptionalNativeModule<{ copyPlainText(text: string): Promise<void> }>('ArrowChatClipboard') : null;
@@ -40,7 +44,9 @@ function Action({ title, onPress, disabled = false, primary = false }: {
 function relaySettings(value: string, token: string, provider: AssistantProvider, prior: Relay | null): Relay {
   const endpoint = assistantChatEndpoint(value);
   const secret = token.trim() || (prior?.endpoint === endpoint ? prior.token : '');
-  if (!/^[A-Za-z0-9_-]{32,128}$/.test(secret)) throw new Error('Enter the relay access token, not a model API key.');
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(secret) ||
+    /^(?:sk-|AIza[A-Za-z0-9_-]{35}$|gh[pousr]_|github_pat_)/.test(secret))
+    throw new Error('Enter the relay access token, not a model API key.');
   return { endpoint, token: secret, provider };
 }
 
@@ -83,7 +89,12 @@ function boundedConversation(entries: ChatEntry[]): AssistantMessage[] {
   return newestFirst.reverse();
 }
 
-export function AssistantChat({ active }: { active: boolean }) {
+export function AssistantChat({ active, externalDraft, hideSkillShelf, onExternalDraftConsumed }: {
+  active: boolean;
+  externalDraft?: { id: number; text: string };
+  hideSkillShelf?: boolean;
+  onExternalDraftConsumed?: () => void;
+}) {
   const [relay, setRelay] = useState<Relay | null>(null);
   const [editingSettings, setEditingSettings] = useState(false);
   const [endpoint, setEndpoint] = useState('');
@@ -100,14 +111,15 @@ export function AssistantChat({ active }: { active: boolean }) {
   const [error, setError] = useState('');
   const sequence = useRef(0);
   const clipboardEvent = useRef(0);
+  const recentExternalDraft = useRef<number | null>(null);
   const voice = useRef<VoiceControls | null>(null);
   const composer = useRef<ComponentRef<typeof TextInput> | null>(null);
   const operation = useRef<Request | null>(null);
   const mounted = useRef(true);
   const history = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const followReply = useRef(true);
-  const composerState = useRef({ active, draft, editingEntry, editingSettings, working });
-  composerState.current = { active, draft, editingEntry, editingSettings, working };
+  const composerState = useRef({ active, draft, editingEntry, editingSettings, working, entries, relay });
+  composerState.current = { active, draft, editingEntry, editingSettings, working, entries, relay };
 
   function stop(text = 'Reply stopped.') {
     const request = operation.current;
@@ -115,6 +127,7 @@ export function AssistantChat({ active }: { active: boolean }) {
     operation.current = null;
     clearTimeout(request.timer);
     request.controller.abort();
+    void recordAssistantLocalActivity('chat', 'cancelled');
     if (mounted.current) {
       setEntries((items) => items.map((entry) => entry.id === request.reply ? { ...entry, state: 'stopped' } : entry));
       setWorking(false);
@@ -152,7 +165,7 @@ export function AssistantChat({ active }: { active: boolean }) {
     setSearching(false);
     setEditingEntry(null);
     setError('');
-    setNotice('Conversation cleared from this phone.');
+    setNotice('Open conversation cleared. Saved copies are managed separately.');
   }
 
   async function copyText(text: string, kind: 'Message' | 'Code') {
@@ -226,6 +239,7 @@ export function AssistantChat({ active }: { active: boolean }) {
       timer: setTimeout(() => stop('Reply timed out and stopped. You can try again.'), 60_000),
     };
     operation.current = request;
+    void recordAssistantLocalActivity('chat', 'opened');
     followReply.current = true;
     setWorking(true);
     setNotice('Waiting for Arrow…');
@@ -244,10 +258,12 @@ export function AssistantChat({ active }: { active: boolean }) {
       setEntries((items) => items.map((entry) => entry.id === reply
         ? { ...entry, content, state: 'complete' } : entry));
       setNotice('Reply complete.');
+      void recordAssistantLocalActivity('chat', 'completed');
     } catch (failure) {
       if (operation.current !== request || !mounted.current || controller.signal.aborted) return;
       setEntries((items) => items.map((entry) => entry.id === reply ? { ...entry, state: 'failed' } : entry));
       setNotice('');
+      void recordAssistantLocalActivity('chat', 'failed');
       setError(failure instanceof AssistantProviderUnavailableError
         ? failure.message
         : 'Arrow couldn’t finish the reply. Check the relay connection and access token, then try again.');
@@ -283,7 +299,7 @@ export function AssistantChat({ active }: { active: boolean }) {
 
   function askToClear() {
     voice.current?.stop();
-    Alert.alert('Clear conversation?', 'This removes the conversation from this phone. It can’t recall requests already sent to your relay.', [
+    Alert.alert('Clear conversation?', 'This clears the open chat without deleting saved snapshots. It can’t recall requests already sent to your relay.', [
       { text: 'Keep conversation', style: 'cancel' },
       { text: 'Clear', style: 'destructive', onPress: clearChat },
     ]);
@@ -310,6 +326,35 @@ export function AssistantChat({ active }: { active: boolean }) {
         { text: 'Keep draft', style: 'cancel' }, { text: 'Replace draft', onPress: replace },
       ]);
     } else replace();
+  }
+
+  useEffect(() => {
+    if (!externalDraft || recentExternalDraft.current === externalDraft.id || !active || editingSettings ||
+      working || AppState.currentState !== 'active' || operation.current) return;
+    recentExternalDraft.current = externalDraft.id;
+    useSkillDraft(externalDraft.text);
+    onExternalDraftConsumed?.();
+  }, [active, editingSettings, working, externalDraft, onExternalDraftConsumed]);
+
+  function loadArchived(row: ArchiveRow): boolean {
+    const before = composerState.current;
+    if (!before.active || before.editingSettings || before.working || operation.current || AppState.currentState !== 'active') return false;
+    const destination = before.relay
+      ? `A later Send can include these messages in context for ${ASSISTANT_PROVIDER_LABELS[before.relay.provider]} via ${before.relay.endpoint}.`
+      : 'There is no configured relay. Configuring one clears the open chat; you can choose to load the snapshot again afterward.';
+    Alert.alert('Load saved messages?', `This replaces your open conversation and unsent draft. Nothing is sent now. ${destination}`, [
+      { text: 'Keep current chat', style: 'cancel' },
+      { text: 'Load messages', onPress: () => {
+        const next = composerState.current;
+        if (!next.active || next.editingSettings || next.working || operation.current || AppState.currentState !== 'active'
+          || before.entries !== next.entries || before.relay !== next.relay || before.draft !== next.draft
+          || before.editingEntry !== next.editingEntry) return;
+        clearChat();
+        setEntries(row.messages.map((message) => ({ ...message, id: ++sequence.current, state: 'complete' })));
+        setNotice('Saved messages loaded into the open chat. Nothing was sent.');
+      } },
+    ]);
+    return true;
   }
 
   const lastSpokenReply = entries.findLast((entry) => entry.role === 'assistant' && entry.state === 'complete')?.content ?? '';
@@ -429,7 +474,11 @@ export function AssistantChat({ active }: { active: boolean }) {
         {!!notice && <Text accessibilityLiveRegion="polite" style={styles.body}>{notice}</Text>}
       </View>
       {!!error && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
-      <PromptSkills active={active} canLoad={!editingSettings && !working} onLoadDraft={useSkillDraft} />
+      <ConversationArchive active={active && !editingSettings} canSave={!editingSettings && !working && entries.some((entry) => entry.state === 'complete')}
+        canLoad={!editingSettings && !working} snapshot={() => prepareArchiveMessages(entries, relay?.token)}
+        hasActiveCredential={(text) => !!relay?.token && text.includes(relay.token)} onLoad={loadArchived} />
+      {!hideSkillShelf && <PromptSkills active={active} canLoad={!editingSettings && !working} onLoadDraft={useSkillDraft} />}
+      <TaskPlanner active={active && !editingSettings} relay={relay} />
       <ApprovedActions active={active} draft={loadedSkill ? undefined : draft} />
     </View>
   );

@@ -23,7 +23,13 @@ public final class MainActivity extends Activity {
  Button analyze, cancelAnalyze; TextView visionStatus, visionAnswer; VisionPreview visionPreview;
  final LocalOcrEngine localOcr=LocalOcrFactory.create();
  final OcrSession ocrSession=new OcrSession();
- Button readText,chooseScript;TextView ocrStatus,ocrResult;
+ Button readText,chooseScript,findText;TextView ocrStatus,ocrResult;
+ Button pickRegion;
+ int[] selectedRegion;
+ float[] firstCorner;
+ boolean selectingRegion;
+ ScreenTextTargets.Box foundText;
+ AlertDialog lookupDialog;
  boolean useDevanagari;
  final ExecutorService visionWorker=Executors.newSingleThreadExecutor();
  Future<?> visionJob; AlertDialog reviewDialog; GuideVisionClient activeClient;
@@ -34,7 +40,7 @@ public final class MainActivity extends Activity {
  SavedGuideRecipes savedRecipes;
  LinearLayout guidedPanel;
  TextView guidedInstruction,guidedStatus;
- Button guidedNext, guidedStop;
+ Button guidedNext,guidedPrevious,guidedPause,guidedOpen,guidedStop;
  final Runnable guidedExpiry=()->{
   if(guided.expire(SystemClock.elapsedRealtime())){
    reset("Guided session expired; prior screenshot cleared.");
@@ -64,11 +70,15 @@ public final class MainActivity extends Activity {
   guidedStatus=text(guidedPanel,"",14,MUTED,false);
   guidedStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
   guidedNext=button(guidedPanel,"I checked this step",()->advanceGuided());
+  LinearLayout navigation=row(guidedPanel,"Previous step",()->previousGuided(),"Pause",()->toggleGuidedPause());
+  guidedPrevious=(Button)navigation.getChildAt(0);guidedPause=(Button)navigation.getChildAt(1);
+  guidedOpen=button(guidedPanel,"Open Android Settings",()->openGuidedSettings());
   guidedStop=button(guidedPanel,"Stop guide and clear screenshot",()->stopGuided("Guided task stopped."));
   guidedPanel.setVisibility(View.GONE);
   status=text(column,"Share a screenshot to Arrow from your phone, or pick one here.",15,MUTED,false);
   preview=new Preview();preview.setVisibility(View.GONE);column.addView(preview,new LinearLayout.LayoutParams(-1,dp(280)));
   importPanel=new LinearLayout(this);importPanel.setOrientation(LinearLayout.VERTICAL);column.addView(importPanel);
+  pickRegion=button(importPanel,"Draw a smaller crop",()->beginRegionSelection());
   text(importPanel,"Read selected text",20,INK,true);
   String ocrHelp=localOcr==null?"Local text recognition isn’t bundled in this build."
    :"OCR reads only pixels inside the outline on your phone. It does not send or copy the crop or recognized text. The Google SDK may send performance metrics.";
@@ -79,6 +89,7 @@ public final class MainActivity extends Activity {
   }else if(localOcr!=null){
    readText=button(importPanel,"Read Latin text offline",()->recognizeSelection());
   }
+  if(localOcr!=null)findText=button(importPanel,"Find a visible label offline",()->prepareLabelLookup());
   ocrStatus=text(importPanel,"",14,MUTED,false);
   ocrStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
   ocrResult=text(importPanel,"",16,INK,false);
@@ -178,14 +189,17 @@ public final class MainActivity extends Activity {
  void reset(String label){
   guided.discard();
   generation++; demo=false;passed=false;point=null;screenshot=null;
+  selectedRegion=null;firstCorner=null;selectingRegion=false;
+  if(pickRegion!=null)pickRegion.setText("Draw a smaller crop");
   clearAnalysis();clearOcr("");
   CropProvider.clear(this);export=null;
   preview.invalidate();preview.setVisibility(View.GONE);importPanel.setVisibility(View.GONE);lesson.setVisibility(View.GONE);lesson.removeAllViews();
   fields=null;result=null;question.setText("");question.clearFocus();status.setText(label);
-  if(guided.recipe()!=null)showGuided("Pick a new screenshot for this step.");
+  if(guided.recipe()!=null)showGuided(guided.paused()?"Paused. Resume to continue.":"Pick a new screenshot for this step.");
  }
  void importUri(Uri uri){
   reset("Opening screenshot…");
+  if(guided.paused()){status.setText("Resume the guide before choosing a screenshot.");return;}
   if(uri==null||!"content".equals(uri.getScheme())||uri.getAuthority()==null||
      CropProvider.authority(this).equals(uri.getAuthority())){status.setText("Choose a screenshot from your gallery or files.");return;}
   final int ticket=generation;
@@ -309,14 +323,59 @@ public final class MainActivity extends Activity {
   guidedInstruction.setVisibility(recipe==null?View.GONE:View.VISIBLE);
   guidedNext.setVisibility(recipe==null?View.GONE:View.VISIBLE);
   guidedStop.setVisibility(recipe==null?View.GONE:View.VISIBLE);
+  guidedPrevious.setVisibility(recipe==null?View.GONE:View.VISIBLE);
+  guidedPause.setVisibility(recipe==null?View.GONE:View.VISIBLE);
+  guidedOpen.setVisibility(recipe==null?View.GONE:View.VISIBLE);
   if(recipe!=null){
    int step=guided.step();
    guidedInstruction.setText(recipe.title+" · "+(step+1)+"/"+recipe.steps.length+"\n"+recipe.steps[step]
     +"\nUse ordinary Settings screenshots only. Exclude passwords, OTPs and other private details.");
    guidedNext.setText(step+1==recipe.steps.length?"I checked the result":"I checked this step");
    guidedNext.setEnabled(guided.ready());
+   guidedPrevious.setEnabled(step>0&&!guided.paused());
+   guidedPause.setText(guided.paused()?"Resume":"Pause");
+   guidedOpen.setEnabled(!guided.paused());
+   guidedOpen.setText(recipe==GuideProgress.Recipe.BLUETOOTH?"Open Bluetooth Settings":"Open Battery Saver Settings");
   }
   guidedStatus.setText(message);
+ }
+ void openGuidedSettings(){
+  GuideProgress.Recipe recipe=guided.recipe();
+  if(recipe==null||guided.paused()||!hasWindowFocus()||isFinishing()||isDestroyed())return;
+  if(guided.expire(SystemClock.elapsedRealtime())){stopGuided("Guided task expired.");return;}
+  String action=recipe==GuideProgress.Recipe.BLUETOOTH
+   ?android.provider.Settings.ACTION_BLUETOOTH_SETTINGS:android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS;
+  Intent request=new Intent(action);
+  android.content.pm.PackageManager manager=getPackageManager();
+  var handlers=new java.util.HashSet<ComponentName>();
+  try{
+   for(var item:manager.queryIntentActivities(request,android.content.pm.PackageManager.ResolveInfoFlags.of(
+      android.content.pm.PackageManager.MATCH_DEFAULT_ONLY|android.content.pm.PackageManager.MATCH_SYSTEM_ONLY))){
+    var info=item.activityInfo;
+    if(info!=null&&info.exported&&info.enabled&&info.applicationInfo!=null
+     &&(info.applicationInfo.flags&(android.content.pm.ApplicationInfo.FLAG_SYSTEM|
+         android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0)
+     handlers.add(new ComponentName(info.packageName,info.name));
+   }
+   if(handlers.size()!=1){showGuided("No unique system page was found. Open Settings yourself.");return;}
+   reset("Choose a fresh screenshot after you check the Settings page.");
+   startActivity(request.setComponent(handlers.iterator().next()));
+  }catch(RuntimeException error){showGuided("Couldn’t open that page. Open Settings yourself.");}
+ }
+ void previousGuided(){
+  long now=SystemClock.elapsedRealtime();
+  if(guided.expire(now)){stopGuided("Guided task expired.");return;}
+  if(guided.previous(now)){reset("Previous step. Choose a fresh screenshot.");scheduleGuidedExpiry();}
+ }
+ void toggleGuidedPause(){
+  long now=SystemClock.elapsedRealtime();
+  if(guided.expire(now)){stopGuided("Guided task expired.");return;}
+  boolean pause=!guided.paused();
+  if(guided.setPaused(pause,now)){
+   reset(pause?"Guide paused. Screenshot and pending review cleared.":"Guide resumed. Choose a fresh screenshot.");
+   showGuided(pause?"Paused. The session still expires at its original deadline.":"Choose a fresh screenshot.");
+   scheduleGuidedExpiry();
+  }
  }
  void advanceGuided(){
   GuideProgress.Advance action=guided.advance(SystemClock.elapsedRealtime());
@@ -351,11 +410,33 @@ public final class MainActivity extends Activity {
   PersistableBundle ex=new PersistableBundle();ex.putBoolean("android.content.extra.IS_SENSITIVE",true);data.getDescription().setExtras(ex);
   clip.setPrimaryClip(data);status.setText("Question copied. Paste it if the receiving app doesn’t include it.");
  }
+ int[] currentCrop(){
+  return selectedRegion!=null?selectedRegion.clone():GuideCore.crop(screenshot.getWidth(),screenshot.getHeight(),point[0],point[1]);
+ }
+ void beginRegionSelection(){
+  if(screenshot==null||demo)return;
+  selectingRegion=!selectingRegion;
+  firstCorner=null;
+  if(selectingRegion){
+   generation++;point=null;selectedRegion=null;
+   CropProvider.clear(this);clearAnalysis();clearOcr("");send.setEnabled(false);
+  }
+  pickRegion.setText(selectingRegion?"Cancel crop drawing":"Draw a smaller crop");
+  status.setText(selectingRegion?"Tap two opposite corners on the screenshot. Nothing is sent.":"Crop drawing canceled.");
+  preview.invalidate();
+ }
+ void commitSelection(float[] target,int[] region){
+  generation++;CropProvider.clear(this);point=target;selectedRegion=region;
+  selectingRegion=false;firstCorner=null;pickRegion.setText("Draw a smaller crop");
+  clearAnalysis();clearOcr(ocrSession.busy()?"Waiting for the previous read to stop.":"");
+  send.setEnabled(true);status.setText("Selected. Review the outlined crop before sending.");
+  preview.invalidate();
+ }
  void shareCrop(){
   if(screenshot==null||point==null)return;
   final String q=prompt();if(q.isEmpty()){question.setError("Type a question first.");return;}
   Bitmap shot=screenshot;
-  int[] r=GuideCore.crop(shot.getWidth(),shot.getHeight(),point[0],point[1]);
+  int[] r=currentCrop();
   final int cx=Math.round(point[0]*(shot.getWidth()-1))-r[0], cy=Math.round(point[1]*(shot.getHeight()-1))-r[1];
   final int ticket=generation;
   Bitmap raw=renderCrop(shot,r,2048);
@@ -409,10 +490,15 @@ public final class MainActivity extends Activity {
   });
  }
  void refreshOcrControls(){
-  if(readText!=null)readText.setEnabled(screenshot!=null&&point!=null&&!demo&&!ocrSession.busy());
+  boolean available=screenshot!=null&&point!=null&&!demo&&!ocrSession.busy();
+  if(readText!=null)readText.setEnabled(available);
+  if(findText!=null)findText.setEnabled(available);
  }
  void clearOcr(String statusText){
   ocrSession.invalidate();
+  if(lookupDialog!=null){AlertDialog old=lookupDialog;lookupDialog=null;old.dismiss();}
+  foundText=null;
+  if(preview!=null)preview.invalidate();
   if(ocrStatus!=null)ocrStatus.setText(statusText);
   if(ocrResult!=null){ocrResult.setText("");ocrResult.setVisibility(View.GONE);}
   refreshOcrControls();
@@ -422,30 +508,54 @@ public final class MainActivity extends Activity {
   chooseScript.setText(useDevanagari?"Script: हिंदी":"Script: Latin");
   clearOcr(ocrSession.busy()?"Waiting for the previous read to stop.":"");
  }
- void recognizeSelection(){
+ void prepareLabelLookup(){
+  if(localOcr==null||screenshot==null||point==null||demo||ocrSession.busy()||!hasWindowFocus())return;
+  int expected=generation;
+  LinearLayout box=new LinearLayout(this);box.setPadding(dp(18),0,dp(18),dp(8));
+  box.setOrientation(LinearLayout.VERTICAL);
+  text(box,"Search the outlined crop for one exact visible line. Don’t enter a password, code, email address or other private data.",14,MUTED,false);
+  EditText lookup=input(box,"Visible label, e.g. Battery Saver",false,180);
+  lookup.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+  lookup.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("Find label on this phone").setView(box)
+   .setNegativeButton("Cancel",null).setPositiveButton("Find",null).create();
+  lookupDialog=d;
+  d.setOnDismissListener(v->{lookup.setText("");if(lookupDialog==d)lookupDialog=null;});
+  secureDialog(d);d.show();
+  d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   String query=lookup.getText().toString();
+   if(!ScreenTextTargets.validQuery(query)){lookup.setError("Enter a non-sensitive visible label.");return;}
+   if(expected!=generation||isFinishing()||isDestroyed()){d.dismiss();return;}
+   d.dismiss();recognizeSelection(query);
+  });
+ }
+ void recognizeSelection(){recognizeSelection(null);}
+ void recognizeSelection(String query){
   if(localOcr==null||screenshot==null||point==null||demo||ocrSession.busy())return;
   final long ticket=ocrSession.begin();
-  ocrStatus.setText("Reading the selected area on this phone…");
+  foundText=null;preview.invalidate();
+  ocrStatus.setText(query==null?"Reading the selected area on this phone…":"Finding the label in your crop on this phone…");
   ocrResult.setText("");ocrResult.setVisibility(View.GONE);
   refreshOcrControls();
+  final int[] bounds=currentCrop();
   final Bitmap crop;
   try{
-   crop=renderCrop(screenshot,GuideCore.crop(screenshot.getWidth(),screenshot.getHeight(),point[0],point[1]),2048);
+   crop=renderCrop(screenshot,bounds,2048);
   }catch(RuntimeException e){
-   finishOcr(ticket,null);
+   finishOcr(ticket,null,query,bounds);
    return;
   }
   try{
    localOcr.recognize(crop,useDevanagari,recognized->{
     crop.recycle();
-    finishOcr(ticket,recognized);
+    finishOcr(ticket,recognized,query,bounds);
    });
   }catch(RuntimeException e){
    crop.recycle();
-   finishOcr(ticket,null);
+   finishOcr(ticket,null,query,bounds);
   }
  }
- void finishOcr(long ticket,String recognized){
+ void finishOcr(long ticket,LocalOcrEngine.Reading reading,String query,int[] crop){
   boolean publish=ocrSession.finish(ticket);
   if(isDestroyed()||isFinishing())return;
   refreshOcrControls();
@@ -453,7 +563,22 @@ public final class MainActivity extends Activity {
    if(String.valueOf(ocrStatus.getText()).startsWith("Waiting for the previous read"))ocrStatus.setText("");
    return;
   }
-  if(recognized==null){ocrStatus.setText("Couldn’t read text on this phone. Try again.");return;}
+  if(reading==null){ocrStatus.setText("Couldn’t read text on this phone. Try again.");return;}
+  if(query!=null){
+   var match=ScreenTextTargets.find(query,reading.lines(),crop[2]-crop[0],crop[3]-crop[1]);
+   if(match.state()==ScreenTextTargets.State.FOUND){
+    var b=match.box();
+    foundText=new ScreenTextTargets.Box(crop[0]+b.left(),crop[1]+b.top(),crop[0]+b.right(),crop[1]+b.bottom());
+    preview.invalidate();
+    ocrStatus.setText("Label outlined in blue. This is an OCR suggestion, not a verified control or action.");
+   }else if(match.state()==ScreenTextTargets.State.AMBIGUOUS){
+    ocrStatus.setText("More than one line matched. Choose a smaller crop and try again.");
+   }else if(match.state()==ScreenTextTargets.State.INVALID){
+    ocrStatus.setText("Couldn’t safely search this crop. Choose a smaller crop.");
+   }else ocrStatus.setText("No exact visible line matched in your crop.");
+   return;
+  }
+  String recognized=reading.text();
   if(recognized.trim().isEmpty()){ocrStatus.setText("No text found in the outlined area.");return;}
   int stop=Math.min(recognized.length(),16000);
   if(stop<recognized.length()&&Character.isHighSurrogate(recognized.charAt(stop-1)))stop--;
@@ -520,7 +645,7 @@ public final class MainActivity extends Activity {
   int revision=visionRevision,selection=generation,connection=relayRevision;
   String target=relayUrl,token=relayToken;
   Bitmap shot=screenshot;
-  int[] crop=GuideCore.crop(shot.getWidth(),shot.getHeight(),point[0],point[1]);
+  int[] crop=currentCrop();
   analyze.setEnabled(false);
   cancelAnalyze.setVisibility(View.VISIBLE);
   visionStatus.setText("Preparing the crop locally…");
@@ -638,8 +763,8 @@ public final class MainActivity extends Activity {
  @Override protected void onPause(){
   main.removeCallbacks(guidedExpiry);
   if(visionJob!=null||reviewDialog!=null){clearAnalysis();visionStatus.setText("Analysis stopped while Phone Guide is not in front.");}
-  if(ocrSession.visibleWork()){clearOcr("Read canceled when Phone Guide left the foreground.");}
-  else if(ocrResult.getVisibility()==View.VISIBLE){clearOcr("");}
+  if(ocrSession.visibleWork()||lookupDialog!=null){clearOcr("Read canceled when Phone Guide left the foreground.");}
+  else if(ocrResult.getVisibility()==View.VISIBLE||foundText!=null){clearOcr("");}
   super.onPause();
  }
  @Override protected void onResume(){
@@ -670,12 +795,23 @@ public final class MainActivity extends Activity {
    float[] b=GuideCore.fit(screenshot.getWidth(),screenshot.getHeight(),getWidth(),getHeight());if(b==null)return;
    c.drawBitmap(screenshot,null,new RectF(b[0],b[1],b[0]+b[2],b[1]+b[3]),paint);
    if(point!=null){
-    int[] r=GuideCore.crop(screenshot.getWidth(),screenshot.getHeight(),point[0],point[1]);
+    int[] r=currentCrop();
     float x=b[0]+point[0]*b[2], y=b[1]+point[1]*b[3], sx=b[2]/screenshot.getWidth(),sy=b[3]/screenshot.getHeight();
     c.save();c.clipRect(b[0],b[1],b[0]+b[2],b[1]+b[3]);
     paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(4));paint.setColor(WHITE);c.drawCircle(x,y,dp(14),paint);
     paint.setStrokeWidth(dp(2));paint.setColor(0xff00dcaa);c.drawCircle(x,y,dp(14),paint);
-    c.drawRect(b[0]+r[0]*sx,b[1]+r[1]*sy,b[0]+r[2]*sx,b[1]+r[3]*sy,paint);paint.setStyle(Paint.Style.FILL);c.restore();
+    c.drawRect(b[0]+r[0]*sx,b[1]+r[1]*sy,b[0]+r[2]*sx,b[1]+r[3]*sy,paint);
+    if(foundText!=null){
+     paint.setStrokeWidth(dp(4));paint.setColor(0xff0c3abc);
+     c.drawRect(b[0]+foundText.left()*sx,b[1]+foundText.top()*sy,b[0]+foundText.right()*sx,b[1]+foundText.bottom()*sy,paint);
+     paint.setStrokeWidth(dp(1));paint.setColor(WHITE);
+     c.drawRect(b[0]+foundText.left()*sx,b[1]+foundText.top()*sy,b[0]+foundText.right()*sx,b[1]+foundText.bottom()*sy,paint);
+    }
+    paint.setStyle(Paint.Style.FILL);c.restore();
+   }
+   if(firstCorner!=null){
+    paint.setColor(0xff0c3abc);paint.setStyle(Paint.Style.FILL);
+    c.drawCircle(b[0]+firstCorner[0]*b[2],b[1]+firstCorner[1]*b[3],dp(7),paint);
    }
   }
   @Override public boolean onTouchEvent(android.view.MotionEvent e){
@@ -687,7 +823,17 @@ public final class MainActivity extends Activity {
    else if(screenshot!=null){
     float[] f=GuideCore.fit(screenshot.getWidth(),screenshot.getHeight(),getWidth(),getHeight());
     float[] next=GuideCore.hit(f,e.getX(),e.getY());
-    if(next!=null){generation++;CropProvider.clear(MainActivity.this);point=next;clearAnalysis();clearOcr(ocrSession.busy()?"Waiting for the previous read to stop.":"");send.setEnabled(true);status.setText("Selected. Review the outlined crop before sending.");invalidate();}
+    if(next!=null){
+     if(!selectingRegion){commitSelection(next,null);}
+     else if(firstCorner==null){firstCorner=next;status.setText("First corner marked. Tap the opposite corner.");invalidate();}
+     else{
+      int w=screenshot.getWidth(),h=screenshot.getHeight();
+      int[] region=GuideCore.region(w,h,firstCorner,next);
+      if(region==null){status.setText("Crop is too small. Choose a farther opposite corner.");return true;}
+      commitSelection(new float[]{((region[0]+region[2]-1)*.5f)/(w-1),
+       ((region[1]+region[3]-1)*.5f)/(h-1)},region);
+     }
+    }
    }
    return true;
   }

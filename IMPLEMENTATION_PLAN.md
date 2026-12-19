@@ -39,3 +39,31 @@ This tracker translates the approved Android assistant brief into verifiable sli
 | M6 · Compatibility and delivery | Physical Android 13+ matrix, existing desktop pairing and recovery compatibility, battery/performance, privacy review, official release signing, APK hashes, and exact evidence for all claimed functionality. |
 
 [Play AccessibilityService policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en) prohibits using the API to autonomously initiate, plan and execute actions or decisions. Follow the [official MediaProjection consent flow](https://developer.android.com/media/grow/media-projection) for future foreground capture. Do not equate a mock response, JVM check, successful build or APK signature with a real model call, interactive Android test, or Play readiness. Use synthetic data and designated test accounts only.
+
+## Integrated work after codex/arrow-complete
+
+The release path stays on the approved feature branch. No installer handoff is
+made while the integrated build or verification is pending. Six independent
+lanes share the latest source tree; the root stages only tested, reviewed code.
+
+- **Screen and Guide:** exact screenshot crop and foreground local text target
+  lookup; distinct fresh evidence for each manual workflow step, explicit
+  Settings launch, no overlay or external taps.
+- **Task planning:** fixed target/goal proposal schema; optional owner relay call
+  explicitly sends only the request. The local reducer gates preview, user
+  observation and outcome. It neither dispatches actions nor claims an
+  unobserved result.
+- **App shell:** Home, Chat, Skills, Activity and Settings; compact authorized
+  in-app panel; existing Quick Settings tile, screenshot share and Android
+  13+ launcher shortcut; no permission to draw over other apps.
+- **Data and providers:** encrypted opt-in text snapshots and explicit restore,
+  favorites and duplicate-to-editor, bounded redacted activity, fixed
+  OpenRouter and owner-fixed compatible adapters with mocks and loopback.
+- **Voice:** explicit foreground tap or hold, partial/level preview,
+  cancellation, voice choice/rate, no cloud audio fallback.
+- **Integration:** actionlint, frozen npm install, app/relay/JVM suites, full
+  native release build on GitHub Actions and APK verification with test signing.
+
+Track gaps and acceptance evidence in [FEATURE_STATUS.md](FEATURE_STATUS.md)
+and [TEST_REPORT.md](TEST_REPORT.md). Retain original tests. Verify on an
+approved physical test device only after the consolidated candidate exists.

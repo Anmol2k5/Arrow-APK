@@ -6,8 +6,10 @@ import android.graphics.Bitmap;
 interface LocalOcrEngine {
     interface Callback {
         /** Called once on the Android main thread; null denotes a recognition failure. */
-        void accept(String text);
+        void accept(Reading reading);
     }
+
+    record Reading(String text, java.util.List<ScreenTextTargets.Line> lines) {}
 
     boolean supportsDevanagari();
     void recognize(Bitmap crop, boolean devanagari, Callback completion);

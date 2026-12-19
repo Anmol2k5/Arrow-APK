@@ -35,3 +35,26 @@ Use a dedicated test device and non-sensitive samples. Record OS, device, locale
 | Background and floating agent | No always-on mic, floating system overlay, background screen recording, remote agent server or generalized screen actuation. |
 
 Primary licensing references: [MIT Mobilerun orchestration](https://github.com/droidrun/mobilerun/blob/main/LICENSE), [AGPL-3.0-or-later Portal at d467a96](https://raw.githubusercontent.com/droidrun/mobilerun-portal/d467a96388965eeeabbea7f66c58ebf1116fe995/LICENSE), and [AGPL-3.0-only Poki](https://github.com/JosssphZhou/poki). They were architectural references only. Arrow source changes are original. Build dependencies include React Native/Expo and optional bundled ML Kit OCR; this note is not an exhaustive attribution audit.
+
+### Integrated controls to include in the same pass
+
+- Switch among Home, Chat, Skills, Activity and Settings in each available
+  theme. Check the compact assistant closes cleanly, and long-press the
+  Android 13+ Arrow launcher icon to open Phone Guide. Test the existing
+  Quick Settings tile separately. None is an overlay over another app.
+- Import a synthetic screenshot containing duplicate labels and a fictitious
+  sensitive row. Draw a custom crop and try Latin/Devanagari exact label
+  lookup. Confirm ambiguity is not silently selected; leave Arrow and verify
+  the lookup highlight clears. Exercise Pause, Resume and Previous with
+  fresh imported evidence.
+- In standalone Chat, check explicitly saving, pinning, renaming, previewing,
+  searching, restoring and deleting a harmless text snapshot. Loading must
+  not send data. Try voice tap/hold/stop, partial display, voice preview and
+  Reduce Motion on a device with installed offline packs. Check no hidden
+  capture if Arrow loses focus.
+- Check the manual planner with a local selection, a rejected unsupported
+  provider proposal, an accepted four-setting proposal and uncertain user
+  outcome. Arrow must not execute it or state it verified Android.
+- Test additional OpenRouter or owner-configured compatible endpoints only if
+  available. These are text adapters; local compatible inference runs on
+  the relay host, not on the phone.

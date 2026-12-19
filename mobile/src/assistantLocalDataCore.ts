@@ -28,7 +28,8 @@ export type AssistantLocalMutation =
   | { kind: 'memory'; enabled: boolean }
   | { kind: 'activity'; enabled: boolean }
   | { kind: 'preferences'; patch: LocalPreferencePatch }
-  | { kind: 'clear_activity' };
+  | { kind: 'clear_activity' }
+  | { kind: 'delete_activity'; index: number; expected: LocalActivityEntry };
 
 export type AssistantLocalStore = {
   read(): Promise<string | null>;
@@ -130,6 +131,15 @@ function updateState(state: AssistantLocalState, operation: AssistantLocalMutati
       return updatePreferences(state, operation.patch);
     case 'clear_activity':
       return { ...state, activity: [] };
+    case 'delete_activity': {
+      const current = Number.isInteger(operation.index) ? state.activity[operation.index] : undefined;
+      const expected = operation.expected;
+      if (state.privacyMode || !state.activityEnabled || !current || !expected ||
+        current.kind !== expected.kind || current.status !== expected.status || current.minute !== expected.minute) {
+        throw new AssistantLocalDataError('This activity entry changed or expired. Refresh and try again.');
+      }
+      return { ...state, activity: state.activity.filter((_, index) => index !== operation.index) };
+    }
     default:
       throw new AssistantLocalDataError('Choose a supported privacy setting.');
   }

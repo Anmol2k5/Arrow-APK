@@ -1,8 +1,8 @@
 export type AssistantMessage = { role: 'user' | 'assistant'; content: string };
-export const ASSISTANT_PROVIDERS = ['openai', 'anthropic', 'gemini'] as const;
+export const ASSISTANT_PROVIDERS = ['openai', 'anthropic', 'gemini', 'openrouter', 'compatible'] as const;
 export type AssistantProvider = typeof ASSISTANT_PROVIDERS[number];
 export const ASSISTANT_PROVIDER_LABELS: Record<AssistantProvider, string> = {
-  openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini',
+  openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Gemini', openrouter: 'OpenRouter', compatible: 'Compatible / local relay',
 };
 
 type Reader = {

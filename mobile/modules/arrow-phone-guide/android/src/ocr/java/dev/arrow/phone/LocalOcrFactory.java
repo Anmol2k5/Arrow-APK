@@ -29,10 +29,25 @@ final class LocalOcrFactory {
             try {
                 InputImage input = InputImage.fromBitmap(crop, 0);
                 client.process(input).addOnCompleteListener(command -> main.post(command), result -> {
-                    String recognized = null;
+                    Reading recognized = null;
                     try {
                         if (result.isSuccessful() && result.getResult() != null) {
-                            recognized = result.getResult().getText();
+                            var recognizedText = result.getResult();
+                            var lines = new java.util.ArrayList<ScreenTextTargets.Line>();
+                            boolean tooMany = false;
+                            scan: for (var block : recognizedText.getTextBlocks()) {
+                                for (var line : block.getLines()) {
+                                    if (lines.size() == ScreenTextTargets.MAX_LINES) {
+                                        tooMany = true;
+                                        break scan;
+                                    }
+                                    var bounds = line.getBoundingBox();
+                                    if (bounds != null) lines.add(new ScreenTextTargets.Line(line.getText(),
+                                        bounds.left, bounds.top, bounds.right, bounds.bottom));
+                                }
+                            }
+                            recognized = new Reading(recognizedText.getText(),
+                                tooMany ? null : java.util.List.copyOf(lines));
                         }
                     } catch (RuntimeException ignored) {
                         // Do not expose model diagnostics or screenshot contents.

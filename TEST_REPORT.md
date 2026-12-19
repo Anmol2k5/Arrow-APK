@@ -15,3 +15,23 @@
 | APK and device | No updated APK, hosted Gradle build, signature verification, physical Android test or live provider result at this checkpoint. |
 
 CI script: `bash scripts/ci/run-arrow-tests.sh <report-directory>` after `npm ci` in `mobile`. See [build setup](RESUME.md) and [manual validation](docs/consolidated-android-validation.md).
+
+## Expanded integration validation
+
+- Local frozen dependency tree retained; TypeScript, **74 app tests**, **27
+  mock/fixture relay tests**, and **6 APK signer parser tests** passed. Preserves
+  the original suites. New relay tests include a true local HTTP/SSE backend
+  fixture, not a live commercial model.
+- All five pure JVM Guide suites and both Kotlin scope/fixture suites passed,
+  as did the exact-PNG HTTPS loopback transport. Official SDK 37 was used to
+  compile standalone and both OCR Java variants; offline voice Kotlin compiled
+  against SDK 37 with Expo DSL stubs. Standalone Guide APK (not the combined
+  product) built and verified locally.
+- Expo Android prebuild records the shortcut metadata and keeps package id
+  and version code; Android Hermes production export passed.
+- Combined build evidence, manifest/ABI/apksigner verification, artifact and
+  checksum are separate claims. Run 50452372345 assembled and verified the
+  signature but did not upload an APK because reporting rejected the newer
+  format. The isolated parser fix and integrated product build must be evaluated
+  by their own exact GitHub run. No physical Android, live ASR, OEM or live
+  credentialed model verification performed.

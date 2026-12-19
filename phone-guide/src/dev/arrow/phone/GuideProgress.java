@@ -27,10 +27,11 @@ final class GuideProgress {
  private Recipe recipe;
  private int step;
  private long sessionStart,stepStart,sequence,activeImport;
- private boolean evidence;
+ private boolean evidence,paused;
  Recipe recipe(){return recipe;}
  int step(){return step;}
- boolean ready(){return recipe!=null&&evidence;}
+ boolean ready(){return recipe!=null&&!paused&&evidence;}
+ boolean paused(){return paused;}
  long remainingMs(long now){
   if(recipe==null||now<sessionStart||now<stepStart)return 0;
   return Math.max(0,Math.min(SESSION_MS-(now-sessionStart),STEP_MS-(now-stepStart)));
@@ -39,7 +40,7 @@ final class GuideProgress {
   if(recipe==null)throw new IllegalArgumentException("recipe");
   stop();this.recipe=recipe;sessionStart=now;stepStart=now;
  }
- void stop(){recipe=null;step=0;activeImport=0;evidence=false;seen.clear();}
+ void stop(){recipe=null;step=0;activeImport=0;evidence=false;paused=false;seen.clear();}
  boolean expire(long now){
   if(recipe==null)return false;
   if(now<sessionStart||now<stepStart||now-sessionStart>=SESSION_MS||now-stepStart>=STEP_MS){
@@ -48,13 +49,21 @@ final class GuideProgress {
   return false;
  }
  long beginImport(long now){
-  if(expire(now)||recipe==null)return 0;
+  if(expire(now)||recipe==null||paused)return 0;
   evidence=false;
   return activeImport=++sequence;
  }
  void discard(){evidence=false;activeImport=0;}
+ boolean setPaused(boolean pause,long now){
+  if(expire(now)||recipe==null||paused==pause)return false;
+  discard();paused=pause;return true;
+ }
+ boolean previous(long now){
+  if(expire(now)||recipe==null||paused||step==0)return false;
+  discard();step--;stepStart=now;return true;
+ }
  ImportResult finishImport(long ticket,String fingerprint,long now){
-  if(expire(now)||recipe==null||ticket==0||ticket!=activeImport)return ImportResult.STALE;
+  if(expire(now)||recipe==null||paused||ticket==0||ticket!=activeImport)return ImportResult.STALE;
   activeImport=0;
   if(fingerprint==null||!fingerprint.matches("[0-9a-f]{64}"))return ImportResult.INVALID;
   if(!seen.add(fingerprint))return ImportResult.REPEATED;
@@ -64,7 +73,7 @@ final class GuideProgress {
  Advance advance(long now){
   if(expire(now))return Advance.EXPIRED;
   if(recipe==null)return Advance.STOPPED;
-  if(!evidence)return Advance.WAITING;
+  if(paused||!evidence)return Advance.WAITING;
   discard();
   if(step+1==recipe.steps.length){stop();return Advance.DONE;}
   step++;stepStart=now;return Advance.NEXT;

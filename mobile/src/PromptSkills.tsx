@@ -137,13 +137,18 @@ export function PromptSkills({ active, canLoad, onLoadDraft }: {
         {shelf && <>
           <Text style={styles.body}>{shelf.skills.length}/{MAX_SKILLS} prompts</Text>
           <Control title="Create a prompt" disabled={working || shelf.skills.length >= MAX_SKILLS} onPress={() => setEditor(emptyEditor())} />
-          {shelf.skills.map((skill) => (
+          {[...shelf.skills].sort((left, right) => Number(!!right.favorite) - Number(!!left.favorite)).map((skill) => (
             <View style={styles.card} key={skill.id}>
-              <Text style={styles.label}>{skill.title}</Text>
+              <Text style={styles.label}>{skill.favorite ? 'Favorite · ' : ''}{skill.title}</Text>
               <Text selectable style={styles.body}>{skill.prompt}</Text>
               <View style={styles.row}>
                 <Control title={`Use ${skill.title} as draft`} disabled={!canLoad || working} onPress={() => placeDraft(skill.prompt)} />
                 <Control title={`Edit ${skill.title}`} disabled={working} onPress={() => setEditor({ ...skill })} />
+                <Control title={skill.favorite ? `Unfavorite ${skill.title}` : `Favorite ${skill.title}`}
+                  disabled={working} onPress={() => void run(() => saveSkillChange(secureStorage,
+                    { kind: 'favorite', id: skill.id, favorite: !skill.favorite }), skill.favorite ? 'Removed from favorites.' : 'Added to favorites.')} />
+                <Control title={`Duplicate ${skill.title}`} disabled={working || shelf.skills.length >= MAX_SKILLS}
+                  onPress={() => setEditor({ title: skill.title, prompt: skill.prompt })} />
                 <Control title={`Delete ${skill.title}`} disabled={working} onPress={() => remove(skill)} />
               </View>
             </View>

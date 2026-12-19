@@ -14,8 +14,12 @@ assert uses is not None and uses.get(ns + 'targetSdkVersion') == '36'
 app = root.find('application')
 assert app is not None and app.get(ns + 'debuggable', 'false') == 'false'
 assert app.get(ns + 'testOnly', 'false') == 'false'
-assert any(n.get(ns + 'name') == 'android.intent.category.LAUNCHER'
-           for n in app.findall('activity/intent-filter/category')), 'No launch activity'
+launchers = [node for node in app.findall('activity')
+             if any(n.get(ns + 'name') == 'android.intent.category.LAUNCHER'
+                    for n in node.findall('intent-filter/category'))]
+assert len(launchers) == 1, 'Missing or ambiguous launch activity'
+assert any(n.get(ns + 'name') == 'android.app.shortcuts' and n.get(ns + 'resource')
+           for n in launchers[0].findall('meta-data')), 'Phone Guide launcher shortcut not registered'
 
 
 def component(tag, name):

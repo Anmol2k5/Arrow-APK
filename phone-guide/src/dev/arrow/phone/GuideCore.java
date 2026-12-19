@@ -17,6 +17,16 @@ final class GuideCore {
   int radius=Math.max(1,Math.round(Math.min(w,h)*.29f)), cx=Math.round(x*(w-1)),cy=Math.round(y*(h-1));
   return new int[]{Math.max(0,cx-radius),Math.max(0,cy-radius),Math.min(w,cx+radius+1),Math.min(h,cy+radius+1)};
  }
+ static int[] region(int w,int h,float[] a,float[] b) {
+  if(w<2||h<2||a==null||b==null||a.length!=2||b.length!=2)return null;
+  for(float[] p:new float[][]{a,b})for(float n:p)if(!Float.isFinite(n)||n<0||n>1)return null;
+  int l=Math.max(0,(int)Math.floor(Math.min(a[0],b[0])*w));
+  int t=Math.max(0,(int)Math.floor(Math.min(a[1],b[1])*h));
+  int r=Math.min(w,(int)Math.ceil(Math.max(a[0],b[0])*w));
+  int d=Math.min(h,(int)Math.ceil(Math.max(a[1],b[1])*h));
+  if(r-l<2||d-t<2)return null;
+  return new int[]{l,t,r,d};
+ }
  static int firstMistake(int heads,String... answers) {
   if(heads!=4 && heads!=8) throw new IllegalArgumentException();
   long v=2L*12*1024*heads, s=v*64,b=s*2;

@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 MAX_BODY = 1_500_000
 MAX_IMAGE = 1_000_000
@@ -39,8 +40,47 @@ MODEL = "gpt-5-mini"
 URL = "https://api.openai.com/v1/responses"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
-CHAT_PROVIDERS = ("openai", "anthropic", "gemini")
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+CHAT_PROVIDERS = ("openai", "anthropic", "gemini", "openrouter", "compatible")
 MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+# Model identifier is sent only as JSON to a fixed URL; never as a host or path.
+OPENROUTER_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,23})?\Z")
+
+
+COMPATIBLE_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\Z")
+
+
+def valid_chat_model(provider, model):
+    if not isinstance(model, str):
+        return False
+    if provider == "openrouter":
+        return bool(OPENROUTER_MODEL_RE.fullmatch(model)) and not model.lower().startswith("openrouter/")
+    if provider == "compatible":
+        return bool(COMPATIBLE_MODEL_RE.fullmatch(model))
+    return bool(MODEL_ID_RE.fullmatch(model))
+
+
+def valid_compatible_url(value):
+    if not isinstance(value, str) or len(value) > 512 or any(ord(c) < 33 or ord(c) > 126 for c in value):
+        return False
+    if any(c in value for c in "@%?#\\"):
+        return False
+    try:
+        url = urlsplit(value)
+        host = url.hostname
+        port = url.port
+    except ValueError:
+        return False
+    if not host or port == 0 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host):
+        return False
+    authority = host if port is None else f"{host}:{port}"
+    if url.netloc.lower() != authority or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*/v1/chat/completions", url.path):
+        return False
+    # The relay owner chooses one fixed upstream; clients cannot submit it.
+    # Plaintext is restricted to the relay host's exact IPv4 loopback.
+    return url.scheme == "https" or (url.scheme == "http" and host == "127.0.0.1" and port is not None)
+
+
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
 INSTRUCTIONS = (
     "You are Arrow, a read-only phone screenshot tutor. Use only the provided crop. "
@@ -277,7 +317,7 @@ def chat_payload(messages):
     }
 
 
-def sse_events(response, deadline, disconnected):
+def sse_events(response, deadline, disconnected, *, done_marker=False):
     # Process SSE as bounded records delimited by a blank line. A missing
     # completion event never becomes a successful answer.
     fields = []
@@ -292,8 +332,12 @@ def sse_events(response, deadline, disconnected):
         row = raw.rstrip(b"\r\n")
         if not row:
             if fields:
-                event = parse_json(b"\n".join(fields))
+                payload = b"\n".join(fields)
                 fields.clear()
+                if done_marker and payload == b"[DONE]":
+                    yield None
+                    return
+                event = parse_json(payload)
                 if not isinstance(event, dict):
                     raise UpstreamFailure
                 yield event
@@ -303,7 +347,7 @@ def sse_events(response, deadline, disconnected):
     raise UpstreamFailure
 
 
-def make_chat_request(provider, key, model, messages):
+def make_chat_request(provider, key, model, messages, compatible_url=None):
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if provider == "openai":
         url, payload = URL, chat_payload(messages)
@@ -313,6 +357,14 @@ def make_chat_request(provider, key, model, messages):
         headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         payload = {"model": model, "max_tokens": 1200, "stream": True,
                    "system": CHAT_INSTRUCTIONS, "messages": messages}
+    elif provider in ("openrouter", "compatible"):
+        url = OPENROUTER_URL if provider == "openrouter" else compatible_url
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        payload = {"model": model, "messages": [{"role": "system", "content": CHAT_INSTRUCTIONS}, *messages],
+                   "max_tokens": 1200, "stream": True}
+        if provider == "openrouter":
+            payload["provider"] = {"allow_fallbacks": False}
     else:
         url = GEMINI_URL + model + ":streamGenerateContent?alt=sse"
         headers["x-goog-api-key"] = key
@@ -328,7 +380,12 @@ def make_chat_request(provider, key, model, messages):
 
 def provider_chunks(response, provider, deadline, disconnected):
     anthropic_stop = None
-    for event in sse_events(response, deadline, disconnected):
+    openrouter_stop = False
+    for event in sse_events(response, deadline, disconnected, done_marker=provider in ("openrouter", "compatible")):
+        if event is None:
+            if not openrouter_stop:
+                raise UpstreamFailure
+            return
         kind = event.get("type")
         if "error" in event or kind == "error":
             raise UpstreamFailure
@@ -367,6 +424,28 @@ def provider_chunks(response, provider, deadline, disconnected):
                 if anthropic_stop not in ("end_turn", "stop_sequence"):
                     raise UpstreamFailure
                 return
+        elif provider in ("openrouter", "compatible"):
+            choices = event.get("choices")
+            if not isinstance(choices, list) or len(choices) > 1:
+                raise UpstreamFailure
+            if not choices:
+                # An optional usage-only frame may follow the final answer.
+                if not openrouter_stop or not isinstance(event.get("usage"), dict):
+                    raise UpstreamFailure
+                continue
+            if openrouter_stop:
+                raise UpstreamFailure
+            choice = choices[0]
+            delta = choice.get("delta", {})
+            finish = choice.get("finish_reason")
+            if choice.get("error") or finish not in (None, "stop") or not isinstance(delta, dict):
+                raise UpstreamFailure
+            if any(delta.get(field) is not None for field in ("tool_calls", "function_call", "refusal", "audio")):
+                raise UpstreamFailure
+            text = delta.get("content")
+            if text is not None:
+                yield text
+            openrouter_stop = finish == "stop"
         else:
             if event.get("promptFeedback", {}).get("blockReason"):
                 raise UpstreamFailure
@@ -392,8 +471,9 @@ def provider_chunks(response, provider, deadline, disconnected):
                 return
 
 
-def make_chat_upstream(key, opener=None, *, provider="openai", model=MODEL):
-    if provider not in CHAT_PROVIDERS or not isinstance(model, str) or not MODEL_ID_RE.fullmatch(model):
+def make_chat_upstream(key, opener=None, *, provider="openai", model=MODEL, compatible_url=None):
+    if (provider not in CHAT_PROVIDERS or not valid_chat_model(provider, model)
+            or (provider == "compatible" and not valid_compatible_url(compatible_url))):
         raise Invalid("Invalid chat provider configuration.")
     opener = opener if opener is not None else urllib.request.build_opener(
         urllib.request.ProxyHandler({}), NoRedirect()
@@ -401,7 +481,7 @@ def make_chat_upstream(key, opener=None, *, provider="openai", model=MODEL):
 
     def request(messages, disconnected):
         deadline = time.monotonic() + MAX_CHAT_DURATION
-        call = make_chat_request(provider, key, model, messages)
+        call = make_chat_request(provider, key, model, messages, compatible_url)
         size = 0
         try:
             if disconnected():
@@ -452,24 +532,37 @@ class Config:
     anthropic_model: str = ""
     gemini_key: str = field(default="", repr=False)
     gemini_model: str = ""
+    openrouter_key: str = field(default="", repr=False)
+    openrouter_model: str = ""
+    compatible_key: str = field(default="", repr=False)
+    compatible_model: str = ""
+    compatible_url: str = ""
 
     def __post_init__(self):
         if not TOKEN_RE.fullmatch(self.relay_token):
             raise Invalid("Configure ARROW_RELAY_TOKEN using 32–128 URL-safe characters.")
-        if not self.openai_key or len(self.openai_key) > 256 or not all(
+        if self.openai_key and (len(self.openai_key) > 256 or not all(
             32 < ord(c) < 127 for c in self.openai_key
-        ):
-            raise Invalid("Configure OPENAI_API_KEY on the server.")
+        )):
+            raise Invalid("Configure a valid OPENAI_API_KEY on the server.")
 
-
-        for provider in ("anthropic", "gemini"):
+        for provider in CHAT_PROVIDERS[1:-1]:
             key = getattr(self, provider + "_key")
             model = getattr(self, provider + "_model")
             if key or model:
                 if not key or len(key) > 512 or not all(32 < ord(c) < 127 for c in key):
                     raise Invalid(f"Configure a valid {provider} API key and model together on the server.")
-                if not MODEL_ID_RE.fullmatch(model):
+                if not valid_chat_model(provider, model):
                     raise Invalid(f"Configure a valid {provider} model ID on the server.")
+        if self.compatible_url or self.compatible_model or self.compatible_key:
+            if not valid_compatible_url(self.compatible_url) or not valid_chat_model("compatible", self.compatible_model):
+                raise Invalid("Configure a valid compatible chat URL and model on the server.")
+            if (len(self.compatible_key) > 512 or not all(32 < ord(c) < 127 for c in self.compatible_key)
+                    or (urlsplit(self.compatible_url).scheme == "https" and not self.compatible_key)):
+                raise Invalid("Configure a valid compatible API key on the server for HTTPS.")
+        if not any((self.openai_key, self.anthropic_key, self.gemini_key, self.openrouter_key, self.compatible_url)):
+            raise Invalid("Configure at least one chat provider on the server.")
+
 
 
 class RelayServer(ThreadingHTTPServer):
@@ -477,15 +570,24 @@ class RelayServer(ThreadingHTTPServer):
 
     def __init__(self, address, config, upstream=None, capacity=12, chat_upstream=None):
         self.token = ("Bearer " + config.relay_token).encode("ascii")
-        self.upstream = upstream if upstream is not None else make_upstream(config.openai_key)
-        self.chat_upstream = chat_upstream if chat_upstream is not None else make_chat_upstream(config.openai_key)
-        self.chat_providers = {"openai": self.chat_upstream}
-        for provider in ("anthropic", "gemini"):
+        self.upstream = upstream if upstream is not None else (
+            make_upstream(config.openai_key) if config.openai_key else None
+        )
+        self.chat_upstream = chat_upstream if chat_upstream is not None else (
+            make_chat_upstream(config.openai_key) if config.openai_key else None
+        )
+        self.chat_providers = {"openai": self.chat_upstream} if self.chat_upstream is not None else {}
+        for provider in CHAT_PROVIDERS[1:-1]:
             key = getattr(config, provider + "_key")
             if key:
                 self.chat_providers[provider] = make_chat_upstream(
                     key, provider=provider, model=getattr(config, provider + "_model")
                 )
+        if config.compatible_url:
+            self.chat_providers["compatible"] = make_chat_upstream(
+                config.compatible_key, provider="compatible", model=config.compatible_model,
+                compatible_url=config.compatible_url
+            )
         self.rate = Limit(capacity)
         self.connections = threading.BoundedSemaphore(4)
         super().__init__(address, RelayHandler)
@@ -574,6 +676,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         if is_chat and validated[0] not in self.server.chat_providers:
             self._reply(503, {"error": "Selected chat provider is not configured on this relay."})
             return
+        if not is_chat and self.server.upstream is None:
+            self._reply(503, {"error": "Screenshot vision is not configured on this relay."})
+            return
         if not self.server.rate.allow():
             self._reply(429, {"error": "Relay rate limit reached. Try again in a minute."})
             return
@@ -638,6 +743,9 @@ def main():
             os.environ.get("ARROW_RELAY_TOKEN", ""), os.environ.get("OPENAI_API_KEY", ""),
             os.environ.get("ANTHROPIC_API_KEY", ""), os.environ.get("ARROW_ANTHROPIC_MODEL", ""),
             os.environ.get("GEMINI_API_KEY", ""), os.environ.get("ARROW_GEMINI_MODEL", ""),
+            os.environ.get("OPENROUTER_API_KEY", ""), os.environ.get("ARROW_OPENROUTER_MODEL", ""),
+            os.environ.get("ARROW_COMPATIBLE_API_KEY", ""), os.environ.get("ARROW_COMPATIBLE_MODEL", ""),
+            os.environ.get("ARROW_COMPATIBLE_CHAT_URL", ""),
         )
         port = int(os.environ.get("ARROW_RELAY_PORT", "8787"))
         if not 1024 <= port <= 65535:

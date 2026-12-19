@@ -15,6 +15,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -26,7 +27,11 @@ class LocalAssistantVoice : Module() {
   private val main = Handler(Looper.getMainLooper())
   private var active: VoiceWork? = null
 
-  private class VoiceWork(val promise: Promise, val activity: Activity) {
+  private class VoiceWork(val promise: Promise, val activity: Activity, val id: Int) {
+    var listening = false
+    var ending = false
+    var lastPreviewAt = 0L
+    var lastLevelAt = 0L
     var recognizer: SpeechRecognizer? = null
     var synthesizer: TextToSpeech? = null
     var timeout: Runnable? = null
@@ -34,13 +39,31 @@ class LocalAssistantVoice : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("ArrowLocalAssistantVoice")
+    Events("onVoiceProgress")
 
-    AsyncFunction("dictate") { locale: String, promise: Promise ->
-      startDictation(locale, promise)
+    AsyncFunction("dictate") { locale: String, id: Int, promise: Promise ->
+      startDictation(locale, id, promise)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("speak") { text: String, locale: String, promise: Promise ->
-      startSpeaking(text, locale, promise)
+    AsyncFunction("speak") { text: String, locale: String, rate: Double, voiceName: String?, id: Int, promise: Promise ->
+      startSpeaking(text, locale, rate, voiceName, id, promise)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("listVoices") { locale: String, id: Int, promise: Promise ->
+      listVoices(locale, id, promise)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("finishDictation") { id: Int ->
+      val work = active
+      if (work != null && work.id == id && work.listening && !work.ending && inForeground(work.activity)) {
+        work.ending = true
+        emitProgress(work, "processing")
+        try {
+          work.recognizer?.stopListening()
+        } catch (_: RuntimeException) {
+          fail(work, "VOICE_UNAVAILABLE", "On-device dictation could not finish.")
+        }
+      }
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("stop") {
@@ -72,9 +95,9 @@ class LocalAssistantVoice : Module() {
   private fun inForeground(activity: Activity): Boolean =
     appContext.currentActivity === activity && !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
 
-  private fun begin(promise: Promise, activity: Activity, timeoutMs: Long): VoiceWork {
+  private fun begin(promise: Promise, activity: Activity, id: Int, timeoutMs: Long): VoiceWork {
     cancelActive()
-    return VoiceWork(promise, activity).also { work ->
+    return VoiceWork(promise, activity, id).also { work ->
       active = work
       work.timeout = Runnable {
         fail(work, "VOICE_TIMEOUT", "Local voice timed out. You can try again or use text.")
@@ -117,7 +140,25 @@ class LocalAssistantVoice : Module() {
     active?.let { fail(it, "VOICE_CANCELED", "Local voice stopped.") }
   }
 
-  private fun startDictation(tag: String, promise: Promise) {
+  private fun emitProgress(work: VoiceWork, phase: String, preview: String? = null, level: Double? = null) {
+    if (active !== work || !inForeground(work.activity)) return
+    sendEvent("onVoiceProgress", bundleOfProgress(work.id, phase, preview, level))
+  }
+
+  private fun bundleOfProgress(id: Int, phase: String, preview: String?, level: Double?) = Bundle().apply {
+    putInt("id", id)
+    putString("phase", phase)
+    if (preview != null) putString("preview", preview)
+    if (level != null) putDouble("level", level)
+  }
+
+  private fun transcript(results: Bundle?): String =
+    results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+      ?.firstOrNull()?.trim()?.take(500).orEmpty().let { limited ->
+        if (limited.lastOrNull()?.isHighSurrogate() == true) limited.dropLast(1) else limited
+      }
+
+  private fun startDictation(tag: String, id: Int, promise: Promise) {
     val activity = initialCheck(tag, promise) ?: return
     if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       promise.reject("VOICE_MIC_PERMISSION", "Allow microphone access for dictation, or type your message.", null)
@@ -127,24 +168,42 @@ class LocalAssistantVoice : Module() {
       promise.reject("VOICE_NO_ENGINE", "This phone does not offer on-device dictation. Type your message instead.", null)
       return
     }
-    val work = begin(promise, activity, 22_000L)
+    val work = begin(promise, activity, id, 22_000L)
     val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     }
     try {
       val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity.applicationContext)
       work.recognizer = recognizer
       recognizer.setRecognitionListener(object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onReadyForSpeech(params: Bundle?) {
+          if (!work.ending) emitProgress(work, "listening")
+        }
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) {
+          if (work.ending || !rmsdB.isFinite()) return
+          val now = android.os.SystemClock.elapsedRealtime()
+          if (now - work.lastLevelAt < 100) return
+          work.lastLevelAt = now
+          emitProgress(work, "listening", level = ((rmsdB.toDouble() + 2.0) / 12.0).coerceIn(0.0, 1.0))
+        }
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEndOfSpeech() {
+          work.ending = true
+          emitProgress(work, "processing")
+        }
+        override fun onPartialResults(partialResults: Bundle?) {
+          if (work.ending) return
+          val now = android.os.SystemClock.elapsedRealtime()
+          if (now - work.lastPreviewAt < 140) return
+          work.lastPreviewAt = now
+          val preview = transcript(partialResults)
+          if (preview.isNotEmpty()) emitProgress(work, "listening", preview)
+        }
         override fun onEvent(eventType: Int, params: Bundle?) {}
         override fun onError(error: Int) {
           when (error) {
@@ -156,10 +215,7 @@ class LocalAssistantVoice : Module() {
           }
         }
         override fun onResults(results: Bundle?) {
-          val transcript = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull()?.trim()?.take(500).orEmpty().let { limited ->
-              if (limited.lastOrNull()?.isHighSurrogate() == true) limited.dropLast(1) else limited
-            }
+          val transcript = transcript(results)
           if (transcript.isEmpty()) fail(work, "VOICE_NO_MATCH", "No clear speech was heard. Try again or type.")
           else succeed(work, transcript)
         }
@@ -179,6 +235,7 @@ class LocalAssistantVoice : Module() {
             return
           }
           try {
+            work.listening = true
             recognizer.startListening(request)
           } catch (_: RuntimeException) {
             fail(work, "VOICE_UNAVAILABLE", "On-device dictation could not start. No online fallback was used.")
@@ -193,51 +250,32 @@ class LocalAssistantVoice : Module() {
     }
   }
 
-  private fun startSpeaking(rawText: String, tag: String, promise: Promise) {
+  private fun offlineVoices(engine: TextToSpeech, tag: String): List<Voice> =
+    engine.voices.orEmpty().filter { voice ->
+      !voice.isNetworkConnectionRequired && voice.locale.toLanguageTag().equals(tag, ignoreCase = true) &&
+        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features.orEmpty() &&
+        voice.name.length in 1..160 && voice.name.none { it.isISOControl() }
+    }.sortedWith(compareByDescending<Voice> { it.quality }.thenBy { it.name }).distinctBy { it.name }.take(12)
+
+  private fun listVoices(tag: String, id: Int, promise: Promise) {
     val activity = initialCheck(tag, promise) ?: return
-    val text = rawText.trim()
-    if (text.isEmpty() || text.length > 1500) {
-      promise.reject("VOICE_TEXT", "Choose a reply of up to 1,500 characters to read aloud.", null)
-      return
-    }
-    val work = begin(promise, activity, 90_000L)
+    val work = begin(promise, activity, id, 8_000L)
+    withEngine(work) { engine -> succeed(work, offlineVoices(engine, tag).map { it.name }) }
+  }
+
+  private fun withEngine(work: VoiceWork, block: (TextToSpeech) -> Unit) {
     try {
-      work.synthesizer = TextToSpeech(activity.applicationContext) { status ->
+      work.synthesizer = TextToSpeech(work.activity.applicationContext) { status ->
         // Always post so the engine handle has been assigned, even on synchronous failure.
         main.post {
           if (active !== work) return@post
           val engine = work.synthesizer
-          if (!inForeground(activity) || engine == null || status != TextToSpeech.SUCCESS) {
+          if (!inForeground(work.activity) || engine == null || status != TextToSpeech.SUCCESS) {
             fail(work, "VOICE_UNAVAILABLE", "Offline read-aloud is unavailable on this phone.")
             return@post
           }
           try {
-            val voice = engine.voices.orEmpty()
-              .filter {
-                !it.isNetworkConnectionRequired &&
-                  it.locale.toLanguageTag().equals(tag, ignoreCase = true) &&
-                  TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
-              }
-              .maxByOrNull { it.quality }
-            if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS
-              || engine.voice?.name != voice.name || engine.voice?.isNetworkConnectionRequired != false) {
-              fail(work, "VOICE_NO_LANGUAGE", "Install the selected offline text-to-speech voice in Android, or read the reply.")
-              return@post
-            }
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-              override fun onStart(utteranceId: String?) {}
-              override fun onDone(utteranceId: String?) { onMain { succeed(work, true) } }
-              @Deprecated("Required by Android")
-              override fun onError(utteranceId: String?) {
-                onMain { fail(work, "VOICE_UNAVAILABLE", "Offline read-aloud could not complete.") }
-              }
-              override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                onMain { fail(work, "VOICE_CANCELED", "Local voice stopped.") }
-              }
-            })
-            if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "arrow-local-read") != TextToSpeech.SUCCESS) {
-              fail(work, "VOICE_UNAVAILABLE", "Offline read-aloud could not start.")
-            }
+            block(engine)
           } catch (_: RuntimeException) {
             fail(work, "VOICE_UNAVAILABLE", "Offline read-aloud could not start.")
           }
@@ -245,6 +283,40 @@ class LocalAssistantVoice : Module() {
       }
     } catch (_: RuntimeException) {
       fail(work, "VOICE_UNAVAILABLE", "Offline read-aloud could not start.")
+    }
+  }
+
+  private fun startSpeaking(rawText: String, tag: String, rate: Double, voiceName: String?, id: Int, promise: Promise) {
+    val activity = initialCheck(tag, promise) ?: return
+    val text = rawText.trim()
+    if (text.isEmpty() || text.length > 1500 || rate !in listOf(0.85, 1.0, 1.2) || (voiceName?.length ?: 0) > 160) {
+      promise.reject("VOICE_TEXT", "Choose valid text and a supported offline speech rate.", null)
+      return
+    }
+    val work = begin(promise, activity, id, 90_000L)
+    withEngine(work) { engine ->
+      val voices = offlineVoices(engine, tag)
+      val voice = if (voiceName == null) voices.firstOrNull() else voices.firstOrNull { it.name == voiceName }
+      if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS
+        || engine.voice?.name != voice.name || engine.voice?.isNetworkConnectionRequired != false ||
+        engine.setSpeechRate(rate.toFloat()) != TextToSpeech.SUCCESS) {
+        fail(work, "VOICE_NO_LANGUAGE", "Install the selected offline text-to-speech voice in Android, or read the reply.")
+        return@withEngine
+      }
+      engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) { onMain { emitProgress(work, "speaking") } }
+        override fun onDone(utteranceId: String?) { onMain { succeed(work, true) } }
+        @Deprecated("Required by Android")
+        override fun onError(utteranceId: String?) {
+          onMain { fail(work, "VOICE_UNAVAILABLE", "Offline read-aloud could not complete.") }
+        }
+        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+          onMain { fail(work, "VOICE_CANCELED", "Local voice stopped.") }
+        }
+      })
+      if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "arrow-local-read") != TextToSpeech.SUCCESS) {
+        fail(work, "VOICE_UNAVAILABLE", "Offline read-aloud could not start.")
+      }
     }
   }
 }

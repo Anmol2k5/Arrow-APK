@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   ASSISTANT_LOCAL_DATA_KEY, AssistantLocalDataError, assistantLanguages, assistantResponseStyles,
-  createAssistantLocalData, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
+  createAssistantLocalData, assistantLocalActivityStatuses, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
   type LocalActivityStatus,
 } from './assistantLocalDataCore';
 
@@ -46,8 +46,12 @@ function Action({ title, checked, disabled = false, onPress }: {
   </Pressable>;
 }
 
-export function AssistantLocalData({ active }: { active: boolean }) {
-  const [open, setOpen] = useState(false);
+export function AssistantLocalData({ active, section = 'both', defaultOpen = false }: {
+  active: boolean; section?: 'both' | 'activity' | 'settings'; defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [status, setStatus] = useState<LocalActivityStatus | 'all'>('all');
+  const [today, setToday] = useState(false);
   const [state, setState] = useState<AssistantLocalState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -135,9 +139,14 @@ export function AssistantLocalData({ active }: { active: boolean }) {
     ]);
   }
 
+  const heading = section === 'activity' ? 'Local activity' : section === 'settings' ? 'Local memory and privacy' : 'Local memory and activity';
+  const day = new Date().toDateString();
+  const visibleRows = (state?.activity ?? []).map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => (status === 'all' || status === entry.status) &&
+      (!today || new Date(entry.minute * 60_000).toDateString() === day)).reverse();
   return <View style={styles.panel}>
-    <Text accessibilityRole="header" style={styles.heading}>Local memory and activity</Text>
-    <Text style={styles.body}>Optional, on-device preferences and a short activity list. This panel never sends anything or saves chat text, screenshots, or credentials.</Text>
+    <Text accessibilityRole="header" style={styles.heading}>{heading}</Text>
+    <Text style={styles.body}>Optional, on-device preferences and a short activity list. This panel never sends anything or saves chat text, screenshots, or credentials. Manually saved chats are separate.</Text>
     <Action title={open ? 'Hide local privacy controls' : 'Open local privacy controls'} onPress={() => setOpen(!open)} />
     {open && <>
       {state && <>
@@ -150,6 +159,7 @@ export function AssistantLocalData({ active }: { active: boolean }) {
               'Turn on Privacy mode?', 'Erase local preferences and activity and stop collecting them. Chat and pairing are not affected.',
               'Turn on and clear', { kind: 'privacy', enabled: true }, 'Privacy mode is on. Local preferences and activity were cleared.',
             )} />
+            {section !== 'activity' && <>
             <Text accessibilityRole="header" style={styles.label}>Preferred language and response style</Text>
             <Text style={styles.body}>Save only from these fixed choices. Preferences are visible here and are not added to outbound requests.</Text>
             <Action disabled={busy} title={state.memoryEnabled ? 'Turn off memory and clear preferences' : 'Enable saved preferences'} onPress={() => {
@@ -175,6 +185,8 @@ export function AssistantLocalData({ active }: { active: boolean }) {
               {state.preferences.responseStyle !== null && <Action title="Delete response style" disabled={busy}
                 onPress={() => { void run({ kind: 'preferences', patch: { responseStyle: null } }, 'Response style deleted.'); }} />}
             </>}
+            </>}
+            {section !== 'settings' && <>
             <Text accessibilityRole="header" style={styles.label}>Local activity</Text>
             <Text style={styles.body}>When enabled, this shows up to 12 events from the last seven days. Entries include only activity category, result, and time rounded to the minute.</Text>
             <Action disabled={busy} title={state.activityEnabled ? 'Turn off and clear activity' : 'Enable local activity'} onPress={() => {
@@ -184,15 +196,27 @@ export function AssistantLocalData({ active }: { active: boolean }) {
             }} />
             {state.activityEnabled && (state.activity.length
               ? <>
-                  {state.activity.slice().reverse().map((entry, index) => <Text key={index} style={styles.body}>
-                    {activityNames[entry.kind]} · {statusNames[entry.status]} · {new Date(entry.minute * 60_000).toLocaleString()}
-                  </Text>)}
+                  <View style={styles.row}>
+                    <Action title="All results" disabled={busy} checked={status === 'all'} onPress={() => setStatus('all')} />
+                    {assistantLocalActivityStatuses.map((value) => <Action key={value} title={statusNames[value]}
+                      disabled={busy} checked={status === value} onPress={() => setStatus(value)} />)}
+                    <Action title="Today only" disabled={busy} checked={today} onPress={() => setToday(!today)} />
+                  </View>
+                  {!visibleRows.length && <Text style={styles.body}>No activity matches those filters.</Text>}
+                  {visibleRows.map(({ entry, index }) => <View key={index} style={styles.activityRow}>
+                    <Text style={styles.body}>{activityNames[entry.kind]} · {statusNames[entry.status]} · {new Date(entry.minute * 60_000).toLocaleString()}</Text>
+                    <Action title="Delete entry" disabled={busy} onPress={() => confirm(
+                      'Delete activity entry?', 'This removes the selected row from this phone.',
+                      'Delete entry', { kind: 'delete_activity', index, expected: entry }, 'Activity entry deleted.',
+                    )} />
+                  </View>)}
                   <Action title="Clear activity entries" disabled={busy} onPress={() => confirm(
                     'Clear activity entries?', 'Future activity can still be added while this setting is on.',
                     'Clear entries', { kind: 'clear_activity' }, 'Activity entries cleared.',
                   )} />
                 </>
               : <Text style={styles.body}>No recent local activity recorded.</Text>)}
+            </>}
           </>}
       </>}
       {!state && !error && <Text accessibilityLiveRegion="polite" style={styles.body}>Loading privacy controls…</Text>}
@@ -220,4 +244,5 @@ const styles = StyleSheet.create({
   buttonText: { color: '#242342', fontWeight: '700', fontSize: 14 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   dim: { opacity: 0.55 },
+  activityRow: { borderColor: '#dcdbe5', borderWidth: 1, padding: 8, gap: 5, borderRadius: 10 },
 });

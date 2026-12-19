@@ -17,9 +17,9 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   javac=(java -m jdk.compiler/com.sun.tools.javac.Main)
   if command -v javac >/dev/null; then javac=(javac); fi
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
-    "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes}.java \
-    phone-guide/tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes}Test.java
-  for test in GuideCore OcrSession GuideProgress SavedGuideRecipes; do
+    "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}.java \
+    phone-guide/tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}Test.java
+  for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets; do
     java -ea -cp "$work/java" "dev.arrow.phone.${test}Test"
   done
 } 2>&1 | tee "$report/guide-jvm.log"

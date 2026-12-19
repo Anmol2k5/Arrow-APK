@@ -11,8 +11,9 @@ or device actions. Nothing is deployed by this repository.
 Requires Python 3.11+; no pip packages. Set these environment variables using
 your service manager or other local secret management, not in Git or a chat:
 
-- `OPENAI_API_KEY`: server-only, restricted OpenAI project credential. This is
-  separate from a ChatGPT subscription and incurs API charges.
+- `OPENAI_API_KEY`: optional server-only, restricted OpenAI project credential.
+  This is separate from a ChatGPT subscription and incurs API charges. Required
+  for OpenAI chat or vision; configure at least one provider below for text.
 - `ARROW_RELAY_TOKEN`: a separate owner-only random bearer token, 32–128 ASCII
   letters/digits/hyphens/underscores. For example, generate a 43-character
   value locally using `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`.
@@ -75,7 +76,7 @@ provider (or explicit `"openai"`), the relay sends only that history to
 the OpenAI Responses streaming endpoint with no tools and `store:false`.
 Chat and screenshot analysis share the rate limit.
 
-An app may explicitly add `"provider":"anthropic"` or `"provider":"gemini"`
+An app may explicitly add `"provider":"anthropic"`, `"provider":"gemini"`, `"provider":"openrouter"`, or `"provider":"compatible"`
 to the JSON object, after the user selects the destination. Enable these
 independently with server-only environment pairs:
 
@@ -83,16 +84,26 @@ independently with server-only environment pairs:
 | --- | --- | --- |
 | Anthropic | `ANTHROPIC_API_KEY` | `ARROW_ANTHROPIC_MODEL` |
 | Gemini | `GEMINI_API_KEY` | `ARROW_GEMINI_MODEL` |
+| OpenRouter | `OPENROUTER_API_KEY` | `ARROW_OPENROUTER_MODEL` |
 
 Use a supported model ID from the respective account; there is no default
 model for an optional provider. Leave both variables absent to disable that
 provider. An invalid or partial configuration fails at server startup;
 requesting a disabled provider returns a sanitized HTTP 503 before opening
 a stream. Only the official HTTPS [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
-and [Gemini API](https://ai.google.dev/api/generate-content) endpoints are used.
-There is no automatic fallback, user-specified endpoint, tool invocation or
-client-side key. The separate screenshot guide still uses only OpenAI and
-still needs `OPENAI_API_KEY`.
+[Gemini API](https://ai.google.dev/api/generate-content), and [OpenRouter Chat Completions](https://learn.openrouter.ai/courses/first-request/make-a-request) endpoints are used. OpenRouter requires a fixed namespaced model, not an automatic router; fallback routing is disabled in the request.
+There is no automatic fallback, tool invocation or client-side key. The separate
+screenshot guide still uses only OpenAI and needs `OPENAI_API_KEY`; a text-only
+installation returns a configuration error for vision rather than using another model.
+
+For an owner-operated compatible service, set `ARROW_COMPATIBLE_CHAT_URL` (fixed
+HTTPS URL ending in `/v1/chat/completions`), `ARROW_COMPATIBLE_MODEL` (fixed model
+ID), and `ARROW_COMPATIBLE_API_KEY` on the relay. For an inference service hosted
+on the **same** trusted relay computer, the explicit loopback form
+`http://127.0.0.1:<port>/v1/chat/completions` accepts a server without an API key.
+The Android app still requires HTTPS to the relay. No request can choose the
+upstream or follow a redirect. Select only a trustworthy host: it receives your
+text and configured auth value. This is not on-phone inference.
 
 The response starts with HTTP 200, `application/x-ndjson; charset=utf-8`,
 and one JSON event per line, flushed as it arrives:
