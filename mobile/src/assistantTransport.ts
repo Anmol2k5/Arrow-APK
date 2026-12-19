@@ -245,3 +245,15 @@ export async function streamAssistantChat({
     abort.abort();
   }
 }
+
+const RELAY_CHECK_PROMPT = 'Arrow connection check. Reply with OK.';
+
+export async function checkAssistantRelay(options: Pick<Options, 'endpoint' | 'token' | 'provider' | 'signal' | 'fetchImpl'>): Promise<void> {
+  // No conversation, attachments, screen text, PC context or response storage.
+  // A complete verified stream demonstrates relay/provider connectivity only.
+  await streamAssistantChat({
+    endpoint: options.endpoint, token: options.token, provider: options.provider,
+    signal: options.signal, fetchImpl: options.fetchImpl, timeoutMs: 12_000,
+    messages: [{ role: 'user', content: RELAY_CHECK_PROMPT }],
+  });
+}

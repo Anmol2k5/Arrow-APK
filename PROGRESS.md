@@ -10,9 +10,12 @@
   bundling and ARM64 assembly. V2 signature was verified but the report parser
   rejected the new apksigner format, so no APK artifact was published.
 - CI-only commit `9139724f99922e6266f680602184a4d67746f4e1` corrected the parser
-  without weakening certificate checks. Parser regressions and a v2-signed
-  fixture verified both failure and success paths. Its build is independent
-  of the integrated product update.
+  without weakening certificate checks. Its run
+  [50453744064](https://github.com/Anmol2k5/Arrow-APK/actions/runs/50453744064)
+  passed signature/alignment but stopped because the finished APK used a
+  shortened inspector resource path. The next verifier follows the exact
+  compiled manifest resource ID through the binary resource table before
+  checking the existing narrow permissions.
 - The six-lane integration adds manual task planning, custom crop/label
   lookup, in-app navigation and launcher access, opt-in conversation snapshots,
   offline voice controls, and new mock-tested provider options. See the

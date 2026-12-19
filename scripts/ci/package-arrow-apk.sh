@@ -30,7 +30,9 @@ if [[ "$version" != 2 ]]; then
   false
 fi
 gate=apk-inspector-resource
-"$tools/aapt2" dump xmltree --file res/xml/arrow_settings_inspector_service.xml "$apk" > "$report/inspector-service-xml.txt"
+inspector_path="$(python3 scripts/ci/apk-inspector-resource.py "$tools/aapt2" "$apk")"
+printf '%s\n' "$inspector_path" | tee "$report/inspector-service-path.txt"
+"$tools/aapt2" dump xmltree --file "$inspector_path" "$apk" > "$report/inspector-service-xml.txt"
 gate=apk-content
 python3 scripts/ci/verify-arrow-apk.py "$apk" "$report/apk-manifest.xml" "$report/inspector-service-xml.txt" | tee "$report/apk-content.log"
 gate=apk-artifact

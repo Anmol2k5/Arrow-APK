@@ -18,8 +18,8 @@ CI script: `bash scripts/ci/run-arrow-tests.sh <report-directory>` after `npm ci
 
 ## Expanded integration validation
 
-- Local frozen dependency tree retained; TypeScript, **74 app tests**, **27
-  mock/fixture relay tests**, and **6 APK signer parser tests** passed. Preserves
+- Local frozen dependency tree retained; TypeScript, **76 app tests**, **27
+  mock/fixture relay tests**, and **12 APK packaging regression tests** passed. Preserves
   the original suites. New relay tests include a true local HTTP/SSE backend
   fixture, not a live commercial model.
 - All five pure JVM Guide suites and both Kotlin scope/fixture suites passed,
@@ -32,6 +32,6 @@ CI script: `bash scripts/ci/run-arrow-tests.sh <report-directory>` after `npm ci
 - Combined build evidence, manifest/ABI/apksigner verification, artifact and
   checksum are separate claims. Run 50452372345 assembled and verified the
   signature but did not upload an APK because reporting rejected the newer
-  format. The isolated parser fix and integrated product build must be evaluated
+  format. Run 50453744064 verified the signer and alignment but found AAPT2 had renamed the inspector XML. The verifier now follows the final manifest resource ID, tested on an optimized APK fixture. The integrated product build must be evaluated
   by their own exact GitHub run. No physical Android, live ASR, OEM or live
   credentialed model verification performed.

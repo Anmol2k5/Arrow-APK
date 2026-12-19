@@ -15,6 +15,7 @@ import { chatPresentation } from './chatPresentation';
 import { ConversationArchive } from './ConversationArchive';
 import { prepareArchiveMessages, type ArchiveRow } from './conversationArchiveCore';
 import { TaskPlanner } from './TaskPlanner';
+import { RelayConnectionTest } from './RelayConnectionTest';
 import { recordAssistantLocalActivity } from './AssistantLocalData';
 
 const clipboard = Platform.OS === 'android'
@@ -373,6 +374,7 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
           <Text selectable style={styles.destination}>{ASSISTANT_PROVIDER_LABELS[relay.provider]} via {relay.endpoint}</Text>
         )}
         {!editingSettings && <Action title={relay ? 'Relay settings' : 'Configure relay'} onPress={configure} />}
+        {relay && <RelayConnectionTest active={active && !editingSettings && !working} relay={relay} />}
         {editingSettings && (
           <View style={styles.section}>
             <Text style={styles.body}>Settings live only in this session. Saving a different provider, relay or token clears this chat and draft. Provider API keys belong on the relay.</Text>
