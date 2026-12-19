@@ -9,6 +9,7 @@ import { newForegroundVoiceSession, type VoiceReplyCompletion, type VoiceReplyTi
 
 type VoiceLanguage = 'en-IN' | 'hi-IN';
 type VoiceModule = {
+  openRealtimeVoice?(): Promise<void>;
   dictate(locale: VoiceLanguage, id: number): Promise<string>;
   finishDictation(id: number): Promise<void>;
   listVoices(locale: VoiceLanguage, id: number): Promise<string[]>;
@@ -287,6 +288,12 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     <View style={styles.section}>
       <Text style={styles.label}>Voice on this phone</Text>
       <Text style={styles.body}>Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.</Text>
+      {onStopConversation && voice.openRealtimeVoice && <Control title="Open live voice · OpenAI" disabled={!active || busy || !sessionAllowed}
+        onPress={() => {
+          closeConversation();
+          onStopConversation();
+          void voice.openRealtimeVoice!().catch(() => setNotice('OpenAI live voice is unavailable on this device.'));
+        }} />}
       {onStopConversation && <View style={styles.session}>
         <Text style={styles.body}>{conversationOn
           ? 'Voice conversation is on. Record each turn yourself and tap Send after review. New complete replies are read on this phone.'

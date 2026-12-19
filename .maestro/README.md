@@ -1,14 +1,16 @@
-# Arrow Android smoke flow
+# Disposable Android emulator flows
 
-Run `maestro test .maestro/arrow-local-countdown.yaml` only against an
-authorized Android 13+ test handset or compatible emulator with the
-exact Arrow build installed. Start in the unpaired Phone workspace,
-with no pending compact-panel or task. The test uses no personal data,
-existing provider settings, PC, internet, or Android Clock action. It
-does not clear app data. The real user-visible result is asserted only
-after the local countdown reaches zero and the user verifies it.
+Run these only on a fresh, explicitly authorized synthetic test **AVD**. Some scenarios clear
+Arrow app data; all set runtime permissions to denied at launch so Maestro cannot auto-grant
+microphone or camera. Do not point the suite at a personal phone, production data or a live account.
+Normal app use does not require ADB, Maestro, an emulator or any of the test companions.
 
-The staged flow follows the official
-[Maestro command reference](https://docs.maestro.dev/reference/commands-available/scrolluntilvisible.md).
-It was syntax-reviewed, not run on a device in this development environment.
-The Kotlin/Java and Node state/replay tests are separate from this flow.
+Use the matching commit’s [emulator workflow](../.github/workflows/verify-arrow-emulator.yml)
+and [verification guide](../docs/emulator-verification.md). It builds the standalone x86_64 app and
+separate test companions, installs them on its own virtual device, runs Android instrumentation and
+the local flows, and uploads a JUnit report per attempted Maestro flow. The independent system
+calculator flow is run only when a supported unambiguous system calculator is actually present; an
+unavailable result is recorded separately, never counted as a pass.
+
+Local YAML parsing and JVM or Node policy tests do not prove UI results. Use the matching workflow
+reports for runtime evidence; physical-device and credentialed-provider tests remain distinct.

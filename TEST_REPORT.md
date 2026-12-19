@@ -58,3 +58,24 @@ expiry/replay prevention. Physical OEM launcher acceptance remains pending.
   exercised. A staged offline Maestro smoke flow remains unrun: the cloud
   machine is x86_64 with no KVM and no suitable test device attached.
 - No new combined APK generated or signed at this local checkpoint.
+
+## Expanded candidate, before hosted Android builds
+
+- The exact previous public branch baseline `68d3b7d` was independently
+  rechecked: 102 app, 30 mock relay and 15 packaging tests pass. The original
+  42 app and 20 relay cases remain in the source.
+- Local integration: TypeScript, 150 app tests and 22 packaging tests passed.
+  The relay and loopback HTTPS suites remain part of every ARM64 run. The
+  broader tests check bounded clips/text, lifecycle and privacy, strict provider
+  wire formats, confirmed task steps, expiry/stale/cancel behavior and APK
+  boundaries. The pinned Maestro CLI parsed all nine committed flows.
+- Android Expo prebuild/autolinking and a release Hermes export passed locally
+  on the integrated branch during development. Standalone Guide and fixture
+  compiles and fixture signing were checked separately. These are not final
+  Base/Nano installable APK or interactive evidence.
+- Dot Cloud has no KVM access. Hosted emulator verification must run the actual
+  x86_64 build through instrumentation and Maestro. The controlled calculator
+  and separately supported system Calculator smoke are distinct evidence.
+- No physical Android upgrade or install, live provider, Gemini Nano inference,
+  real WebView microphone, third-party calculator automation or device
+  performance benchmark is claimed. CI logs and physical outcomes are separate.

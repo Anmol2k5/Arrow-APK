@@ -1,3 +1,4 @@
+import { LocalWorkflowShelf } from './LocalWorkflowShelf';
 import * as SecureStore from 'expo-secure-store';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -107,6 +108,7 @@ export function PromptSkills({ active, canLoad, onLoadDraft }: {
 
   return (
     <View style={styles.panel}>
+      <LocalWorkflowShelf active={active} canLoad={canLoad} onLoadDraft={onLoadDraft} />
       <Text accessibilityRole="header" style={styles.heading}>Prompt skills</Text>
       <Text style={styles.body}>Reuse instructions you wrote. Using a prompt only loads your draft; you choose what to send.</Text>
       <Control title={open ? 'Hide prompt skills' : 'Open prompt skills'} onPress={() => {

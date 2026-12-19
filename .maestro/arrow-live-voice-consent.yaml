@@ -1,0 +1,22 @@
+appId: com.arrowcompanion.apk
+name: Live voice entry is inert before explicit microphone and credential consent
+tags: [android, offline, consent]
+---
+- launchApp:
+    permissions:
+      all: deny
+- tapOn: "Chat"
+- scrollUntilVisible:
+    element: "Open live voice · OpenAI"
+    direction: DOWN
+    timeout: 20000
+- tapOn: "Open live voice · OpenAI"
+- assertVisible: "Allow microphone on this phone"
+- assertVisible: "Not connected.*"
+- assertNotVisible:
+    text: "Start live audio with OpenAI"
+    enabled: true
+- assertNotVisible:
+    text: "Stop and disconnect"
+    enabled: true
+- tapOn: "Back to Arrow"

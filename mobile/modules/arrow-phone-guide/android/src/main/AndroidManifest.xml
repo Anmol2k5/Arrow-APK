@@ -2,6 +2,7 @@
  <uses-permission android:name="android.permission.INTERNET"/>
  <queries>
   <!-- Visibility only for the exact manual app-shortcut targets. -->
+  <package android:name="com.arrowcompanion.fixture"/>
   <package android:name="com.google.android.youtube"/>
   <package android:name="com.google.android.calculator"/>
   <package android:name="com.android.calculator2"/>
@@ -14,6 +15,8 @@
   <intent><action android:name="android.intent.action.SHOW_TIMERS"/></intent>
  </queries>
  <application>
+  <activity android:name="dev.arrow.apk.CooperativeFixtureActivity" android:label="Review test fixture" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <activity android:name="dev.arrow.apk.RealtimeVoiceActivity" android:label="Arrow Live Voice" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.DeviceFixtureActivity" android:label="Arrow Device Engine Lab" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.phone.MainActivity" android:label="Arrow Phone Guide" android:enabled="@bool/arrow_guide_supported" android:exported="true" android:launchMode="singleTop" android:theme="@style/ArrowPhoneGuideTheme" android:windowSoftInputMode="adjustResize" android:enableOnBackInvokedCallback="false">
    <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="image/*"/></intent-filter>

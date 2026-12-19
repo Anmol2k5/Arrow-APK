@@ -1,0 +1,35 @@
+appId: com.arrowcompanion.apk
+name: Preinstalled independent Calculator handoff and 125 × 8 test by emulator driver
+tags:
+  - emulator
+  - independent-oem-calculator
+---
+- launchApp:
+    permissions:
+      all: deny
+    clearState: true
+- tapOn: "This Phone"
+- tapOn: "Chat"
+- scrollUntilVisible:
+    element: "Preview Calculator"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Preview Calculator"
+- tapOn: "Open Calculator"
+# Package-scoped selectors: the driver cannot enter input in Arrow or another app.
+# The CI emulator and its system Calculator start with empty synthetic user data.
+- tapOn:
+    id: '${CALC_PACKAGE}:id/digit_1'
+- tapOn:
+    id: '${CALC_PACKAGE}:id/digit_2'
+- tapOn:
+    id: '${CALC_PACKAGE}:id/digit_5'
+- tapOn:
+    id: '${CALC_PACKAGE}:id/op_mul'
+- tapOn:
+    id: '${CALC_PACKAGE}:id/digit_8'
+- tapOn:
+    id: '${CALC_PACKAGE}:id/eq'
+- assertVisible:
+    id: '${CALC_PACKAGE}:id/(result|result_final)'
+    text: '1[,\u00a0\u202f]?000'

@@ -17,9 +17,22 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   javac=(java -m jdk.compiler/com.sun.tools.javac.Main)
   if command -v javac >/dev/null; then javac=(javac); fi
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
-    "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}.java \
-    phone-guide/tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}Test.java
-  for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets; do
+    "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}.java \
+    phone-guide/tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}Test.java
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    mobile/modules/arrow-chat-clipboard/android/src/main/java/dev/arrow/apk/clipboard/{ReadingCardSession,TextAttachment}.java \
+    mobile/tests/{ReadingCardSession,TextAttachment}Test.java
+  java -ea -cp "$work/java" dev.arrow.apk.clipboard.ReadingCardSessionTest
+  java -ea -cp "$work/java" dev.arrow.apk.clipboard.TextAttachmentTest
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/RealtimeSignals.java \
+    mobile/tests/RealtimeSignalsTest.java
+  java -ea -cp "$work/java" dev.arrow.apk.RealtimeSignalsTest
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    fixture-android/src/com/arrowcompanion/fixture/PracticeDraft.java \
+    fixture-android/tests/com/arrowcompanion/fixture/PracticeDraftTest.java
+  java -ea -cp "$work/java" com.arrowcompanion.fixture.PracticeDraftTest
+  for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets CameraReviewGate; do
     java -ea -cp "$work/java" "dev.arrow.phone.${test}Test"
   done
 } 2>&1 | tee "$report/guide-jvm.log"
@@ -46,3 +59,6 @@ download() {
     java -ea -cp "$work/native-tests.jar" "dev.arrow.apk.${test}Kt"
   done
 } 2>&1 | tee "$report/native-policy.log"
+
+# Cooperative fixture pure logic tests are required; do not skip missing sources.
+bash fixture-android/test.sh 2>&1 | tee "$report/cooperative-fixture.log"

@@ -18,3 +18,21 @@ other recorded dependencies) retain their own licenses and notices. Model
 provider APIs are separate services with their own terms and access
 requirements. See lockfiles/Gradle for package versions and
 [provenance](docs/PROVENANCE.md) for earlier reference repositories.
+
+## Expanded Android revision
+
+- Freedive Control/Agent/Planner source at the pinned revision above informed
+  state boundaries and target matching. Arrow's native fixture, state machine
+  and UI are independent implementations. No Freedive code or copyright
+  notices were removed from an adapted file; none was copied into this tree.
+- Droidrun's [Mobilerun Portal](https://github.com/droidrun/mobilerun-portal)
+  hierarchy design and [droidrun](https://github.com/droidrun/droidrun), plus
+  [Poki](https://github.com/JosssphZhou/poki), are references only. This branch
+  does not incorporate, bundle or require any of those runtime packages.
+- Optional live voice invokes Android's installed WebView/WebRTC implementation
+  and the [official OpenAI Realtime API](https://platform.openai.com/docs/guides/realtime-webrtc).
+  It does not bundle a Chromium binary or OpenAI SDK/authentication code.
+- The emulator job downloads a version-pinned checksum-verified binary from
+  the [Maestro project](https://github.com/mobile-dev-inc/Maestro). Emulator,
+  Maestro and fixture instrumentation are development/test tools and are
+  not dependencies of the two distributable ARM64 APKs.

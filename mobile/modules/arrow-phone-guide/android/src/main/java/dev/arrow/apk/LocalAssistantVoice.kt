@@ -41,6 +41,13 @@ class LocalAssistantVoice : Module() {
     Name("ArrowLocalAssistantVoice")
     Events("onVoiceProgress")
 
+    AsyncFunction("openRealtimeVoice") {
+      val activity = appContext.currentActivity ?: throw IllegalStateException("Open Arrow first.")
+      check(Build.VERSION.SDK_INT >= 33 && inForeground(activity)) { "Open Arrow on Android 13 or later." }
+      cancelActive()
+      activity.startActivity(Intent(activity, RealtimeVoiceActivity::class.java))
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("dictate") { locale: String, id: Int, promise: Promise ->
       startDictation(locale, id, promise)
     }.runOnQueue(Queues.MAIN)

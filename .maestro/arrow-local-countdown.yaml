@@ -4,15 +4,11 @@ tags:
   - android
   - offline
 ---
-- launchApp
+- launchApp:
+    permissions:
+      all: deny
 - tapOn: "This Phone"
 - tapOn: "Chat"
-- scrollUntilVisible:
-    element:
-      text: "Open task planner"
-    direction: DOWN
-    timeout: 15000
-- tapOn: "Open task planner"
 - scrollUntilVisible:
     element:
       text: "Start an Arrow countdown task"

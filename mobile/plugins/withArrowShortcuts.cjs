@@ -26,13 +26,19 @@ function registerArrowShortcut(manifest) {
 }
 
 function shortcutXml(supported) {
-  if (!supported) return XML_START + `<shortcuts xmlns:android="${XML_NS}"/>\n`;
+  // Android launcher shortcuts, not a drawing/monitoring permission. Only route names are passed.
+  const routes = ['chat', 'skills'].map((route) => `  <shortcut android:shortcutId="arrow_open_${route}" android:enabled="true"
+      android:shortcutShortLabel="@string/arrow_shortcut_${route}">
+    <intent android:action="android.intent.action.VIEW" android:data="arrow://open/${route}"
+        android:targetPackage="${APP_ID}" android:targetClass="${APP_ID}.MainActivity"/>
+  </shortcut>`).join('\n');
   return XML_START + `<shortcuts xmlns:android="${XML_NS}">
-  <shortcut android:shortcutId="arrow_phone_guide" android:enabled="true"
+${routes}
+${supported ? `  <shortcut android:shortcutId="arrow_phone_guide" android:enabled="true"
       android:shortcutShortLabel="@string/arrow_guide_shortcut_label">
     <intent android:action="android.intent.action.VIEW"
         android:targetPackage="${APP_ID}" android:targetClass="${GUIDE}"/>
-  </shortcut>
+  </shortcut>` : ''}
 </shortcuts>
 `;
 }
@@ -49,7 +55,7 @@ function withArrowShortcuts(config) {
       'xml/arrow_launcher_shortcuts.xml': shortcutXml(false),
       'xml-v33/arrow_launcher_shortcuts.xml': shortcutXml(true),
       'values/arrow_launcher_shortcuts.xml': XML_START +
-        '<resources><string name="arrow_guide_shortcut_label">Phone Guide</string></resources>\n',
+        '<resources><string name="arrow_guide_shortcut_label">Phone Guide</string><string name="arrow_shortcut_chat">Chat</string><string name="arrow_shortcut_skills">Skills</string></resources>\n',
     };
     for (const [relative, body] of Object.entries(targeted)) {
       const destination = path.join(res, relative);

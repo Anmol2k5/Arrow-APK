@@ -94,6 +94,15 @@ class PhoneGuideModule : Module() {
       activity.startActivity(Intent(activity, MainActivity::class.java))
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("openCooperativeFixture") { mode: String ->
+      CooperativeFixtureActivity.open(requireLaunchActivity(),mode)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("getCooperativeFixtureResult") {
+      requireLaunchActivity()
+      CooperativeFixtureActivity.result()
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("openDeviceFixture") {
       check(Build.VERSION.SDK_INT >= 33) { "Device Engine Lab needs Android 13 or later." }
       val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }

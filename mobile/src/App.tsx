@@ -9,6 +9,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { ask, clickTarget, ConnectionError, deleteDevice, loadDevice, pair, probe, saveDevice, transcribe } from './connection';
 import { parsePairingLink } from './protocol';
+import { createPcForegroundLease } from './pcForegroundLease';
 import type { Device, Screen } from './protocol';
 import { PushToTalk } from './PushToTalk';
 import { deviceFixtureAvailable, openDeviceFixture, openPhoneGuide, phoneGuideAvailable } from './phoneGuide';
@@ -19,6 +20,8 @@ import { PromptSkills } from './PromptSkills';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
+import { HomeWorkspace } from './HomeWorkspace';
+import { launcherDestination } from './homeWorkspaceCore';
 import { FloatingArrowStage } from './FloatingArrow';
 import { initialNavigation, nextNavigation, phoneInteractionActive, phoneTabs, type PhoneTab } from './arrowNavigation';
 
@@ -31,7 +34,7 @@ function useStyles() {
 
 type ConnectionStatus = 'unpaired' | 'checking' | 'connected' | 'offline' | 'expired' | 'disconnected';
 type OperationKind = 'pair' | 'probe' | 'ask' | 'transcribe' | 'click';
-type Operation = { controller: AbortController; kind: OperationKind; timeout: ReturnType<typeof setTimeout> };
+type Operation = { controller: AbortController; kind: OperationKind; lease: number; timeout: ReturnType<typeof setTimeout> };
 type ClickOffer = { target: string; label: string };
 
 function Button({ title, onPress, secondary, disabled }: {
@@ -101,11 +104,21 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
   const screenCounter = useRef(0);
   const ownership = useRef(true);
   const disconnected = useRef(false);
+  const interruptedClick = useRef(false);
+  const foregroundLease = useRef(createPcForegroundLease(AppState.currentState === 'active'));
+
+  function hasOperation(current: Operation) {
+    return operation.current === current && ownership.current &&
+      AppState.currentState === 'active' && foregroundLease.current.owns(current.lease);
+  }
 
   function begin(kind: OperationKind, ms: number): Operation | undefined {
-    if (operation.current) return;
+    if (operation.current || !ownership.current || AppState.currentState !== 'active') return;
+    foregroundLease.current.transition(true);
+    const lease = foregroundLease.current.acquire();
+    if (lease === undefined) return;
     const controller = new AbortController();
-    const next = { kind, controller, timeout: setTimeout(() => controller.abort(), ms) };
+    const next = { kind, controller, lease, timeout: setTimeout(() => controller.abort(), ms) };
     operation.current = next;
     setWorking(kind);
     setError('');
@@ -121,7 +134,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
   }
 
   function fail(current: Operation, failure: unknown) {
-    if (operation.current !== current || !ownership.current) return;
+    if (!hasOperation(current)) return;
     if (current.controller.signal.aborted) {
       setError('Request expired. Try again.');
     } else if (failure instanceof ConnectionError) {
@@ -138,12 +151,12 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
     setStatus('checking');
     try {
       const ready = await probe(target, current.controller.signal);
-      if (operation.current === current && ownership.current) {
+      if (hasOperation(current)) {
         setDevice(ready);
         setStatus('connected');
       }
     } catch (failure) {
-      if (operation.current === current && ownership.current) setStatus('offline');
+      if (hasOperation(current)) setStatus('offline');
       fail(current, failure);
     } finally {
       finish(current);
@@ -183,12 +196,24 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
   }, [pairingLink, onPairingLinkUsed]);
 
   useEffect(() => {
-    if (!device || status === 'expired') return;
     const listen = AppState.addEventListener('change', (next) => {
-      if (next === 'active') { if (!disconnected.current) void reconnect(device); }
-      else {
-        if (operation.current?.kind === 'transcribe') cancel();
+      const active = next === 'active';
+      foregroundLease.current.transition(active);
+      if (active) {
+        if (interruptedClick.current) {
+          interruptedClick.current = false;
+          setClickMessage('Arrow could not confirm the click result. Check the PC before trying again.');
+        }
+        if (device && status !== 'expired' && !disconnected.current) void reconnect(device);
+      } else {
+        interruptedClick.current ||= operation.current?.kind === 'click';
+        cancel();
         clearClickOffer();
+        setScanning(false);
+        setIncludeScreen(false);
+        setScreen(undefined);
+        setAnswer('');
+        setClickMessage('');
       }
     });
     return () => listen.remove();
@@ -196,6 +221,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
 
   async function openCamera() {
     const allowed = permission?.granted || (await requestPermission()).granted;
+    if (!ownership.current || AppState.currentState !== 'active') return;
     if (allowed) setScanning(true);
     else setError('Camera access is optional. Paste the pairing link to continue.');
   }
@@ -212,13 +238,13 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
     if (!current) return;
     try {
       const paired = await pair(pairing, Platform.OS === 'ios' ? 'iPhone or iPad' : 'Android phone', current.controller.signal);
-      if (operation.current !== current || !ownership.current) return;
+      if (!hasOperation(current)) return;
       try {
         await saveDevice(paired);
       } catch {
         throw new ConnectionError('Pairing succeeded, but this phone could not save the device credential.');
       }
-      if (operation.current === current && ownership.current) {
+      if (hasOperation(current)) {
         disconnected.current = false;
         setDevice(paired);
         setStatus('connected');
@@ -245,6 +271,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
 
   function disconnect() {
     disconnected.current = true;
+    interruptedClick.current = false;
     cancel();
     clearClickOffer();
     setQuestion('');
@@ -266,6 +293,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
       return;
     }
     disconnected.current = false;
+    interruptedClick.current = false;
     setDevice(null);
     setStatus('unpaired');
     setError('');
@@ -291,7 +319,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
     let complete = false;
     try {
       await ask(device, text, includeScreen, current.controller.signal, (event) => {
-        if (operation.current !== current || !ownership.current) return;
+        if (!hasOperation(current)) return;
         if (event.type === 'delta') setAnswer((previous) => previous + event.text);
         if (event.type === 'screen') {
           setScreen(event);
@@ -301,12 +329,12 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
         if (event.type === 'error') setError(event.message || 'Your PC could not answer this question.');
         if (event.type === 'done') complete = true;
       });
-      if (complete && offer && operation.current === current && ownership.current && AppState.currentState === 'active') {
+      if (complete && offer && hasOperation(current)) {
         currentOffer.current = offer;
         setClickOffer(offer);
       }
     } catch (failure) {
-      if (operation.current === current && ownership.current) setQuestion(text);
+      if (hasOperation(current)) setQuestion(text);
       fail(current, failure);
     } finally {
       finish(current);
@@ -320,7 +348,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
     clearClickOffer();
     try {
       const text = await transcribe(device, audio, current.controller.signal);
-      if (operation.current !== current || !ownership.current || AppState.currentState !== 'active') return;
+      if (!hasOperation(current)) return;
       finish(current);
       setQuestion(text);
       void sendQuestion(text);
@@ -344,7 +372,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
           clearClickOffer();
           setClickMessage('');
           clickTarget(device, offer.target, current.controller.signal).then(() => {
-            if (operation.current === current && ownership.current) setClickMessage('Click sent to your PC.');
+            if (hasOperation(current)) setClickMessage('Click sent to your PC.');
           }).catch((failure) => fail(current, failure)).finally(() => finish(current));
         },
       },
@@ -449,7 +477,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
                   ? <Button secondary title="Cancel request" onPress={cancel} />
                   : <Button title="Send question" disabled={!connected || !question.trim() || working !== null || voiceActive} onPress={() => void sendQuestion(question)} />}
               </View>
-              {(answer || screen) && (
+              {(answer || screen || clickMessage) && (
                 <View style={styles.panel}>
                   <Text accessibilityRole="header" style={styles.label}>Arrow’s reply</Text>
                   {answer.length > 0 && <Text selectable style={styles.answer}>{answer}</Text>}
@@ -575,7 +603,13 @@ function ArrowHome() {
   useEffect(() => {
     let mounted = true;
     const fromLink = (url: string) => {
-      if (mounted && url.startsWith('arrow://pair?')) {
+      if (!mounted) return;
+      const tab = launcherDestination(url);
+      if (tab) {
+        go(tab);
+        return;
+      }
+      if (url.startsWith('arrow://pair?')) {
         Keyboard.dismiss();
         setPairingLink(url);
         dispatch({ type: 'pairing-link' });
@@ -648,9 +682,11 @@ function ArrowHome() {
                 {phoneGuideAvailable && <Button title="Ask about a screen" secondary onPress={openGuide} />}
               </View>
             </View>
+            <HomeWorkspace active={activePhoneTab('home')} onDraft={(text) => {
+              setExternalDraft({ id: ++draftSequence.current, text }); go('chat');
+            }} onChat={() => go('chat')} onSkills={() => go('skills')} onTasks={openTaskPlan} />
             <View style={styles.panel}>
-              <Text accessibilityRole="header" style={styles.label}>Your workspace</Text>
-              <Text style={styles.body}>Compose with voice or text in Chat. Screen guidance only uses what you choose to share.</Text>
+              <Text accessibilityRole="header" style={styles.label}>More on this phone</Text>
               <View style={styles.flowRow}>
                 <Button title="Browse skills" secondary onPress={() => go('skills')} />
                 <Button title="View activity" secondary onPress={() => go('activity')} />
@@ -661,6 +697,7 @@ function ArrowHome() {
             accessibilityElementsHidden={!activePhoneTab('chat')}
             importantForAccessibility={activePhoneTab('chat') ? 'auto' : 'no-hide-descendants'}>
             <AssistantChat active={activePhoneTab('chat')} hideSkillShelf
+              attachmentScope={onPhone && nav.tab === 'chat' && !nav.quick}
               externalDraft={externalDraft} onExternalDraftConsumed={() => setExternalDraft(undefined)} />
           </View>
           {nav.tab === 'skills' && <>

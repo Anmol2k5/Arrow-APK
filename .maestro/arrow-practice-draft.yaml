@@ -1,0 +1,36 @@
+appId: com.arrowcompanion.apk
+name: Cancel a reviewed draft in the cooperative fixture without delivery
+tags: [android, controlled-fixture]
+---
+- launchApp:
+    permissions:
+      all: deny
+    clearState: true
+- tapOn: "This Phone"
+- tapOn: "Chat"
+- scrollUntilVisible:
+    element: "Open verified tasks"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open verified tasks"
+- scrollUntilVisible:
+    element: "Guide me through the fixture"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Guide me through the fixture"
+- tapOn: "Open fixture review"
+- tapOn: "Open test fixture"
+- scrollUntilVisible:
+    element: "Practice a message draft"
+    direction: DOWN
+    timeout: 10000
+- tapOn: "Practice a message draft"
+- tapOn: "Demo teammate"
+- tapOn: "Practice meeting at noon."
+- tapOn: "Review practice draft"
+- assertVisible: "Recipient: Demo teammate"
+- assertVisible: "Draft: Practice meeting at noon."
+- tapOn: "Confirm practice recipient"
+- tapOn: "Discard practice draft"
+- assertVisible: "Draft discarded. Nothing was sent."
+- assertVisible: "Simulated outbox: 0"

@@ -1,3 +1,4 @@
+import { MemoryCards } from './MemoryCards';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, Share, StyleSheet, Text, View } from 'react-native';
@@ -111,8 +112,8 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
     };
   }, [active, open, refresh]);
 
-  async function run(mutation: AssistantLocalMutation | 'erase', success?: string) {
-    if (!isForeground() || queueing.current || sharePending.current) return;
+  async function run(mutation: AssistantLocalMutation | 'erase', success?: string): Promise<boolean> {
+    if (!isForeground() || queueing.current || sharePending.current) return false;
     setExportPreview(null);
     const revision = ++epoch.current;
     queueing.current = true;
@@ -121,11 +122,12 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
     setNotice('');
     try {
       if (!await SecureStore.isAvailableAsync()) throw new AssistantLocalDataError('Encrypted device storage is not available.');
-      if (!isForeground() || revision !== epoch.current) return;
+      if (!isForeground() || revision !== epoch.current) return false;
       const next = mutation === 'erase' ? await repository.erase() : await repository.mutate(mutation);
       if (revision === epoch.current && isForeground()) {
         setState(next);
         if (success) setNotice(success);
+        return true;
       }
     } catch (failure) {
       if (revision === epoch.current && isForeground()) {
@@ -135,6 +137,7 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
       queueing.current = false;
       setBusy(false);
     }
+    return false;
   }
 
   function confirm(title: string, explanation: string, button: string, operation: AssistantLocalMutation | 'erase', success: string) {
@@ -176,7 +179,7 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
       (!today || new Date(entry.minute * 60_000).toDateString() === day)).reverse();
   return <View style={styles.panel}>
     <Text accessibilityRole="header" style={styles.heading}>{heading}</Text>
-    <Text style={styles.body}>Optional, on-device preferences and a short activity list. This panel never sends anything or saves chat text, screenshots, or credentials. Manually saved chats are separate.</Text>
+    <Text style={styles.body}>Optional preferences, reviewed memory cards, and a short activity list. This panel never sends your cards or captures chats or screenshots. Manually saved chats are separate.</Text>
     <Action title={open ? 'Hide local privacy controls' : 'Open local privacy controls'} onPress={() => setOpen(!open)} />
     {open && <>
       {state && <>
@@ -186,18 +189,19 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
           ? <Action title="Allow local opt-ins" disabled={busy} onPress={() => { void run({ kind: 'privacy', enabled: false }, 'No storage category has been enabled yet.'); }} />
           : <>
             <Action title="Turn on Privacy mode and clear local data" disabled={busy} onPress={() => confirm(
-              'Turn on Privacy mode?', 'Erase local preferences and activity and stop collecting them. Chat and pairing are not affected.',
+              'Turn on Privacy mode?', 'Erase preferences, memory cards and activity and stop collecting them. Chat and pairing are not affected.',
               'Turn on and clear', { kind: 'privacy', enabled: true }, 'Privacy mode is on. Local preferences and activity were cleared.',
             )} />
             {section !== 'activity' && <>
             <Text accessibilityRole="header" style={styles.label}>Preferred language and response style</Text>
             <Text style={styles.body}>Save only from these fixed choices. Preferences are visible here and are not added to outbound requests.</Text>
-            <Action disabled={busy} title={state.memoryEnabled ? 'Turn off memory and clear preferences' : 'Enable saved preferences'} onPress={() => {
-              if (state.memoryEnabled) confirm('Turn off memory?', 'This removes both saved preferences.', 'Turn off and clear',
+            <Action disabled={busy} title={state.memoryEnabled ? 'Turn off memory and erase preferences and cards' : 'Enable saved preferences'} onPress={() => {
+              if (state.memoryEnabled) confirm('Turn off memory?', 'This erases saved preferences and all your memory cards.', 'Turn off and clear',
                 { kind: 'memory', enabled: false }, 'Saved preferences were cleared.');
               else void run({ kind: 'memory', enabled: true });
             }} />
             {state.memoryEnabled && <>
+              <MemoryCards state={state} busy={busy} commit={run} />
               <Text style={styles.body}>Preferred language: {state.preferences.language ? languageNames[state.preferences.language] : 'Not saved'}</Text>
               <View style={styles.row}>
                 {assistantLanguages.map((value) => <Action key={value} title={`Save ${languageNames[value]}`}

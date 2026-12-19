@@ -6,11 +6,13 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from apk_feature_profile import validate_nano_manifest
+from apk_secret_guard import verify_no_obvious_secrets
 
 apk, manifest, inspector, *flags = sys.argv[1:]
 mode = flags[0] if flags else 'base'
-if len(flags) > 1:
-    sys.exit('Expected at most one APK profile argument')
+abi = flags[1] if len(flags) == 2 else 'arm64-v8a'
+if len(flags) > 2 or abi not in ('arm64-v8a', 'x86_64') or (abi == 'x86_64' and mode != 'base'):
+    sys.exit('Unexpected APK profile / ABI')
 ns = '{http://schemas.android.com/apk/res/android}'
 root = ET.parse(manifest).getroot()
 assert root.get('package') == 'com.arrowcompanion.apk', 'Unexpected app identity'
@@ -39,8 +41,18 @@ assert provider.get(ns + 'exported') == 'false'
 assert provider.get(ns + 'grantUriPermissions') == 'true'
 guide = component('activity', 'dev.arrow.phone.MainActivity')
 assert any(n.get(ns + 'name') == 'android.intent.action.SEND' for n in guide.findall('intent-filter/action'))
+calculator_review = component('activity', 'dev.arrow.calccheck.CalculatorHandoffActivity')
+assert calculator_review.get(ns + 'exported') == 'false'
+realtime = component('activity', 'dev.arrow.apk.RealtimeVoiceActivity')
+assert realtime.get(ns + 'exported') == 'false' and not realtime.findall('intent-filter')
+reading_card = component('activity', 'dev.arrow.apk.clipboard.ArrowReadingCardActivity')
+assert reading_card.get(ns + 'exported') == 'false' and not reading_card.findall('intent-filter')
+assert reading_card.get(ns + 'taskAffinity') == 'com.arrowcompanion.apk.readingcard'
+assert reading_card.get(ns + 'resizeableActivity') == 'true'
 lab = component('activity', 'dev.arrow.apk.DeviceFixtureActivity')
 assert lab.get(ns + 'exported') == 'false'
+review = component('activity', 'dev.arrow.apk.CooperativeFixtureActivity')
+assert review.get(ns + 'exported') == 'false', 'Fixture launch/review must stay private'
 tile = component('service', 'dev.arrow.phone.GuideTile')
 assert tile.get(ns + 'permission') == 'android.permission.BIND_QUICK_SETTINGS_TILE'
 service = component('service', 'dev.arrow.apk.BluetoothSettingsObserver')
@@ -71,7 +83,12 @@ assert not permissions.intersection({
     'android.permission.REQUEST_INSTALL_PACKAGES',
 }), 'Unexpected privileged permission'
 visible_packages = {node.get(ns + 'name') for node in root.findall('./queries/package')}
-assert {'com.google.android.youtube', 'com.google.android.calculator', 'com.android.calculator2'} <= visible_packages
+assert {'com.google.android.youtube', 'com.google.android.calculator', 'com.android.calculator2', 'com.arrowcompanion.fixture', 'dev.arrow.practice.calculator'} <= visible_packages
+visible_document_providers = {
+    node.get(ns + 'authorities') for node in root.findall('./queries/provider')
+}
+assert {'com.android.externalstorage.documents', 'com.android.providers.downloads.documents'} <= visible_document_providers, (
+    'Missing reviewed local document provider visibility')
 queries = {node.get(ns+'name') for node in root.findall('./queries/intent/action')}
 assert {'android.speech.RecognitionService', 'android.intent.action.TTS_SERVICE',
         'android.settings.BLUETOOTH_SETTINGS', 'android.settings.DISPLAY_SETTINGS',
@@ -81,21 +98,23 @@ assert 'com.android.alarm.permission.SET_ALARM' not in permissions, 'Unexpected 
 assert {'android.intent.action.SET_TIMER', 'android.intent.action.SET_ALARM'}.isdisjoint(queries), 'Unexpected timer write destination query'
 
 with zipfile.ZipFile(apk) as archive:
+    verify_no_obvious_secrets(archive)
     names = archive.namelist()
     assert len(names) == len(set(names)), 'Duplicate ZIP member'
     assert archive.testzip() is None
     with archive.open('assets/index.android.bundle') as bundle:
         assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
     libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]
-    assert {n.split('/')[1] for n in libraries} == {'arm64-v8a'}
+    assert {n.split('/')[1] for n in libraries} == {abi}
     assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so'} <= {Path(n).name for n in libraries}
     for name in libraries:
         with archive.open(name) as lib:
             elf = lib.read(20)
-        assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == 183, name
+        assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == {'arm64-v8a': 183, 'x86_64': 62}[abi], name
     dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
     for marker in (
         b'Ldev/arrow/apk/PhoneGuideModule;',
+        b'Ldev/arrow/calccheck/ArrowCalculatorCheckModule;',
         b'Ldev/arrow/apk/LocalAssistantVoice;',
         b'Ldev/arrow/apk/BluetoothSettingsObserver;',
         b'Ldev/arrow/apk/DeviceFixtureActivity;',
@@ -110,4 +129,4 @@ with zipfile.ZipFile(apk) as archive:
     models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
     for script in ('/Latn_ctc/', '/Deva_ctc/'):
         assert any(script in n and n.endswith('lstm_model.fb') for n in models), script
-print(f'Verified release Hermes bundle, ARM64 ELF libraries, Bluetooth inspector scope, OCR models, native modules and manifest (profile: {mode}).')
+print(f'Verified release Hermes bundle, {abi} ELF libraries, Bluetooth inspector scope, OCR models, native modules and manifest (profile: {mode}).')

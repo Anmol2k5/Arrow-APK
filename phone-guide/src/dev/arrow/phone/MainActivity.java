@@ -16,6 +16,11 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity {
  static final int PAPER=0xfff5faf8, INK=0xff102721, GREEN=0xff006a59, MUTED=0xff405b54, WHITE=0xffffffff;
  static final int PICK=5;
+ CameraReviewGate camera;
+ Bitmap cameraThumbnail;
+ AlertDialog cameraReview;
+ boolean resumed;
+ final Runnable expireCamera=()->discardCamera("Camera review expired. Nothing was attached.");
  final ExecutorService worker=Executors.newSingleThreadExecutor();
  final Handler main=new Handler(Looper.getMainLooper());
  LinearLayout column; TextView status, subtitle; EditText question; Button send, copy; Preview preview;
@@ -51,6 +56,7 @@ public final class MainActivity extends Activity {
  };
  @Override public void onCreate(Bundle state){
   super.onCreate(state);
+  camera=new CameraReviewGate(state==null?CameraReviewGate.FIRST:state.getInt("arrow_next_camera",CameraReviewGate.FIRST));
   getWindow().setStatusBarColor(PAPER);getWindow().setNavigationBarColor(PAPER);
   getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,WindowManager.LayoutParams.FLAG_SECURE);
   getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -64,6 +70,7 @@ public final class MainActivity extends Activity {
   text(column,"Phone Guide",34,INK,true);
   subtitle=text(column,"Get help with a screenshot. No PC pairing required.",16,MUTED,false);
   row(column,"Pick screenshot",()->pick(),"Try sample",()->startSample());
+  button(column,"Take a photo for a question",this::takePhoto);
   button(column,"Guided tasks · Settings / Clock",()->chooseGuided());
   savedRecipes=new SavedGuideRecipes(getNoBackupFilesDir().toPath().resolve("arrow-manual-recipes-v1"));
   button(column,"Saved manual workflows",()->showSavedRecipes());
@@ -171,8 +178,91 @@ public final class MainActivity extends Activity {
   Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
   try{startActivityForResult(i,PICK);}catch(ActivityNotFoundException e){status.setText("Use Share from your gallery to open a screenshot.");}
  }
+ @Override protected void onSaveInstanceState(Bundle out){
+  super.onSaveInstanceState(out);
+  out.putInt("arrow_next_camera",camera.nextCode()); // Never retain a bitmap or an open review on recreation.
+ }
+ void takePhoto(){
+  if(!resumed||!hasWindowFocus()||isFinishing()||isDestroyed())return;
+  if(guided.recipe()!=null){status.setText("Finish or stop your guide first. Camera photos cannot verify screen changes.");return;}
+  // The combined app already declares CAMERA for QR pairing. Android can reject
+  // ACTION_IMAGE_CAPTURE for an ungranted declared permission, even though Arrow
+  // itself does not open a camera for this feature. Standalone does not declare it.
+  if(declaresCamera()&&checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+   AlertDialog d=new AlertDialog.Builder(this).setTitle("Allow camera for this photo?")
+    .setMessage("This version also supports QR scanning, so Android requires camera permission to open its camera app. You can pick an existing image instead.")
+    .setPositiveButton("Ask Android",(dialog,which)->requestPermissions(new String[]{android.Manifest.permission.CAMERA},36))
+    .setNegativeButton("Cancel",null).create();secureDialog(d);d.show();return;
+  }
+  final int code=camera.begin(generation,SystemClock.elapsedRealtime(),true);
+  if(code<0){status.setText("Camera request unavailable. Cancel the current review or reopen Phone Guide.");return;}
+  main.postDelayed(expireCamera,CameraReviewGate.TIMEOUT_MS);
+  try {
+   // No direct camera access, file grant or output URI. Android's visible camera supplies only a small preview.
+   startActivityForResult(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE),code);
+  } catch(ActivityNotFoundException|SecurityException unavailable){
+   discardCamera("No camera is available. Pick an image instead.");
+  }
+ }
+ private boolean declaresCamera(){
+  try{
+   String[] declared=getPackageManager().getPackageInfo(getPackageName(),android.content.pm.PackageManager.PackageInfoFlags.of(android.content.pm.PackageManager.GET_PERMISSIONS)).requestedPermissions;
+   return declared!=null&&java.util.Arrays.asList(declared).contains(android.Manifest.permission.CAMERA);
+  }catch(android.content.pm.PackageManager.NameNotFoundException e){return true;}
+ }
+ @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+  super.onRequestPermissionsResult(code,permissions,results);
+  if(code==36)status.setText(checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED
+   ?"Camera permission allowed. Tap Take a photo to open the camera." : "Camera permission is off. Pick an image, or enable camera in Android settings.");
+ }
+ void discardCamera(String message){
+  if(camera!=null)camera.clear();
+  main.removeCallbacks(expireCamera);
+  AlertDialog old=cameraReview;cameraReview=null;
+  if(old!=null)old.dismiss();
+  cameraThumbnail=null;
+  if(message!=null&&status!=null)status.setText(message);
+ }
+ void cameraResult(int request,int resultCode,Intent data){
+  if(!camera.matchesLaunch(request))return;
+  Bitmap returned=null;
+  try{
+   if(resultCode==RESULT_OK&&data!=null&&data.getData()==null&&data.getClipData()==null){
+    Bitmap b=data.getParcelableExtra("data",Bitmap.class);
+    if(b!=null&&!b.isRecycled()&&CameraReviewGate.bounded(b.getWidth(),b.getHeight(),b.getAllocationByteCount())){
+     // A private software bitmap; drop any attached metadata and hardware/sender backing.
+     returned=b.copy(Bitmap.Config.ARGB_8888,false);
+    }
+   }
+  }catch(RuntimeException ignored){/* Never inspect an alternative URI or log content. */}
+  if(!camera.receive(request,generation,SystemClock.elapsedRealtime(),guided.recipe()==null&&returned!=null)){
+   discardCamera(resultCode==RESULT_CANCELED?"Camera canceled. Nothing was attached.":"No usable camera preview. Pick an image instead.");return;
+  }
+  cameraThumbnail=returned;
+  showCameraReview();
+ }
+ void showCameraReview(){
+  if(!resumed||isFinishing()||isDestroyed()||cameraThumbnail==null||cameraReview!=null)return;
+  if(!camera.canReview(generation,SystemClock.elapsedRealtime())){discardCamera("Camera review expired.");return;}
+  Bitmap photo=cameraThumbnail;
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),0,dp(16),0);
+  text(box,"This is a small camera preview. Use it for local text reading or select a crop. No photo or question is sent until you review it separately.",15,INK,false);
+  ImageView img=new ImageView(this);img.setContentDescription("Camera attachment preview");img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+  img.setImageBitmap(photo);box.addView(img,new LinearLayout.LayoutParams(-1,dp(200)));
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("Use this photo in Phone Guide?").setView(box)
+   .setPositiveButton("Use this photo",(dialog,which)->{
+    if(cameraThumbnail!=photo||guided.recipe()!=null||!camera.take(generation,SystemClock.elapsedRealtime(),resumed&&!isFinishing()&&!isDestroyed())){
+     discardCamera("Photo review changed. Take a new photo to attach it.");return;
+    }
+    reset("Photo attached locally. Tap or draw a crop to read text or review a question.");
+    screenshot=photo;preview.setVisibility(View.VISIBLE);preview.invalidate();importPanel.setVisibility(View.VISIBLE);
+   }).setNegativeButton("Discard",(dialog,which)->discardCamera("Photo discarded. Nothing was attached.")).create();
+  cameraReview=d;
+  d.setOnDismissListener(x->{if(cameraReview==d)discardCamera("Photo discarded. Nothing was attached.");img.setImageDrawable(null);});
+  secureDialog(d);d.show();
+ }
  @Override protected void onActivityResult(int request,int resultCode,Intent data){
-  super.onActivityResult(request,resultCode,data); if(request==PICK&&resultCode==RESULT_OK&&data!=null) importUri(data.getData());
+  super.onActivityResult(request,resultCode,data); if(request>=CameraReviewGate.FIRST&&request<=CameraReviewGate.LAST){cameraResult(request,resultCode,data);return;} if(request==PICK&&resultCode==RESULT_OK&&data!=null) importUri(data.getData());
  }
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);receive(intent);}
  void receive(Intent intent) {
@@ -192,6 +282,7 @@ public final class MainActivity extends Activity {
   }catch(RuntimeException e){reset("Share one valid screenshot at a time.");}
  }
  void reset(String label){
+  discardCamera(null);
   dismissClockReview();
   guided.discard();
   generation++; demo=false;passed=false;point=null;screenshot=null;
@@ -836,6 +927,8 @@ public final class MainActivity extends Activity {
   if(demo||screenshot!=null||preview.getVisibility()==View.VISIBLE){reset("Session cleared.");}else{reset("Session cleared.");super.onBackPressed();}
  }
  @Override protected void onPause(){
+  resumed=false;
+  if(cameraThumbnail!=null||cameraReview!=null)discardCamera("Photo review stopped when Arrow left the foreground.");
   main.removeCallbacks(guidedExpiry);
   dismissClockReview();
   if(visionJob!=null||reviewDialog!=null){clearAnalysis();visionStatus.setText("Analysis stopped while Phone Guide is not in front.");}
@@ -845,10 +938,12 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onResume(){
   super.onResume();
+  resumed=true;showCameraReview();
   if(guided.expire(SystemClock.elapsedRealtime()))stopGuided("Guided task expired. Start again if needed.");
   else scheduleGuidedExpiry();
  }
  @Override protected void onDestroy(){
+  discardCamera(null);
   guided.stop();
   generation++;clearAnalysis();ocrSession.invalidate();relayUrl="";relayToken="";
   worker.shutdownNow();visionWorker.shutdownNow();main.removeCallbacksAndMessages(null);CropProvider.clear(this);super.onDestroy();

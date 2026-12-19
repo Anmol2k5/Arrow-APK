@@ -2,6 +2,7 @@ import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { getSettingsAction, SETTINGS_ACTIONS } from './assistantPlan';
+import { GuidedRunPanel } from './GuidedRunPanel';
 import { LocalTaskTimer } from './LocalTaskTimer';
 import { ASSISTANT_PROVIDER_LABELS, streamAssistantChat, type AssistantProvider } from './assistantTransport';
 import {
@@ -44,6 +45,7 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
   const [draft, setDraft] = useState('');
   const [goal, setGoal] = useState<TaskGoal>('find');
   const [expanded, setExpanded] = useState(false);
+  const [guided,setGuided]=useState(false);
   const [localTimer, setLocalTimer] = useState(false);
   const [view, setView] = useState(INITIAL_TASK_PHONE);
   const current = useRef(INITIAL_TASK_PHONE);
@@ -153,7 +155,11 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
     }
   }
 
-  if (!active || Platform.OS !== 'android') return null;
+  // Keep the in-memory receipt channel mounted across the Android handoff.
+  // Hidden panels cannot issue commands; background clears live approvals.
+  if (Platform.OS !== 'android') return null;
+  if (guided) return <GuidedRunPanel active={active} relay={relay} onClose={()=>setGuided(false)} />;
+  if (!active) return null;
   const settings = 'plan' in view ? getSettingsAction(view.plan.target) : null;
   const battery = 'battery' in view ? view.battery : undefined;
   const choosing = view.phase === 'idle' || view.phase === 'failed' || view.phase === 'finished';
@@ -162,6 +168,7 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
     {localTimer ? <LocalTaskTimer onClose={() => setLocalTimer(false)} /> : !expanded ? <>
       <Text style={styles.body}>Plan a Settings task and check the result yourself. Arrow never changes a setting.</Text>
       <View style={styles.row}>
+        <Button title="Open verified tasks" onPress={()=>{stop();setGuided(true);}} />
         <Button title="Open Settings planner" onPress={() => setExpanded(true)} />
         <Button title="Start an Arrow countdown task" onPress={() => { stop(); setLocalTimer(true); }} />
       </View>

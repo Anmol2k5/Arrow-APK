@@ -13,6 +13,16 @@ type Language = typeof assistantLanguages[number];
 type ResponseStyle = typeof assistantResponseStyles[number];
 export type LocalActivityKind = typeof assistantLocalActivityKinds[number];
 export type LocalActivityStatus = typeof assistantLocalActivityStatuses[number];
+/** Selected and typed by the user. Never derived from chats, models or screen content. */
+export const memorySlots = ['name', 'preferred_app', 'summary', 'favorite_skill', 'fact_1', 'fact_2', 'fact_3', 'fact_4'] as const;
+export type MemorySlot = typeof memorySlots[number];
+export type MemoryCards = Partial<Record<MemorySlot, string>>;
+export const MAX_MEMORY_TEXT = 160;
+export const memorySlotLabels: Record<MemorySlot, string> = {
+  name: 'What to call me', preferred_app: 'Preferred application', summary: 'Conversation note',
+  favorite_skill: 'Favorite skill', fact_1: 'Personal note 1', fact_2: 'Personal note 2',
+  fact_3: 'Personal note 3', fact_4: 'Personal note 4',
+};
 export type LocalPreferencePatch = { language?: Language | null; responseStyle?: ResponseStyle | null };
 export type LocalActivityEntry = { kind: LocalActivityKind; status: LocalActivityStatus; minute: number };
 export type AssistantLocalState = {
@@ -21,6 +31,7 @@ export type AssistantLocalState = {
   activityEnabled: boolean;
   preferences: { language: Language | null; responseStyle: ResponseStyle | null };
   activity: LocalActivityEntry[];
+  memoryCards?: MemoryCards;
 };
 
 /** Exact text to review before using the OS share sheet; all values are allowlisted. */
@@ -41,6 +52,7 @@ export type AssistantLocalMutation =
   | { kind: 'memory'; enabled: boolean }
   | { kind: 'activity'; enabled: boolean }
   | { kind: 'preferences'; patch: LocalPreferencePatch }
+  | { kind: 'memory_card'; slot: MemorySlot; expected: string | null; value: string | null }
   | { kind: 'clear_activity' }
   | { kind: 'delete_activity'; index: number; expected: LocalActivityEntry };
 
@@ -50,9 +62,25 @@ export type AssistantLocalStore = {
   erase(): Promise<void>;
 };
 
-const VERSION = 1;
-// Even the largest valid compact record is below this cap; no raw strings are persisted.
-const MAX_STORAGE_CHARS = 1536;
+const VERSION = 2;
+// V2 adds eight bounded, opt-in cards to the same serialized privacy transaction.
+const MAX_STORAGE_CHARS = 5_500;
+const unsafeCard = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]|-----BEGIN .{0,32}PRIVATE KEY|\b(?:Bearer\s+\S{10,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{26,}|gh[pousr]_[A-Za-z0-9_]{14,}|github_pat_[A-Za-z0-9_]{12,})|(?:password|passcode|\bpin|\botp|api[_ -]?key|access[_ -]?token)\s*[:=]\s*\S+/iu;
+export function cleanMemoryText(input: unknown): string {
+  if (typeof input !== 'string' || input.length > MAX_MEMORY_TEXT || !input.trim() || unsafeCard.test(input))
+    throw new AssistantLocalDataError('Use one short line without credentials or control characters.');
+  return input.trim();
+}
+/** Local-only relevance lookup; no prompt construction, network access or action dispatch. */
+export function searchMemory(state: AssistantLocalState, query: string): {slot: MemorySlot; value: string}[] {
+  if (state.privacyMode || !state.memoryEnabled) return [];
+  const terms = query.trim().slice(0, 100).toLowerCase().split(/\s+/u).filter(Boolean);
+  return memorySlots.flatMap(slot => {
+    const value = state.memoryCards?.[slot];
+    const text = (memorySlotLabels[slot] + ' ' + (value ?? '')).toLowerCase();
+    return value && terms.every(term => text.includes(term)) ? [{slot, value}] : [];
+  });
+}
 const emptyPreferences = () => ({ language: null, responseStyle: null });
 export function defaultAssistantLocalState(): AssistantLocalState {
   return { privacyMode: true, memoryEnabled: false, activityEnabled: false, preferences: emptyPreferences(), activity: [] };
@@ -78,8 +106,10 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
   if (typeof raw !== 'string' || raw.length > MAX_STORAGE_CHARS) throw invalidStore();
   try {
     const input = JSON.parse(raw);
-    if (!hasShape(input, ['version', 'privacyMode', 'memoryEnabled', 'activityEnabled', 'preferences', 'activity'])
-      || input.version !== VERSION || typeof input.privacyMode !== 'boolean'
+    const fields = ['version', 'privacyMode', 'memoryEnabled', 'activityEnabled', 'preferences', 'activity'];
+    const legacy = input?.version === 1 && hasShape(input, fields);
+    const current = input?.version === VERSION && (hasShape(input, fields) || hasShape(input, [...fields, 'memoryCards']));
+    if (!(legacy || current) || typeof input.privacyMode !== 'boolean'
       || typeof input.memoryEnabled !== 'boolean' || typeof input.activityEnabled !== 'boolean'
       || !hasShape(input.preferences, ['language', 'responseStyle'])
       || !Array.isArray(input.activity) || input.activity.length > MAX_LOCAL_ACTIVITY) throw invalidStore();
@@ -89,6 +119,15 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
     if (input.privacyMode && (input.memoryEnabled || input.activityEnabled)) throw invalidStore();
     if (!input.memoryEnabled && (language !== null || responseStyle !== null)) throw invalidStore();
     if (!input.activityEnabled && input.activity.length) throw invalidStore();
+    const cards: MemoryCards = {};
+    if ('memoryCards' in input) {
+      if (input.privacyMode || !input.memoryEnabled || !input.memoryCards || typeof input.memoryCards !== 'object'
+        || Array.isArray(input.memoryCards)) throw invalidStore();
+      for (const [key, value] of Object.entries(input.memoryCards)) {
+        if (!belongs(memorySlots, key) || cleanMemoryText(value) !== value) throw invalidStore();
+        cards[key] = value as string;
+      }
+    }
     const entries = input.activity.map((entry: LocalActivityEntry): LocalActivityEntry => {
       if (!hasShape(entry, ['kind', 'status', 'minute']) || !belongs(assistantLocalActivityKinds, entry.kind)
         || !belongs(assistantLocalActivityStatuses, entry.status) || !Number.isSafeInteger(entry.minute) || entry.minute < 0) {
@@ -99,6 +138,7 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
     return {
       privacyMode: input.privacyMode, memoryEnabled: input.memoryEnabled, activityEnabled: input.activityEnabled,
       preferences: { language, responseStyle }, activity: recent(entries, minute),
+      ...(Object.keys(cards).length ? { memoryCards: cards } : {}),
     };
   } catch {
     // Never surface device errors, parsed text, or arbitrary backend strings.
@@ -134,9 +174,24 @@ function updateState(state: AssistantLocalState, operation: AssistantLocalMutati
   switch (operation.kind) {
     case 'privacy':
       return operation.enabled ? defaultAssistantLocalState() : { ...state, privacyMode: false };
-    case 'memory':
+    case 'memory': {
       if (operation.enabled && state.privacyMode) throw lockedMode();
-      return { ...state, memoryEnabled: operation.enabled, preferences: operation.enabled ? state.preferences : emptyPreferences() };
+      if (operation.enabled) return {...state, memoryEnabled: true};
+      const { memoryCards: _discard, ...remainder } = state;
+      return { ...remainder, memoryEnabled: false, preferences: emptyPreferences() };
+    }
+    case 'memory_card': {
+      if (state.privacyMode || !state.memoryEnabled) throw lockedMode();
+      if (!belongs(memorySlots, operation.slot)) throw new AssistantLocalDataError('Choose a supported card.');
+      if ((state.memoryCards?.[operation.slot] ?? null) !== operation.expected)
+        throw new AssistantLocalDataError('This card changed. Reopen it before making changes.');
+      const cards = {...state.memoryCards};
+      if (operation.value === null) delete cards[operation.slot];
+      else cards[operation.slot] = cleanMemoryText(operation.value);
+      if (Object.keys(cards).length) return {...state, memoryCards: cards};
+      const { memoryCards: _discard, ...without } = state;
+      return without;
+    }
     case 'activity':
       if (operation.enabled && state.privacyMode) throw lockedMode();
       return { ...state, activityEnabled: operation.enabled, activity: operation.enabled ? state.activity : [] };

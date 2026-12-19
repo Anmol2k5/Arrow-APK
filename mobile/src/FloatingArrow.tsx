@@ -1,3 +1,4 @@
+import * as SecureStore from 'expo-secure-store';
 import { type ComponentRef, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo, Animated, findNodeHandle, Keyboard, type LayoutChangeEvent, PanResponder, Pressable, ScrollView,
@@ -8,6 +9,18 @@ import {
   clampInStage, DEFAULT_CARD, DEFAULT_EDGE, FLOATING_INSET, nearestEdge, placementFraction,
   placementFromFraction, positionFromEdge, shouldStartDrag, type EdgeAnchor, type Point, type Size,
 } from './floatingPlacement';
+
+import { decodeCard, decodeDock, placementPreference } from './placementPreferences';
+
+const positionStore = {
+  get: (key: string) => SecureStore.getItemAsync(key),
+  put: (key: string, value: string) => SecureStore.setItemAsync(key, value, {
+    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+  }),
+};
+// Shared across remounts so a previous queued drop cannot win after rotation/remount.
+const savedDock = placementPreference(positionStore, 'arrow.ui.launcher-dock.v1', decodeDock);
+const savedCard = placementPreference(positionStore, 'arrow.ui.panel-position.v1', decodeCard);
 
 const ORB = { width: 56, height: 56 } as const;
 const NO_SIZE = { width: 0, height: 0 };
@@ -117,6 +130,14 @@ export function FloatingArrowStage(props: Props) {
   const [cardMeasuredHeight, setCardMeasuredHeight] = useState(0);
   const [edge, setEdge] = useState<EdgeAnchor>(DEFAULT_EDGE);
   const [cardAnchor, setCardAnchor] = useState<Point>(DEFAULT_CARD);
+  useEffect(() => {
+    let mounted = true;
+    void savedDock.restore((v) => { if (mounted) setEdge(v); });
+    void savedCard.restore((v) => { if (mounted) setCardAnchor(v); });
+    return () => { mounted = false; };
+  }, []);
+  function placeEdge(v: EdgeAnchor) { setEdge(v); void savedDock.save(v); }
+  function placeCard(v: Point) { setCardAnchor(v); void savedCard.save(v); }
   const [draft, setDraft] = useState('');
   const [paused, setPaused] = useState(false);
   const heading = useRef<ComponentRef<typeof Text> | null>(null);
@@ -126,11 +147,11 @@ export function FloatingArrowStage(props: Props) {
   };
   const orbDrag = useSurfaceDrag(positionFromEdge(stage, ORB, edge), stage, ORB, (point) => {
     const next = nearestEdge(stage, ORB, point, edge.side);
-    setEdge(next);
+    placeEdge(next);
     return positionFromEdge(stage, ORB, next);
   }, !reduced);
   const cardDrag = useSurfaceDrag(placementFromFraction(stage, card, cardAnchor), stage, card, (point) => {
-    setCardAnchor(placementFraction(stage, card, point));
+    placeCard(placementFraction(stage, card, point));
     return point;
   }, false);
 
@@ -149,14 +170,14 @@ export function FloatingArrowStage(props: Props) {
   }
 
   function dock(side: EdgeAnchor['side']) {
-    setEdge({ side, height: edge.height });
+    placeEdge({ side, height: edge.height });
     AccessibilityInfo.announceForAccessibility(`Arrow docked to ${side} edge`);
   }
 
   function moveCard(edge: 'top' | 'bottom' | 'left' | 'right') {
-    setCardAnchor((current) => edge === 'top' || edge === 'bottom'
-      ? { ...current, y: edge === 'top' ? 0 : 1 } :
-        { ...current, x: edge === 'left' ? 0 : 1 });
+    placeCard(edge === 'top' || edge === 'bottom'
+      ? { ...cardAnchor, y: edge === 'top' ? 0 : 1 } :
+        { ...cardAnchor, x: edge === 'left' ? 0 : 1 });
     AccessibilityInfo.announceForAccessibility(`Moved panel to ${edge}`);
   }
 
@@ -189,11 +210,11 @@ export function FloatingArrowStage(props: Props) {
             if (actionName === 'dock-left' || actionName === 'dock-right') dock(actionName === 'dock-left' ? 'left' : 'right');
             if (actionName === 'dock-top' || actionName === 'dock-bottom') {
               const upper = actionName === 'dock-top';
-              setEdge({ side: edge.side, height: upper ? 0 : 1 });
+              placeEdge({ side: edge.side, height: upper ? 0 : 1 });
               AccessibilityInfo.announceForAccessibility(upper ? 'Launcher moved up' : 'Launcher moved down');
             }
           }}
-          onPress={() => { setCardAnchor(DEFAULT_CARD); props.onToggle(); }} style={({ pressed }) => [styles.orb, { backgroundColor: colors.accent, borderColor: colors.paper }, pressed && styles.dim]}>
+          onPress={props.onToggle} style={({ pressed }) => [styles.orb, { backgroundColor: colors.accent, borderColor: colors.paper }, pressed && styles.dim]}>
           <Text accessible={false} importantForAccessibility="no" style={[styles.glyph, { color: colors.onAccent }]}>↗</Text>
         </Pressable>
       </Animated.View>}

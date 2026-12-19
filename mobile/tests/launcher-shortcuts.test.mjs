@@ -32,6 +32,15 @@ test('Android 13-only shortcut opens the existing Guide and passes no input', ()
   const current = shortcuts.shortcutXml(true);
   assert.match(current, /android:targetPackage="com\.arrowcompanion\.apk"/);
   assert.match(current, /android:targetClass="dev\.arrow\.phone\.MainActivity"/);
-  assert.doesNotMatch(current, /extra|android:data=/);
-  assert.doesNotMatch(shortcuts.shortcutXml(false), /shortcutId|targetClass/);
+  assert.doesNotMatch(current.split('shortcutId="arrow_phone_guide"')[1], /extra|android:data=/);
+  assert.doesNotMatch(shortcuts.shortcutXml(false), /arrow_phone_guide|dev\.arrow\.phone/);
+});
+
+test('fixed navigation shortcuts are available before and after Android 13 without payloads or implicit handlers', () => {
+  for (const version of [false, true]) {
+    const xml = shortcuts.shortcutXml(version);
+    assert.deepEqual(Array.from(xml.matchAll(/android:data="([^"]+)"/g), m => m[1]), ['arrow://open/chat', 'arrow://open/skills']);
+    assert.equal((xml.match(/android:targetClass="com\.arrowcompanion\.apk\.MainActivity"/g) ?? []).length, 2);
+    assert.doesNotMatch(xml, /<extra|android:permission|:autoVerify/);
+  }
 });

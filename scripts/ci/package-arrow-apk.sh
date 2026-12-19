@@ -31,8 +31,9 @@ gate=apk-manifest
 apkanalyzer manifest print "$apk" > "$report/apk-manifest.xml"
 apkanalyzer manifest version-code "$apk" > "$report/apk-version-code.txt"
 version="$(tr -d '[:space:]' < "$report/apk-version-code.txt")"
-if [[ "$version" != 2 ]]; then
-  printf 'Expected APK versionCode 2; got %s\n' "$version" >&2
+declared="$(node -p "require('./mobile/app.json').expo.android.versionCode")"
+if [[ ! "$declared" =~ ^[0-9]+$ ]] || (( declared < 3 )) || [[ "$version" != "$declared" ]]; then
+  printf 'Expected APK versionCode %s (newer than baseline 2); got %s\n' "$declared" "$version" >&2
   false
 fi
 gate=apk-inspector-resource

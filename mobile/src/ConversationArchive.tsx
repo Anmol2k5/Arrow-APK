@@ -1,10 +1,11 @@
 import * as SecureStore from 'expo-secure-store';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { suggestArchiveExcerpt } from './conversationArchiveCore';
 import type { AssistantMessage } from './assistantTransport';
 import {
-  ARCHIVE_KEY, ArchiveError, createArchiveStore, MAX_ARCHIVE, MAX_ARCHIVE_SUMMARY, MAX_ARCHIVE_TITLE, searchArchive,
+  ARCHIVE_KEY, ArchiveError, createArchiveStore, MAX_ARCHIVE, MAX_ARCHIVE_SUMMARY, MAX_ARCHIVE_TITLE, prepareConversationExport, searchArchive,
   type ArchiveRow, type ConversationArchive as ArchiveState,
 } from './conversationArchiveCore';
 
@@ -13,6 +14,7 @@ const store = createArchiveStore({
   put: (raw) => SecureStore.setItemAsync(ARCHIVE_KEY, raw, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
   remove: () => SecureStore.deleteItemAsync(ARCHIVE_KEY),
 });
+type ExportPreview = { id: number; text: string; generation: number };
 type Editor = { kind: 'save'; title: string; messages: AssistantMessage[] } | { kind: 'rename'; id: number; title: string } | { kind: 'summary'; id: number; text: string };
 type Props = {
   active: boolean;
@@ -36,6 +38,8 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
   const [data, setData] = useState<ArchiveState | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
+  const [exportPreview, setExportPreview] = useState<ExportPreview | null>(null);
+  const pendingExport = useRef<ExportPreview | null>(null);
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,7 +48,13 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
   const pending = useRef(false);
   const generation = useRef(0);
 
+  function clearExport() {
+    pendingExport.current = null;
+    setExportPreview(null);
+  }
+
   function hide() {
+    clearExport();
     generation.current++;
     current.current.opened = false;
     setOpened(false);
@@ -63,6 +73,7 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
 
   async function run(operation: () => Promise<ArchiveState>, success?: () => void) {
     if (!foreground() || pending.current) return;
+    clearExport();
     const marker = generation.current;
     pending.current = true;
     setBusy(true);
@@ -119,12 +130,40 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
       } }]);
   }
 
+  function reviewExport(row: ArchiveRow) {
+    if (!foreground() || pending.current || preview !== row.id) return;
+    setError('');
+    try {
+      const ticket = { id: row.id, text: prepareConversationExport(row, hasActiveCredential), generation: generation.current };
+      pendingExport.current = ticket;
+      setExportPreview(ticket);
+    } catch (failure) {
+      clearExport();
+      setError(toMessage(failure));
+    }
+  }
+
+  function shareExport(row: ArchiveRow, ticket: ExportPreview) {
+    if (!foreground() || pending.current || pendingExport.current !== ticket ||
+      ticket.generation !== generation.current || preview !== ticket.id || row.id !== ticket.id) return;
+    clearExport(); // One tap can open at most one OS chooser.
+    try {
+      if (prepareConversationExport(row, hasActiveCredential) !== ticket.text) {
+        setError('Saved messages changed. Review the export again.');
+        return;
+      }
+      void Share.share({ message: ticket.text }).catch(() => {
+        if (foreground() && generation.current === ticket.generation) setError('Couldn’t open the Android share menu.');
+      });
+    } catch (failure) { setError(toMessage(failure)); }
+  }
+
   if (Platform.OS !== 'android') return null;
   const results = data ? searchArchive(data, query) : [];
   const selected = data?.conversations.find((row) => row.id === preview);
   return <View style={styles.panel}>
     <Text accessibilityRole="header" style={styles.heading}>Saved conversations</Text>
-    <Text style={styles.body}>Chat is private by default. Only snapshots you explicitly save stay encrypted on this phone. Nothing syncs or sends from this view.</Text>
+    <Text style={styles.body}>Chat is private by default. Only snapshots you explicitly save stay encrypted on this phone. Nothing syncs. Sharing opens Android only after you review the export.</Text>
     <Button title={opened ? 'Hide saved conversations' : 'Open saved conversations'} onPress={opened ? hide : show} />
     {opened && <>
       {busy && <Text accessibilityLiveRegion="polite" style={styles.body}>Updating saved conversations…</Text>}
@@ -144,8 +183,8 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
             <Text style={styles.body}>{row.messages.length} messages · {new Date(row.savedAt).toLocaleDateString()}</Text>
             <View style={styles.row}>
               <Button title={preview === row.id ? 'Close preview' : 'Preview conversation'} disabled={busy}
-                onPress={() => { setEditor(null); setPreview(preview === row.id ? null : row.id); }} />
-              <Button title="Rename" disabled={busy} onPress={() => { setPreview(null); setEditor({ kind: 'rename', id: row.id, title: row.title }); }} />
+                onPress={() => { clearExport(); setEditor(null); setPreview(preview === row.id ? null : row.id); }} />
+              <Button title="Rename" disabled={busy} onPress={() => { clearExport(); setPreview(null); setEditor({ kind: 'rename', id: row.id, title: row.title }); }} />
               <Button title={row.pinned ? 'Unpin' : 'Pin'} disabled={busy}
                 onPress={() => void run(() => store.change({ kind: 'pin', id: row.id, pinned: !row.pinned }))} />
               <Button title="Delete" disabled={busy} onPress={() => remove(row)} />
@@ -160,6 +199,20 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
           onChangeText={(text) => setEditor((previous) => previous?.kind === 'summary' ? { ...previous, text } : previous)}
           style={[styles.input, styles.summaryInput]} accessibilityLabel="Local conversation summary"
           placeholder="What should you remember about this conversation?" placeholderTextColor="#56596b" />
+        <Button title="Suggest a local excerpt from the latest exchange" disabled={busy} onPress={()=>{
+          if(!foreground()||editor.kind!=='summary')return;
+          const row=data?.conversations.find(r=>r.id===editor.id);
+          if(!row)return;
+          const marker=generation.current;
+          const suggest=()=>{if(!foreground()||generation.current!==marker)return;
+            try{const text=suggestArchiveExcerpt(row);
+              if(hasActiveCredential(text))throw new ArchiveError('Remove the active credential before saving.');
+              setEditor(current=>current?.kind==='summary'&&current.id===editor.id&&current.text===editor.text?{...current,text}:current);}
+            catch(failure){setError(toMessage(failure));}};
+          if(editor.text.trim())Alert.alert('Replace unsaved summary draft?', 'The excerpt copies part of the last exchange. Your saved summary stays unchanged until you tap Save.',
+            [{text:'Keep',style:'cancel'},{text:'Use excerpt',onPress:suggest}]);
+          else suggest();
+        }} />
         <View style={styles.row}>
           <Button title={editor.text.trim() ? 'Save summary on this phone' : 'Remove summary'} disabled={busy} onPress={saveEditor} />
           <Button title="Cancel" disabled={busy} onPress={() => setEditor(null)} />
@@ -186,7 +239,19 @@ export function ConversationArchive({ active, canSave, canLoad, snapshot, hasAct
           </Text>)}
         </ScrollView>
         <Button title="Load messages into chat…" disabled={!canLoad || busy}
-          onPress={() => { if (foreground() && current.current.canLoad) onLoad(selected); }} />
+          onPress={() => { if (foreground() && current.current.canLoad) { clearExport(); onLoad(selected); } }} />
+        <Button title="Review text export…" disabled={busy} onPress={() => reviewExport(selected)} />
+        {exportPreview?.id === selected.id && <View style={styles.card}>
+          <Text accessibilityRole="header" style={styles.label}>Exact text to share</Text>
+          <Text style={styles.body}>This includes only the title and saved messages. Choose the app and recipient yourself.</Text>
+          <ScrollView nestedScrollEnabled style={styles.transcript}>
+            <Text selectable style={styles.body}>{exportPreview.text}</Text>
+          </ScrollView>
+          <View style={styles.row}>
+            <Button title="Open Android share menu" disabled={busy} onPress={() => shareExport(selected, exportPreview)} />
+            <Button title="Cancel export" onPress={clearExport} />
+          </View>
+        </View>}
       </View>}
       {(error || !!data?.conversations.length) && <Button title="Delete all saved conversations" disabled={busy} onPress={() => remove()} />}
     </>}

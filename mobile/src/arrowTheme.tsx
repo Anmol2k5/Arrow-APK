@@ -2,20 +2,11 @@ import * as SecureStore from 'expo-secure-store';
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Appearance, useColorScheme } from 'react-native';
 
+import { dark, light } from './productPalette';
+
 const THEME_KEY = 'arrow-appearance-v1';
 export const themeChoices = ['system', 'light', 'dark'] as const;
 type ThemeChoice = typeof themeChoices[number];
-const light = {
-  page: '#F4F4FA', paper: '#FFFFFF', surface: '#F8F7FF', text: '#19192B', muted: '#505267', navy: '#282045',
-  accent: '#5141C9', onAccent: '#FFFFFF', border: '#DAD9E7', soft: '#EBE8FC', success: '#236759',
-  error: '#9E382D', hero: '#211A3D', heroText: '#FCFAFF', onHeroMuted: '#D8D0EF', glow: '#B9AAFF',
-};
-const dark: typeof light = {
-  page: '#090B10', paper: '#11151D', surface: '#191E29', text: '#F5F7FA', muted: '#ADB4C4', navy: '#E5DEFF',
-  accent: '#B3A6FF', onAccent: '#17122B', border: '#353D50', soft: '#282343', success: '#55D6BE',
-  error: '#FF9A90', hero: '#221B3E', heroText: '#FCFAFF', onHeroMuted: '#D8D0EF', glow: '#BBABFF',
-};
-
 type ThemeContext = {
   colors: typeof light;
   dark: boolean;

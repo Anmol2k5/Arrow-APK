@@ -18,15 +18,15 @@ import { prepareArchiveMessages, type ArchiveRow } from './conversationArchiveCo
 import { TaskPlanner } from './TaskPlanner';
 import { ManualAppShortcuts } from './ManualAppShortcuts';
 import { RelayConnectionTest } from './RelayConnectionTest';
+import { DirectTextModel } from './DirectTextModel';
+import { TextAttachmentPanel } from './TextAttachmentPanel';
+import { ReadingCardAction } from './ReadingCardAction';
+import { useArrowTheme } from './arrowTheme';
+import { dark, light } from './productPalette';
 import { recordAssistantLocalActivity } from './AssistantLocalData';
 
 const clipboard = Platform.OS === 'android'
   ? requireOptionalNativeModule<{ copyPlainText(text: string): Promise<void> }>('ArrowChatClipboard') : null;
-
-const color = {
-  paper: '#ffffff', text: '#171928', muted: '#56596b', navy: '#242342',
-  accent: '#5141c9', border: '#dcdbe5', soft: '#ece8fd', error: '#9e382d',
-};
 
 type Relay = { endpoint: string; token: string; provider: AssistantProvider };
 type ReplyState = 'streaming' | 'complete' | 'stopped' | 'failed';
@@ -36,6 +36,7 @@ type Request = { controller: AbortController; reply: number; timer: ReturnType<t
 function Action({ title, onPress, disabled = false, primary = false }: {
   title: string; onPress: () => void; disabled?: boolean; primary?: boolean;
 }) {
+  const { styles } = useChatTheme();
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed }) => [styles.button, primary && styles.primary, pressed && styles.pressed, disabled && styles.disabled]}>
@@ -56,6 +57,7 @@ function relaySettings(value: string, token: string, provider: AssistantProvider
 function MessageBody({ content, format, onCopyCode }: {
   content: string; format: boolean; onCopyCode?: (text: string) => void;
 }) {
+  const { styles } = useChatTheme();
   // User messages remain verbatim; model formatting never enables links, HTML
   // or model-controlled actions. Native selection remains available as a fallback.
   const sections = useMemo(() => format ? chatPresentation(content) : [], [content, format]);
@@ -92,12 +94,14 @@ function boundedConversation(entries: ChatEntry[]): AssistantMessage[] {
   return newestFirst.reverse();
 }
 
-export function AssistantChat({ active, externalDraft, hideSkillShelf, onExternalDraftConsumed }: {
+export function AssistantChat({ active, attachmentScope = false, externalDraft, hideSkillShelf, onExternalDraftConsumed }: {
   active: boolean;
+  attachmentScope?: boolean;
   externalDraft?: { id: number; text: string };
   hideSkillShelf?: boolean;
   onExternalDraftConsumed?: () => void;
 }) {
+  const { color, styles } = useChatTheme();
   const [relay, setRelay] = useState<Relay | null>(null);
   const [editingSettings, setEditingSettings] = useState(false);
   const [endpoint, setEndpoint] = useState('');
@@ -418,6 +422,7 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
           </View>
         )}
       </View>
+      <DirectTextModel active={active && !editingSettings && !working} />
       <View style={styles.panel}>
         <View style={styles.row}>
           {entries.length > 0 && <>
@@ -446,6 +451,7 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
                 ? (code) => void copyText(code, 'Code') : undefined} />
               : entry.state === 'streaming' ? <ActivityIndicator color={color.accent} accessibilityLabel="Waiting for reply" />
               : <Text style={styles.body}>No reply text.</Text>}
+            {entry.role === 'assistant' && entry.state === 'complete' && <ReadingCardAction id={entry.id} text={entry.content} active={active && !editingSettings && !working} />}
             {entry.state === 'stopped' && <Text style={styles.body}>Stopped · partial reply</Text>}
             {entry.state === 'failed' && <Text style={styles.body}>Couldn’t finish reply</Text>}
             {(!working && (entry.role === 'user' || (!!clipboard && !!entry.content.trim()))) && <View style={styles.row}>
@@ -463,6 +469,8 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
         ))}
         </ScrollView>}
         {editingEntry !== null && <Text style={styles.body}>Sending this edit starts again from that message.</Text>}
+        <TextAttachmentPanel active={active && !editingSettings && !working} scope={attachmentScope && !editingSettings && !working}
+          relay={relay} history={entries} draft={draft} onDraft={useSkillDraft} />
         <TextInput ref={composer} accessibilityLabel="Message for Arrow" editable={!editingSettings} multiline maxLength={4_000}
           placeholder={relay ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
           style={[styles.input, styles.composer]} value={draft} onChangeText={(text) => { setDraft(text); setLoadedSkill(false); }} />
@@ -498,7 +506,7 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
   );
 }
 
-const styles = StyleSheet.create({
+const chatStyles = (color: typeof light) => StyleSheet.create({
   section: { gap: 10 },
   heading: { color: color.navy, fontSize: 30, fontWeight: '800' },
   panel: { borderColor: color.border, borderWidth: 1, borderRadius: 20, backgroundColor: color.paper, padding: 16, gap: 10 },
@@ -508,7 +516,7 @@ const styles = StyleSheet.create({
   button: { minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: color.soft, paddingHorizontal: 12, paddingVertical: 9 },
   primary: { backgroundColor: color.accent },
   buttonText: { color: color.navy, fontSize: 14, fontWeight: '700', textAlign: 'center' },
-  primaryText: { color: color.paper },
+  primaryText: { color: color.onAccent },
   pressed: { opacity: 0.78 },
   disabled: { opacity: 0.45 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -526,3 +534,7 @@ const styles = StyleSheet.create({
   historyContent: { gap: 8 },
   error: { color: color.error, fontSize: 15, lineHeight: 22 },
 });
+
+const lightChat = { color: light, styles: chatStyles(light) };
+const darkChat = { color: dark, styles: chatStyles(dark) };
+function useChatTheme() { return useArrowTheme().dark ? darkChat : lightChat; }

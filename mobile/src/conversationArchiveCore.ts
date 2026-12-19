@@ -117,6 +117,21 @@ export function changeArchive(state: ConversationArchive, op: ArchiveOperation):
   const updates = op.kind === 'rename' ? { title: cleanTitle(op.title) } : { pinned: op.pinned };
   return { ...state, conversations: state.conversations.map((row) => row.id === op.id ? { ...row, ...updates } : row) };
 }
+/** A local excerpt, not a generated synthesis. Never writes storage until the user explicitly saves. */
+export function suggestArchiveExcerpt(row:ArchiveRow):string{
+  const messages=cleanMessages(row.messages);
+  const lastQuestion=messages.findLastIndex(m=>m.role==='user');
+  const answer=messages.slice(lastQuestion+1).findLast(m=>m.role==='assistant');
+  const clip=(raw:string,n:number)=>{
+    const compact=raw.replace(/\s+/gu,' ').trim();
+    if(compact.length<=n)return compact;
+    let s='';
+    for(const char of compact){if(s.length+char.length>n-1)break;s+=char;}
+    return s.trimEnd()+'…';
+  };
+  return cleanSummary('Latest question: '+clip(messages[lastQuestion].content,224)+(answer?'\nReply excerpt: '+clip(answer.content,330):''));
+}
+
 export function searchArchive(state: ConversationArchive, query: string): ArchiveRow[] {
   const q = query.trim().toLocaleLowerCase();
   return state.conversations.filter((row) => !q || row.title.toLocaleLowerCase().includes(q) || row.summary?.toLocaleLowerCase().includes(q) ||
@@ -152,4 +167,16 @@ export function createArchiveStore(store: ArchiveStorage) {
       return empty();
     }),
   };
+}
+
+/** Render only a selected saved snapshot. Do not include relay or archive metadata. */
+export function prepareConversationExport(row: ArchiveRow, activeCredential?: (text: string) => boolean): string {
+  const title = cleanTitle(row.title);
+  const messages = cleanMessages(row.messages);
+  const text = [
+    title,
+    ...messages.map((message) => `${message.role === 'user' ? 'You' : 'Arrow'}:\n${message.content}`),
+  ].join('\n\n');
+  if (activeCredential?.(text)) throw new ArchiveError('Remove the active relay credential before sharing.');
+  return text;
 }

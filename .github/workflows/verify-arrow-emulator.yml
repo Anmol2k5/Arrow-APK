@@ -1,0 +1,93 @@
+name: Verify standalone Arrow on Android emulator
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/arrow-complete]
+permissions:
+  contents: read
+concurrency:
+  group: arrow-emulator-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      CI: 'true'
+      EXPO_NO_TELEMETRY: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Establish Java and reports
+        run: |
+          test -x "$JAVA_HOME_17_X64/bin/javac"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-arrow-emu" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/arrow-emu-report" "$RUNNER_TEMP/arrow-emu-artifacts"
+          git rev-parse HEAD HEAD^{tree} | tee "$RUNNER_TEMP/arrow-emu-report/git-revision.txt"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches/modules-2
+            ${{ env.GRADLE_USER_HOME }}/wrapper/dists
+          key: arrow-emu-gradle-9.4.1-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/modules/**/build.gradle', 'scripts/ci/**') }}
+      - name: Install locked JavaScript and Android toolchain
+        run: |
+          (cd mobile && npm ci --no-audit --no-fund)
+          bash scripts/ci/setup-arrow-android.sh
+      - name: Build standalone x86_64 release for emulator
+        working-directory: mobile
+        run: |
+          ./node_modules/.bin/expo prebuild --platform android --no-install
+          git diff --exit-code -- package.json package-lock.json
+          python3 ../scripts/ci/pin-gradle-wrapper.py android/gradle/wrapper/gradle-wrapper.properties
+          printf '\n' >> android/app/proguard-rules.pro
+          cat ../scripts/ci/apk-verification.pro >> android/app/proguard-rules.pro
+          cd android
+          ./gradlew --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \
+            -Dorg.gradle.jvmargs=-Xmx4g -PreactNativeArchitectures=x86_64 -ParrowEnableLocalOcr=true \
+            -ParrowBundleDevanagari=true -ParrowEnableSettingsInspector=true :app:assembleRelease \
+            2>&1 | tee "$RUNNER_TEMP/arrow-emu-report/gradle.log"
+          grep -F ':app:createBundleReleaseJsAndAssets' "$RUNNER_TEMP/arrow-emu-report/gradle.log"
+      - name: Build separate fixture and instrumentation, then verify emulator artifact
+        run: bash scripts/ci/package-arrow-emulator.sh "$RUNNER_TEMP/arrow-emu-artifacts" "$RUNNER_TEMP/arrow-emu-report"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Arrow-emulator-x86_64-and-test-fixtures
+          path: ${{ runner.temp }}/arrow-emu-artifacts
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Grant runner user access to the existing KVM device
+        run: |
+          test -c /dev/kvm
+          if command -v setfacl >/dev/null; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          else
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          test -w /dev/kvm
+      - name: Run fresh-install instrumentation and Maestro
+        run: |
+          out="$RUNNER_TEMP/arrow-emu-artifacts"
+          bash scripts/ci/run-arrow-emulator.sh "$RUNNER_TEMP/arrow-emu-report" \
+            "$out/Arrow-Emulator-x86_64.apk" "$out/Arrow-Cooperative-Fixture.apk" "$out/Arrow-UI-Tests.apk" "$out/Arrow-Practice-Calculator.apk"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: arrow-emulator-reports
+          path: ${{ runner.temp }}/arrow-emu-report
+          if-no-files-found: warn
+          retention-days: 7

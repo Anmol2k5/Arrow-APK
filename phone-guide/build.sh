@@ -41,9 +41,9 @@ fi
 "$tools/aapt" dump badging "$apk" | grep -E '^(package|sdkVersion|targetSdkVersion|launchable-activity|uses-permission)'
 guide=src/dev/arrow/phone
 "${javac[@]}" -source 17 -target 17 -d "$work/test-classes" \
- "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}.java \
- tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets}Test.java
-for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets; do
+ "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}.java \
+ tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}Test.java
+for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets CameraReviewGate; do
  java -ea -cp "$work/test-classes" "dev.arrow.phone.${test}Test"
 done
 sha256sum "$apk"

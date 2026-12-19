@@ -24,3 +24,28 @@ Compared against the full 27-section master brief. “Verified” refers only to
 | Session continuity and delivery (§25–27) | PARTIALLY IMPLEMENTED | Exact parent commit/tree, repeatable source archive and build steps, tests, permissions, known gaps and consolidated manual checklist documented. New integrated artifact and device session need separate verification. |
 
 See [consolidated device test checklist](docs/consolidated-android-validation.md), [provider configuration](vision-relay/README.md), [privacy and permission boundaries](docs/android-settings-inspector.md) and [build/resume instructions](RESUME.md).
+
+## Expanded revision after 68d3b7d
+
+The rows below supersede the corresponding earlier design descriptions, not
+the historical test evidence. A local source check is not an emulator or
+physical-device result.
+
+| Capability | State | Evidence or limitation |
+| --- | --- | --- |
+| Separate controlled Device Engine | IMPLEMENTED — DEVICE TEST REQUIRED | Arrow-owned fixture package observes actual foreground bounds of its synthetic controls, with read-only Guide, explicit Agent approval per step, a fresh result from each destination, and a bounded authenticated result. JVM/SDK compilation and test-signing checks passed. Not arbitrary Accessibility hierarchy access or control. |
+| Guided orchestration | IMPLEMENTED — DEVICE TEST REQUIRED (bounded) | Typed versioned proposals are bound to the active goal and measurement. Battery Saver is verified through local Android results and never automatically changed. Model suggestions are optional and cannot authorize a handoff. Fixture and calculator results have dedicated guards. No general-purpose multi-app agent. |
+| Home, app appearance and reading card | IMPLEMENTED — DEVICE TEST REQUIRED | Editable Home draft and saved-item reveal, fixed launcher shortcuts, theme-aware Chat, persisted compact placement, an optional private standard Android reading window for user-arranged split screen. No system-wide overlay; resize and launch still need interactive verification. |
+| Conversation and memory | IMPLEMENTED — DEVICE TEST REQUIRED | Encrypted, user-managed memory cards and saved chats, bounded local search and explicit exact snapshot export. No cloud synchronization or automatic memory injection. |
+| Structured local workflows | IMPLEMENTED — DEVICE TEST REQUIRED | Bounded reviewed steps, no downloaded scripts, local compute and editable drafts; stops on cancel or app loss of focus. Not a general third-party app automator. |
+| Direct compatibility endpoint | IMPLEMENTED — CREDENTIALS REQUIRED | User-owned, canonical HTTPS Chat Completions endpoint can answer one reviewed prompt and return token usage. Loopback fixture passed. No direct universal provider login, implicit fallback, history, or action execution. |
+| Foreground live voice | IMPLEMENTED — DEVICE AND CREDENTIALS REQUIRED | Dedicated Android 13+ OpenAI Realtime audio-only screen uses a short-lived client secret, explicit Start, Mute, Interrupt and Stop. Mock lifecycle and native policy tests; no live OpenAI microphone or quality claim. No background listening or wake word. Existing Hindi/English offline voice remains separate. |
+| Camera | IMPLEMENTED — DEVICE TEST REQUIRED | System camera's bounded thumbnail reviewed before local use; no grants for file output, no automatic upload or screen-verification use. Existing screenshot import/crop and OCR remain. Interactive camera and OEM behavior not measured. |
+| Chat text attachment | IMPLEMENTED — DEVICE TEST REQUIRED | Select one regular UTF-8 plain-text document from a verified local Android provider, review within hard limits, then explicitly place it in the unsent draft. No URI/file path persisted or sent. |
+| Paired PC foreground lifetime | IMPLEMENTED — DEVICE TEST REQUIRED | Enforced fresh foreground generation for callbacks. Dropped stale approval, PC screen and context; an already-dispatched click cannot be recalled. Existing pairing protocol unchanged. |
+| Independent calculator | PARTIALLY IMPLEMENTED | Separate cooperating test calculator verifies the displayed result. A separate emulator flow launches a real supported system calculator and test automation uses its UI if available. Neither authorizes an unrestricted system calculator executor. |
+| Emulator and distribution | PARTIALLY IMPLEMENTED | Independent x86_64 release profile, dedicated instrumentation and Maestro workflow, both ARM64 profiles retained. Actual runner/emulator outcomes must be read separately from JVM and compile checks. Test signing, ongoing device/live testing, no Play readiness claim. |
+| Generic external-agent, live screen and wake word | NOT IMPLEMENTED | No ambient screen/camera/audio access, general third-party gestures, system-wide overlay, background wake word, or autonomous real-world account actions. |
+
+See [the expanded device checklist](docs/expanded-android-validation.md),
+[security review](docs/expanded-android-security.md), and [delivery steps](HANDOFF.md).
