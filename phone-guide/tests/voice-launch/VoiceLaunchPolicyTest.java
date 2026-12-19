@@ -1,0 +1,44 @@
+package dev.arrow.apk;
+
+public final class VoiceLaunchPolicyTest {
+  public static void main(String[] args) {
+    Object front=new Object(), rotated=new Object();
+    VoiceLaunchPolicy.Tickets<String> t=new VoiceLaunchPolicy.Tickets<>();
+    String id=t.issue("camera",front,100);
+    assert t.take("wrong",front,101)==null && t.matches(id);
+    assert "camera".equals(t.take(id,front,101));
+    assert t.take(id,front,102)==null;
+    id=t.issue("calc",front,1);assert t.take(id,rotated,2)==null && !t.matches(id);
+    id=t.issue("calc",front,0);assert t.take(id,front,15000)==null;
+    id=t.issue("settings",front,100);assert t.take(id,front,99)==null;
+    id=t.issue("camera",front,100);String newer=t.issue("video-camera",front,100);
+    assert t.take(id,front,100)==null && "video-camera".equals(t.take(newer,front,15099));
+    id=t.issue("camera",front,0);t.clear();assert t.take(id,front,0)==null;
+    VoiceLaunchPolicy.Selection<String> s=new VoiceLaunchPolicy.Selection<>();
+    id=s.set("selected");assert id.matches("picked:[0-9a-f-]{36}");
+    assert s.get("arbitrary.package")==null && "selected".equals(s.get(id));
+    String info=id.replace("picked:","app-info:");assert "selected".equals(s.get(info));
+    assert s.get("app-info:wrong")==null;
+    String replacement=s.set("second");assert s.get(id)==null && s.get(info)==null;
+    s.clear();assert s.get(replacement)==null;
+    for(String safe:new String[]{"camera","video-camera","youtube","calculator","settings"})assert VoiceLaunchPolicy.fixed(safe);
+    for(String other:new String[]{"open","com.any.app","shell","capture","android.intent.action.SEND","sms:"})assert !VoiceLaunchPolicy.fixed(other);
+    assert VoiceLaunchPolicy.cleanLabel(" A\n\u202E\tB ").equals("A B");
+    assert VoiceLaunchPolicy.cleanLabel(null).isEmpty();
+    assert VoiceLaunchPolicy.cleanLabel("x".repeat(70)).length()==64;
+    assert VoiceLaunchPolicy.cleanLabel("Camera📷").equals("Camera📷");
+    String term="गाना &x=1#?+😊";
+    java.net.URI uri=java.net.URI.create(VoiceLaunchPolicy.youtubeURL(term));
+    assert "https".equals(uri.getScheme()) && "www.youtube.com".equals(uri.getHost());
+    assert uri.getFragment()==null && "/results".equals(uri.getPath()) && uri.getRawQuery().startsWith("search_query=") && !uri.getRawQuery().contains("&");
+    assert java.net.URLDecoder.decode(uri.getRawQuery().substring("search_query=".length()),java.nio.charset.StandardCharsets.UTF_8).equals(term);
+    assert VoiceLaunchPolicy.youtubeURL("x".repeat(100)).endsWith("x".repeat(100));
+    for(String s1:new String[]{"",null," x","x ","\u00a0x","a\nb","a\u202Eb","b\u2029c","x".repeat(101),"alone\ud800","\udc00alone"}) {
+      try {VoiceLaunchPolicy.youtubeURL(s1);throw new AssertionError("query should fail closed");}catch(IllegalArgumentException expected){}
+    }
+    assert !VoiceLaunchPolicy.fixed("youtube-search");
+    assert VoiceLaunchPolicy.youtubeSigner("3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a");
+    assert !VoiceLaunchPolicy.youtubeSigner(null) && !VoiceLaunchPolicy.youtubeSigner("0".repeat(64));
+    System.out.println("Native voice-launch policy: PASS (tickets, stale approval, expiry, owner, replacement, Unicode, closed commands, fixed-origin search and signer checks).");
+  }
+}

@@ -30,3 +30,18 @@
   system Timer screen after exact preview and find the Timer tab in a selected
   screenshot. It cannot start or verify a timer in that external Clock app;
   Arrow's own local countdown has separate deterministic verification.
+
+## Current phone and teaching follow-up
+
+- Approved commands use supported Android destination intents, not arbitrary
+  app control. Resolution depends on which exportable activity an OEM or app
+  version declares. No camera shutter, recording, Android permission changes,
+  or automated input in a third-party application.
+- The drawing canvas is local to Arrow. Lesson playback, private learner
+  markings and quiz answers are session-only across app exits. Voice timing
+  uses native utterance start and completion; word highlighting is only
+  available when the installed offline engine emits word ranges.
+- AI lesson generation needs the owner's configured relay and selected text
+  provider. A malformed plan is rejected without changing the board. No live
+  account, paid model response, physical rendering or audible speech is
+  implied by mock or JVM tests.

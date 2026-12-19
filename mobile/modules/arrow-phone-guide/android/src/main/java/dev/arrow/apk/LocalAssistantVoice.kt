@@ -73,6 +73,19 @@ class LocalAssistantVoice : Module() {
       }
     }.runOnQueue(Queues.MAIN)
 
+    // JS views can unmount in a different order than a new view starts.
+    // A stop from Chat or Phone Commands only owns its own native operation.
+    AsyncFunction("stopRequest") { id: Int ->
+      val work = active
+      if (work != null && work.id == id) cancelActive()
+    }.runOnQueue(Queues.MAIN)
+
+    // A late whiteboard cleanup must never cancel another voice feature.
+    AsyncFunction("stopLessonSpeech") { id: Int ->
+      val work = active
+      if (id < 0 && work != null && work.id == id) cancelActive()
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("stop") {
       cancelActive()
     }.runOnQueue(Queues.MAIN)
@@ -312,6 +325,18 @@ class LocalAssistantVoice : Module() {
       }
       engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) { onMain { emitProgress(work, "speaking") } }
+        // Some installed offline voices provide word timing; other engines supply
+        // only onStart/onDone. Only whiteboard requests use negative IDs.
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+          if (work.id >= 0 || start < 0 || end <= start || end > text.length) return
+          onMain {
+            if (active === work && inForeground(work.activity)) {
+              sendEvent("onVoiceProgress", bundleOfProgress(work.id, "speaking", null, null).apply {
+                putInt("wordStart", start); putInt("wordEnd", end)
+              })
+            }
+          }
+        }
         override fun onDone(utteranceId: String?) { onMain { succeed(work, true) } }
         @Deprecated("Required by Android")
         override fun onError(utteranceId: String?) {

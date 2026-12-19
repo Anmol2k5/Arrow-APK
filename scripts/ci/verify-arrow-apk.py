@@ -93,7 +93,12 @@ queries = {node.get(ns+'name') for node in root.findall('./queries/intent/action
 assert {'android.speech.RecognitionService', 'android.intent.action.TTS_SERVICE',
         'android.settings.BLUETOOTH_SETTINGS', 'android.settings.DISPLAY_SETTINGS',
         'android.settings.BATTERY_SAVER_SETTINGS', 'android.settings.WIFI_SETTINGS',
-        'android.intent.action.SHOW_TIMERS'} <= queries, 'Missing reviewed destination visibility query'
+        'android.intent.action.SHOW_TIMERS', 'android.media.action.STILL_IMAGE_CAMERA',
+        'android.media.action.VIDEO_CAMERA', 'android.settings.SETTINGS',
+        'android.settings.APPLICATION_DETAILS_SETTINGS'} <= queries, 'Missing reviewed destination visibility query'
+assert any(intent.find(f"action[@{ns}name='android.intent.action.MAIN']") is not None
+           and intent.find(f"category[@{ns}name='android.intent.category.LAUNCHER']") is not None
+           for intent in root.findall('./queries/intent')), 'Missing launchable-app picker query'
 assert 'com.android.alarm.permission.SET_ALARM' not in permissions, 'Unexpected authority to set timers or alarms'
 assert {'android.intent.action.SET_TIMER', 'android.intent.action.SET_ALARM'}.isdisjoint(queries), 'Unexpected timer write destination query'
 
@@ -114,6 +119,8 @@ with zipfile.ZipFile(apk) as archive:
     dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
     for marker in (
         b'Ldev/arrow/apk/PhoneGuideModule;',
+        b'Ldev/arrow/apk/drawing/ArrowDrawingBoardModule;',
+        b'previewVoiceLaunch', b'confirmVoiceLaunch', b'cancelVoiceLaunch',
         b'Ldev/arrow/calccheck/ArrowCalculatorCheckModule;',
         b'Ldev/arrow/apk/LocalAssistantVoice;',
         b'Ldev/arrow/apk/BluetoothSettingsObserver;',

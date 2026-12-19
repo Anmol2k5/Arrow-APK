@@ -79,3 +79,30 @@ expiry/replay prevention. Physical OEM launcher acceptance remains pending.
 - No physical Android upgrade or install, live provider, Gemini Nano inference,
   real WebView microphone, third-party calculator automation or device
   performance benchmark is claimed. CI logs and physical outcomes are separate.
+
+## Android phone and narrated teaching product validation
+
+The product changes at `f0903bb76cde7b6c42a5950edc7d4189858ca041`
+were integrated from `ab755105e1dbe3ff6044354b1f610ef60d92e7fb`.
+No original test was removed. The final release candidate uses
+`com.arrowcompanion.apk`, versionCode 4.
+
+- Frozen lockfile installation, TypeScript, **187 app tests**, **30 relay
+  tests**, and **27 APK packaging tests** passed. The previous 202 assertions
+  remain, with 37 more app cases and 5 more packaging cases. These counts do
+  not include JVM/Kotlin suites or separate UI traversal.
+- Expo Android prebuild, six Arrow native module discoveries (including the
+  Canvas renderer) and a 711-module Hermes Android release export passed.
+- The real Teaching Whiteboard was traversed with simulated RN/Expo host
+  controls: open the offline lesson, play/pause/seek, describe the board,
+  draw and undo, answer a quiz, review a contextual request without sending,
+  handle missing voice, and pause without losing local marks on blur. Run
+  `npm ci --ignore-scripts && npm test` from `qa/teaching-component` with
+  the app dependency tree installed.
+- Phone Commands component tests used a simulated Android native bridge for
+  Hindi final dictation, preview → cancel and one-shot approval, stale focus,
+  and editable YouTube search. Pure-JVM tests exercise the native launch policy
+  and drawing geometry, not the installed OEM Activity or canvas pixels.
+- Exact APK download, verification and hosted/emulator outcomes must be
+  reported from their own build runs. A physical handset, real YouTube handler,
+  live provider, Gemini Nano, and audible TTS have not been tested here.

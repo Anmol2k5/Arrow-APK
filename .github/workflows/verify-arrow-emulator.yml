@@ -41,7 +41,9 @@ jobs:
           path: |
             ${{ env.GRADLE_USER_HOME }}/caches/modules-2
             ${{ env.GRADLE_USER_HOME }}/wrapper/dists
-          key: arrow-emu-gradle-9.4.1-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/modules/**/build.gradle', 'scripts/ci/**') }}
+          key: arrow-emu-gradle-9.4.1-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/modules/**/build.gradle', 'scripts/ci/pin-gradle-wrapper.py') }}
+          restore-keys: |
+            arrow-emu-gradle-9.4.1-${{ runner.os }}-
       - name: Install locked JavaScript and Android toolchain
         run: |
           (cd mobile && npm ci --no-audit --no-fund)
@@ -55,7 +57,7 @@ jobs:
           printf '\n' >> android/app/proguard-rules.pro
           cat ../scripts/ci/apk-verification.pro >> android/app/proguard-rules.pro
           cd android
-          ./gradlew --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \
+          ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \
             -Dorg.gradle.jvmargs=-Xmx4g -PreactNativeArchitectures=x86_64 -ParrowEnableLocalOcr=true \
             -ParrowBundleDevanagari=true -ParrowEnableSettingsInspector=true :app:assembleRelease \
             2>&1 | tee "$RUNNER_TEMP/arrow-emu-report/gradle.log"

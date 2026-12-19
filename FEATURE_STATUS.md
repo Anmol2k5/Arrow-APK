@@ -49,3 +49,14 @@ physical-device result.
 
 See [the expanded device checklist](docs/expanded-android-validation.md),
 [security review](docs/expanded-android-security.md), and [delivery steps](HANDOFF.md).
+
+## Phone control and Teaching Whiteboard follow-up
+
+| Priority | State | Implemented scope and remaining verification |
+| --- | --- | --- |
+| Real phone controls and voice | IMPLEMENTED — DEVICE TEST REQUIRED (bounded) | Home → Phone Commands handles final foreground Hindi/English dictation and typed literal commands, the system still/video camera viewfinder, system Settings, eligible Calculator/YouTube and one locally selected installed app. Preview shows the resolved Android destination; confirmation is one-use, bound to exact foreground destination and expires. App info is user-controlled. An editable, reviewed search goes only to the official installed YouTube app if its public intent resolves, with no browser fallback, playback or subsequent actions. No unattended cross-app input, camera capture, or launching from a model response. Confirm OEM handler and installed speech behavior on a handset. |
+| Freedive-style animated drawing | IMPLEMENTED — DEVICE TEST REQUIRED (in Arrow) | Bounded validated vector scenes draw strokes, shapes, arrows and labels progressively with an animated pen on a native Android Canvas inside Arrow. No executable scene data or writes onto another app’s canvas. Physical rendering smoothness and layouts are unmeasured. |
+| Arrow Desktop / HeyClicky-style teaching | IMPLEMENTED — DEVICE AND LIVE PROVIDER TESTS REQUIRED | Skills → Teaching whiteboard joins the drawing engine to timed lesson steps, installed offline Android narration, caption highlights where the engine supplies timing, silent playback, seek/pause/replay, ink/undo, question checks and a reviewed AI lesson/follow-up path routed only to the selected text provider. Includes an offline authored vector lesson. This is the Android implementation, not a change to the separate desktop repository or an export to editable third-party whiteboards. |
+
+See [phone and teaching verification](docs/android-phone-and-teach-validation.md),
+[voice commands](docs/phone-voice-commands.md) and [native handoff scope](docs/android-voice-app-destinations.md).

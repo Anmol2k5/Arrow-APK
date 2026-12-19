@@ -61,11 +61,21 @@ jobs:
           path: |
             ${{ env.GRADLE_USER_HOME }}/caches/modules-2
             ${{ env.GRADLE_USER_HOME }}/wrapper/dists
-          key: arrow-gradle-9.4.1-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/modules/**/build.gradle', 'scripts/ci/**') }}
+          key: arrow-gradle-9.4.1-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json', 'mobile/app.json', 'mobile/modules/**/build.gradle', 'scripts/ci/pin-gradle-wrapper.py') }}
+          restore-keys: |
+            arrow-gradle-9.4.1-${{ runner.os }}-
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ runner.temp }}/arrow-public-test-tools
+          key: arrow-public-test-tools-v1-${{ hashFiles('scripts/ci/run-arrow-tests.sh', 'scripts/ci/fetch-locked-test-tool.sh') }}
+          restore-keys: |
+            arrow-public-test-tools-v1-
       - name: Install locked dependencies
         working-directory: mobile
         run: npm ci --no-audit --no-fund 2>&1 | tee "$REPORT_DIR/npm-ci.log"
       - name: Run app, relay and native JVM tests
+        env:
+          ARROW_TEST_TOOL_CACHE: ${{ runner.temp }}/arrow-public-test-tools
         run: bash scripts/ci/run-arrow-tests.sh "$REPORT_DIR"
       - name: Install Android native toolchain
         run: bash scripts/ci/setup-arrow-android.sh 2>&1 | tee "$REPORT_DIR/android-sdk.log"
@@ -74,7 +84,7 @@ jobs:
         run: |
           ./node_modules/.bin/expo prebuild --platform android --no-install 2>&1 | tee "$REPORT_DIR/expo-prebuild.log"
           ./node_modules/.bin/expo-modules-autolinking resolve --platform android > "$REPORT_DIR/autolinking.txt"
-          for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule; do
+          for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule dev.arrow.apk.drawing.ArrowDrawingBoardModule; do
             grep -Fq "$module" "$REPORT_DIR/autolinking.txt"
           done
           git diff --exit-code -- package.json package-lock.json
@@ -90,7 +100,7 @@ jobs:
             nano_flags=(-ParrowEnableGeminiNano=true -Pandroid.minSdkVersion=26)
           fi
           printf 'APK profile: %s\n' "$ARROW_APK_PROFILE" | tee "$REPORT_DIR/apk-profile.txt"
-          ./gradlew --no-daemon --console=plain --max-workers=2 \
+          ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 \
             -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs=-Xmx4g \
             -PreactNativeArchitectures=arm64-v8a -ParrowEnableLocalOcr=true \
             -ParrowBundleDevanagari=true -ParrowEnableSettingsInspector=true \

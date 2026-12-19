@@ -1,0 +1,46 @@
+appId: com.arrowcompanion.apk
+name: Cancel a local command, then explicitly open the Android Settings app
+tags: [android, offline]
+---
+- launchApp:
+    permissions:
+      all: deny
+- tapOn: "This Phone"
+- tapOn: "Home"
+- scrollUntilVisible:
+    element: "Open phone commands"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open phone commands"
+- scrollUntilVisible:
+    element: "Local phone command"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Local phone command"
+- inputText: "open settings"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Preview command"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Preview command"
+- scrollUntilVisible:
+    element: "Cancel preview"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Cancel preview"
+- assertNotVisible: "Confirm and open"
+- scrollUntilVisible:
+    element: "Preview command"
+    direction: UP
+    timeout: 30000
+- tapOn: "Preview command"
+- scrollUntilVisible:
+    element: "Confirm and open"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Confirm and open"
+- extendedWaitUntil:
+    visible:
+      id: 'com\.android\.settings:id/.*'
+    timeout: 15000

@@ -1,0 +1,42 @@
+appId: com.arrowcompanion.apk
+name: Play the offline whiteboard, revisit a step, then answer its quiz
+tags: [android, offline]
+---
+- launchApp:
+    permissions:
+      all: deny
+- tapOn: "This Phone"
+- tapOn: "Skills"
+- scrollUntilVisible:
+    element: "Open teaching whiteboard"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open teaching whiteboard"
+- scrollUntilVisible:
+    element: "Play silently"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Play silently"
+- extendedWaitUntil:
+    visible: "Pause lesson"
+    timeout: 5000
+- tapOn: "Pause lesson"
+- assertVisible: "Play silently"
+- tapOn: "Show completed drawing"
+- tapOn: "Replay this step"
+- assertVisible: "Pause lesson"
+- tapOn: "Pause lesson"
+- scrollUntilVisible:
+    element: '3\. Draw the resultant'
+    direction: DOWN
+    timeout: 30000
+- tapOn: '3\. Draw the resultant'
+- scrollUntilVisible:
+    element: "At the original tail"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "At the original tail"
+- scrollUntilVisible:
+    element: 'Correct\. It connects.*'
+    direction: DOWN
+    timeout: 30000

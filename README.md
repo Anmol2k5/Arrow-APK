@@ -26,3 +26,14 @@ See [feature status](FEATURE_STATUS.md), [test evidence](TEST_REPORT.md),
 See the [Freedive reference integration](docs/freedive-integration.md),
 [third-party notices](THIRD_PARTY_NOTICES.md) and
 [optional on-device model adapter](docs/android-gemini-nano.md).
+
+### Phone Commands and Teaching Whiteboard
+
+Open **This Phone → Home → Open phone commands** to use foreground dictation
+or type a supported command. The Android destination is shown first and never
+opened until confirmed. See the [command guide](docs/phone-voice-commands.md).
+
+Open **This Phone → Skills → Open teaching whiteboard** to play a bundled
+lesson without an internet connection or create a lesson with a reviewed
+request to your configured AI relay. Drawing, mark-up, and quizzes also work
+without voice. Read the [feature and device checklist](docs/android-phone-and-teach-validation.md).

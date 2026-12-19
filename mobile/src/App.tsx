@@ -17,6 +17,7 @@ import { AssistantChat } from './AssistantChat';
 import { OfflineCalculator } from './OfflineCalculator';
 import { NanoLocalText } from './NanoLocalText';
 import { PromptSkills } from './PromptSkills';
+import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
@@ -702,6 +703,7 @@ function ArrowHome() {
           </View>
           {nav.tab === 'skills' && <>
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
+            <TeachingWhiteboard active={activePhoneTab('skills')} />
             <OfflineCalculator active={activePhoneTab('skills')} />
             <NanoLocalText active={activePhoneTab('skills')} />
             {phoneGuideAvailable && <View style={styles.panel}>

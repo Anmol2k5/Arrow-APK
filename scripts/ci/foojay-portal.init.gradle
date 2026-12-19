@@ -1,0 +1,15 @@
+// The RN 0.88.2 included build queries Central before Plugin Portal for this
+// Plugin Portal marker. A throttled first repository can abort resolution
+// rather than act like a 404. Prefer the publishing repository for ONLY this
+// pinned marker and implementation. All unrelated repository rules stay intact.
+gradle.beforeSettings { settings ->
+    settings.pluginManagement.repositories.maven {
+        name = 'ArrowPinnedFoojayPluginPortal'
+        url = 'https://plugins.gradle.org/m2/'
+        content {
+            includeVersion('org.gradle.toolchains.foojay-resolver-convention',
+                'org.gradle.toolchains.foojay-resolver-convention.gradle.plugin', '1.0.0')
+            includeVersion('org.gradle.toolchains', 'foojay-resolver', '1.0.0')
+        }
+    }
+}

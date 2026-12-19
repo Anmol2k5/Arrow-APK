@@ -32,7 +32,11 @@ class PhoneGuideModule : Module() {
     val timeout: Runnable
   )
 
+  private val voiceLaunch = VoiceLaunchController()
   private val launchHandler = Handler(Looper.getMainLooper())
+  private fun onMain(work: () -> Unit) {
+    if (Looper.myLooper() === Looper.getMainLooper()) work() else launchHandler.post { work() }
+  }
   private var launchTicket: AppLaunchTicket? = null
 
   private fun clearAppLaunch() {
@@ -88,6 +92,31 @@ class PhoneGuideModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("ArrowPhoneGuide")
+
+    // Voice is a draft, never an execution authorization. JS must review the returned
+    // exact destination and call confirm only from a separate user action.
+    AsyncFunction("pickLaunchApp") { promise: expo.modules.kotlin.Promise ->
+      clearAppLaunch()
+      voiceLaunch.pick(requireLaunchActivity()) { chosen -> promise.resolve(chosen) }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewVoiceLaunch") { target: String ->
+      clearAppLaunch()
+      voiceLaunch.preview(requireLaunchActivity(), target)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewYouTubeSearch") { query: String ->
+      clearAppLaunch()
+      voiceLaunch.previewSearch(requireLaunchActivity(), query)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelVoiceLaunch") { token: String ->
+      voiceLaunch.cancel(token)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("confirmVoiceLaunch") { token: String ->
+      voiceLaunch.confirm(appContext.currentActivity, token)
+    }.runOnQueue(Queues.MAIN)
+    OnActivityEntersBackground { onMain { voiceLaunch.stop() } }
+    OnActivityDestroys { onMain { voiceLaunch.clear() } }
+    OnDestroy { onMain { voiceLaunch.destroy() } }
+
     AsyncFunction("open") {
       check(Build.VERSION.SDK_INT >= 33) { "Phone Guide needs Android 13 or later." }
       val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
@@ -183,6 +212,7 @@ class PhoneGuideModule : Module() {
 
     // Return only an inert package preview plus an ephemeral one-use token, never an Intent.
     AsyncFunction("previewApprovedApp") { target: String ->
+      voiceLaunch.stop()
       clearAppLaunch()
       val activity = requireLaunchActivity()
       val component = resolveApprovedApp(activity, target)

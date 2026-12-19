@@ -1,0 +1,12 @@
+{
+  "name": "arrow-teaching-component-qa",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node check.cjs"
+  },
+  "devDependencies": {
+    "react": "19.3.0",
+    "react-test-renderer": "19.3.0"
+  }
+}

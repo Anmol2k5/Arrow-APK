@@ -1,7 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <uses-permission android:name="android.permission.INTERNET"/>
  <queries>
-  <!-- Visibility only for the exact manual app-shortcut targets. -->
+  <!-- User-invoked picker: only activities exposed as ordinary home-screen launchers.
+       No QUERY_ALL_PACKAGES; no package list is returned to JavaScript or sent off-device. -->
+  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+  <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA"/></intent>
+  <intent><action android:name="android.media.action.VIDEO_CAMERA"/></intent>
+  <intent><action android:name="android.settings.SETTINGS"/></intent>
+  <intent><action android:name="android.settings.APPLICATION_DETAILS_SETTINGS"/><data android:scheme="package"/></intent>
+  <!-- Fixed manual app-shortcut targets. -->
   <package android:name="com.arrowcompanion.fixture"/>
   <package android:name="com.google.android.youtube"/>
   <package android:name="com.google.android.calculator"/>

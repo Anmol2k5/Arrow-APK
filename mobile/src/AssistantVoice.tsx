@@ -15,7 +15,7 @@ type VoiceModule = {
   listVoices(locale: VoiceLanguage, id: number): Promise<string[]>;
   speak(text: string, locale: VoiceLanguage, rate: SpeechRate, voiceName: string | null, id: number): Promise<boolean>;
   addListener(event: 'onVoiceProgress', listener: (event: unknown) => void): { remove(): void };
-  stop(): Promise<void>;
+  stopRequest(id: number): Promise<void>;
 };
 type Pending = VoiceRequest;
 let nextVoiceId = 0;
@@ -81,12 +81,13 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   current.current = { active, sessionAllowed, onTranscript };
 
   function cancel(text?: string) {
-    if (!pending.current) return;
+    const prior = pending.current;
+    if (!prior) return;
     pending.current = null;
     held.current = null;
     // A later tap waits for the previous native session to close. This prevents
     // an old cancellation from affecting a newly started session.
-    try { stopped.current = voice?.stop().catch(() => {}) ?? Promise.resolve(); }
+    try { stopped.current = voice?.stopRequest(prior.id).catch(() => {}) ?? Promise.resolve(); }
     catch { stopped.current = Promise.resolve(); }
     if (mounted.current) {
       updatePhase('idle');

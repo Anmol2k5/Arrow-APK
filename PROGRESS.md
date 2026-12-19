@@ -38,3 +38,16 @@
 - Adapted ideas without copying Freedive runtime or branding: independent Clock Timer screenshot guidance, bounded foreground countdown/re-observation, draggable compact in-app launcher/card, explicit foreground local speech session, DeepSeek, and compatible-relay provider guidance.
 - Added a separately gated official Gemini Nano foreground text integration. Preserved the base APK's minSdk24 and existing package/signing configuration; optional profile uses minSdk26 or higher and Android's available model only.
 - See [Freedive audit](docs/freedive-integration.md) and [third-party notices](THIRD_PARTY_NOTICES.md). No external gesture engine, continuous screen capture or background microphone. Exact integrated packaging requires CI; device/provider verification remains separate.
+
+## Phone control, drawing and teaching product follow-up
+
+- Resumed exact public branch head `ab755105e1dbe3ff6044354b1f610ef60d92e7fb`.
+  The parent changes only test infrastructure; this revision changes the
+  installed application in all three requested areas.
+- Five independent product lanes implemented native/voice phone commands,
+  animated scene rendering, teaching interaction, and lesson/narration
+  ownership. The sixth lane owns build verification and emulator regressions.
+- The versionCode is now 4; the package name and repository signing policy are
+  unchanged. Builds and snapshots must use an exact Git checkpoint, not the
+  earlier APK. See the [feature matrix](FEATURE_STATUS.md), [test report](TEST_REPORT.md)
+  and [Android device checklist](docs/android-phone-and-teach-validation.md).
