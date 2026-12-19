@@ -7,18 +7,17 @@ tags:
 - launchApp:
     permissions:
       all: deny
-    clearState: true
 - tapOn: "This Phone"
 - tapOn: "Chat"
 - scrollUntilVisible:
     element: "Open verified tasks"
     direction: DOWN
-    timeout: 15000
+    timeout: 30000
 - tapOn: "Open verified tasks"
 - scrollUntilVisible:
     element: "Check current state"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
 - tapOn: "Check current state"
 - tapOn: "Allow local reads for this task"
 - tapOn: "Read Battery Saver now"

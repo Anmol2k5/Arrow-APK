@@ -39,7 +39,7 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
 
 download() {
   local url="$1" digest="$2" target="$3"
-  curl --fail --silent --show-error --location --retry 2 --max-time 180 "$url" -o "$target"
+  curl --fail --silent --show-error --location --retry 5 --retry-max-time 120 --max-time 180 "$url" -o "$target"
   printf '%s  %s\n' "$digest" "$target" | sha256sum -c -
 }
 {

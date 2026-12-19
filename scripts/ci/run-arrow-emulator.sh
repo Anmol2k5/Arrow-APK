@@ -84,16 +84,37 @@ export ANDROID_SERIAL="$serial"
 shopt -s nullglob
 flows=(.maestro/*.yaml)
 (( ${#flows[@]} >= 3 ))
+wait_for_runner_device() {
+  local until=$((SECONDS+60))
+  while [[ "$("${ad[@]}" get-state 2>/dev/null || true)" != device ]]; do
+    if (( SECONDS >= until )) || ! kill -0 "$emulator_pid"; then return 1; fi
+    sleep 2
+  done
+}
+run_flow() {
+  local name="$1" flow="$2"
+  timeout 300 "$maestro" --device "$serial" test --format junit \
+    --output "$report/${name}.xml" --test-output-dir "$work/maestro-out/${name}" "$flow"
+}
 for flow in "${flows[@]}"; do
   # The real-system flow requires a verified system calculator; it is run separately below.
   [[ "$(basename "$flow")" != 'arrow-system-calculator.yaml' ]] || continue
-  # Synthetic test-only app state; do not run this against physical devices.
-  "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null
   name="$(basename "$flow" .yaml)"
-  if ! timeout 300 "$maestro" --device "$serial" test --format junit \
-    --output "$report/${name}.xml" --test-output-dir "$work/maestro-out/${name}" "$flow"; then
-    echo "Failed: $name" >&2; failed=1
+  # Synthetic test-only app state; do not run this against physical devices.
+  if ! wait_for_runner_device || ! "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
+    echo "Emulator not ready for $name" >&2; failed=1; continue
   fi
+  if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; fi
+  # Retry only a logged transport failure, never an assertion or app crash.
+  if grep -Fqi 'device offline' "$report/${name}.log" && wait_for_runner_device &&
+    "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
+    mv "$report/${name}.log" "$report/${name}-offline-attempt.log"
+    if [[ -f "$report/${name}.xml" ]]; then
+      mv "$report/${name}.xml" "$report/${name}-offline-attempt.xml"
+    fi
+    if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; fi
+  fi
+  echo "Failed: $name" >&2; failed=1
 done
 # Distinct from the synthetic calculator. Never install a replacement or attribute
 # Maestro's keypad taps to Arrow. An unavailable system package must remain visible.

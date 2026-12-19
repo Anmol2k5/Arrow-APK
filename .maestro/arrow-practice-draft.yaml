@@ -5,7 +5,6 @@ tags: [android, controlled-fixture]
 - launchApp:
     permissions:
       all: deny
-    clearState: true
 - tapOn: "This Phone"
 - tapOn: "Chat"
 - scrollUntilVisible:
@@ -18,12 +17,16 @@ tags: [android, controlled-fixture]
     direction: DOWN
     timeout: 30000
 - tapOn: "Guide me through the fixture"
+- scrollUntilVisible:
+    element: "Open fixture review"
+    direction: DOWN
+    timeout: 30000
 - tapOn: "Open fixture review"
 - tapOn: "Open test fixture"
 - scrollUntilVisible:
     element: "Practice a message draft"
     direction: DOWN
-    timeout: 10000
+    timeout: 30000
 - tapOn: "Practice a message draft"
 - tapOn: "Demo teammate"
 - tapOn: "Practice meeting at noon."
