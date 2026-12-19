@@ -25,6 +25,15 @@ tags:
     direction: DOWN
     timeout: 10000
 - tapOn: "Review in Chat"
+# The composer sits below the provider cards. On a fresh install Android
+# may reopen the keyboard when the draft receives focus.
+- hideKeyboard:
+    optional: true
+- scrollUntilVisible:
+    element: "Explain the water cycle"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
 - assertVisible: "Explain the water cycle"
 - assertNotVisible: "Waiting for reply"
 - openLink: "arrow://open/skills"

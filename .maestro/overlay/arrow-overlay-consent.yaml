@@ -23,12 +23,23 @@ tags: [android, offline, overlay]
     id: ".*arrow-overlay-stop"
 - tapOn:
     id: ".*arrow-overlay-permission"
-# Stock emulator Settings is external. Do not change any permission from CI.
+# The stock API 35 Settings page uses Compose and may have no view IDs.
+# Verify its actual title and that Arrow has left the foreground. Never grant permission.
+- extendedWaitUntil:
+    visible: '(?i).*(display|appear|draw) (over|on top of) other apps.*'
+    timeout: 15000
+- assertNotVisible:
+    id: ".*arrow-tab-settings"
+- back
 - extendedWaitUntil:
     visible:
-      id: 'com\.android\.settings:id/.*'
+      id: ".*arrow-tab-settings"
     timeout: 15000
-- back
+- scrollUntilVisible:
+    element:
+      id: ".*arrow-overlay-start"
+    direction: DOWN
+    timeout: 15000
 - extendedWaitUntil:
     visible: 'Shortcut off\. Android permission is needed before starting\.'
     timeout: 15000

@@ -30,7 +30,12 @@ tags:
 - tapOn: "Return displayed result to Arrow"
 - scrollUntilVisible:
     element: "Verify calculator result"
+    centerElement: true
     direction: DOWN
     timeout: 30000
 - tapOn: "Verify calculator result"
-- assertVisible: "Verified: the separate practice calculator displayed 125 × 8 = 1000."
+# After the receipt arrives the button row shrinks and the result moves.
+- scrollUntilVisible:
+    element: 'Verified: the separate practice calculator displayed 125 × 8 = 1000\.'
+    direction: DOWN
+    timeout: 20000
