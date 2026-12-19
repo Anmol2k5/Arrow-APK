@@ -49,7 +49,7 @@ class ArrowLocalModelModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("ArrowLocalModel")
     Events("onLocalText")
-    AsyncFunction("getLocalStatus") Coroutine {
+    AsyncFunction("getLocalStatus") Coroutine { ->
       withContext(Dispatchers.Main.immediate) {
         foreground()
         try {
