@@ -15,6 +15,7 @@ tags:
     id: ".*arrow-tab-home"
 - scrollUntilVisible:
     element: "Question draft on Home"
+    centerElement: true
     direction: DOWN
     timeout: 15000
 - tapOn: "Question draft on Home"
@@ -33,7 +34,6 @@ tags:
     element: "Explain the water cycle"
     direction: DOWN
     timeout: 30000
-    centerElement: true
 - assertVisible: "Explain the water cycle"
 - assertNotVisible: "Waiting for reply"
 - openLink: "arrow://open/skills"

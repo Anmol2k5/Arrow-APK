@@ -21,6 +21,7 @@ tags:
 - tapOn: "Open verified tasks"
 - scrollUntilVisible:
     element: "Preview 125 × 8 in practice calculator"
+    centerElement: true
     direction: DOWN
     timeout: 30000
 - tapOn: "Preview 125 × 8 in practice calculator"
@@ -30,7 +31,6 @@ tags:
 - tapOn: "Return displayed result to Arrow"
 - scrollUntilVisible:
     element: "Verify calculator result"
-    centerElement: true
     direction: DOWN
     timeout: 30000
 - tapOn: "Verify calculator result"

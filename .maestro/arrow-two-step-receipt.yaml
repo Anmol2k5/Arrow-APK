@@ -14,14 +14,17 @@ tags: [android, offline, fixture]
 - scrollUntilVisible:
     element: "Open verified tasks"
     direction: DOWN
+    timeout: 30000
 - tapOn: "Open verified tasks"
 - scrollUntilVisible:
     element: "Try an approved two-step task"
     direction: DOWN
+    timeout: 30000
 - tapOn: "Try an approved two-step task"
 - scrollUntilVisible:
     element: "Open fixture review"
     direction: DOWN
+    timeout: 30000
 - tapOn: "Open fixture review"
 - tapOn: "Open test fixture"
 - assertVisible: "Find target"
@@ -34,7 +37,10 @@ tags: [android, offline, fixture]
 - tapOn: "Return result"
 - scrollUntilVisible:
     element: "Check fixture result"
+    centerElement: true
     direction: DOWN
     timeout: 20000
 - tapOn: "Check fixture result"
-- assertVisible: "Verified by the fixture: both approved transitions reached their expected screens."
+- extendedWaitUntil:
+    timeout: 15000
+    visible: "Verified by the fixture: both approved transitions reached their expected screens."

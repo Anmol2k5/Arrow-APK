@@ -39,7 +39,7 @@ curl -fsSL --retry 2 --max-time 240 \
 echo "dbdcfbe2b673e1a6f40c65664f1ed5becad0b0a40e35d0e203dff511d05032f6  $work/maestro.zip" | sha256sum --check -
 unzip -q "$work/maestro.zip" -d "$work/maestro"
 maestro="$work/maestro/maestro/bin/maestro"; test -f "$maestro"; chmod u+x "$maestro"
-export MAESTRO_CLI_NO_ANALYTICS=1
+export MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_DRIVER_STARTUP_TIMEOUT=120000
 # Select a serial unused before our launch and confirm our AVD name before any mutation.
 serial="emulator-5566"
 if "$adb" devices | grep -q "^$serial[[:space:]]"; then echo 'Reserved emulator serial is already in use' >&2; exit 3; fi
@@ -110,7 +110,7 @@ for flow in "${flows[@]}"; do
   if ! wait_for_runner_device || ! "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
     echo "::error::Emulator not ready for $name" >&2; failed=1; continue
   fi
-  if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; fi
+  if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; else rc=$?; fi
   # Retry only a logged transport failure, never an assertion or app crash.
   if grep -Fqi 'device offline' "$report/${name}.log" && wait_for_runner_device &&
     "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
@@ -118,16 +118,17 @@ for flow in "${flows[@]}"; do
     if [[ -f "$report/${name}.xml" ]]; then
       mv "$report/${name}.xml" "$report/${name}-offline-attempt.xml"
     fi
-    if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; fi
+    if run_flow "$name" "$flow" 2>&1 | tee "$report/${name}.log"; then continue; else rc=$?; fi
   fi
   # The synthetic flow runs offline with no user account. Retain only the
   # failing Maestro command, never view hierarchies or screenshots.
-  line="$(grep -n -m1 -E 'FAILED|Assertion is false|Element not found' "$report/${name}.log" | cut -d: -f1 || true)"
-  command_line=""
-  if [[ "$line" =~ ^[0-9]+$ ]]; then
-    command_line="$(sed -n "${line}p" "$report/${name}.log" | LC_ALL=C tr -cd '[:alnum:] .,()_/-' | cut -c1-180)"
-  fi
-  echo "::error file=$flow::Maestro failed in $name (report line ${line:-unknown}) $command_line" >&2; failed=1
+  # Maestro JUnit summaries use "Failed" (not always uppercase). The
+  # detail can follow the title and duration on an indented second line.
+  summary="$(LC_ALL=C tr '\r' '\n' < "$report/${name}.log" |
+    awk 'tolower($0) ~ /failed|failure|unable to|exception|assertion is false|not found|timed out|error:/ {show=1}
+         show && n++ < 3 {print substr($0,1,400)}' |
+    LC_ALL=C tr -cd '[:alnum:] .,()_/-' | cut -c1-440)"
+  echo "::error file=$flow::Maestro failed in $name (exit $rc) ${summary:-No failure text in console}" >&2; failed=1
 done
 # Standard x86 retains the full suite; overlay x86 runs the common
 # instrumentation above and the targeted Android consent flow only.
