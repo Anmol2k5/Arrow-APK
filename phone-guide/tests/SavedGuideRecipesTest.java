@@ -10,7 +10,7 @@ public final class SavedGuideRecipesTest {
   Path home=Files.createTempDirectory("arrow-saved-recipes");
   Path record=home.resolve("saved");
   GuideProgress.Recipe a=GuideProgress.Recipe.BLUETOOTH,b=GuideProgress.Recipe.BATTERY;
-  GuideProgress.Recipe c=GuideProgress.Recipe.DISPLAY;
+  GuideProgress.Recipe c=GuideProgress.Recipe.DISPLAY,d=GuideProgress.Recipe.CLOCK_TIMER;
   try{
    SavedGuideRecipes first=new SavedGuideRecipes(record);
    assert first.load().isEmpty()&&!Files.exists(record);
@@ -30,7 +30,14 @@ public final class SavedGuideRecipesTest {
    assert Files.readAllBytes(record)[0]==7&&Files.size(record)==1;
    first.set(c,false);
    assert first.load().equals(EnumSet.of(a,b))&&Files.readAllBytes(record)[0]==3;
-   Files.write(record,new byte[]{8});
+   // The previous three-guide store also upgrades without moving or reusing bits.
+   Files.write(record,new byte[]{7});
+   first.set(d,true);
+   assert new SavedGuideRecipes(record).load().equals(EnumSet.of(a,b,c,d));
+   assert Files.readAllBytes(record)[0]==15&&Files.size(record)==1;
+   first.set(d,false);
+   assert first.load().equals(EnumSet.of(a,b,c))&&Files.readAllBytes(record)[0]==7;
+   Files.write(record,new byte[]{16});
    try{first.load();throw new AssertionError("Unknown recipe bit was accepted");}
    catch(IOException expected){}
    Files.write(record,new byte[]{1,2});

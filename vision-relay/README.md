@@ -76,7 +76,7 @@ provider (or explicit `"openai"`), the relay sends only that history to
 the OpenAI Responses streaming endpoint with no tools and `store:false`.
 Chat and screenshot analysis share the rate limit.
 
-An app may explicitly add `"provider":"anthropic"`, `"provider":"gemini"`, `"provider":"openrouter"`, or `"provider":"compatible"`
+An app may explicitly add `"provider":"anthropic"`, `"provider":"gemini"`, `"provider":"openrouter"`, `"provider":"deepseek"`, or `"provider":"compatible"`
 to the JSON object, after the user selects the destination. Enable these
 independently with server-only environment pairs:
 
@@ -85,13 +85,14 @@ independently with server-only environment pairs:
 | Anthropic | `ANTHROPIC_API_KEY` | `ARROW_ANTHROPIC_MODEL` |
 | Gemini | `GEMINI_API_KEY` | `ARROW_GEMINI_MODEL` |
 | OpenRouter | `OPENROUTER_API_KEY` | `ARROW_OPENROUTER_MODEL` |
+| DeepSeek | `DEEPSEEK_API_KEY` | `ARROW_DEEPSEEK_MODEL` |
 
 Use a supported model ID from the respective account; there is no default
 model for an optional provider. Leave both variables absent to disable that
 provider. An invalid or partial configuration fails at server startup;
 requesting a disabled provider returns a sanitized HTTP 503 before opening
 a stream. Only the official HTTPS [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/streaming)
-[Gemini API](https://ai.google.dev/api/generate-content), and [OpenRouter Chat Completions](https://learn.openrouter.ai/courses/first-request/make-a-request) endpoints are used. OpenRouter requires a fixed namespaced model, not an automatic router; fallback routing is disabled in the request.
+[Gemini API](https://ai.google.dev/api/generate-content), and [OpenRouter Chat Completions](https://learn.openrouter.ai/courses/first-request/make-a-request) endpoints are used. OpenRouter requires a fixed namespaced model, not an automatic router; fallback routing is disabled in the request. DeepSeek uses its [official Chat Completion endpoint](https://api-docs.deepseek.com/api/create-chat-completion/) with non-thinking streaming text and a server-configured model from the [DeepSeek API docs](https://api-docs.deepseek.com/). These connections require API credentials, not consumer account sessions.
 There is no automatic fallback, tool invocation or client-side key. The separate
 screenshot guide still uses only OpenAI and needs `OPENAI_API_KEY`; a text-only
 installation returns a configuration error for vision rather than using another model.
@@ -104,6 +105,28 @@ on the **same** trusted relay computer, the explicit loopback form
 The Android app still requires HTTPS to the relay. No request can choose the
 upstream or follow a redirect. Select only a trustworthy host: it receives your
 text and configured auth value. This is not on-phone inference.
+
+### Ollama or LM Studio on the relay computer
+
+Start and keep one runtime bound to IPv4 loopback on the same machine as
+the Python relay. Use the exact installed/loaded model identifier for
+`ARROW_COMPATIBLE_MODEL`; no model is bundled, assumed, or auto-downloaded.
+Choose **Compatible / local runtime** in Arrow’s relay settings.
+
+| Runtime | `ARROW_COMPATIBLE_CHAT_URL` if using the documented default port |
+| --- | --- |
+| [Ollama OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility) | `http://127.0.0.1:11434/v1/chat/completions` |
+| [LM Studio OpenAI compatibility](https://lmstudio.ai/docs/developer/openai-compat) | `http://127.0.0.1:1234/v1/chat/completions` |
+
+Change the port if configured differently. Leave `ARROW_COMPATIBLE_API_KEY`
+unset only when the local runtime does not require authentication. If you want
+local processing, choose a **local** downloaded model (not a runtime cloud-model
+option). The phone still communicates over HTTPS with your relay; it is not
+an offline on-phone LLM. Arrow accepts a valid SSE text stream with a clean
+`stop` finish and `[DONE]`; unsupported modalities, interrupted streams,
+credential errors, and configurations that cannot stream are surfaced without
+fallback. Test with Arrow’s optional one-prompt connection check after setup.
+The repository tests simulated compatible servers, not an installed local runtime.
 
 The response starts with HTTP 200, `application/x-ndjson; charset=utf-8`,
 and one JSON event per line, flushed as it arrives:

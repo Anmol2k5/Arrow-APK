@@ -21,3 +21,8 @@ Read [desktop pairing](docs/mobile-companion.md), [source provenance](docs/PROVE
 
 See [feature status](FEATURE_STATUS.md), [test evidence](TEST_REPORT.md),
 [build and resume](RESUME.md) and [known issues](KNOWN_ISSUES.md).
+
+
+See the [Freedive reference integration](docs/freedive-integration.md),
+[third-party notices](THIRD_PARTY_NOTICES.md) and
+[optional on-device model adapter](docs/android-gemini-nano.md).

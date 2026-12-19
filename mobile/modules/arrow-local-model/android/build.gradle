@@ -1,0 +1,22 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'dev.arrow.localmodel'
+version = '0.1.0'
+def nano = providers.gradleProperty('arrowEnableGeminiNano').orElse('false').get() == 'true'
+android {
+  namespace 'dev.arrow.localmodel'
+  sourceSets {
+    main.java.srcDir(nano ? 'src/nano/java' : 'src/stub/java')
+  }
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+}
+dependencies {
+  if (nano) {
+    implementation 'com.google.mlkit:genai-prompt:1.0.0'
+  }
+}

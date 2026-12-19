@@ -133,3 +133,21 @@ test('Battery Saver manual user confirmation remains available without an Androi
   assert.equal(event(observed, 'battery-request', { rev: observed.rev, stage: 'after' }), observed);
   assert.equal(event(observed, 'verify', { rev: observed.rev, outcome: 'done' }).outcome, 'done');
 });
+
+test('pausing Settings verification clears previous evidence and rejects stale readings or completion', () => {
+  const started = startSaver();
+  const before = event(started, 'battery-request', { rev: started.rev, stage: 'before' });
+  const baseline = event(before, 'battery-read', { rev: before.rev, stage: 'before', value: false });
+  const observed = event(baseline, 'observe', { rev: baseline.rev, finding: 'seen' });
+  const reading = event(observed, 'battery-request', { rev: observed.rev, stage: 'after' });
+  const paused = event(reading, 'pause', { rev: reading.rev });
+  assert.equal(paused.phase, 'paused');
+  assert.equal(paused.battery.before, null);
+  assert.equal(paused.battery.pending, null);
+  assert.equal(event(paused, 'battery-read', { rev: reading.rev, stage: 'after', value: true }), paused);
+  assert.equal(event(paused, 'verify', { rev: paused.rev, outcome: 'done' }), paused);
+  const resumed = event(paused, 'resume', { rev: paused.rev });
+  assert.equal(resumed.phase, 'observe');
+  assert.equal(event(resumed, 'verify', { rev: resumed.rev, outcome: 'done' }), resumed);
+  assert.equal(event(resumed, 'battery-request', { rev: resumed.rev, stage: 'before' }).battery.pending, 'before');
+});

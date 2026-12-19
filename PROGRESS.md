@@ -29,4 +29,12 @@
 
 - Added fixed, individually confirmed Play/AOSP Calculator and YouTube app
   openings. Foreground focus, exact native target, expiry and one-use guard
-  are checked before tossing the intent to Android; no privileged action.
+  are checked before handing the intent to Android; no privileged action.
+
+
+## Freedive reference follow-up
+
+- Verified Freedive revision `d1e666ce5cb746664aa96237515988d796b8e671` and MIT notice; examined source, distribution variants, tests and reference documentation.
+- Adapted ideas without copying Freedive runtime or branding: independent Clock Timer screenshot guidance, bounded foreground countdown/re-observation, draggable compact in-app launcher/card, explicit foreground local speech session, DeepSeek, and compatible-relay provider guidance.
+- Added a separately gated official Gemini Nano foreground text integration. Preserved the base APK's minSdk24 and existing package/signing configuration; optional profile uses minSdk26 or higher and Android's available model only.
+- See [Freedive audit](docs/freedive-integration.md) and [third-party notices](THIRD_PARTY_NOTICES.md). No external gesture engine, continuous screen capture or background microphone. Exact integrated packaging requires CI; device/provider verification remains separate.

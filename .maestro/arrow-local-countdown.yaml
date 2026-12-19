@@ -1,0 +1,34 @@
+appId: com.arrowcompanion.apk
+name: Arrow manual countdown stays inside the app
+tags:
+  - android
+  - offline
+---
+- launchApp
+- tapOn: "This Phone"
+- tapOn: "Chat"
+- scrollUntilVisible:
+    element:
+      text: "Open task planner"
+    direction: DOWN
+    timeout: 15000
+- tapOn: "Open task planner"
+- scrollUntilVisible:
+    element:
+      text: "Start an Arrow countdown task"
+    direction: DOWN
+    timeout: 10000
+- tapOn: "Start an Arrow countdown task"
+- scrollUntilVisible:
+    element:
+      text: "Preview 10s"
+    direction: DOWN
+    timeout: 10000
+- tapOn: "Preview 10s"
+- assertNotVisible: "Verify elapsed time"
+- tapOn: "Start countdown"
+- extendedWaitUntil:
+    visible: "Verify elapsed time"
+    timeout: 15000
+- tapOn: "Verify elapsed time"
+- assertVisible: "Verified from Arrow’s local countdown: 10 seconds elapsed."

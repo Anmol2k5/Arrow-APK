@@ -2,6 +2,7 @@ import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { getSettingsAction, SETTINGS_ACTIONS } from './assistantPlan';
+import { LocalTaskTimer } from './LocalTaskTimer';
 import { ASSISTANT_PROVIDER_LABELS, streamAssistantChat, type AssistantProvider } from './assistantTransport';
 import {
   buildTaskPlannerMessage, INITIAL_TASK_PHONE, normalizeTaskGoal, reduceTaskPhone, TASK_GOAL_MAX,
@@ -43,6 +44,7 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
   const [draft, setDraft] = useState('');
   const [goal, setGoal] = useState<TaskGoal>('find');
   const [expanded, setExpanded] = useState(false);
+  const [localTimer, setLocalTimer] = useState(false);
   const [view, setView] = useState(INITIAL_TASK_PHONE);
   const current = useRef(INITIAL_TASK_PHONE);
   const request = useRef<AbortController | null>(null);
@@ -93,6 +95,7 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
     stop();
     setDraft('');
     setExpanded(false);
+    setLocalTimer(false);
   }, [active, relay?.endpoint, relay?.provider, relay?.token]);
   useEffect(() => {
     if (!('due' in view)) return;
@@ -156,13 +159,18 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
   const choosing = view.phase === 'idle' || view.phase === 'failed' || view.phase === 'finished';
   return <View style={styles.panel}>
     <Text accessibilityRole="header" style={styles.title}>Manual task planner</Text>
-    {!expanded ? <>
+    {localTimer ? <LocalTaskTimer onClose={() => setLocalTimer(false)} /> : !expanded ? <>
       <Text style={styles.body}>Plan a Settings task and check the result yourself. Arrow never changes a setting.</Text>
-      <Button title="Open task planner" onPress={() => setExpanded(true)} />
+      <View style={styles.row}>
+        <Button title="Open Settings planner" onPress={() => setExpanded(true)} />
+        <Button title="Start an Arrow countdown task" onPress={() => { stop(); setLocalTimer(true); }} />
+      </View>
     </> : <>
       <View style={styles.row}>
         <Button title="Close" onPress={() => { stop(); setDraft(''); setExpanded(false); }} />
         {!choosing && <Button title="Stop task" onPress={stop} />}
+        {(view.phase === 'observe' || view.phase === 'verify') && <Button title="Pause guide"
+          onPress={() => { reading.current = null; apply({ type: 'pause', rev: view.rev }); }} />}
       </View>
       {choosing && <>
         {view.phase === 'failed' && <Text accessibilityLiveRegion="polite" style={styles.body}>No current, supported plan. Choose a setting below or send a clearer goal.</Text>}
@@ -193,6 +201,10 @@ export function TaskPlanner({ active, relay }: { active: boolean; relay?: Relay 
       {view.phase === 'preview' && settings && <>
         <Text style={styles.body}>{goalLabel[view.plan.goal]}: {settings.destination}. This opens no apps and changes nothing.</Text>
         <Button title="Start this manual guide" onPress={() => apply({ type: 'accept', rev: view.rev })} />
+      </>}
+      {view.phase === 'paused' && <>
+        <Text style={styles.body}>Paused. Earlier observations are cleared. On resume, check Settings again before reporting an outcome.</Text>
+        <Button title="Resume with a new check" onPress={() => apply({ type: 'resume', rev: view.rev })} />
       </>}
       {view.phase === 'observe' && settings && <>
         <Text style={styles.body}>{settings.guide} Open Settings yourself. Return here after checking the screen.</Text>

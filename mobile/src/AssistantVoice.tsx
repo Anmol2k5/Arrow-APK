@@ -5,6 +5,8 @@ import { AccessibilityInfo, AppState, Platform, Pressable, StyleSheet, Text, Vie
 import { loadAssistantLocalPreferences } from './AssistantLocalData';
 import { SPEECH_RATES, heldRelease, voiceChoices, voiceProgress, type SpeechRate, type VoicePhase, type VoiceRequest } from './assistantVoiceState';
 
+import { newForegroundVoiceSession, type VoiceReplyCompletion, type VoiceReplyTicket } from './foregroundVoiceSession';
+
 type VoiceLanguage = 'en-IN' | 'hi-IN';
 type VoiceModule = {
   dictate(locale: VoiceLanguage, id: number): Promise<string>;
@@ -16,7 +18,7 @@ type VoiceModule = {
 };
 type Pending = VoiceRequest;
 let nextVoiceId = 0;
-export type VoiceControls = { stop(): void };
+export type VoiceControls = { stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
 
 const voice = Platform.OS === 'android' && Number(Platform.Version) >= 33
   ? requireOptionalNativeModule<VoiceModule>('ArrowLocalAssistantVoice')
@@ -44,12 +46,16 @@ function Control({ title, onPress, disabled = false, selected }: {
   </Pressable>;
 }
 
-export function AssistantVoice({ active, reply, onTranscript, ref }: {
-  active: boolean; reply: string; onTranscript: (text: string) => void; ref?: Ref<VoiceControls>;
+export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, ref }: {
+  active: boolean; sessionAllowed?: boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
+  onTranscript: (text: string) => void; onStopConversation?: () => void; ref?: Ref<VoiceControls>;
 }) {
   const [language, setLanguage] = useState<VoiceLanguage>('en-IN');
   const [phase, setPhase] = useState<VoicePhase>('idle');
   const [notice, setNotice] = useState('');
+  const [conversationOn, setConversationOn] = useState(false);
+  const conversation = useRef<ReturnType<typeof newForegroundVoiceSession> | null>(null);
+  const conversationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [preview, setPreview] = useState('');
   const [level, setLevel] = useState(0);
   const [reduceMotion, setReduceMotion] = useState(true);
@@ -70,8 +76,8 @@ export function AssistantVoice({ active, reply, onTranscript, ref }: {
   const held = useRef<Pending | null>(null);
   const stopped = useRef<Promise<void>>(Promise.resolve());
   const mounted = useRef(true);
-  const current = useRef({ active, onTranscript });
-  current.current = { active, onTranscript };
+  const current = useRef({ active, sessionAllowed, onTranscript });
+  current.current = { active, sessionAllowed, onTranscript };
 
   function cancel(text?: string) {
     if (!pending.current) return;
@@ -89,13 +95,43 @@ export function AssistantVoice({ active, reply, onTranscript, ref }: {
     }
   }
 
-  useImperativeHandle(ref, () => ({ stop: () => cancel() }));
+  function closeConversation(reason?: string) {
+    const wasOpen = conversation.current !== null;
+    conversation.current?.close();
+    conversation.current = null;
+    if (conversationTimer.current !== null) clearTimeout(conversationTimer.current);
+    conversationTimer.current = null;
+    cancel(reason);
+    if (wasOpen && mounted.current) {
+      setConversationOn(false);
+      if (reason) setNotice(reason);
+    }
+  }
+
+  function openConversation() {
+    if (!voice || !current.current.active || !current.current.sessionAllowed || pending.current
+      || conversation.current || AppState.currentState !== 'active') return;
+    const session = newForegroundVoiceSession(Date.now());
+    conversation.current = session;
+    setConversationOn(true);
+    setNotice('Voice conversation is on. Tap or hold Dictate for each turn.');
+    conversationTimer.current = setTimeout(() => {
+      if (conversation.current === session) closeConversation('Voice conversation expired and stopped.');
+    }, Math.max(0, session.deadline - Date.now()));
+  }
+
+  useImperativeHandle(ref, () => ({
+    stop: () => cancel(),
+    closeConversation: () => closeConversation(),
+    armReply: (id) => current.current.active && current.current.sessionAllowed && AppState.currentState === 'active'
+      ? conversation.current?.arm(id, Date.now()) ?? null : null,
+  }));
   useEffect(() => {
     mounted.current = true;
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') cancel('Voice stopped when Arrow left the foreground.');
+      if (state !== 'active') closeConversation('Voice conversation stopped when Arrow left the foreground.');
     });
-    const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => cancel('Voice stopped when Arrow lost focus.')) : null;
+    const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => closeConversation('Voice stopped when Arrow lost focus.')) : null;
     const motion = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
     void AccessibilityInfo.isReduceMotionEnabled().then((enabled) => { if (mounted.current) setReduceMotion(enabled); }).catch(() => {});
     const subscription = voice?.addListener('onVoiceProgress', (event) => {
@@ -113,10 +149,16 @@ export function AssistantVoice({ active, reply, onTranscript, ref }: {
       motion.remove();
       subscription?.remove();
       mounted.current = false;
-      cancel();
+      closeConversation();
     };
   }, []);
   useEffect(() => { if (!active) cancel(); }, [active]);
+  useEffect(() => { if (!sessionAllowed) closeConversation(); }, [sessionAllowed]);
+  useEffect(() => {
+    if (!completedReply || !active || !sessionAllowed || AppState.currentState !== 'active') return;
+    const text = conversation.current?.take(completedReply, Date.now());
+    if (text && !pending.current) void speak(text);
+  }, [completedReply, active, sessionAllowed]);
 
   function owns(request: Pending) {
     return current.current.active && mounted.current && pending.current === request && AppState.currentState === 'active';
@@ -245,6 +287,20 @@ export function AssistantVoice({ active, reply, onTranscript, ref }: {
     <View style={styles.section}>
       <Text style={styles.label}>Voice on this phone</Text>
       <Text style={styles.body}>Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.</Text>
+      {onStopConversation && <View style={styles.session}>
+        <Text style={styles.body}>{conversationOn
+          ? 'Voice conversation is on. Record each turn yourself and tap Send after review. New complete replies are read on this phone.'
+          : 'Start a foreground conversation to read new complete replies aloud. No continuous microphone, screen or screenshot sharing.'}</Text>
+        <Control title={conversationOn ? 'Stop voice conversation' : 'Start voice conversation'} selected={conversationOn}
+          disabled={!conversationOn && (!active || busy || !sessionAllowed)} onPress={() => {
+            if (conversationOn) {
+              closeConversation('Voice conversation stopped.');
+              onStopConversation();
+            } else {
+              openConversation();
+            }
+          }} />
+      </View>}
       <View style={styles.row}>
         <Control title="English (India)" disabled={!active || busy} selected={language === 'en-IN'} onPress={() => chooseLanguage('en-IN')} />
         <Control title="हिन्दी (भारत)" disabled={!active || busy} selected={language === 'hi-IN'} onPress={() => chooseLanguage('hi-IN')} />
@@ -293,6 +349,7 @@ export function AssistantVoice({ active, reply, onTranscript, ref }: {
 
 const styles = StyleSheet.create({
   section: { gap: 8, paddingVertical: 4 },
+  session: { gap: 8, padding: 10, borderWidth: 1, borderColor: '#dcdbe5', borderRadius: 12 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   label: { color: '#171928', fontSize: 15, fontWeight: '700' },
   control: { minHeight: 46, justifyContent: 'center', alignItems: 'center', borderRadius: 12,

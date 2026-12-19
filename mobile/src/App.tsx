@@ -2,8 +2,8 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { type ComponentRef, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, AppState, BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable,
-  ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions,
+  AccessibilityInfo, ActivityIndicator, Alert, AppState, BackHandler, Image, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable,
+  ScrollView, StyleSheet, Switch, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
@@ -14,10 +14,12 @@ import { PushToTalk } from './PushToTalk';
 import { deviceFixtureAvailable, openDeviceFixture, openPhoneGuide, phoneGuideAvailable } from './phoneGuide';
 import { AssistantChat } from './AssistantChat';
 import { OfflineCalculator } from './OfflineCalculator';
+import { NanoLocalText } from './NanoLocalText';
 import { PromptSkills } from './PromptSkills';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
+import { FloatingArrowStage } from './FloatingArrow';
 import { initialNavigation, nextNavigation, phoneInteractionActive, phoneTabs, type PhoneTab } from './arrowNavigation';
 
 function useStyles() {
@@ -517,7 +519,12 @@ function ArrowHome() {
   const [externalDraft, setExternalDraft] = useState<{ id: number; text: string }>();
   const draftSequence = useRef(0);
   const phoneScroll = useRef<ComponentRef<typeof ScrollView> | null>(null);
-  const { height: viewportHeight } = useWindowDimensions();
+  const [floatingEnabled, setFloatingEnabled] = useState(true);
+  const [foreground, setForeground] = useState(AppState.currentState === null || AppState.currentState === 'active');
+  const [focusTasks, setFocusTasks] = useState(false);
+  const canUseFloating = onPhone && foreground && floatingEnabled;
+  const compactActive = nav.quick && canUseFloating;
+  const activePhoneTab = (tab: PhoneTab) => foreground && phoneInteractionActive(nav, tab);
 
   useEffect(() => {
     if (onPhone) phoneScroll.current?.scrollTo({ y: 0, animated: false });
@@ -525,8 +532,39 @@ function ArrowHome() {
 
   function go(tab: PhoneTab) {
     Keyboard.dismiss();
+    setFocusTasks(false);
     dispatch({ type: 'tab', tab });
   }
+
+  function openTaskPlan() {
+    go('chat');
+    setFocusTasks(true);
+  }
+
+  useEffect(() => {
+    if (!focusTasks || !onPhone || nav.tab !== 'chat' || compactActive) return;
+    const frame = requestAnimationFrame(() => phoneScroll.current?.scrollToEnd({ animated: false }));
+    return () => cancelAnimationFrame(frame);
+  }, [focusTasks, onPhone, nav.tab, compactActive]);
+
+  useEffect(() => {
+    const change = AppState.addEventListener('change', (next) => {
+      setForeground(next === 'active');
+      if (next !== 'active') {
+        dispatch({ type: 'close-quick' });
+        setFocusTasks(false);
+      }
+    });
+    const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => {
+      setForeground(false);
+      dispatch({ type: 'close-quick' });
+      setFocusTasks(false);
+    }) : null;
+    const focus = Platform.OS === 'android' ? AppState.addEventListener('focus', () => {
+      setForeground(AppState.currentState === 'active');
+    }) : null;
+    return () => { change.remove(); blur?.remove(); focus?.remove(); };
+  }, []);
 
   useEffect(() => {
     const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
@@ -565,7 +603,7 @@ function ArrowHome() {
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar style={dark ? 'light' : 'dark'} />
-      <View style={styles.chrome}>
+      {!(compactActive && keyboardVisible) && <View style={styles.chrome}>
         <Brand right={<Text style={styles.shellBadge}>PERSONAL ASSISTANT</Text>} />
         <View accessibilityRole="tablist" accessibilityLabel="Device" style={styles.modeBar}>
           {(['phone', 'pc'] as const).map((scope) => (
@@ -576,16 +614,34 @@ function ArrowHome() {
             </Pressable>
           ))}
         </View>
-      </View>
-      <KeyboardAvoidingView pointerEvents={nav.quick ? 'none' : 'auto'} accessibilityElementsHidden={!onPhone || nav.quick}
-        importantForAccessibility={onPhone && !nav.quick ? 'auto' : 'no-hide-descendants'}
+      </View>}
+      <View style={[styles.safe, !onPhone && styles.hiddenMode]}>
+      <FloatingArrowStage visible={canUseFloating} expanded={compactActive} keyboardVisible={keyboardVisible}
+        showGuide={phoneGuideAvailable} onToggle={() => { if (canUseFloating) dispatch({ type: 'toggle-quick' }); }}
+        onMinimize={() => dispatch({ type: 'close-quick' })}
+        onClose={() => { setFloatingEnabled(false); dispatch({ type: 'close-quick' }); }}
+        onStop={() => AccessibilityInfo.announceForAccessibility('Stopped. No compact assistant shortcuts are active.')}
+        onAsk={(draft) => {
+          if (!compactActive) return;
+          if (draft) setExternalDraft({ id: ++draftSequence.current, text: draft });
+          go('chat');
+        }}
+        onGuide={() => { if (compactActive) openGuide(); }} onTasks={() => { if (compactActive) openTaskPlan(); }}>
+      <KeyboardAvoidingView pointerEvents={compactActive ? 'none' : 'auto'} accessibilityElementsHidden={!onPhone || compactActive}
+        importantForAccessibility={onPhone && !compactActive ? 'auto' : 'no-hide-descendants'}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={[styles.safe, !onPhone && styles.hiddenMode]}>
-        <ScrollView ref={phoneScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+        style={styles.safe}>
+        <ScrollView ref={phoneScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
+          onContentSizeChange={() => {
+            if (focusTasks && onPhone && nav.tab === 'chat' && !compactActive) {
+              phoneScroll.current?.scrollToEnd({ animated: false });
+              setFocusTasks(false);
+            }
+          }}>
           {nav.tab === 'home' && <>
             <View style={styles.hero}>
               <Text style={styles.heroKicker}>ARROW • THIS PHONE</Text>
-              <HomeGreeting active={phoneInteractionActive(nav, 'home')} />
+              <HomeGreeting active={activePhoneTab('home')} />
               <Text style={styles.heroDescription}>Ask a question, understand a screenshot, or open a local tool. No PC pairing required.</Text>
               <View style={styles.flowRow}>
                 <Button title="Start a chat" onPress={() => go('chat')} />
@@ -602,29 +658,30 @@ function ArrowHome() {
             </View>
           </>}
           <View style={nav.tab === 'chat' ? styles.chatSection : styles.hiddenMode}
-            accessibilityElementsHidden={!phoneInteractionActive(nav, 'chat')}
-            importantForAccessibility={phoneInteractionActive(nav, 'chat') ? 'auto' : 'no-hide-descendants'}>
-            <AssistantChat active={phoneInteractionActive(nav, 'chat')} hideSkillShelf
+            accessibilityElementsHidden={!activePhoneTab('chat')}
+            importantForAccessibility={activePhoneTab('chat') ? 'auto' : 'no-hide-descendants'}>
+            <AssistantChat active={activePhoneTab('chat')} hideSkillShelf
               externalDraft={externalDraft} onExternalDraftConsumed={() => setExternalDraft(undefined)} />
           </View>
           {nav.tab === 'skills' && <>
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
-            <OfflineCalculator active={phoneInteractionActive(nav, 'skills')} />
+            <OfflineCalculator active={activePhoneTab('skills')} />
+            <NanoLocalText active={activePhoneTab('skills')} />
             {phoneGuideAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Phone Guide and saved workflows</Text>
               <Text style={styles.body}>Use a selected screenshot for step-by-step guidance, or re-open a saved manual recipe.</Text>
               <Button title="Open Phone Guide" secondary onPress={openGuide} />
             </View>}
-            <PromptSkills active={phoneInteractionActive(nav, 'skills')} canLoad
+            <PromptSkills active={activePhoneTab('skills')} canLoad
               onLoadDraft={(value) => {
-                if (!phoneInteractionActive(nav, 'skills') || AppState.currentState !== 'active') return;
+                if (!activePhoneTab('skills') || AppState.currentState !== 'active') return;
                 setExternalDraft({ id: ++draftSequence.current, text: value });
                 go('chat');
               }} />
           </>}
           {nav.tab === 'activity' && <>
             <Heading eyebrow="ON THIS DEVICE" title="Activity" description="An optional, redacted list of recent Arrow activity. No raw screenshot or transcript history." />
-            <AssistantLocalData active={phoneInteractionActive(nav, 'activity')} section="activity" defaultOpen />
+            <AssistantLocalData active={activePhoneTab('activity')} section="activity" defaultOpen />
           </>}
           {nav.tab === 'settings' && <>
             <Heading eyebrow="YOUR CONTROLS" title="Settings" description="Choose how Arrow looks and review consent, privacy, and device diagnostics." />
@@ -637,6 +694,14 @@ function ArrowHome() {
                 </Pressable>
               ))}</View>
               {saveFailed && <Text accessibilityLiveRegion="polite" style={styles.error}>Appearance changed for now, but could not be saved on this device.</Text>}
+              <View style={styles.screenSetting}>
+                <Text style={styles.body}>Show compact Arrow assistant inside the app</Text>
+                <Switch accessibilityLabel="Show compact Arrow assistant inside the app" value={floatingEnabled}
+                  onValueChange={(enabled) => {
+                    setFloatingEnabled(enabled);
+                    if (!enabled) dispatch({ type: 'close-quick' });
+                  }} />
+              </View>
             </View>
             <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Connections and permissions</Text>
@@ -646,7 +711,7 @@ function ArrowHome() {
                 <Button title="Open Android app settings" secondary onPress={() => { void Linking.openSettings().catch(() => Alert.alert('Settings', 'Could not open app settings.')); }} />
               </View>
             </View>
-            <AssistantLocalData active={phoneInteractionActive(nav, 'settings')} section="settings" />
+            <AssistantLocalData active={activePhoneTab('settings')} section="settings" />
             {deviceFixtureAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Advanced and diagnostics</Text>
               <Button title={advanced ? 'Hide diagnostics' : 'Show diagnostics'} secondary onPress={() => setAdvanced((current) => !current)} />
@@ -658,7 +723,7 @@ function ArrowHome() {
                     () => { void recordAssistantLocalActivity('device_lab', 'failed'); Alert.alert('Device Engine Lab', 'Could not open the local demo.'); },
                   );
                 }} />
-                <BluetoothInspector active={phoneInteractionActive(nav, 'settings')} />
+                <BluetoothInspector active={activePhoneTab('settings')} />
               </>}
             </View>}
             <View style={styles.panel}>
@@ -670,22 +735,10 @@ function ArrowHome() {
           </>}
         </ScrollView>
       </KeyboardAvoidingView>
+      </FloatingArrowStage>
+      </View>
       {!onPhone && <Remote pairingLink={pairingLink} onPairingLinkUsed={() => setPairingLink('')} />}
       {onPhone && !keyboardVisible && <View style={styles.footer}>
-        {nav.quick && <ScrollView accessibilityViewIsModal keyboardShouldPersistTaps="handled"
-          style={{ maxHeight: Math.max(80, viewportHeight * 0.33) }} contentContainerStyle={styles.quickSheet}>
-          <Text accessibilityRole="header" style={styles.label}>Compact assistant</Text>
-          <Text style={styles.body}>Quick actions inside Arrow. Anything already streaming in Chat was stopped when this opened.</Text>
-          <View style={styles.flowRow}>
-            <Button title="Ask or dictate" onPress={() => go('chat')} />
-            {phoneGuideAvailable && <Button title="Guide me" secondary onPress={openGuide} />}
-            <Button title="Open tools" secondary onPress={() => go('skills')} />
-          </View>
-        </ScrollView>}
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: nav.quick }}
-          onPress={() => dispatch({ type: 'toggle-quick' })} style={styles.quickButton}>
-          <Text style={styles.quickLabel}>{nav.quick ? 'Close assistant' : '↗  Quick assistant'}</Text>
-        </Pressable>
         <View accessibilityRole="tablist" accessibilityLabel="Phone navigation" style={styles.tabs}>
           {phoneTabs.map((tab) => <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={tabs[tab]}
             accessibilityState={{ selected: nav.tab === tab }} onPress={() => go(tab)}
@@ -713,7 +766,7 @@ const makeStyles = (color: ReturnType<typeof useArrowTheme>['colors']) => StyleS
   modeTab: { flex: 1, minHeight: 48, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 9, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: color.border },
   selectedModeTab: { backgroundColor: color.soft, borderColor: color.accent },
   modeText: { color: color.navy, fontSize: 15, fontWeight: '700', textAlign: 'center' },
-  content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, paddingBottom: 32, gap: 16 },
+  content: { width: '100%', maxWidth: 640, alignSelf: 'center', padding: 20, paddingBottom: 78, gap: 16 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 8, paddingBottom: 10 },
   brandMark: { width: 44, height: 44, borderRadius: 14, backgroundColor: color.accent, alignItems: 'center', justifyContent: 'center' },
   brandGlyph: { color: color.onAccent, fontSize: 26, fontWeight: '700', lineHeight: 32 },
@@ -728,9 +781,6 @@ const makeStyles = (color: ReturnType<typeof useArrowTheme>['colors']) => StyleS
   flowRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   themeOption: { minWidth: 84 },
   footer: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 10, paddingBottom: 3, gap: 5 },
-  quickSheet: { gap: 9, padding: 15, backgroundColor: color.paper, borderWidth: 1, borderColor: color.border, borderRadius: 16 },
-  quickButton: { alignSelf: 'flex-end', paddingHorizontal: 14, paddingVertical: 8, minHeight: 44, justifyContent: 'center', backgroundColor: color.accent, borderRadius: 22 },
-  quickLabel: { color: color.onAccent, fontSize: 14, fontWeight: '800' },
   tabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 2, justifyContent: 'center', backgroundColor: color.paper, padding: 4, borderRadius: 15, borderWidth: 1, borderColor: color.border },
   tab: { flexGrow: 1, flexBasis: '18%', minWidth: 54, minHeight: 50, gap: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 4, paddingHorizontal: 3, borderRadius: 10 },
   tabSelected: { backgroundColor: color.soft },

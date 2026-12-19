@@ -59,6 +59,8 @@ export function RelayConnectionTest({ active, relay }: { active: boolean; relay:
     <Pressable accessibilityRole="button" onPress={() => running ? cancel('Connection test stopped.') : confirm()} style={styles.button}>
       <Text style={styles.text}>{running ? 'Stop connection test' : 'Test selected provider'}</Text>
     </Pressable>
+    {relay.provider === 'deepseek' && <Text style={styles.text}>DeepSeek supports text chat through this relay. Its API key and model are set on the relay, not this phone. Screenshot Guide remains separate.</Text>}
+    {relay.provider === 'compatible' && <Text style={styles.text}>Your relay chooses the runtime and model. Ollama or LM Studio can run locally on the relay computer, not on this phone; Arrow still needs a trusted HTTPS connection to that relay.</Text>}
     {status !== '' && <Text accessibilityLiveRegion="polite" style={styles.text}>{status}</Text>}
   </View>;
 }

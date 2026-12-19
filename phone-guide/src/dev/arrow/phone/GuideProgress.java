@@ -20,6 +20,10 @@ final class GuideProgress {
   DISPLAY("Display timeout · स्क्रीन टाइमआउट","Open Display Settings · डिस्प्ले सेटिंग्स",new String[]{
    "Open Display Settings. Find Screen timeout (sometimes called Sleep). Choose a fresh screenshot of the Display page. डिस्प्ले सेटिंग्स में स्क्रीन टाइमआउट या स्लीप ढूँढें और इस पेज का नया स्क्रीनशॉट चुनें।",
    "Open Screen timeout yourself and check the current value without changing it. Choose a different screenshot showing the options. स्क्रीन टाइमआउट खोलकर चुनी हुई अवधि देखें, उसे बदलें नहीं, और विकल्पों का नया स्क्रीनशॉट चुनें।"
+  }),
+  CLOCK_TIMER("Clock timer · घड़ी का टाइमर","Choose system Clock · सिस्टम घड़ी चुनें",new String[]{
+   "Open your Clock app. Find Timer and choose a fresh screenshot. Use Find Timer tab in crop to locate it on the screenshot, then tap it yourself in Clock. घड़ी ऐप का नया स्क्रीनशॉट चुनें, टाइमर टैब ढूँढें और उसे घड़ी में खुद खोलें।",
+   "Check the timer entry screen yourself. Choose a different screenshot showing it. Arrow doesn’t fill, start or verify a timer. टाइमर की स्क्रीन खुद जाँचें और नया स्क्रीनशॉट चुनें। Arrow टाइमर सेट या शुरू नहीं करता।"
   });
   final String title,settingsButton;
   final String[] steps;

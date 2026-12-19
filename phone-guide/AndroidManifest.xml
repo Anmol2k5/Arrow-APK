@@ -5,6 +5,7 @@
   <intent><action android:name="android.settings.BLUETOOTH_SETTINGS"/></intent>
   <intent><action android:name="android.settings.BATTERY_SAVER_SETTINGS"/></intent>
   <intent><action android:name="android.settings.DISPLAY_SETTINGS"/></intent>
+  <intent><action android:name="android.intent.action.SHOW_TIMERS"/></intent>
  </queries>
  <application android:label="Arrow Phone Guide" android:icon="@drawable/arrow_phone_guide_icon" android:theme="@style/ArrowPhoneGuideTheme" android:allowBackup="false" android:enableOnBackInvokedCallback="false" android:supportsRtl="true">
   <activity android:name="dev.arrow.phone.MainActivity" android:exported="true" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">

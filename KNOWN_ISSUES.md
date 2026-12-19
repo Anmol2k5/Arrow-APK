@@ -12,9 +12,10 @@
   It does not autonomously orchestrate external applications, send messages,
   or report independent completion. The calculator runs inside Arrow.
 - Offline dictation and TTS require installed compatible Hindi/English engines
-  and voices. Mixed-language speech, duplex sessions, wake word and on-device
-  LLM inference are unimplemented. A compatible model on the same relay
-  computer is not on-device inference.
+  and voices. Mixed-language speech, duplex sessions, wake word and provider-native duplex audio are unimplemented. An optional
+  SDK adapter can use installed Gemini Nano on compatible devices; it is not
+  in the base build and live inference has not been exercised. A compatible
+  relay-hosted inference service is not on-device inference.
 - The text provider adapters are contract-tested, not exercised with live
   credentials. Vision remains the separate reviewed-crop OpenAI route. No
   alternate vision routing, per-request model picker, usage/cost attribution
@@ -24,3 +25,8 @@
   covering startup, battery, RAM or physical devices has run.
 - The feature branch triggers Actions. Manual workflow dispatch requires
   default-branch registration, outside this branch-only scope.
+
+- The Clock helper shares no live accessibility tree. It can open a supported
+  system Timer screen after exact preview and find the Timer tab in a selected
+  screenshot. It cannot start or verify a timer in that external Clock app;
+  Arrow's own local countdown has separate deterministic verification.

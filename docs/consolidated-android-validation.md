@@ -71,3 +71,18 @@ Primary licensing references: [MIT Mobilerun orchestration](https://github.com/d
 - For a local conversation, enter and search a user-written summary without
   sending it. Check v1 storage is preserved on upgrade, then review the exact
   redacted activity export and cancel the Android share sheet.
+- Check the Clock Timer guide from a fresh synthetic screenshot, including
+  duplicate Timer labels, a mismatched package, Cancel, and loss of focus.
+  Opening Clock never starts or changes a timer. In Arrow's own countdown,
+  pause/resume, background the app, try stale controls, then verify a real
+  completed local countdown explicitly.
+- Drag/move the compact assistant in portrait/landscape, use accessible
+  docking actions, verify Reduce Motion, and stop a pending operation
+  before switching to Connected PC. The launcher and card stay inside Arrow.
+- Arm Voice conversation explicitly. Dictate locally and edit without
+  sending; deliberately submit one harmless test prompt. Only its newly
+  completed response may be read aloud; Stop and focus loss must cancel.
+  Test provider errors, a partial answer and loading an archived snapshot.
+- For the optional Nano profile only, verify the compatibility check and
+  cancellation on an actual compatible device with an installed model. Use
+  airplane mode for the inference test and confirm no fallback or download.

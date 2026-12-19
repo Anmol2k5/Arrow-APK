@@ -5,7 +5,12 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-apk, manifest, inspector = sys.argv[1:]
+from apk_feature_profile import validate_nano_manifest
+
+apk, manifest, inspector, *flags = sys.argv[1:]
+mode = flags[0] if flags else 'base'
+if len(flags) > 1:
+    sys.exit('Expected at most one APK profile argument')
 ns = '{http://schemas.android.com/apk/res/android}'
 root = ET.parse(manifest).getroot()
 assert root.get('package') == 'com.arrowcompanion.apk', 'Unexpected app identity'
@@ -52,6 +57,10 @@ for attr in ('canPerformGestures', 'canTakeScreenshot'):
     assert re.search(rf'{attr}[^\n]*=(?:\(type 0x12\)\s*)?(?:false|0x0+)(?:\s|$)', xmltree), attr
 permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permission')}
 assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
+try:
+    validate_nano_manifest(mode, permissions, uses.get(ns + 'minSdkVersion'))
+except ValueError as error:
+    sys.exit(f'Unexpected APK profile: {error}')
 assert not permissions.intersection({
     'android.permission.SYSTEM_ALERT_WINDOW',
     'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
@@ -66,7 +75,10 @@ assert {'com.google.android.youtube', 'com.google.android.calculator', 'com.andr
 queries = {node.get(ns+'name') for node in root.findall('./queries/intent/action')}
 assert {'android.speech.RecognitionService', 'android.intent.action.TTS_SERVICE',
         'android.settings.BLUETOOTH_SETTINGS', 'android.settings.DISPLAY_SETTINGS',
-        'android.settings.BATTERY_SAVER_SETTINGS', 'android.settings.WIFI_SETTINGS'} <= queries
+        'android.settings.BATTERY_SAVER_SETTINGS', 'android.settings.WIFI_SETTINGS',
+        'android.intent.action.SHOW_TIMERS'} <= queries, 'Missing reviewed destination visibility query'
+assert 'com.android.alarm.permission.SET_ALARM' not in permissions, 'Unexpected authority to set timers or alarms'
+assert {'android.intent.action.SET_TIMER', 'android.intent.action.SET_ALARM'}.isdisjoint(queries), 'Unexpected timer write destination query'
 
 with zipfile.ZipFile(apk) as archive:
     names = archive.namelist()
@@ -88,6 +100,7 @@ with zipfile.ZipFile(apk) as archive:
         b'Ldev/arrow/apk/BluetoothSettingsObserver;',
         b'Ldev/arrow/apk/DeviceFixtureActivity;',
         b'Ldev/arrow/apk/clipboard/ArrowChatClipboardModule;',
+        b'Ldev/arrow/localmodel/ArrowLocalModelModule;',
         b'openApprovedSetting',
         b'readBatterySaverState',
         b'previewApprovedApp',
@@ -97,4 +110,4 @@ with zipfile.ZipFile(apk) as archive:
     models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
     for script in ('/Latn_ctc/', '/Deva_ctc/'):
         assert any(script in n and n.endswith('lstm_model.fb') for n in models), script
-print('Verified release Hermes bundle, ARM64 ELF libraries, Bluetooth inspector scope, OCR models, native modules and manifest.')
+print(f'Verified release Hermes bundle, ARM64 ELF libraries, Bluetooth inspector scope, OCR models, native modules and manifest (profile: {mode}).')

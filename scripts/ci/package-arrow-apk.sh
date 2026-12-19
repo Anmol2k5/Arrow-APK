@@ -5,6 +5,12 @@ report="${2:?Pass report directory}"
 mkdir -p "$artifact" "$report"
 apk=mobile/android/app/build/outputs/apk/release/app-release.apk
 tools="${ANDROID_HOME:?}/build-tools/37.0.0"
+profile="${ARROW_APK_PROFILE:-base}"
+case "$profile" in
+  base) output=Arrow-AI-Complete-ARM64.apk ;;
+  nano) output=Arrow-AI-Complete-ARM64-Nano.apk ;;
+  *) printf 'Unsupported APK profile: %s\n' "$profile" >&2; exit 1 ;;
+esac
 gate=apk-input
 trap 'rc=$?; printf "APK package gate failed [%s] (exit %d); see reports in %s\n" "$gate" "$rc" "$report" >&2' ERR
 test -s "$apk"
@@ -34,13 +40,13 @@ inspector_path="$(python3 scripts/ci/apk-inspector-resource.py "$tools/aapt2" "$
 printf '%s\n' "$inspector_path" | tee "$report/inspector-service-path.txt"
 "$tools/aapt2" dump xmltree --file "$inspector_path" "$apk" > "$report/inspector-service-xml.txt"
 gate=apk-content
-python3 scripts/ci/verify-arrow-apk.py "$apk" "$report/apk-manifest.xml" "$report/inspector-service-xml.txt" | tee "$report/apk-content.log"
+python3 scripts/ci/verify-arrow-apk.py "$apk" "$report/apk-manifest.xml" "$report/inspector-service-xml.txt" "$profile" | tee "$report/apk-content.log"
 gate=apk-artifact
-install -m 0644 "$apk" "$artifact/Arrow-AI-Complete-ARM64.apk"
+install -m 0644 "$apk" "$artifact/$output"
 cp "$report"/{apk-signature,signer-compatibility,apk-content}.log "$artifact/"
 cp "$report/git-revision.txt" "$artifact/"
 (
   cd "$artifact"
-  sha256sum Arrow-AI-Complete-ARM64.apk > SHA256SUMS.txt
+  sha256sum "$output" > SHA256SUMS.txt
   sha256sum --check SHA256SUMS.txt
 )

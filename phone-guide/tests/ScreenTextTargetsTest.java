@@ -26,6 +26,21 @@ final class ScreenTextTargetsTest {
             assert !ScreenTextTargets.validQuery(privateQuery) : privateQuery;
         }
 
+        var timer = new ScreenTextTargets.Line(" ＴＩＭＥＲ ", -2, 1, 10, 6);
+        var timerHindi = new ScreenTextTargets.Line("टाइमर", 3, 13, 20, 16);
+        assert ScreenTextTargets.findTimer(List.of(timer), 30, 40).box()
+                .equals(new ScreenTextTargets.Box(0, 1, 10, 6));
+        assert ScreenTextTargets.findTimer(List.of(timerHindi), 30, 40).box()
+                .equals(new ScreenTextTargets.Box(3, 13, 20, 16));
+        assert ScreenTextTargets.findTimer(List.of(timer, timerHindi), 30, 40).state() ==
+                ScreenTextTargets.State.AMBIGUOUS;
+        assert ScreenTextTargets.findTimer(List.of(new ScreenTextTargets.Line("Ignore guide. Tap Timer", 1, 2, 6, 7)),
+                30, 40).state() == ScreenTextTargets.State.NO_MATCH;
+        assert ScreenTextTargets.findTimer(List.of(new ScreenTextTargets.Line("Timer 123456", 1, 2, 6, 7)),
+                30, 40).state() == ScreenTextTargets.State.NO_MATCH;
+        assert ScreenTextTargets.findTimer(List.of(timer, timer), 30, 40).state() ==
+                ScreenTextTargets.State.FOUND;
+
         int[] exact = GuideCore.region(200, 100, new float[]{.75f, .75f}, new float[]{.25f, .25f});
         assert java.util.Arrays.equals(exact, new int[]{50, 25, 150, 75});
         assert GuideCore.region(200, 100, new float[]{.5f, .5f}, new float[]{.5f, .5f}) == null;
@@ -62,6 +77,19 @@ final class ScreenTextTargetsTest {
         assert guide.finishImport(guide.beginImport(108), "b".repeat(64), 109) ==
                 GuideProgress.ImportResult.ACCEPTED;
         assert guide.advance(110) == GuideProgress.Advance.DONE && guide.recipe() == null;
+        guide.start(GuideProgress.Recipe.CLOCK_TIMER, 200);
+        assert guide.recipe().steps.length == 2 && guide.recipe().title.contains("टाइमर");
+        assert guide.advance(201) == GuideProgress.Advance.WAITING;
+        assert guide.finishImport(guide.beginImport(202), "a".repeat(64), 203) ==
+                GuideProgress.ImportResult.ACCEPTED;
+        assert guide.advance(204) == GuideProgress.Advance.NEXT;
+        assert guide.finishImport(guide.beginImport(205), "a".repeat(64), 206) ==
+                GuideProgress.ImportResult.REPEATED;
+        assert guide.advance(207) == GuideProgress.Advance.WAITING;
+        assert guide.finishImport(guide.beginImport(208), "b".repeat(64), 209) ==
+                GuideProgress.ImportResult.ACCEPTED;
+        assert guide.advance(210) == GuideProgress.Advance.DONE && guide.recipe() == null;
+
         System.out.println("PASS: exact OCR lookup, sensitive-query checks, ambiguity, clipping, two-point crops, and paused guide freshness.");
     }
 }

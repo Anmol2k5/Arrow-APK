@@ -23,13 +23,15 @@ public final class MainActivity extends Activity {
  Button analyze, cancelAnalyze; TextView visionStatus, visionAnswer; VisionPreview visionPreview;
  final LocalOcrEngine localOcr=LocalOcrFactory.create();
  final OcrSession ocrSession=new OcrSession();
- Button readText,chooseScript,findText;TextView ocrStatus,ocrResult;
+ Button readText,chooseScript,findText,findClockTimer;TextView ocrStatus,ocrResult;
  Button pickRegion;
  int[] selectedRegion;
  float[] firstCorner;
  boolean selectingRegion;
  ScreenTextTargets.Box foundText;
- AlertDialog lookupDialog;
+ AlertDialog lookupDialog,clockReview;
+ private static final java.util.Set<String> OFFICIAL_CLOCKS=java.util.Set.of(
+  "com.android.deskclock","com.google.android.deskclock","com.sec.android.app.clockpackage");
  boolean useDevanagari;
  final ExecutorService visionWorker=Executors.newSingleThreadExecutor();
  Future<?> visionJob; AlertDialog reviewDialog; GuideVisionClient activeClient;
@@ -62,7 +64,7 @@ public final class MainActivity extends Activity {
   text(column,"Phone Guide",34,INK,true);
   subtitle=text(column,"Get help with a screenshot. No PC pairing required.",16,MUTED,false);
   row(column,"Pick screenshot",()->pick(),"Try sample",()->startSample());
-  button(column,"Guided Settings tasks",()->chooseGuided());
+  button(column,"Guided tasks · Settings / Clock",()->chooseGuided());
   savedRecipes=new SavedGuideRecipes(getNoBackupFilesDir().toPath().resolve("arrow-manual-recipes-v1"));
   button(column,"Saved manual workflows",()->showSavedRecipes());
   guidedPanel=new LinearLayout(this);guidedPanel.setOrientation(LinearLayout.VERTICAL);column.addView(guidedPanel);
@@ -89,7 +91,10 @@ public final class MainActivity extends Activity {
   }else if(localOcr!=null){
    readText=button(importPanel,"Read Latin text offline",()->recognizeSelection());
   }
-  if(localOcr!=null)findText=button(importPanel,"Find a visible label offline",()->prepareLabelLookup());
+  if(localOcr!=null){
+   findClockTimer=button(importPanel,"Find Timer tab in crop · टाइमर ढूँढें",()->recognizeSelection(null,true));
+   findText=button(importPanel,"Find a visible label offline",()->prepareLabelLookup());
+  }
   ocrStatus=text(importPanel,"",14,MUTED,false);
   ocrStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
   ocrResult=text(importPanel,"",16,INK,false);
@@ -187,6 +192,7 @@ public final class MainActivity extends Activity {
   }catch(RuntimeException e){reset("Share one valid screenshot at a time.");}
  }
  void reset(String label){
+  dismissClockReview();
   guided.discard();
   generation++; demo=false;passed=false;point=null;screenshot=null;
   selectedRegion=null;firstCorner=null;selectingRegion=false;
@@ -196,6 +202,7 @@ public final class MainActivity extends Activity {
   preview.invalidate();preview.setVisibility(View.GONE);importPanel.setVisibility(View.GONE);lesson.setVisibility(View.GONE);lesson.removeAllViews();
   fields=null;result=null;question.setText("");question.clearFocus();status.setText(label);
   if(guided.recipe()!=null)showGuided(guided.paused()?"Paused. Resume to continue.":"Pick a new screenshot for this step.");
+  refreshOcrControls();
  }
  void importUri(Uri uri){
   reset("Opening screenshot…");
@@ -331,8 +338,9 @@ public final class MainActivity extends Activity {
   guidedOpen.setVisibility(recipe==null?View.GONE:View.VISIBLE);
   if(recipe!=null){
    int step=guided.step();
+   String subject=recipe==GuideProgress.Recipe.CLOCK_TIMER?"Clock":"Settings";
    guidedInstruction.setText(recipe.title+" · "+(step+1)+"/"+recipe.steps.length+"\n"+recipe.steps[step]
-    +"\nUse ordinary Settings screenshots only. Exclude passwords, OTPs and other private details.");
+    +"\nUse ordinary "+subject+" screenshots only. Exclude passwords, OTPs and other private details.");
    guidedNext.setText(step+1==recipe.steps.length?"I checked the result":"I checked this step");
    guidedNext.setEnabled(guided.ready());
    guidedPrevious.setEnabled(step>0&&!guided.paused());
@@ -346,10 +354,12 @@ public final class MainActivity extends Activity {
   GuideProgress.Recipe recipe=guided.recipe();
   if(recipe==null||guided.paused()||!hasWindowFocus()||isFinishing()||isDestroyed())return;
   if(guided.expire(SystemClock.elapsedRealtime())){stopGuided("Guided task expired.");return;}
+  if(recipe==GuideProgress.Recipe.CLOCK_TIMER){reviewClockHandoff();return;}
   String action=switch(recipe){
    case BLUETOOTH -> android.provider.Settings.ACTION_BLUETOOTH_SETTINGS;
    case BATTERY -> android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS;
    case DISPLAY -> android.provider.Settings.ACTION_DISPLAY_SETTINGS;
+   case CLOCK_TIMER -> throw new IllegalStateException("Clock uses a reviewed route.");
   };
   Intent request=new Intent(action);
   android.content.pm.PackageManager manager=getPackageManager();
@@ -367,6 +377,53 @@ public final class MainActivity extends Activity {
    reset("Choose a fresh screenshot after you check the Settings page.");
    startActivity(request.setComponent(handlers.iterator().next()));
   }catch(RuntimeException error){showGuided("Couldn’t open that page. Open Settings yourself.");}
+ }
+ private void dismissClockReview(){
+  if(clockReview!=null){AlertDialog d=clockReview;clockReview=null;d.dismiss();}
+ }
+ private ComponentName verifiedClockHandler(Intent intent){
+  // Match only known clock packages installed as part of the system profile.
+  // Do not offer a chooser or launch an unrelated app advertising this action.
+  var flags=android.content.pm.PackageManager.ResolveInfoFlags.of(
+   android.content.pm.PackageManager.MATCH_DEFAULT_ONLY|android.content.pm.PackageManager.MATCH_SYSTEM_ONLY);
+  var choices=new java.util.HashSet<ComponentName>();
+  try{
+   for(var handler:getPackageManager().queryIntentActivities(intent,flags)){
+    var info=handler.activityInfo;
+    if(info==null||info.applicationInfo==null||!info.exported||!info.enabled||!info.applicationInfo.enabled
+     ||info.permission!=null||!OFFICIAL_CLOCKS.contains(info.packageName))continue;
+    if((info.applicationInfo.flags&(android.content.pm.ApplicationInfo.FLAG_SYSTEM
+      |android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0)
+     choices.add(new ComponentName(info.packageName,info.name));
+   }
+  }catch(RuntimeException ignored){return null;}
+  return choices.size()==1?choices.iterator().next():null;
+ }
+ private void reviewClockHandoff(){
+  dismissClockReview();
+  // SHOW_TIMERS is navigation only; never construct SET_TIMER or timer extras.
+  Intent request=new Intent(android.provider.AlarmClock.ACTION_SHOW_TIMERS);
+  ComponentName choice=verifiedClockHandler(request);
+  if(choice==null){showGuided("No single recognized system Clock was found. Open your Clock app yourself.");return;}
+  int expected=generation;
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("Open system Clock?")
+   .setMessage("Android Clock: "+choice.getPackageName()
+    +"\nThis opens the Timer screen only. Arrow won’t set or start a timer.")
+   .setNegativeButton("Cancel",null).setPositiveButton("Open Timer",(dialog,button)->{
+    if(clockReview!=dialog||expected!=generation||isFinishing()||isDestroyed()
+      ||guided.recipe()!=GuideProgress.Recipe.CLOCK_TIMER||guided.paused())return;
+    if(guided.expire(SystemClock.elapsedRealtime())){stopGuided("Guided task expired.");return;}
+    if(!choice.equals(verifiedClockHandler(request))){
+     showGuided("Clock changed. Open Clock yourself or review the handoff again.");return;
+    }
+    try{
+     reset("Choose a fresh screenshot from Clock when you return.");
+     startActivity(request.setComponent(choice));
+    }catch(RuntimeException ex){showGuided("Couldn’t open that Clock screen. Open Clock yourself.");}
+   }).create();
+  clockReview=d;
+  d.setOnDismissListener(v->{if(clockReview==d)clockReview=null;});
+  secureDialog(d);d.show();
  }
  void previousGuided(){
   long now=SystemClock.elapsedRealtime();
@@ -389,7 +446,7 @@ public final class MainActivity extends Activity {
    reset("Screenshot cleared. Choose a fresh screenshot after the next step.");
    scheduleGuidedExpiry();
   }else if(action==GuideProgress.Advance.DONE){
-   stopGuided("Marked complete by you. Arrow did not verify or change the setting.");
+   stopGuided("Marked complete by you. Arrow did not verify or perform any action.");
   }else if(action==GuideProgress.Advance.WAITING){
    showGuided("First choose a fresh screenshot and check it yourself.");
   }else if(action==GuideProgress.Advance.EXPIRED){
@@ -499,6 +556,11 @@ public final class MainActivity extends Activity {
   boolean available=screenshot!=null&&point!=null&&!demo&&!ocrSession.busy();
   if(readText!=null)readText.setEnabled(available);
   if(findText!=null)findText.setEnabled(available);
+  if(findClockTimer!=null){
+   boolean clock=guided.recipe()==GuideProgress.Recipe.CLOCK_TIMER&&!guided.paused();
+   findClockTimer.setVisibility(clock?View.VISIBLE:View.GONE);
+   findClockTimer.setEnabled(clock&&available&&guided.ready());
+  }
  }
  void clearOcr(String statusText){
   ocrSession.invalidate();
@@ -532,15 +594,18 @@ public final class MainActivity extends Activity {
    String query=lookup.getText().toString();
    if(!ScreenTextTargets.validQuery(query)){lookup.setError("Enter a non-sensitive visible label.");return;}
    if(expected!=generation||isFinishing()||isDestroyed()){d.dismiss();return;}
-   d.dismiss();recognizeSelection(query);
+   d.dismiss();recognizeSelection(query,false);
   });
  }
- void recognizeSelection(){recognizeSelection(null);}
- void recognizeSelection(String query){
+ void recognizeSelection(){recognizeSelection(null,false);}
+ void recognizeSelection(String query,boolean clock){
   if(localOcr==null||screenshot==null||point==null||demo||ocrSession.busy())return;
+  if(clock&&(!hasWindowFocus()||guided.recipe()!=GuideProgress.Recipe.CLOCK_TIMER||!guided.ready()))return;
+  if(clock&&guided.expire(SystemClock.elapsedRealtime())){stopGuided("Guided task expired.");return;}
   final long ticket=ocrSession.begin();
   foundText=null;preview.invalidate();
-  ocrStatus.setText(query==null?"Reading the selected area on this phone…":"Finding the label in your crop on this phone…");
+  ocrStatus.setText(clock?"Finding Timer in your crop on this phone…"
+   :query==null?"Reading the selected area on this phone…":"Finding the label in your crop on this phone…");
   ocrResult.setText("");ocrResult.setVisibility(View.GONE);
   refreshOcrControls();
   final int[] bounds=currentCrop();
@@ -548,20 +613,20 @@ public final class MainActivity extends Activity {
   try{
    crop=renderCrop(screenshot,bounds,2048);
   }catch(RuntimeException e){
-   finishOcr(ticket,null,query,bounds);
+   finishOcr(ticket,null,query,clock,bounds);
    return;
   }
   try{
    localOcr.recognize(crop,useDevanagari,recognized->{
     crop.recycle();
-    finishOcr(ticket,recognized,query,bounds);
+    finishOcr(ticket,recognized,query,clock,bounds);
    });
   }catch(RuntimeException e){
    crop.recycle();
-   finishOcr(ticket,null,query,bounds);
+   finishOcr(ticket,null,query,clock,bounds);
   }
  }
- void finishOcr(long ticket,LocalOcrEngine.Reading reading,String query,int[] crop){
+ void finishOcr(long ticket,LocalOcrEngine.Reading reading,String query,boolean clock,int[] crop){
   boolean publish=ocrSession.finish(ticket);
   if(isDestroyed()||isFinishing())return;
   refreshOcrControls();
@@ -569,19 +634,23 @@ public final class MainActivity extends Activity {
    if(String.valueOf(ocrStatus.getText()).startsWith("Waiting for the previous read"))ocrStatus.setText("");
    return;
   }
+  if(clock&&guided.expire(SystemClock.elapsedRealtime())){stopGuided("Guided task expired.");return;}
   if(reading==null){ocrStatus.setText("Couldn’t read text on this phone. Try again.");return;}
-  if(query!=null){
-   var match=ScreenTextTargets.find(query,reading.lines(),crop[2]-crop[0],crop[3]-crop[1]);
+  if(query!=null||clock){
+   int w=crop[2]-crop[0],h=crop[3]-crop[1];
+   var match=clock?ScreenTextTargets.findTimer(reading.lines(),w,h):ScreenTextTargets.find(query,reading.lines(),w,h);
    if(match.state()==ScreenTextTargets.State.FOUND){
     var b=match.box();
     foundText=new ScreenTextTargets.Box(crop[0]+b.left(),crop[1]+b.top(),crop[0]+b.right(),crop[1]+b.bottom());
     preview.invalidate();
-    ocrStatus.setText("Label outlined in blue. This is an OCR suggestion, not a verified control or action.");
+    ocrStatus.setText(clock?"Timer label outlined in blue on your screenshot only. Check it and tap it yourself in Clock."
+     :"Label outlined in blue. This is an OCR suggestion, not a verified control or action.");
    }else if(match.state()==ScreenTextTargets.State.AMBIGUOUS){
     ocrStatus.setText("More than one line matched. Choose a smaller crop and try again.");
    }else if(match.state()==ScreenTextTargets.State.INVALID){
     ocrStatus.setText("Couldn’t safely search this crop. Choose a smaller crop.");
-   }else ocrStatus.setText("No exact visible line matched in your crop.");
+   }else ocrStatus.setText(clock?"No exact Timer label matched. Check your crop and use Script: हिंदी if needed."
+     :"No exact visible line matched in your crop.");
    return;
   }
   String recognized=reading.text();
@@ -768,6 +837,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onPause(){
   main.removeCallbacks(guidedExpiry);
+  dismissClockReview();
   if(visionJob!=null||reviewDialog!=null){clearAnalysis();visionStatus.setText("Analysis stopped while Phone Guide is not in front.");}
   if(ocrSession.visibleWork()||lookupDialog!=null){clearOcr("Read canceled when Phone Guide left the foreground.");}
   else if(ocrResult.getVisibility()==View.VISIBLE||foundText!=null){clearOcr("");}

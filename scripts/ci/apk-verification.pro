@@ -1,3 +1,4 @@
 -keepnames class dev.arrow.apk.PhoneGuideModule
 -keepnames class dev.arrow.apk.LocalAssistantVoice
 -keepnames class dev.arrow.apk.clipboard.ArrowChatClipboardModule
+-keepnames class dev.arrow.localmodel.ArrowLocalModelModule

@@ -17,14 +17,14 @@ export type TaskPhoneState =
   | Readonly<{ phase: 'idle'; rev: number }>
   | Readonly<{ phase: 'planning'; rev: number; due: number }>
   | Readonly<{ phase: 'failed'; rev: number }>
-  | Readonly<ActiveGuide & { phase: 'preview' | 'observe' }>
+  | Readonly<ActiveGuide & { phase: 'preview' | 'observe' | 'paused' }>
   | Readonly<ActiveGuide & { phase: 'verify'; finding: 'seen' }>
   | Readonly<{ phase: 'finished'; rev: number; plan: TaskProposal; outcome: TaskResult; battery?: BatteryRead }>;
 export type TaskPhoneEvent =
   | { type: 'request'; now: number }
   | { type: 'choose'; now: number; plan: unknown }
   | { type: 'receive'; now: number; rev: number; raw: unknown }
-  | { type: 'fail' | 'accept'; now: number; rev: number }
+  | { type: 'fail' | 'accept' | 'pause' | 'resume'; now: number; rev: number }
   | { type: 'observe'; now: number; rev: number; finding: TaskFinding }
   | { type: 'verify'; now: number; rev: number; outcome: TaskResult }
   | { type: 'battery-request'; now: number; rev: number; stage: 'before' | 'after' }
@@ -116,6 +116,15 @@ export function reduceTaskPhone(state: TaskPhoneState, event: TaskPhoneEvent): T
       : Object.freeze({ phase: 'failed', rev: next });
   }
   if (state.phase === 'preview' && event.type === 'accept') {
+    return Object.freeze({ ...state, phase: 'observe', rev: next });
+  }
+  if ((state.phase === 'observe' || state.phase === 'verify') && event.type === 'pause') {
+    // Retain the guide, not evidence or pending approvals. Resume requires a
+    // new observation (including a new optional Battery Saver reading).
+    return Object.freeze({ phase: 'paused', rev: next, due: state.due, plan: state.plan,
+      ...(state.battery ? { battery: blankBattery } : {}) });
+  }
+  if (state.phase === 'paused' && event.type === 'resume') {
     return Object.freeze({ ...state, phase: 'observe', rev: next });
   }
   if ((state.phase === 'observe' || state.phase === 'verify') && state.battery) {

@@ -42,3 +42,19 @@ migration and exact redacted export. Device behavior remains separate.
 
 Includes three app shortcut approval tests for fixed targets and challenge
 expiry/replay prevention. Physical OEM launcher acceptance remains pending.
+
+
+## Freedive follow-up checkpoint
+
+- Local TypeScript and 102 app tests passed. The original 42 app tests and
+  20 original relay tests remain. 30 mock/fixture relay tests and 15 APK
+  packaging tests passed; no paid API call or consumer account session was used.
+- Five JVM Guide suites (including Clock selector/freshness and previous
+  recipes), two Kotlin guard suites and loopback HTTPS passed.
+- Both new Nano adapter source profiles compiled with Kotlin 2.2.0, Android
+  SDK 37, actual Google ML Kit Prompt/Common 1.0.0 classes and Expo bridge
+  stubs. This is not a merged Gradle or hardware inference test.
+- The in-Arrow floating shell was typechecked and Android Hermes export
+  exercised. A staged offline Maestro smoke flow remains unrun: the cloud
+  machine is x86_64 with no KVM and no suitable test device attached.
+- No new combined APK generated or signed at this local checkpoint.

@@ -41,7 +41,10 @@ URL = "https://api.openai.com/v1/responses"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-CHAT_PROVIDERS = ("openai", "anthropic", "gemini", "openrouter", "compatible")
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+KEYED_CHAT_PROVIDERS = ("anthropic", "gemini", "openrouter", "deepseek")
+CHAT_COMPLETIONS_PROVIDERS = ("openrouter", "deepseek", "compatible")
+CHAT_PROVIDERS = ("openai", *KEYED_CHAT_PROVIDERS, "compatible")
 MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 # Model identifier is sent only as JSON to a fixed URL; never as a host or path.
 OPENROUTER_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,23})?\Z")
@@ -357,14 +360,16 @@ def make_chat_request(provider, key, model, messages, compatible_url=None):
         headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
         payload = {"model": model, "max_tokens": 1200, "stream": True,
                    "system": CHAT_INSTRUCTIONS, "messages": messages}
-    elif provider in ("openrouter", "compatible"):
-        url = OPENROUTER_URL if provider == "openrouter" else compatible_url
+    elif provider in CHAT_COMPLETIONS_PROVIDERS:
+        url = {"openrouter": OPENROUTER_URL, "deepseek": DEEPSEEK_URL, "compatible": compatible_url}[provider]
         if key:
             headers["Authorization"] = "Bearer " + key
         payload = {"model": model, "messages": [{"role": "system", "content": CHAT_INSTRUCTIONS}, *messages],
                    "max_tokens": 1200, "stream": True}
         if provider == "openrouter":
             payload["provider"] = {"allow_fallbacks": False}
+        elif provider == "deepseek":
+            payload["thinking"] = {"type": "disabled"}
     else:
         url = GEMINI_URL + model + ":streamGenerateContent?alt=sse"
         headers["x-goog-api-key"] = key
@@ -380,10 +385,10 @@ def make_chat_request(provider, key, model, messages, compatible_url=None):
 
 def provider_chunks(response, provider, deadline, disconnected):
     anthropic_stop = None
-    openrouter_stop = False
-    for event in sse_events(response, deadline, disconnected, done_marker=provider in ("openrouter", "compatible")):
+    completions_stop = False
+    for event in sse_events(response, deadline, disconnected, done_marker=provider in CHAT_COMPLETIONS_PROVIDERS):
         if event is None:
-            if not openrouter_stop:
+            if not completions_stop:
                 raise UpstreamFailure
             return
         kind = event.get("type")
@@ -424,18 +429,20 @@ def provider_chunks(response, provider, deadline, disconnected):
                 if anthropic_stop not in ("end_turn", "stop_sequence"):
                     raise UpstreamFailure
                 return
-        elif provider in ("openrouter", "compatible"):
+        elif provider in CHAT_COMPLETIONS_PROVIDERS:
             choices = event.get("choices")
             if not isinstance(choices, list) or len(choices) > 1:
                 raise UpstreamFailure
             if not choices:
                 # An optional usage-only frame may follow the final answer.
-                if not openrouter_stop or not isinstance(event.get("usage"), dict):
+                if not completions_stop or not isinstance(event.get("usage"), dict):
                     raise UpstreamFailure
                 continue
-            if openrouter_stop:
+            if completions_stop:
                 raise UpstreamFailure
             choice = choices[0]
+            if not isinstance(choice, dict):
+                raise UpstreamFailure
             delta = choice.get("delta", {})
             finish = choice.get("finish_reason")
             if choice.get("error") or finish not in (None, "stop") or not isinstance(delta, dict):
@@ -445,7 +452,7 @@ def provider_chunks(response, provider, deadline, disconnected):
             text = delta.get("content")
             if text is not None:
                 yield text
-            openrouter_stop = finish == "stop"
+            completions_stop = finish == "stop"
         else:
             if event.get("promptFeedback", {}).get("blockReason"):
                 raise UpstreamFailure
@@ -537,6 +544,8 @@ class Config:
     compatible_key: str = field(default="", repr=False)
     compatible_model: str = ""
     compatible_url: str = ""
+    deepseek_key: str = field(default="", repr=False)
+    deepseek_model: str = ""
 
     def __post_init__(self):
         if not TOKEN_RE.fullmatch(self.relay_token):
@@ -546,7 +555,7 @@ class Config:
         )):
             raise Invalid("Configure a valid OPENAI_API_KEY on the server.")
 
-        for provider in CHAT_PROVIDERS[1:-1]:
+        for provider in KEYED_CHAT_PROVIDERS:
             key = getattr(self, provider + "_key")
             model = getattr(self, provider + "_model")
             if key or model:
@@ -560,7 +569,7 @@ class Config:
             if (len(self.compatible_key) > 512 or not all(32 < ord(c) < 127 for c in self.compatible_key)
                     or (urlsplit(self.compatible_url).scheme == "https" and not self.compatible_key)):
                 raise Invalid("Configure a valid compatible API key on the server for HTTPS.")
-        if not any((self.openai_key, self.anthropic_key, self.gemini_key, self.openrouter_key, self.compatible_url)):
+        if not any((self.openai_key, self.anthropic_key, self.gemini_key, self.openrouter_key, self.deepseek_key, self.compatible_url)):
             raise Invalid("Configure at least one chat provider on the server.")
 
 
@@ -577,7 +586,7 @@ class RelayServer(ThreadingHTTPServer):
             make_chat_upstream(config.openai_key) if config.openai_key else None
         )
         self.chat_providers = {"openai": self.chat_upstream} if self.chat_upstream is not None else {}
-        for provider in CHAT_PROVIDERS[1:-1]:
+        for provider in KEYED_CHAT_PROVIDERS:
             key = getattr(config, provider + "_key")
             if key:
                 self.chat_providers[provider] = make_chat_upstream(
@@ -746,6 +755,8 @@ def main():
             os.environ.get("OPENROUTER_API_KEY", ""), os.environ.get("ARROW_OPENROUTER_MODEL", ""),
             os.environ.get("ARROW_COMPATIBLE_API_KEY", ""), os.environ.get("ARROW_COMPATIBLE_MODEL", ""),
             os.environ.get("ARROW_COMPATIBLE_CHAT_URL", ""),
+            deepseek_key=os.environ.get("DEEPSEEK_API_KEY", ""),
+            deepseek_model=os.environ.get("ARROW_DEEPSEEK_MODEL", ""),
         )
         port = int(os.environ.get("ARROW_RELAY_PORT", "8787"))
         if not 1024 <= port <= 65535:

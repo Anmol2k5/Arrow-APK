@@ -10,6 +10,7 @@ import {
 } from './assistantTransport';
 import { ApprovedActions } from './ApprovedActions';
 import { AssistantVoice, type VoiceControls } from './AssistantVoice';
+import type { VoiceReplyCompletion } from './foregroundVoiceSession';
 import { PromptSkills } from './PromptSkills';
 import { chatPresentation } from './chatPresentation';
 import { ConversationArchive } from './ConversationArchive';
@@ -109,6 +110,7 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
   const [search, setSearch] = useState('');
   const [searching, setSearching] = useState(false);
   const [working, setWorking] = useState(false);
+  const [completedVoiceReply, setCompletedVoiceReply] = useState<VoiceReplyCompletion | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -142,9 +144,11 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
     const listener = AppState.addEventListener('change', (state) => {
       if (state !== 'active') stop('Reply stopped when Arrow left the foreground.');
     });
+    const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => stop('Reply stopped when Arrow lost focus.')) : null;
     return () => {
       mounted.current = false;
       listener.remove();
+      blur?.remove();
       stop();
     };
   }, []);
@@ -158,8 +162,9 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
 
   function clearChat() {
     clipboardEvent.current++;
-    voice.current?.stop();
+    voice.current?.closeConversation();
     stop();
+    setCompletedVoiceReply(null);
     setEntries([]);
     setDraft('');
     setLoadedSkill(false);
@@ -235,6 +240,8 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
     if (messages[messages.length - 1]?.role !== 'user') return;
     voice.current?.stop();
     const reply = ++sequence.current;
+    const voiceTicket = voice.current?.armReply(reply) ?? null;
+    setCompletedVoiceReply(null);
     const controller = new AbortController();
     const request: Request = {
       controller, reply,
@@ -259,6 +266,7 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
       if (operation.current !== request || !mounted.current || controller.signal.aborted) return;
       setEntries((items) => items.map((entry) => entry.id === reply
         ? { ...entry, content, state: 'complete' } : entry));
+      if (voiceTicket) setCompletedVoiceReply({ ticket: voiceTicket, text: content });
       setNotice('Reply complete.');
       void recordAssistantLocalActivity('chat', 'completed');
     } catch (failure) {
@@ -458,7 +466,9 @@ export function AssistantChat({ active, externalDraft, hideSkillShelf, onExterna
         <TextInput ref={composer} accessibilityLabel="Message for Arrow" editable={!editingSettings} multiline maxLength={4_000}
           placeholder={relay ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
           style={[styles.input, styles.composer]} value={draft} onChangeText={(text) => { setDraft(text); setLoadedSkill(false); }} />
-        <AssistantVoice active={active && !editingSettings && !working} reply={lastSpokenReply} ref={voice}
+        <AssistantVoice active={active && !editingSettings && !working} sessionAllowed={active && !editingSettings}
+          reply={lastSpokenReply} completedReply={completedVoiceReply} ref={voice}
+          onStopConversation={() => { setCompletedVoiceReply(null); stop('Voice conversation and reply stopped.'); }}
           onTranscript={(text) => setDraft((existing) => {
             const next = existing.trimEnd() ? existing.trimEnd() + ' ' + text : text;
             return next.slice(0, 4_000).replace(/[\uD800-\uDBFF]$/u, '');

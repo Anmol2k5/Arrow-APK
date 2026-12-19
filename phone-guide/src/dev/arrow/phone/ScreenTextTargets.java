@@ -3,6 +3,7 @@ package dev.arrow.phone;
 import java.text.Normalizer;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Local, read-only text location. A result is a box, never an action target. */
@@ -15,6 +16,7 @@ final class ScreenTextTargets {
     record Box(int left, int top, int right, int bottom) {}
     enum State { FOUND, NO_MATCH, AMBIGUOUS, INVALID }
     record Result(State state, Box box) {}
+    private static final Set<String> TIMER_LABELS = Set.of("timer", "timers", "टाइमर", "टाइमर्स");
     private ScreenTextTargets() {}
 
     private static String clean(String value) {
@@ -34,14 +36,23 @@ final class ScreenTextTargets {
 
     static Result find(String input, List<Line> lines, int width, int height) {
         String query = clean(input);
-        if (!safe(query) || lines == null || width < 1 || height < 1 || lines.size() > MAX_LINES) {
+        if (!safe(query)) return new Result(State.INVALID, null);
+        return findCanonical(Set.of(query), lines, width, height);
+    }
+
+    static Result findTimer(List<Line> lines, int width, int height) {
+        return findCanonical(TIMER_LABELS, lines, width, height);
+    }
+
+    private static Result findCanonical(Set<String> queries, List<Line> lines, int width, int height) {
+        if (lines == null || width < 1 || height < 1 || lines.size() > MAX_LINES) {
             return new Result(State.INVALID, null);
         }
         Box selected = null;
         for (Line line : lines) {
             if (line == null) continue;
             String normalized = clean(line.text);
-            if (!safe(normalized) || !normalized.equals(query)) continue;
+            if (!safe(normalized) || !queries.contains(normalized)) continue;
             int left = Math.max(0, line.left), top = Math.max(0, line.top);
             int right = Math.min(width, line.right), bottom = Math.min(height, line.bottom);
             if (left >= right || top >= bottom) continue;
