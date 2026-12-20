@@ -28,7 +28,11 @@ internal object AgentScreenPolicy {
     private val query = Regex("""[\p{L}\p{M}\p{N} .,+&()'-]{1,80}""")
     private val privateText = Regex("""\p{N}(?:[ -]*\p{N}){3}|@|://|(?i)www\.|(?i)\b(?:sk-|ghp_|bearer )|[a-zA-Z0-9_-]{30}""")
     private fun normalized(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-    private fun words(s: String) = normalized(s).replace('_',' ').replace('-',' ')
+    private val boundary = Regex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+    private fun words(s: String) = normalized(s.replace(boundary," ")).replace('_',' ').replace('-',' ')
+    fun resourceId(s: String): String? =
+        s.takeIf { it.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,79}")) && permittedLabel(it) }
+    fun className(s:String):String=s.takeIf { it.matches(Regex("[A-Za-z_$][A-Za-z0-9_.$]{0,119}")) }.orEmpty()
     fun sensitive(s: String) = secret.containsMatchIn(words(s))
     fun searchField(metadata: List<String>) = metadata.any { search.containsMatchIn(normalized(it)) }
     fun clean(s: String): String? = s.trim().takeIf {
@@ -38,23 +42,88 @@ internal object AgentScreenPolicy {
     fun permittedQuery(s: String) = query.matches(s) && clean(s) == s &&
         !Regex("""\p{L}+\.\p{L}{2,}""").containsMatchIn(s)
 
-    data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int)
+    data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+        fun overlaps(b:Box)=maxOf(left,b.left)<minOf(right,b.right)&&maxOf(top,b.top)<minOf(bottom,b.bottom)
+    }
+    enum class Role { BUTTON, SEARCH_FIELD, OTHER_FIELD, LIST, WEB_CONTENT, TOGGLE, DROPDOWN, HEADING, DIALOG, TEXT, OTHER }
+    enum class Source { ANDROID_ACCESSIBILITY_TREE }
+    enum class Orientation { PORTRAIT, LANDSCAPE, SQUARE }
+    data class WindowContext(val multiWindow:Boolean=false,val keyboard:Box?=null) {
+        val keyboardVisible get()=keyboard!=null
+    }
+    enum class CollectionAxis { NONE, VERTICAL, HORIZONTAL, GRID }
+    fun axis(rows:Int,columns:Int):CollectionAxis=when {
+        rows !in 1..10_000 || columns !in 1..10_000 -> CollectionAxis.NONE
+        rows>1 && columns>1 -> CollectionAxis.GRID
+        rows>1 -> CollectionAxis.VERTICAL
+        columns>1 -> CollectionAxis.HORIZONTAL
+        else -> CollectionAxis.NONE
+    }
+    private val revisions=java.util.concurrent.atomic.AtomicLong()
     // Keep bounded, in-memory metadata only. No Android node is retained.
     data class Node(
         val path: String, val role: String, val id: String, val box: Box,
         val labels: List<String> = emptyList(), val tap: Boolean = false,
         val edit: Boolean = false, val value: String? = null, val forward: Boolean = false,
         val backward: Boolean = false, val selected: Boolean = false, val checked: Boolean? = null,
-        val unsafe: Boolean = false,
-    )
+        val unsafe: Boolean = false, val enabled:Boolean=true, val heading:Boolean=false,
+        val collection:CollectionAxis=CollectionAxis.NONE, val row:Int?=null, val column:Int?=null,
+        val visibleText:String?=null,val description:String?=null,
+    ) {
+        val kind:Role get() {
+            val klass=role.substringAfterLast('.').lowercase(Locale.ROOT)
+            return when {
+                edit && labels.any { normalized(it)=="search" } -> Role.SEARCH_FIELD
+                edit -> Role.OTHER_FIELD
+                checked!=null || klass in setOf("switch","togglebutton","checkbox","radiobutton") -> Role.TOGGLE
+                klass in setOf("spinner","autocompletepopupwindow","dropdownmenu") -> Role.DROPDOWN
+                klass=="webview" -> Role.WEB_CONTENT
+                forward || backward || collection!=CollectionAxis.NONE ||
+                    klass in setOf("listview","recyclerview","scrollview","horizontalscrollview") -> Role.LIST
+                klass in setOf("dialog","alertdialog","popupwindow") -> Role.DIALOG
+                heading -> Role.HEADING
+                tap || klass in setOf("button","imagebutton") -> Role.BUTTON
+                labels.isNotEmpty() -> Role.TEXT
+                else -> Role.OTHER
+            }
+        }
+        val scrollable:Boolean get()=forward||backward
+    }
     data class Target(val index: Int, val label: String, val verbs: List<String>)
-    class Page(val pkg: String, val window: Int, val frame: Box, val nodes: List<Node>, val time: Long) {
-        val labels = nodes.flatMap { it.labels }.map(::normalized).toSet()
+    data class ElementId(val revision:Long,val index:Int)
+    data class Element(val id:ElementId,val pkg:String,val window:Int,val role:Role,val labels:List<String>,
+        val resourceId:String,val region:Box,val visible:Boolean,val enabled:Boolean,val clickable:Boolean,
+        val editable:Boolean,val scrollable:Boolean,val selected:Boolean,val source:Source,
+        val visibleText:String?,val description:String?)
+    class Page(val pkg: String, val window: Int, val frame: Box, val nodes: List<Node>, val time: Long,
+               val context:WindowContext=WindowContext()) {
+        val revision = revisions.incrementAndGet()
+        val orientation=when {
+            frame.right-frame.left>frame.bottom-frame.top -> Orientation.LANDSCAPE
+            frame.right-frame.left<frame.bottom-frame.top -> Orientation.PORTRAIT
+            else -> Orientation.SQUARE
+        }
+        // A local loop brake only. Access requires full equality and a fresh handle.
+        val layoutFingerprint:Int get()=((31*window+frame.hashCode())*31+context.hashCode())*31+nodes.hashCode()
+        fun element(id:ElementId):Element? {
+            if(id.revision!=revision)return null
+            val n=nodes.getOrNull(id.index)?.takeUnless{it.unsafe} ?: return null
+            return Element(id,pkg,window,n.kind,n.labels,n.id,n.box,true,n.enabled,n.tap,n.edit,n.scrollable,
+                n.selected,Source.ANDROID_ACCESSIBILITY_TREE,n.visibleText,n.description)
+        }
+        // Static vocabulary only. No labels, package names, IDs, input values or pixels.
+        fun compactSummary():String {
+            val counts=nodes.filterNot{it.unsafe}.groupingBy{it.kind}.eachCount()
+            return orientation.name.lowercase(Locale.ROOT)+
+                (if(context.multiWindow)" · other window present" else "")+(if(context.keyboardVisible)" · keyboard shown" else "")+
+                Role.entries.mapNotNull{r->counts[r]?.let{" · "+r.name.lowercase(Locale.ROOT)+" "+it}}.joinToString("")
+        }
+        val labels = nodes.filterNot{it.unsafe}.flatMap { it.labels }.map(::normalized).toSet()
         fun findText(text: String) = clean(text) == text && normalized(text) in labels
 
-        val targets: List<Target> = buildList {
+        private val candidates: List<Target> = buildList {
             nodes.forEachIndexed { index, node ->
-                if (node.unsafe) return@forEachIndexed
+                if (node.unsafe || !node.enabled || context.keyboard?.overlaps(node.box)==true) return@forEachIndexed
                 if (node.edit) {
                     if (node.value == "") add(Target(index,"Search",listOf("type")))
                 } else if (node.forward || node.backward) {
@@ -68,17 +137,49 @@ internal object AgentScreenPolicy {
                     if (permittedLabel(label)) add(Target(index,label,listOf("tap")))
                 }
             }
-        }.let { all ->
-            all.filter { target -> all.count { normalized(it.label)==normalized(target.label) &&
-                it.verbs.any(target.verbs::contains) } == 1 }
+        }
+        val targets: List<Target> = candidates.filter { target ->
+            candidates.count { normalized(it.label)==normalized(target.label) && it.verbs.any(target.verbs::contains) }==1
         }.take(32)
+        // All matches must remain existing concrete, reviewable native targets.
+        // These phrases refine labels and structure; a geometry hint cannot dispatch.
+        fun resolveLabel(verb:String,label:String):Int? {
+            val q=normalized(label)
+            fun matching(predicate:(Target)->Boolean):List<Target> = candidates.filter{verb in it.verbs && predicate(it)}
+            fun accepted(options:List<Target>):Int?=options.singleOrNull()?.let{targets.indexOf(it).takeIf{i->i>=0}}
+            matching{ q.isEmpty() || normalized(it.label)==q }.let { if(it.isNotEmpty())return accepted(it) }
+            if(verb=="type" && q in setOf("search box","search field","search input","खोज बॉक्स"))
+                return accepted(matching{ nodes[it.index].kind==Role.SEARCH_FIELD })
+            if(verb!="tap")return null
+            if(q in setOf("top-right menu","top right menu","upper right menu"))
+                return accepted(matching{ normalized(it.label) in setOf("menu","more options","open menu") &&
+                    AgentGuidePosition.describe(nodes[it.index].box,frame)=="upper right" })
+            if(q !in setOf("first result","second result","first video","second video"))return null
+            val video=q.endsWith("video")
+            val position=if(q.startsWith("first"))0 else 1
+            val container=nodes.singleOrNull { n ->
+                !n.unsafe && n.collection==CollectionAxis.VERTICAL &&
+                    (n.labels+n.id).map(::words).any {
+                       if(video) it in setOf("video results","videos") else it in setOf("results","search results")
+                    }
+            } ?: return null
+            val prefix=container.path+"/"
+            val rowsInContainer=nodes.filter { n -> n.path.startsWith(prefix) && !n.unsafe && n.row!=null &&
+                nodes.none { p -> p.path.startsWith(prefix) && n.path.startsWith(p.path+"/") &&
+                    (p.row!=null || p.collection!=CollectionAxis.NONE) } }
+            // Require an unambiguous, accessible prefix of collection rows.
+            // A recycled or partially scrolled list without row zero cannot make a claim.
+            val rows=(0..position).map { row->rowsInContainer.singleOrNull { it.row==row && (it.column?:0)==0 } ?: return null }
+            val row=rows.last()
+            return accepted(matching { val path=nodes[it.index].path; path==row.path || path.startsWith(row.path+"/") })
+        }
     }
 
     fun authorized(before: Page, current: Page, index: Int, verb: String, text: String): Boolean {
         val target = before.targets.getOrNull(index) ?: return false
         return verb in target.verbs && (if (verb=="type") permittedQuery(text) else text.isEmpty()) &&
             allowedPackage(before.pkg) && current.pkg==before.pkg && before.window==current.window &&
-            current.frame==before.frame && current.nodes==before.nodes &&
+            current.frame==before.frame && current.context==before.context && current.nodes==before.nodes &&
             current.time >= before.time && current.time - before.time < 30_000
     }
 
@@ -141,6 +242,7 @@ internal class AgentReadWait(initial:AgentScreenPolicy.Page, private val step:Ag
     private val pkg=initial.pkg
     private val window=initial.window
     private val frame=initial.frame
+    private val context=initial.context
     private var previous:AgentScreenPolicy.Page?=null
     private var pollCount=0
     private var last=start
@@ -149,10 +251,10 @@ internal class AgentReadWait(initial:AgentScreenPolicy.Page, private val step:Ag
         fun close(result:Result):Result {closed=true;previous=null;return result}
         if(closed || fresh==null || now<last || now-start !in 0L until 8000L ||
             ++pollCount>10 || fresh.time !in start..now || fresh.time<last ||
-            fresh.pkg!=pkg || fresh.window!=window || fresh.frame!=frame ||
+            fresh.pkg!=pkg || fresh.window!=window || fresh.frame!=frame || fresh.context!=context ||
             !AgentScreenPolicy.allowedPackage(pkg))return close(Result.CLOSED)
         last=fresh.time
-        val entry=fresh.targets.singleOrNull { step.matches(it.label,it.verbs) }
+        val entry=fresh.resolveLabel(step.verb,step.label)
         if(entry==null){previous=null;return Result.WAITING}
         val prev=previous
         // Require two distinct, temporally separated fresh observations of the same

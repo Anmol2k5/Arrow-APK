@@ -29,3 +29,9 @@ The emulator workflow builds a separate permission-free Arrow Library app. Its i
 A Search step can suggest opening a unique Search button first. A missing tap target can suggest up to three forward scrolls on a unique scrollable list. Review each suggestion separately. After each verified change, the agent scans again for the original step. If opening Search leaves the same label visible, Arrow checks for a newly available empty search field.
 
 On Android 14+ with bundled OCR, try **Find text visually → Read this window once** for a missing tap label. Approve only on non-private screens. Arrow checks one screenshot of the selected window for a unique text match and gives a rough location. Navigate manually and rescan. This cannot identify text-free icons or authorize taps. Changed, blocked or protected screens may produce no hint.
+
+### Front-camera review
+
+Open **Camera & photos → Open front camera**. If Android asks for permission, grant camera access if you want to use this flow and then tap **Open front camera** again. Arrow opens only a front-facing camera and does not switch to a rear lens when none is available. The visible preview must produce a live frame before **Take photo** is enabled. Arrow closes the camera on Cancel, loss of focus, background, Stop or timeout. It never opens the front lens or operates the shutter on voice input alone.
+
+**Take photo** requests one still image. Arrow returns to the private image review after receiving camera bytes; the verified JPEG saving path still requires **Save a copy → Save JPEG**. Sharing still hands off to the Android chooser only after separate review and does not report downstream delivery. No camera frames or original metadata go to JavaScript, a provider or the network. A missing lens, Camera2 stream combination or camera permission does not disable the system camera/photo picker.

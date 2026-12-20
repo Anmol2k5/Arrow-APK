@@ -13,7 +13,7 @@ public final class IconPerception {
     private IconPerception() {}
     static final int N = 24;
     private static final int SIDE = 256;
-    public enum Glyph { UNKNOWN, SEARCH, BACK, CLOSE, ADD, PAUSE, PLAY }
+    public enum Glyph { UNKNOWN, SEARCH, BACK, CLOSE, ADD, PAUSE, PLAY, MENU, MORE, CHECK, MICROPHONE }
     public static final class Result {
         public final Glyph glyph;
         public final int similarity;
@@ -42,15 +42,31 @@ public final class IconPerception {
         int off=0;
         for(int value:border) if(value>>>24!=255||diff(value,bg)>24) off++;
         if(off>p/18) return UNKNOWN;
-        boolean[] mask=new boolean[w*h];
-        for(int i=0;i<mask.length;i++) {
+        int[] contrast=new int[w*h];
+        for(int i=0;i<contrast.length;i++) {
             if(argb[i]>>>24!=255) return UNKNOWN;
-            mask[i]=diff(argb[i],bg)>=62;
+            contrast[i]=diff(argb[i],bg);
         }
+        Result conservative=match(contrast,w,h,62);
+        if(conservative.glyph==Glyph.UNKNOWN)return conservative;
+        // A hypothesis that flips with a small antialias cutoff change is not a stable shape.
+        // Use the weaker similarity as the display metric. It is not calibrated confidence.
+        Result lower=match(contrast,w,h,51), upper=match(contrast,w,h,74);
+        Arrays.fill(contrast,0);
+        return lower.glyph==conservative.glyph&&upper.glyph==conservative.glyph
+            ?new Result(conservative.glyph,Math.min(conservative.similarity,Math.min(lower.similarity,upper.similarity))/100.)
+            :UNKNOWN;
+    }
+    private static Result match(int[] contrast,int w,int h,int threshold) {
+        boolean[] mask=new boolean[w*h];
+        for(int i=0;i<mask.length;i++)mask[i]=contrast[i]>=threshold;
         boolean[] norm=normalize(mask,w,h,true);
         if(norm==null) return UNKNOWN;
+        int pieces=componentCount(mask,w,h);
         double[] scores=new double[Glyph.values().length];
         for(Prototype proto:TEMPLATES){
+            if(proto.glyph==Glyph.PAUSE&&pieces!=2|| (proto.glyph==Glyph.MENU||proto.glyph==Glyph.MORE)&&pieces!=3)continue;
+            if(proto.glyph==Glyph.CHECK&&pieces!=1||proto.glyph==Glyph.MICROPHONE&&pieces>2)continue;
             int intersect=0,union=0;
             for(int i=0;i<norm.length;i++) {
                 if(norm[i]&&proto.mask[i]) intersect++;
@@ -63,7 +79,25 @@ public final class IconPerception {
             if(scores[i]>scores[winner]){second=scores[winner];winner=i;}
             else second=Math.max(second,scores[i]);
         }
-        return scores[winner]>=.69 && scores[winner]-second>=.10 ? new Result(Glyph.values()[winner],scores[winner]) : UNKNOWN;
+        Glyph glyph=Glyph.values()[winner];
+        double floor=(glyph==Glyph.MORE||glyph==Glyph.MENU||glyph==Glyph.MICROPHONE||glyph==Glyph.CHECK)?.72:.69;
+        return scores[winner]>=floor && scores[winner]-second>=.10 ? new Result(glyph,scores[winner]) : UNKNOWN;
+    }
+    private static int componentCount(boolean[] mask,int w,int h) {
+        // Count 8-connected blobs on the original crop. A check inside a solid circle
+        // cannot pass as two bars, even when the normalized silhouette overlaps.
+        boolean[] seen=new boolean[mask.length]; int[] queue=new int[mask.length]; int count=0;
+        for(int i=0;i<mask.length;i++)if(mask[i]&&!seen[i]){
+            seen[i]=true; queue[0]=i; int tail=1;
+            for(int head=0;head<tail;head++){
+                int p=queue[head],x=p%w,y=p/w;
+                for(int yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1);yy++)for(int xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++){
+                    int q=yy*w+xx;if(mask[q]&&!seen[q]){seen[q]=true;queue[tail++]=q;}
+                }
+            }
+            if(tail>=2&&++count>3)return count;
+        }
+        return count;
     }
     private static int diff(int a,int b) {
         return Math.max(Math.abs((a&255)-(b&255)),Math.max(Math.abs(((a>>>8)&255)-((b>>>8)&255)),
@@ -75,8 +109,8 @@ public final class IconPerception {
             l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);area++;}
         int gw=r-l+1,gh=b-t+1;
         if(area==0||gw<1||gh<1)return null;
-        if(reject && (l==0||r==w-1||t==0||b==h-1||gw<7||gh<7||
-           gw*4<gh*2||gh*4<gw*2||gw*gh<w*h*.045||area<gw*gh*.14||area>gw*gh*.9)) return null;
+        if(reject && (l==0||r==w-1||t==0||b==h-1||gw<3||gh<3||Math.max(gw,gh)<7||
+           gw*8<gh||gh*8<gw||gw*gh<w*h*.028||area<gw*gh*.14||area>gw*gh*.91)) return null;
         boolean[] out=new boolean[N*N];
         // Preserve aspect ratio with a symmetric letterbox.
         double side=Math.max(gw,gh);
@@ -94,8 +128,8 @@ public final class IconPerception {
     }
     private static List<Prototype> templates(){
         List<Prototype> result=new ArrayList<>();
-        for(Glyph g:Glyph.values())if(g!=Glyph.UNKNOWN)for(double weight:new double[]{.055,.085,.115})
-            for(int style=0;style<2;style++){
+        for(Glyph g:Glyph.values())if(g!=Glyph.UNKNOWN)for(double weight:new double[]{.04,.055,.075,.095,.115,.135})
+            for(int style=0;style<3;style++){
                 int side=72;boolean[] mask=new boolean[side*side];
                 for(int j=0;j<side;j++)for(int i=0;i<side;i++){
                     double x=(i+.5)/side,y=(j+.5)/side;
@@ -110,6 +144,21 @@ public final class IconPerception {
                     case ADD: ink=segment(x,y,.10,.50,.90,.50)<weight||segment(x,y,.5,.10,.5,.90)<weight;break;
                     case PAUSE: ink=y>.12&&y<.88&&(Math.abs(x-.30)<weight*1.4||Math.abs(x-.70)<weight*1.4);break;
                     case PLAY: ink=x>=.17&&x<=.85&&Math.abs(y-.50)<=((.85-x)/.68)*(style==0?.40:.32);break;
+                    case MENU: double spread=style==0?.27:style==1?.22:.32;
+                        ink=x>=.10&&x<=.90&&(Math.abs(y-(.50-spread))<weight*.72||Math.abs(y-.50)<weight*.72||
+                            Math.abs(y-(.50+spread))<weight*.72);break;
+                    case MORE: double u=style==0?x:y,v=style==0?y:x;
+                        ink=Math.min(Math.hypot(u-.18,v-.5),Math.min(Math.hypot(u-.50,v-.5),Math.hypot(u-.82,v-.5)))<weight;break;
+                    case CHECK: double q=style==0?.38:style==1?.42:.32, y0=style==0?.46:style==1?.56:.48;
+                        ink=segment(x,y,.12,y0,q,.77)<weight||segment(x,y,q,.77,.89,.21)<weight;break;
+                    case MICROPHONE:
+                        double stemRadius=style==0?.128:.15;
+                        boolean capsule=segment(x,y,.50,style==0?.19:.16,.50,style==0?.48:.47)<stemRadius;
+                        double c=style==0?.245:.30, cy=style==2?.46:.51;
+                        boolean cradle=(y>=cy&&Math.abs(Math.hypot(x-.50,y-cy)-c)<weight*.56) ||
+                            (y>=(style==2?.33:.42)&&y<cy&&Math.abs(Math.abs(x-.50)-c)<weight*.56);
+                        ink=capsule||cradle||segment(x,y,.50,.70,.50,.94)<weight*.64||
+                            (style==0&&segment(x,y,.36,.90,.64,.90)<weight*.58);break;
                     default: ink=false;
                     }
                     mask[j*side+i]=ink;

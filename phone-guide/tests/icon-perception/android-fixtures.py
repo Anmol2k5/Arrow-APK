@@ -5,8 +5,10 @@ a = "{http://schemas.android.com/apk/res/android}"
 assets = {
     "BACK": ["ic_ab_back_material"], "CLOSE": ["ic_clear_material"],
     "ADD": ["ic_plus"], "SEARCH": ["ic_search_api_material"],
+    "MENU": ["ic_menu"], "MORE": ["ic_menu_moreoverflow_material"],
+    "CHECK": ["ic_check_24dp"], "MICROPHONE": ["ic_voice_search_api_material"],
     "UNKNOWN": ["ic_menu_share_material", "ic_settings_24dp", "ic_print", "ic_folder_24dp",
-                "ic_visibility", "ic_voice_search_api_material"]
+                "ic_visibility", "ic_check_circle_24px", "ic_audio_media"]
 }
 for label, names in assets.items():
     for name in names:

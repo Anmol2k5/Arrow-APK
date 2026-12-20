@@ -13,25 +13,36 @@ public final class Corpus {
         String expected=file.getName().split("-")[0].toUpperCase(java.util.Locale.ROOT);
         BufferedImage glyph=ImageIO.read(file);
         if(glyph==null) throw new AssertionError("Not a decoded image: "+path);
-        for(int size:new int[]{20,32})for(boolean dark:new boolean[]{false,true}){
+        for(int variant=0;variant<6;variant++){
+            int size=new int[]{20,20,32,32,28,28}[variant];
+            boolean dark=variant%2==1;
+            boolean tint=variant>=4;
             int pad=5;int w=size+2*pad;
-            BufferedImage src=new BufferedImage(w,w,BufferedImage.TYPE_INT_RGB);
-            Graphics2D g=src.createGraphics();g.setColor(Color.WHITE);g.fillRect(0,0,w,w);
+            int h=w+(tint?5:0);
+            BufferedImage src=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
+            Graphics2D g=src.createGraphics();g.setColor(Color.WHITE);g.fillRect(0,0,w,h);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g.drawImage(glyph,pad,pad,size,size,null);g.dispose();
-            int[] pixels=src.getRGB(0,0,w,w,null,0,w);
-            if(dark) for(int i=0;i<pixels.length;i++)pixels[i]^=0x00ffffff;
-            IconPerception.Result r=IconPerception.classify(pixels,w,w);
+            g.drawImage(glyph,pad+(tint?1:0),pad+(tint?3:0),size,size,null);g.dispose();
+            int[] pixels=src.getRGB(0,0,w,h,null,0,w);
+            int bg=dark?0xff1d2431:0xfff9f6ec, fg=dark?0xfff0c98a:0xff185276;
+            if(tint)for(int i=0;i<pixels.length;i++){
+                double a=1-(pixels[i]&255)/255.;
+                int rgb=0xff000000;
+                for(int shift=0;shift<24;shift+=8)
+                    rgb|=(int)Math.round((fg>>shift&255)*a+(bg>>shift&255)*(1-a))<<shift;
+                pixels[i]=rgb;
+            } else if(dark) for(int i=0;i<pixels.length;i++)pixels[i]^=0x00ffffff;
+            IconPerception.Result r=IconPerception.classify(pixels,w,h);
             // Warm class initialization and omit decode/render. Not an end-to-end phone benchmark.
             for(int repeat=0;repeat<6;repeat++){
                 long start=System.nanoTime();
-                IconPerception.Result timed=IconPerception.classify(pixels,w,w);
+                IconPerception.Result timed=IconPerception.classify(pixels,w,h);
                 timings.add(System.nanoTime()-start);
                 if(timed.glyph!=r.glyph)throw new AssertionError("Unstable classification");
             }
             if(expected.equals("UNKNOWN")){negative++;if(r.glyph!=IconPerception.Glyph.UNKNOWN)falseLabels++;}
             else{positive++;if(expected.equals(r.glyph.name()))correct++;else if(r.glyph!=IconPerception.Glyph.UNKNOWN)wrong++;}
-            System.out.printf("%s %dpx %s => %s (%d%%)%n",file.getName(),size,dark?"dark":"light",r.glyph,r.similarity);
+            System.out.printf("%s %dpx %s => %s (%d%%)%n",file.getName(),size,(tint?"tinted-":"")+(dark?"dark":"light"),r.glyph,r.similarity);
         }
     }
     System.out.printf("Positive: %d/%d correctly labelled; wrong labels: %d. Reject set: %d/%d abstained.%n",correct,positive,wrong,negative-falseLabels,negative);

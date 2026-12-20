@@ -4,11 +4,14 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
 const root=path.resolve(__dirname,'../..'),ts=require(root+'/mobile/node_modules/typescript');
 const React=require('react'),R=require('react-test-renderer');globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText,file);
-const load=Module._load,words=[],previews=[],launched=[],network=[],audio=[],nativeStop=new Set();
-let nextResolve,epoch=0;
+const load=Module._load,words=[],previews=[],launched=[],tasks=[],network=[],audio=[],nativeStop=new Set();
+let nextResolve,epoch=0, agentAvailable=true;
 const voice={dictateWithSilence:async(...args)=>{audio.push(args);return words.shift()??'stop';},speak:async()=>true,stopRequest:async()=>{},addListener:()=>({remove(){}})};
 const guide={
   assistantWakeStatus:async()=>({available:false,state:'off'}),consumeWakeDetection:async()=>false,assistantStopEpoch:async()=>epoch,
+  agentStatus:async()=>({available:agentAvailable,running:false,connected:true,message:''}),systemShortcutStatus:async()=>({available:agentAvailable,allowed:true,running:false}),
+  pickLaunchApp:async()=>({id:'picked:ad64373c-956a-41e8-8348-c2bfb1fd18fa',label:'Catalog',packageName:'dev.arrow.catalog'}),
+  startAgentMode:async(...args)=>{tasks.push(args);return true;},
   stopWake:async()=>true,addListener:(name,cb)=>{if(name==='onAssistantEmergencyStop')nativeStop.add(cb);return {remove(){nativeStop.delete(cb);}};},
   previewVoiceLaunch:async target=>{previews.push(target);return {token:'ad64373c-956a-41e8-8348-c2bfb1fd18fa',label:'Camera',packageName:'dev.arrow.camera'};},
   cancelVoiceLaunch:async()=>{},confirmVoiceLaunch:async token=>{launched.push(token);return true;},
@@ -24,6 +27,7 @@ Module._load=function(n,...a){
   return load.call(this,n,...a);
 };
 const {HandsFree}=require(root+'/mobile/src/HandsFree.tsx');
+const {AssistantControls}=require(root+'/mobile/src/AssistantControls.tsx');
 const txt=x=>typeof x==='string'?x:(x.children??[]).map(txt).join('');
 const settle=()=>new Promise(r=>setImmediate(r));
 (async()=>{
@@ -45,6 +49,27 @@ const settle=()=>new Promise(r=>setImmediate(r));
     await R.act(async()=>{nextResolve('late answer');await settle();});
     assert.ok(!txt(ui.root).includes('late answer'));assert.match(txt(ui.root),/Emergency stop/);
     assert.equal(audio.length,2);assert.equal(launched.length,1);
-    console.log('PASS shipped HandsFree → Hindi camera draft → Android preview → separate launch; native emergency Stop aborts pending relay and prevents late audio.');
+    await R.act(async()=>ui.unmount());
+    await mount(null);await press('Hey Arrow · hands-free');words.push('Hey Arrow neeche scroll karo');await press('Start hands-free phone commands');
+    assert.equal(tasks.length,0);
+    words.push('और search mein electric cars likho');await press('Add a spoken draft step');
+    assert.equal(tasks.length,0);assert.equal(network.length,1);
+    await press('Choose app for agent');
+    const visible=txt(ui.root);assert.match(visible,/Scroll forward/);assert.match(visible,/electric cars/);
+    assert.doesNotMatch(visible,/Add a spoken draft step/);
+    await press('Review agent plan');assert.equal(tasks.length,0);
+    await press('Open app and inspect controls');
+    assert.equal(tasks.length,1);assert.equal(tasks[0][2],'guide');
+    assert.deepEqual(JSON.parse(tasks[0][1]),[{verb:'forward',label:'',text:''},{verb:'type',label:'Search',text:'electric cars'}]);
+    await R.act(async()=>ui.unmount());
+    let opened=0;
+    await R.act(async()=>{ui=R.create(React.createElement(AssistantControls,{active:true,onPhoneAgent:()=>opened++}));await settle();});
+    assert.match(txt(ui.root),/Phone Agent accessibility · Allowed/);assert.equal(opened,0);
+    await press('Review Phone Agent settings');assert.equal(opened,1);assert.equal(tasks.length,1);
+    await R.act(async()=>ui.unmount());
+    agentAvailable=false;
+    await R.act(async()=>{ui=R.create(React.createElement(AssistantControls,{active:true,onPhoneAgent:()=>opened++}));await settle();});
+    assert.doesNotMatch(txt(ui.root),/Review Phone Agent settings/);assert.match(txt(ui.root),/Phone Agent accessibility · Unavailable in this build/);
+    console.log('PASS real shipped controls: camera draft → review; Emergency Stop abort; English/Hindi local two-step draft → chosen app → separate reviewed Guide start; permissions and profile gating.');
   }finally{if(ui)await R.act(async()=>ui.unmount());}
 })().catch(e=>{console.error(e);process.exitCode=1;});

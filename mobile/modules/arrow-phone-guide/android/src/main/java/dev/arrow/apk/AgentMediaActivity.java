@@ -27,11 +27,12 @@ public final class AgentMediaActivity extends Activity {
     private final Runnable expire = () -> clear("Review expired. Take or choose a new photo.");
     private TextView status;
     private ImageView image;
-    private Button camera, pick, save, share, discard;
+    private Button camera, front, pick, save, share, discard;
     private int sequence=PERMISSION, pending;
+    private boolean internalCameraPending;
     private final Runnable emergencyStop=()->{
         if(isDestroyed() || isFinishing())return;
-        int code=pending; pending=0; busy=false;
+        int code=pending; pending=0; internalCameraPending=false; busy=false;
         if(code!=0){gate.receive(code,SystemClock.elapsedRealtime());finishActivity(code);}
         clear("Stopped."); finish();
     };
@@ -81,10 +82,11 @@ public final class AgentMediaActivity extends Activity {
         title.setText("Camera & photos");title.setTextSize(24);title.setTypeface(Typeface.DEFAULT_BOLD);
         panel.addView(title);
         TextView detail=new TextView(this);
-        detail.setText("Take a photo with Android’s camera or select one image. Review a JPEG copy up to 2048 pixels per side. Arrow removes original metadata. The camera app may keep its own copy.");
+        detail.setText("Use Android’s camera, Arrow’s front-camera preview, or choose one image. Review a JPEG copy up to 2048 pixels per side. Arrow removes original metadata. The external camera app may keep its own copy.");
         panel.addView(detail);
-        camera=button(panel,"Open camera",()->choose(true));
-        pick=button(panel,"Choose one photo",()->choose(false));
+        camera=button(panel,"Open camera",()->choose("capture"));
+        front=button(panel,"Open front camera",()->choose("front-camera"));
+        pick=button(panel,"Choose one photo",()->choose("pick"));
         status=new TextView(this); status.setTextSize(16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(status);
@@ -98,6 +100,7 @@ public final class AgentMediaActivity extends Activity {
         close.setOnClickListener(v->finish());
         String entry=getIntent().getStringExtra("photo-entry");
         String hint="capture".equals(entry)?"To take a photo, tap Open camera, then use the camera shutter.":
+            "front-camera".equals(entry)?"To use the front lens, tap Open front camera, then Take photo. Nothing is saved until review.":
             "pick".equals(entry)?"To select a photo, tap Choose one photo. Nothing will be shared automatically.":
             "Nothing selected.";
         clear(state==null?hint:"Review cleared. Please select again.");
@@ -108,6 +111,7 @@ public final class AgentMediaActivity extends Activity {
         image.setVisibility(has?View.VISIBLE:View.GONE);
         for(Button b:new Button[]{save,share,discard}) b.setVisibility(has?View.VISIBLE:View.GONE);
         camera.setEnabled(!busy && !has);
+        front.setEnabled(!busy && !has);
         pick.setEnabled(!busy && !has);
         save.setEnabled(!busy && !saved);
         share.setEnabled(!busy);
@@ -130,9 +134,11 @@ public final class AgentMediaActivity extends Activity {
             return permissions!=null && java.util.Arrays.asList(permissions).contains(Manifest.permission.CAMERA);
         } catch(PackageManager.NameNotFoundException e){return false;}
     }
-    private void choose(boolean capture){
+    private void choose(String source){
         if(reviewed!=null || sequence>=65000) return;
-        if(capture && cameraDeclared() && checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+        boolean frontCamera="front-camera".equals(source);
+        boolean capture=frontCamera || "capture".equals(source);
+        if(capture && (frontCamera || cameraDeclared()) && checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.CAMERA},PERMISSION);
             return;
         }
@@ -141,35 +147,40 @@ public final class AgentMediaActivity extends Activity {
             Intent intent;
             if(capture){
                 output=AgentMediaProvider.create(this,null);
-                intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                if(frontCamera) intent=new Intent(this,ArrowFrontCameraActivity.class).putExtra("photo-output",output);
+                else intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     .putExtra(MediaStore.EXTRA_OUTPUT,output)
                     .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                intent.setClipData(ClipData.newRawUri("Camera output",output));
+                if(!frontCamera)intent.setClipData(ClipData.newRawUri("Camera output",output));
             }else{
                 intent=Build.VERSION.SDK_INT>=33 ? new Intent(MediaStore.ACTION_PICK_IMAGES) :
                     new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("image/*");
             }
             if(!gate.begin(code,SystemClock.elapsedRealtime()))throw new IllegalStateException();
-            pending=code;
+            pending=code;internalCameraPending=frontCamera;
             startActivityForResult(intent,code);
         }catch(Exception failed){
             gate.receive(code,SystemClock.elapsedRealtime());
-            pending=0;
+            pending=0;internalCameraPending=false;
             clear("Android could not open that app. Check permissions or select another source.");
         }
     }
     @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants){
         super.onRequestPermissionsResult(code,names,grants);
         if(code==PERMISSION) update(grants.length>0 && grants[0]==PackageManager.PERMISSION_GRANTED?
-            "Camera permission granted. Tap Open camera when ready.":"Camera permission is off. You can still choose a photo.");
+            "Camera permission granted. Tap the camera button again when ready.":"Camera permission is off. You can still choose a photo.");
     }
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
         if(pending==0 || code!=pending)return;
         pending=0;
-        if(!gate.receive(code,SystemClock.elapsedRealtime()) || result!=RESULT_OK || !unlocked()){
-            clear("Canceled or expired. Nothing was saved by Arrow.");return;
+        boolean internal=internalCameraPending;internalCameraPending=false;
+        boolean timely=gate.receive(code,SystemClock.elapsedRealtime());
+        if(!timely || result!=RESULT_OK || !unlocked()){
+            // Only the private Arrow activity is allowed to supply a status, not the system picker/camera.
+            String reason=internal && timely && data!=null ? data.getStringExtra(ArrowFrontCameraActivity.RESULT_MESSAGE) : null;
+            clear(reason==null?"Canceled or expired. Nothing was saved by Arrow.":reason);return;
         }
         final int epoch=reviewEpoch.get();
         final Uri cameraUri=output, selected=data==null?null:data.getData();

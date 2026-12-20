@@ -13,13 +13,25 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public final class ArrowRunner extends Instrumentation {
     private static final String APP = "com.arrowcompanion.apk";
 
-    @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
+    private boolean frontCameraOnly;
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        frontCameraOnly=arguments!=null && "true".equals(arguments.getString("frontCameraOnly"));
+        start();
+    }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
             Context target = getTargetContext();
             if (!APP.equals(target.getPackageName())) throw new AssertionError("Wrong target package");
+            if (frontCameraOnly) {
+                assertNeverGranted(target, "android.permission.CAMERA");
+                MediaReviewCheck.runFrontCamera(this,target);
+                result.putString("arrow_result","PASS: real emulated front camera");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             Intent launch = target.getPackageManager().getLaunchIntentForPackage(APP);
             if (launch == null) throw new AssertionError("Missing launcher");
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
@@ -46,7 +58,7 @@ public final class ArrowRunner extends Instrumentation {
             } catch(java.lang.reflect.InvocationTargetException failure) {
                 throw failure.getCause();
             }
-            result.putString("arrow_result", "PASS: synthetic catalog tap/search/scroll, embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
+            result.putString("arrow_result", "PASS: synthetic catalog ambiguity, stale target, private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable t) {
             result.putString("arrow_error", t.getClass().getSimpleName() + ": " + t.getMessage());

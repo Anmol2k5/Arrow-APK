@@ -94,6 +94,96 @@ final class MediaReviewCheck {
         }
     }
 
+    /** Real Camera2 via AVD's synthetic front lens. No physical host webcam is used. */
+    static void runFrontCamera(Instrumentation inst, Context app) throws Exception {
+        if (!PKG.equals(app.getPackageName()) || Build.VERSION.SDK_INT<33 ||
+            app.checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_DENIED)
+            throw new AssertionError("Camera scenario must begin with no grant on the disposable AVD");
+        final ContentResolver resolver=app.getContentResolver();
+        final long start=System.currentTimeMillis();
+        Activity review=null, lens=null;
+        Uri output=null;
+        Instrumentation.ActivityMonitor launches=null;
+        String cls="dev.arrow.apk.ArrowFrontCameraActivity";
+        try {
+            launches=inst.addMonitor(cls,null,false);
+            review=open(inst,"front-camera");
+            awaitText(inst,review,"To use the front lens,",false);
+            if(launches.getHits()!=0 || createdSince(resolver,start)!=null)
+                throw new AssertionError("The media hint opened the camera or created a copy");
+            tap(inst,review,"Open front camera");
+            grantUsingAndroidDialog(inst);
+            awaitText(inst,review,"Camera permission granted.",false);
+            if(launches.getHits()!=0)
+                throw new AssertionError("The permission grant opened the camera without a new tap");
+            lens=openFront(inst,review,launches);
+            launches=null;
+            tap(inst,lens,"Cancel camera");lens=null;
+            awaitText(inst,review,"Front camera canceled;",false);
+            if(createdSince(resolver,start)!=null)
+                throw new AssertionError("Cancel published an image");
+            launches=inst.addMonitor(cls,null,false);
+            lens=openFront(inst,review,launches);
+            launches=null;
+            if(createdSince(resolver,start)!=null)
+                throw new AssertionError("Preview published an image without the shutter");
+            tap(inst,lens,"Take photo");
+            awaitText(inst,review,"Review this ",false);
+            lens=null;
+            if(createdSince(resolver,start)!=null)
+                throw new AssertionError("The shutter published an image without review");
+            tap(inst,review,"Save a copy");
+            clickDialog(inst,"Save JPEG");
+            awaitText(inst,review,"Verified and saved in Pictures/Arrow.",true);
+            output=createdSince(resolver,start);
+            if(output==null) throw new AssertionError("No published camera JPEG");
+            try(InputStream input=resolver.openInputStream(output)){
+                Bitmap decoded=BitmapFactory.decodeStream(input);
+                if(decoded==null) throw new AssertionError("The actual camera JPEG did not decode");
+                try {
+                    if(decoded.getWidth()<160 || decoded.getHeight()<160 ||
+                        decoded.getWidth()>2048 || decoded.getHeight()>2048)
+                        throw new AssertionError("Camera JPEG dimensions outside production bounds");
+                } finally { decoded.recycle(); }
+            }
+        } finally {
+            if(launches!=null)inst.removeMonitor(launches);
+            if(lens!=null)close(inst,lens);
+            if(review!=null)close(inst,review);
+            if(output==null)output=createdSince(resolver,start);
+            if(output!=null)resolver.delete(output,null,null);
+        }
+        // Grant revocation kills the instrumentation target on Android. The
+        // CI shell clears/revokes it after this independent run returns.
+    }
+
+    private static Activity openFront(Instrumentation inst,Activity review,Instrumentation.ActivityMonitor m) {
+        tap(inst,review,"Open front camera");
+        Activity activity=inst.waitForMonitorWithTimeout(m,17000);
+        if(activity==null) throw new AssertionError("Front camera Activity did not open");
+        awaitText(inst,activity,"Front camera is live.",false);
+        return activity;
+    }
+
+    private static void grantUsingAndroidDialog(Instrumentation i) {
+        long end=SystemClock.elapsedRealtime()+12000;
+        while(SystemClock.elapsedRealtime()<end){
+            AccessibilityNodeInfo root=i.getUiAutomation().getRootInActiveWindow();
+            if(root!=null){
+                String pkg=String.valueOf(root.getPackageName());
+                if("com.google.android.permissioncontroller".equals(pkg) || "com.android.permissioncontroller".equals(pkg)){
+                    for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText("While using the app")){
+                        if(n.isVisibleToUser() && n.isEnabled() &&
+                            "While using the app".equalsIgnoreCase(String.valueOf(n.getText())) &&
+                            n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;
+                    }
+                }
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("Android did not offer the expected camera permission dialog");
+    }
+
     private static Uri createdSince(ContentResolver r,long start) {
         // Only this app's test-window rows in Pictures/Arrow on the disposable AVD.
         String where=MediaStore.Images.Media.RELATIVE_PATH+"=? AND "+MediaStore.Images.Media.MIME_TYPE+"=? AND "+

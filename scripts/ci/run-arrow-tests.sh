@@ -55,11 +55,11 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   unzip -q "$work/kotlin.zip" -d "$work"
   native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
   "$work/kotlinc/bin/kotlinc" -jvm-target 17 -include-runtime -d "$work/native-tests.jar" \
-    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentScreenPolicy,AgentPlan}.kt \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentScreenPolicy,AgentPlan,AgentActionProof}.kt \
     mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/ExportCheck.kt \
-    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest}.kt
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest}.kt
   java -ea -cp "$work/native-tests.jar" dev.arrow.apk.drawing.ExportCheckTestKt
-  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest; do
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest; do
     java -ea -cp "$work/native-tests.jar" "dev.arrow.apk.${test}Kt"
   done
 } 2>&1 | tee "$report/native-policy.log"

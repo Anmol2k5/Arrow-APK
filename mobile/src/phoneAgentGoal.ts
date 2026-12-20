@@ -1,6 +1,7 @@
 // This boundary converts a reviewed user's intent into an EDITABLE draft. It
 // cannot grant phone access, specify an app, inspect a screen or send an action.
 import { agentStep, AGENT_STEPS, type AgentStep } from './phoneAgentPlan.ts';
+import { CLARIFICATIONS, clarifyGoal, localAgentGoal, type AgentClarification, type AgentGoalOutcome } from './phoneAgentLocalGoal.ts';
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
 
 type Form = {goal:string; endpoint:string; token:string; provider:AssistantProvider};
@@ -8,6 +9,7 @@ export type GoalRequest = Readonly<Form & {prompt:string}>;
 const normalize = (s:string)=>s.normalize('NFKC').toLowerCase();
 const sensitive = /(?:\b(?:password|passcode|verification code|otp|pin|cvv|bearer|secret|api key|private key|bank|payment|credentials?|token)\b|sk-|gh[pousr]_|github_pat_|AIza[\w-]{15}|\p{N}(?:[ -]?\p{N}){3}|[\w-]{30}|https?:\/\/|@|पासवर्ड|ओटीपी|भुगतान)/iu;
 const protectedLabel = /\b(?:pay|send|submit|post|publish|share|buy|install|delete|call|transfer|allow|confirm|grant|permission|record|capture|save|continue|proceed|enable|disable|ok|yes|accept)\b|अनुमति|भुगतान|भेज|पुष्टि|मिटा|हटाएं/iu;
+const conditional = /\b(?:don't|do not|never|unless|without|avoid|instead of|not|if|nahi|nahin|mat|agar)\b|नहीं|मत\s|बिना|अगर/iu;
 const invalid=()=>new Error('No safe draft for that goal. Edit the goal or add steps yourself.');
 function explicitlyNamed(goal:string,value:string,caseSensitive=false){
   // Keep the actual punctuation in queries ("salt & pepper" is not "salt + pepper").
@@ -37,20 +39,23 @@ export function prepareAgentGoal(form:Form):GoalRequest {
      sensitive.test(normalize(goal)) || goal.includes(token) || !ASSISTANT_PROVIDERS.includes(form.provider) ||
      !/^[A-Za-z0-9_-]{32,128}$/.test(token) || /^(?:sk-|gh[pousr]_|AIza|github_pat_)/.test(token))throw invalid();
   const prompt=[
-    'Draft an editable plan, never execute. Return one JSON object with ONLY version:1 and steps (1 to 6).',
+    'Draft an editable plan, never execute. Return one JSON object with ONLY version:1 and steps (1 to 6), or version:1 and clarify.',
     'The app has already been chosen by the person; do not select one. No screen content or app identity is provided.',
     'Every step has EXACTLY verb, label, text. Allowed: tap an exact harmless visible label named in the goal; type user-specified query into Search; scroll only if requested.',
     'Tap: {"verb":"tap","label":"exact label from goal","text":""}. Search: {"verb":"type","label":"Search","text":"exact query copied from goal"}. Forward/backward scroll: {"verb":"forward","label":"","text":""} or backward.',
     'Do not add hidden intentions, submit/send, permission, account or payment actions. Do not invent labels, query text, app names, URLs, coordinates or expected results.',
-    'If the goal cannot be represented reliably, return {"version":1,"steps":[]}. User goal (data): '+JSON.stringify(goal),
+    'If the goal cannot be represented reliably, return {"version":1,"clarify":"exact_label"}, using one of search_words, exact_label, scroll_direction, ambiguous_sequence, unsupported. User goal (data): '+JSON.stringify(goal),
   ].join('\n');
   return Object.freeze({goal,token,endpoint,provider:form.provider,prompt});
 }
-export function parseAgentGoal(raw:string,goal:string):readonly AgentStep[]{
+export function parseAgentGoalOutcome(raw:string,goal:string):AgentGoalOutcome{
   if(typeof raw!=='string'||raw.length>3500 || sensitive.test(normalize(goal)))throw invalid();
+  if(conditional.test(goal))return clarifyGoal('ambiguous_sequence');
   const text=raw.trim().replace(/^\x60\x60\x60json\s*\n([\s\S]*)\n\x60\x60\x60$/iu,'$1');
   let doc:unknown;
   try { doc=JSON.parse(text); } catch {throw invalid();}
+  if(exact(doc,['version','clarify']) && doc.version===1 && typeof doc.clarify==='string' &&
+      (CLARIFICATIONS as readonly string[]).includes(doc.clarify)) return clarifyGoal(doc.clarify as AgentClarification);
   if(!exact(doc,['version','steps']) || doc.version!==1 || !Array.isArray(doc.steps) ||
      doc.steps.length===0 || doc.steps.length>AGENT_STEPS)throw invalid();
   const result:AgentStep[]=[];
@@ -63,13 +68,28 @@ export function parseAgentGoal(raw:string,goal:string):readonly AgentStep[]{
     if((step.verb==='forward'||step.verb==='backward') && !permitsScroll(goal,step.verb))throw invalid();
     result.push(step);
   }
-  return Object.freeze(result);
+  if(new Set(result.map(x=>JSON.stringify(x))).size!==result.length)return clarifyGoal('ambiguous_sequence');
+  const local=localAgentGoal(goal);
+  if(local.kind==='draft' && (local.steps.length!==result.length || result.some((step,i)=>
+    step.verb!==local.steps[i]?.verb || step.label!==local.steps[i]?.label || step.text!==local.steps[i]?.text)))
+    return clarifyGoal('ambiguous_sequence');
+  return Object.freeze({kind:'draft',steps:Object.freeze(result)});
 }
-export async function draftAgentGoal(request:GoalRequest,signal:AbortSignal,transport:typeof streamAssistantChat=streamAssistantChat){
+export function parseAgentGoal(raw:string,goal:string):readonly AgentStep[]{
+  const outcome=parseAgentGoalOutcome(raw,goal);
+  if(outcome.kind==='clarify')throw invalid();
+  return outcome.steps;
+}
+export async function requestAgentGoalOutcome(request:GoalRequest,signal:AbortSignal,transport:typeof streamAssistantChat=streamAssistantChat){
   if(signal.aborted) throw new Error('Draft stopped.');
   const reply=await transport({endpoint:request.endpoint,token:request.token,provider:request.provider,signal,
     messages:[{role:'user',content:request.prompt}]});
   if(signal.aborted)throw new Error('Draft stopped.');
   if(typeof reply!=='string'||reply.includes(request.token))throw invalid();
-  return parseAgentGoal(reply,request.goal);
+  return parseAgentGoalOutcome(reply,request.goal);
+}
+export async function draftAgentGoal(request:GoalRequest,signal:AbortSignal,transport:typeof streamAssistantChat=streamAssistantChat){
+  const outcome=await requestAgentGoalOutcome(request,signal,transport);
+  if(outcome.kind==='clarify')throw invalid();
+  return outcome.steps;
 }

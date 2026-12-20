@@ -41,16 +41,24 @@ internal class AgentPlan(val steps:List<AgentStep>) {
   val budgetExhausted get() = issuedCount>=18
   private fun visit(page:AgentScreenPolicy.Page,p:AgentPlanner.Proposal)=
     Visit(index,page.window,31*page.frame.hashCode()+page.nodes.hashCode(),p.index,p.step.verb)
-  data class Decision(val suggestion:AgentPlanner.Proposal?,val notice:String)
+  enum class Block { NO_STEP, BUDGET, UNCERTAIN, APP_SCOPE, AMBIGUOUS, CONFLICTING_ENTRY, NEEDS_NAVIGATION, DETOUR_LIMIT, REPEAT }
+  data class Decision(val suggestion:AgentPlanner.Proposal?,val notice:String,val block:Block?=null)
   fun evaluate(page:AgentScreenPolicy.Page,detours:Int):Decision {
-    val goal=current ?: return Decision(null,"No active step.")
-    if(budgetExhausted)return Decision(null,"Session action limit reached. Stop and review a shorter task.")
-    if(uncertainStep==index)return Decision(null,"This step may already have run. Stop and check its result before creating another plan.")
-    if(!AgentScreenPolicy.allowedPackage(page.pkg))return Decision(null,"App outside the supported scope.")
-    val p=AgentPlanner.propose(goal,page,detours)
-      ?: return Decision(null,if(detours>=3)"Navigation limit reached. Navigate manually and rescan." else
-        "No unique safe match. Navigate manually and rescan.")
-    if(visit(page,p) in tried)return Decision(null,"This layout and action were already tried. Navigate manually and rescan.")
+    val goal=current ?: return Decision(null,"No active step.",Block.NO_STEP)
+    if(budgetExhausted)return Decision(null,"Session action limit reached. Stop and review a shorter task.",Block.BUDGET)
+    if(uncertainStep==index)return Decision(null,"This step may already have run. Stop and check its result before creating another plan.",Block.UNCERTAIN)
+    if(!AgentScreenPolicy.allowedPackage(page.pkg))return Decision(null,"App outside the supported scope.",Block.APP_SCOPE)
+    val p=AgentPlanner.propose(goal,page,detours) ?: run {
+      val editFields=page.nodes.filter { it.edit && !it.unsafe }
+      if((goal.verb=="type" && editFields.size>1) || (goal.verb=="tap" && page.nodes.count {
+        it.tap && !it.unsafe && it.labels.any { label -> label.equals(goal.label,true) }
+      }>1))return Decision(null,"More than one control matches. Narrow the screen manually, then rescan.",Block.AMBIGUOUS)
+      if(goal.verb=="type" && editFields.singleOrNull()?.value?.isNotEmpty()==true)
+        return Decision(null,"Search already contains text. Review it or clear it yourself, then rescan.",Block.CONFLICTING_ENTRY)
+      if(detours>=3)return Decision(null,"Navigation limit reached. Navigate manually and rescan.",Block.DETOUR_LIMIT)
+      return Decision(null,"No unique safe match. Navigate manually and rescan.",Block.NEEDS_NAVIGATION)
+    }
+    if(visit(page,p) in tried)return Decision(null,"This layout and action were already tried. Navigate manually and rescan.",Block.REPEAT)
     return Decision(p,"")
   }
   // Idempotent recovery: a previous attempt or the person may already have
@@ -116,14 +124,26 @@ internal object AgentPlanner {
         propose(goal,after,1)?.advances==true
 
     data class Proposal(val index:Int,val step:AgentStep,val advances:Boolean)
-    fun propose(goal:AgentStep,page:AgentScreenPolicy.Page,detours:Int):Proposal? {
-        fun match(step:AgentStep,advance:Boolean):Proposal? {
-            val index=page.targets.indices.singleOrNull {
-                val t=page.targets[it]
-                step.matches(t.label,t.verbs)
-            } ?: return null
-            return Proposal(index,step,advance)
+    // Count only allowed actionable affordances. Never include labels, values,
+    // package, IDs, coordinates, screenshots or untrusted display strings.
+    fun publicSummary(page:AgentScreenPolicy.Page): String? {
+        if(!AgentScreenPolicy.allowedPackage(page.pkg))return null
+        val supported=page.targets.filter { target ->
+            page.nodes.getOrNull(target.index)?.unsafe==false
         }
+        val tap=supported.count { "tap" in it.verbs }
+        val edit=supported.count { "type" in it.verbs }
+        val scroll=supported.count { "forward" in it.verbs || "backward" in it.verbs }
+        return "Supported controls on this screen: buttons $tap; empty search fields $edit; scroll areas $scroll. Other controls may be unavailable."
+    }
+    private fun resolveTarget(page:AgentScreenPolicy.Page,step:AgentStep):Int? =
+        page.resolveLabel(step.verb,step.label)
+    fun propose(goal:AgentStep,page:AgentScreenPolicy.Page,detours:Int):Proposal? {
+        // A single empty Search is not unique if a second supported Search
+        // already contains text. Never select the convenient empty field.
+        if(goal.verb=="type" && page.nodes.count { it.edit && !it.unsafe }>1)return null
+        fun match(step:AgentStep,advance:Boolean):Proposal? =
+            resolveTarget(page,step)?.let { Proposal(it,step,advance) }
         match(goal,true)?.let{return it}
         if(detours>=3)return null
         if(goal.verb=="type"){

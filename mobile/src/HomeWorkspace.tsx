@@ -12,7 +12,7 @@ import { loadSkills, SKILL_STORE_KEY } from './promptSkillsCore';
 import { favoritePreviews, HOME_DRAFT_LIMIT, homeDraft, recentTitles } from './homeWorkspaceCore';
 
 type Props = {
-  control?:boolean; locate?:(y:number)=>void;
+  control?:boolean; locate?:(y:number)=>void; agent?:boolean; locateAgent?:(y:number)=>void;
   active: boolean; onDraft(value: string): void; onChat(): void; onTasks(): void; onSkills(): void;
 };
 const skills = { getItem: () => SecureStore.getItemAsync(SKILL_STORE_KEY) };
@@ -32,7 +32,7 @@ function Control({ label, primary, disabled, onPress }: {
 
 /** Local composer. Neither tapping a template nor a launcher shortcut sends, records, or starts a task. */
 export function HomeWorkspace(props: Props) {
-  return <><HomeDrafts {...props} /><View onLayout={e=>props.locate?.(e.nativeEvent.layout.y)}><PhoneCommands requested={props.control} active={props.active} /></View><ReviewedTextShare active={props.active} /><PhoneAgentPanel active={props.active} /><AgentMedia active={props.active} /><PhoneWorkflowPanel active={props.active} /></>;
+  return <><HomeDrafts {...props} /><View onLayout={e=>props.locate?.(e.nativeEvent.layout.y)}><PhoneCommands requested={props.control} active={props.active} /></View><ReviewedTextShare active={props.active} /><View onLayout={e=>props.locateAgent?.(e.nativeEvent.layout.y)}><PhoneAgentPanel active={props.active} requested={props.agent} /></View><AgentMedia active={props.active} /><PhoneWorkflowPanel active={props.active} /></>;
 }
 
 function HomeDrafts({ active, onDraft, onChat, onSkills, onTasks }: Props) {

@@ -4,7 +4,7 @@ import { agentStep, type AgentStep } from './phoneAgentPlan.ts';
 export type VoiceIntent =
   | {kind:'launcher'; draft:string}
   | {kind:'agent'; steps:readonly AgentStep[]}
-  | {kind:'media'; entry:'capture'|'pick'|'review'}
+  | {kind:'media'; entry:'capture'|'pick'|'review'|'front-camera'}
   | {kind:'unsupported'};
 const scroll=(forward:boolean):VoiceIntent=>({kind:'agent',steps:[
   {verb:forward?'forward':'backward',label:'',text:''},
@@ -14,6 +14,7 @@ const localOnly=/(?:^(?:please\s+)?(?:open|launch|start|type|tap|click|scroll|sw
 export function phoneIntent(raw:string):VoiceIntent|null {
   const value=raw.trim().normalize('NFC').replace(/[.!?।]+$/u,'').trim();
   if(!value || value.length>700 || /[\p{Cc}\p{Cf}]/u.test(value))return {kind:'unsupported'};
+  if(/^(?:open (?:the )?(?:front|selfie) camera|front camera kholo|selfie camera kholo|फ्रंट कैमरा खोलो|सेल्फी कैमरा खोलो)$/iu.test(value))return {kind:'media',entry:'front-camera'};
   if(/^(?:take (?:a|my) (?:photo|picture)|meri photo lo|मेरी फोटो लो)$/iu.test(value))return {kind:'media',entry:'capture'};
   if(/^(?:choose (?:a|one) photo|pick (?:a|one) photo|photo chuno|फोटो चुनो)$/iu.test(value))return {kind:'media',entry:'pick'};
   if(/^(?:review (?:a |the |my )?photo|prepare (?:a|this) photo (?:for sharing|to share)|ye photo share karne ke liye ready karo|ये फोटो शेयर करने के लिए रेडी करो)$/iu.test(value))return {kind:'media',entry:'review'};

@@ -21,6 +21,32 @@ object CatalogCheck {
             val source:()->AccessibilityNodeInfo?={
                 ui.rootInActiveWindow?.takeIf { it.packageName?.toString()==pkg }
             }
+            val first=awaitPage(source,pkg){page -> page.targets.any {it.label=="Browse books"}}
+            val reviewed=first.targets.indexOfFirst{it.label=="Browse books"}
+            check(reviewed>=0)
+            clickFixtureControl(source,"Switch layout")
+            val ambiguous=awaitPage(source,pkg){page ->
+                page.nodes.count {it.labels.contains("Browse books")} >= 2
+            }
+            check(ambiguous.targets.none {it.label=="Browse books"}){"Duplicate became actionable"}
+            var consumed=false
+            check(!AgentScreen.perform(source,first,reviewed,AgentStep("tap","Browse books","")){
+                consumed=true
+                true
+            } && !consumed){"Stale approval reached the executor"}
+            clickFixtureControl(source,"Switch layout")
+            awaitPage(source,pkg){page -> page.targets.any{it.label=="Browse books"}}
+            clickFixtureControl(source,"Show account screen")
+            val accountDeadline=SystemClock.elapsedRealtime()+7000
+            while(!contains(source(),"Fixture account screen") && SystemClock.elapsedRealtime()<accountDeadline)
+                SystemClock.sleep(100)
+            check(contains(source(),"Fixture account screen")){"Synthetic account dialog did not open"}
+            val account=AgentScreen.scan(source,pkg)
+            check(account==null || (account.nodes.none{it.edit || it.labels.any { label -> label.contains("password",true) }} &&
+                account.targets.none{it.verbs.contains("type")})){"Account UI was not filtered"}
+            clickFixtureControl(source,"Dismiss")
+            val recovered=awaitPage(source,pkg){page -> page.targets.any{it.label=="Browse books"}}
+            check(recovered.time>=first.time && recovered.pkg==first.pkg){"Did not recover the original fixture window"}
             val plan=AgentPlan(listOf(AgentStep("tap","Browse books",""),
                 AgentStep("type","Search","Moon"),AgentStep("forward","","")))
             while(!plan.done){
@@ -53,16 +79,18 @@ object CatalogCheck {
                 check(AgentScreen.perform(source,before,index,step){plan.consume(ticket,SystemClock.elapsedRealtime())}){
                     "Could not verify dispatch "+step.verb
                 }
-                var verified=false
-                for(i in 1..10){
+                val proof=AgentActionProof(before,index,step,SystemClock.elapsedRealtime())
+                var outcome=AgentActionProof.Result.WAIT
+                for(i in 1..8){
                     SystemClock.sleep(400)
                     val after=AgentScreen.scan(source,pkg) ?: continue
-                    if(AgentScreenPolicy.verified(before,after,index,step.verb,step.text)){
-                        verified=true
-                        break
-                    }
+                    // A loading animation or transient dialog is not the Search destination.
+                    if(plan.index==0 && after.targets.none{it.label=="Search" && it.verbs.contains("type")}) continue
+                    outcome=proof.sample(after,SystemClock.elapsedRealtime())
+                    if(outcome!=AgentActionProof.Result.WAIT)break
                 }
-                check(verified){"Could not verify result "+step.verb}
+                check(if(plan.index==0) outcome==AgentActionProof.Result.NAVIGATION_CHANGE
+                    else outcome==AgentActionProof.Result.VERIFIED){"Could not verify result "+step.verb}
                 plan.observe(true)
             }
         } finally {
@@ -70,4 +98,36 @@ object CatalogCheck {
             ui.serviceInfo=info
         }
     }
+
+    private fun awaitPage(source:()->AccessibilityNodeInfo?,pkg:String,
+        predicate:(AgentScreenPolicy.Page)->Boolean):AgentScreenPolicy.Page {
+        val deadline=SystemClock.elapsedRealtime()+10000
+        while(SystemClock.elapsedRealtime()<deadline){
+            val page=AgentScreen.scan(source,pkg)
+            if(page!=null && predicate(page))return page
+            SystemClock.sleep(160)
+        }
+        error("Could not verify expected catalog fixture state")
+    }
+
+    private fun contains(node:AccessibilityNodeInfo?,label:String)=find(node,label,0)!=null
+
+    private fun find(node:AccessibilityNodeInfo?,label:String,depth:Int):AccessibilityNodeInfo? {
+        if(node==null || depth>16)return null
+        if(node.isVisibleToUser && (node.text?.toString()==label || node.contentDescription?.toString()==label))return node
+        for(i in 0 until node.childCount)find(node.getChild(i),label,depth+1)?.let{return it}
+        return null
+    }
+
+    // Simulate the user's explicit clicks only inside this ephemeral fixture.
+    private fun clickFixtureControl(source:()->AccessibilityNodeInfo?,label:String){
+        val deadline=SystemClock.elapsedRealtime()+7000
+        while(SystemClock.elapsedRealtime()<deadline){
+            val node=find(source(),label,0)
+            if(node!=null && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK))return
+            SystemClock.sleep(120)
+        }
+        error("Could not activate known fixture control")
+    }
+
 }

@@ -21,6 +21,10 @@ internal object AgentVisualPerception {
         "add","जोड़ें" -> IconPerception.Glyph.ADD
         "pause","रोकें" -> IconPerception.Glyph.PAUSE
         "play","चलाएँ" -> IconPerception.Glyph.PLAY
+        "menu","मेनू" -> IconPerception.Glyph.MENU
+        "more","more options","overflow","और विकल्प" -> IconPerception.Glyph.MORE
+        "check mark","checkmark","टिक" -> IconPerception.Glyph.CHECK
+        "microphone","mic","माइक्रोफ़ोन","माइक" -> IconPerception.Glyph.MICROPHONE
         else -> null
     }
 

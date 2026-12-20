@@ -26,7 +26,50 @@ final class AgentMediaPolicy {
 
     // Voice/UI may suggest an entry point, never a shutter, save or send operation.
     static boolean knownEntry(String entry) {
-        return "capture".equals(entry) || "pick".equals(entry) || "review".equals(entry);
+        return "capture".equals(entry) || "front-camera".equals(entry) || "pick".equals(entry) || "review".equals(entry);
+    }
+
+    /** One photo, accepted only after the visible camera produces a preview and the user taps. */
+    static final class FrontCapture {
+        private static final long LIVE_MS = 90_000L, SHOT_MS = 8_000L;
+        private final long opened;
+        private long expiry;
+        private int stage; // opening, live, shutter requested, image claimed, closed
+
+        FrontCapture(long now) { opened=now; expiry=now+LIVE_MS; }
+        boolean live(long now) { return stage<4 && now>=opened && now<expiry; }
+        long remaining(long now) { return Math.max(0,expiry-now); }
+        boolean previewFrame(long now) {
+            if(stage!=0 || !live(now)) return false;
+            stage=1; return true;
+        }
+        boolean shutter(long now) {
+            if(stage!=1 || !live(now)) return false;
+            stage=2; expiry=Math.min(expiry,now+SHOT_MS); return true;
+        }
+        boolean claimImage(long now) {
+            if(stage!=2 || !live(now)) return false;
+            stage=3; return true;
+        }
+        boolean complete(long now) {
+            if(stage!=3 || !live(now)) return false;
+            stop(); return true;
+        }
+        void stop() { stage=4; }
+    }
+
+    // For JPEG, Camera2 uses clockwise rotation; Android Display returns the
+    // opposite of OrientationEventListener's angle used in the camera docs.
+    static int frontJpegRotation(int sensorDegrees,int displayDegrees) {
+        return Math.floorMod(sensorDegrees+displayDegrees,360);
+    }
+
+    static int[] fitFrontPreview(int sourceWidth,int sourceHeight,int maxWidth,int maxHeight,
+        int sensorDegrees,int displayDegrees) {
+        boolean swap=Math.floorMod(sensorDegrees-displayDegrees,180)!=0;
+        int w=swap?sourceHeight:sourceWidth, h=swap?sourceWidth:sourceHeight;
+        double scale=Math.min(maxWidth/(double)w,maxHeight/(double)h);
+        return new int[]{Math.max(1,(int)Math.floor(w*scale)),Math.max(1,(int)Math.floor(h*scale))};
     }
 
     static boolean matchesCopy(InputStream input, byte[] expected) throws IOException {

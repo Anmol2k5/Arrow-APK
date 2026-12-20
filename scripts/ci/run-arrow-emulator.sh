@@ -18,7 +18,8 @@ emulator="$ANDROID_HOME/emulator/emulator"
 avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 image='system-images;android-35;google_apis;x86_64'
-# No credentials, owner data, hardware access, assistant role, camera or microphone grants.
+# No credentials, owner data, host cameras/microphones or assistant role.
+# Only the separate Camera2 test may grant permission to the synthetic front lens.
 if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   echo 'This job requires an accessible KVM device; no emulator test ran.' >&2; exit 2
 fi
@@ -45,7 +46,7 @@ serial="emulator-5566"
 if "$adb" devices | grep -q "^$serial[[:space:]]"; then echo 'Reserved emulator serial is already in use' >&2; exit 3; fi
 printf 'no\n' | "$avdmanager" create avd --name arrow-ci --package "$image" --device pixel_4 --force
 "$emulator" -avd arrow-ci -port 5566 -no-window -gpu swiftshader_indirect -no-snapshot -no-audio \
-  -no-boot-anim -camera-front none -camera-back none -cores 2 -memory 2048 > "$report/emulator.log" 2>&1 &
+  -no-boot-anim -camera-front emulated -camera-back none -cores 2 -memory 2048 > "$report/emulator.log" 2>&1 &
 emulator_pid=$!
 cleanup() { kill "$emulator_pid" 2>/dev/null || true; wait "$emulator_pid" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -82,6 +83,27 @@ if ! timeout 150 "${ad[@]}" shell am instrument -w dev.arrow.ci.instrumentation/
   echo "::error::Android instrumentation failed. ${reason:-See instrumentation report}" >&2; failed=1
 fi
 cat "$report/instrumentation.txt"
+# Run real Camera2 against the AVD's synthetic lens, separately from the
+# no-permission suite. Use the normal Android permission dialog, never pm grant.
+camera_profile_failed=0
+if ! timeout 120 "${ad[@]}" shell am instrument -w -e frontCameraOnly true dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/front-camera.txt" ||
+   ! grep -q 'arrow_result=PASS: real emulated front camera' "$report/front-camera.txt" ||
+   ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/front-camera.txt"; then
+  echo '::error::Actual emulated front-camera preview/capture/review verification failed.' >&2
+  camera_profile_failed=1
+fi
+cat "$report/front-camera.txt"
+# Clearing/revoking is scoped to the serial verified above and occurs after
+# instrumentation because permission revocation terminates its target process.
+if ! "${ad[@]}" shell pm revoke com.arrowcompanion.apk android.permission.CAMERA; then
+  echo '::error::Could not revoke synthetic camera scenario permissions.' >&2
+  camera_profile_failed=1
+fi
+if ! "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
+  echo '::error::Could not clear synthetic camera scenario state.' >&2
+  camera_profile_failed=1
+fi
+if ((camera_profile_failed)); then failed=1; fi
 export ANDROID_SERIAL="$serial"
 # Run every committed flow, not just smoke tests added in this lane.
 shopt -s nullglob

@@ -6,6 +6,8 @@ import { ASSISTANT_PROVIDER_LABELS, streamAssistantChat, type AssistantProvider 
 import { converse, SESSION_MS, type VoiceStage } from './handsFreeCore';
 import { nextPhoneSpeechId, stopPhoneSpeech } from './phoneSpeechOwner';
 import { claimVoiceMic } from './voiceWakeLease';
+import { AGENT_STEPS } from './phoneAgentPlan';
+import { appendVoiceDraft, VOICE_DRAFT_MS } from './voiceDraftFollowUp';
 import { type VoiceIntent } from './voiceIntent';
 import { PhoneCommands } from './PhoneCommands';
 import { PhoneAgentPanel } from './PhoneAgentPanel';
@@ -40,7 +42,7 @@ const captions={
 };
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
-export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay|null;beforeStart:()=>void}){
+export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{active:boolean;relay:Relay|null;beforeStart:()=>void;retainLocalDraft?:boolean}){
   const {colors:c}=useArrowTheme();
   const [open,setOpen]=useState(false),[lang,setLang]=useState('en-IN');
   const [local,setLocal]=useState(!relay),[aloud,setAloud]=useState(false);
@@ -48,6 +50,10 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
   const [stage,setStage]=useState<VoiceStage|null>(null),[note,setNote]=useState('');
   const [level,setLevel]=useState<number|undefined>(),[partial,setPartial]=useState('');
   const [turn,setTurn]=useState(['','']),[review,setReview]=useState<VoiceIntent|null>(null);
+  const [draftVersion,setDraftVersion]=useState(0);
+  const [contextUntil,setContextUntil]=useState(0);
+  const [heardStep,setHeardStep]=useState(false);
+  const canExtend=active&&contextUntil>0&&review?.kind==='agent'&&review.steps.length<AGENT_STEPS;
   const lease=useRef<AbortController|null>(null),id=useRef(0),interrupt=useRef(0),speaking=useRef(0);
   const mediaLock=useRef(false),mediaRevision=useRef(0);
   const state=useRef({active,relay});state.current={active,relay};
@@ -55,13 +61,13 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
     const run=lease.current;lease.current=null;run?.abort();
     void stopPhoneSpeech(voice,id.current);id.current=0;speaking.current=0;interrupt.current=0;
     if(manual){
-      ++mediaRevision.current;setReview(null);
+      ++mediaRevision.current;setContextUntil(0);setReview(null);
       // Voice Stop reaches the same native global stop as Settings/Island. Its
       // event subscriber only cancels this local lease and never sends Stop back.
       if(guide?.stopAssistantParticipants)void guide.stopAssistantParticipants().catch(()=>false);
       else void guide?.stopWake?.().catch(()=>false);
     }
-    setStage(null);setPartial('');setLevel(undefined);setNote(message);
+    setStage(null);setHeardStep(false);setPartial('');setLevel(undefined);setNote(message);
   }
   function interruptReply(){
     const mine=speaking.current;
@@ -71,12 +77,12 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
   }
   useIslandActivity(stage==='waiting'||stage==='speaking'?stage:stage?'listening':null,()=>stop(undefined,true),level);
   useEffect(()=>{
-    function clear(){++mediaRevision.current;stop('');setOpen(false);setReview(null);setTurn(['','']);}
+    function clear(){++mediaRevision.current;stop('');setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}
     // In-app picker dialogs also blur Chat. Retain inert draft editors there;
     // the editors invalidate their own tickets. Never retain a live voice lease.
     const blur=AppState.addEventListener('blur',()=>{if(lease.current)clear();});
     const emergency=guide?.addListener?.('onAssistantEmergencyStop',()=>{
-      ++mediaRevision.current;setReview(null);stop('Emergency stop. Start again when ready.');
+      ++mediaRevision.current;setContextUntil(0);setReview(null);stop('Emergency stop. Start again when ready.');
     });
     const change=AppState.addEventListener('change',v=>{if(v!=='active')clear();});
     const sub=voice?.addListener?.('onVoiceProgress',e=>{
@@ -86,7 +92,17 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
     });
     return ()=>{++mediaRevision.current;blur.remove();change.remove();emergency?.remove();sub?.remove();lease.current?.abort();lease.current=null;void stopPhoneSpeech(voice,id.current);};
   },[]);
-  useEffect(()=>{++mediaRevision.current;stop('');setTurn(['','']);setReview(null);setOpen(false);},[active,relay]);
+  useEffect(()=>{
+    ++mediaRevision.current;
+    if(!active)stop('');
+    if(!retainLocalDraft&&!active){setTurn(['','']);setContextUntil(0);setReview(null);setOpen(false);}
+  },[active,retainLocalDraft]);
+  useEffect(()=>{++mediaRevision.current;stop('');setTurn(['','']);setContextUntil(0);setReview(null);setOpen(false);},[relay]);
+  useEffect(()=>{
+    if(!contextUntil)return;
+    const timer=setTimeout(()=>setContextUntil(0),Math.max(0,contextUntil-performance.now()));
+    return ()=>clearTimeout(timer);
+  },[contextUntil]);
   async function start(){
     const offline=local||!relay;
     if(!voice||!active||lease.current||AppState.currentState!=='active')return;
@@ -95,7 +111,7 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
     function check(){if(!owns())throw Error('Inactive session');}
     const timer=setTimeout(()=>{if(owns())stop('Voice session time limit reached.');},duration);
     try{
-      beforeStart();setStage('wake');setNote('');setReview(null);setTurn(['','']);setPartial('');
+      beforeStart();setStage('wake');setNote('');setContextUntil(0);setReview(null);setTurn(['','']);setPartial('');
       const epoch=await guide?.assistantStopEpoch?.();check();
       async function ensure(){
         check();if(epoch!==undefined && await guide?.assistantStopEpoch?.()!==epoch)throw Error('Emergency stop');
@@ -122,7 +138,7 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
         },
         ask:async(messages,onDelta)=>{await ensure();if(offline||!relay)throw Error('No relay session');
           return streamAssistantChat({...relay,messages,signal:run.signal,onDelta});},
-        route:intent=>{check();handedOff=true;setReview(intent);},
+        route:intent=>{check();handedOff=true;setReview(intent);setDraftVersion(v=>v+1);setContextUntil(intent.kind==='agent'?performance.now()+VOICE_DRAFT_MS:0);},
         stage:value=>{check();setStage(value);setPartial('');setLevel(undefined);},
         display:(q,a)=>{check();setTurn([q,a]);},pause:()=>sleep(500),
       });
@@ -135,7 +151,36 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
     }catch{if(owns())stop('Session interrupted. Check the installed offline language, microphone and selected connection.');}
     finally{clearTimeout(timer);if(lease.current===run)stop();}
   }
-  async function reviewMedia(entry:'capture'|'pick'|'review'){
+  async function captureFollowUp(){
+    if(!voice||!canExtend||review?.kind!=='agent'||lease.current||AppState.currentState!=='active')return;
+    const created=contextUntil-VOICE_DRAFT_MS;
+    if(!Number.isFinite(created)||performance.now()>=contextUntil)return;
+    const run=new AbortController();lease.current=run;
+    const own=()=>lease.current===run&&state.current.active&&AppState.currentState==='active';
+    const timer=setTimeout(()=>{if(own())stop('Follow-up window closed. Your earlier draft was not changed.');},Math.min(22_000,contextUntil-performance.now()));
+    try{
+      setHeardStep(true);setStage('question');setNote('');setPartial('');setLevel(undefined);
+      const perm=await getRecordingPermissionsAsync();
+      if(!own())return;
+      if(!perm.granted){stop('Allow microphone access, then retry. Your earlier draft was not changed.');return;}
+      const epoch=await guide?.assistantStopEpoch?.();if(!own())return;
+      const mine=id.current=nextPhoneSpeechId();
+      const phrase=await (voice.dictateWithSilence?voice.dictateWithSilence(lang,mine,silence):voice.dictate(lang,mine));
+      if(!own())return;
+      if(epoch!==undefined && await guide?.assistantStopEpoch?.()!==epoch){
+        if(own())stop('Emergency stop. No draft step added.');return;
+      }
+      if(!own())return;
+      const result=appendVoiceDraft(review.steps,phrase,created,performance.now());
+      if(result.kind==='stop'){stop(undefined,true);return;}
+      if(result.kind==='steps'){
+        setReview({kind:'agent',steps:result.steps});setDraftVersion(v=>v+1);
+        stop('Added a local draft step. Choose an app and review the complete plan.');
+      }else stop(result.kind==='expired'?'Follow-up window closed. Your earlier draft was not changed.':'Try “then scroll down” or “phir search mein electric cars likho.” Your earlier draft was not changed.');
+    }catch{if(own())stop('Could not hear the next step. Your earlier draft was not changed.');}
+    finally{clearTimeout(timer);if(lease.current===run)stop();}
+  }
+  async function reviewMedia(entry:'capture'|'pick'|'review'|'front-camera'){
     if(!active||mediaLock.current||AppState.currentState!=='active')return;
     const ticket=++mediaRevision.current;mediaLock.current=true;
     try{
@@ -144,13 +189,13 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
     }catch{if(mediaRevision.current===ticket)setNote('Could not open photo review.');}
     finally{mediaLock.current=false;}
   }
-  if(!voice||!active)return null;
+  if(!voice||(!active&&!retainLocalDraft))return null;
   return <View style={{gap:8}}>
     {!open?<TeachButton label="Hey Arrow · hands-free" onPress={()=>setOpen(true)}/>:<>
       <Text style={{color:c.text}}>Say “Hey Arrow” or “हे एरो”. Phone commands open a local review; voice alone never authorizes a phone action. Say “Arrow ruk ja” while listening, or tap Stop anytime.</Text>
       <Text style={{color:c.muted}}>Keep Chat open. Six turns maximum. Hindi, English and mixed speech depend on the installed offline recognizer. Nearby voices can trigger requests.</Text>
       <Text style={{color:c.text}}>{local||!relay?'Phone commands only. No relay or network speech fallback.':'Chat questions and recent turns auto-send to '+ASSISTANT_PROVIDER_LABELS[relay.provider]+' via '+relay.endpoint+'. No audio or screen is sent.'}</Text>
-      {stage?<><Text accessibilityLiveRegion="polite" style={{color:c.text}}>{captions[stage]}</Text>
+      {stage?<><Text accessibilityLiveRegion="polite" style={{color:c.text}}>{heardStep?'Listening for one local draft step':captions[stage]}</Text>
         {!!partial&&<Text style={{color:c.muted}}>Heard locally: {partial}</Text>}
         {stage==='speaking'&&<TeachButton label="Interrupt reply and listen" onPress={interruptReply}/>}
         <TeachButton primary label="Stop hands-free" onPress={()=>stop(undefined,true)}/></>:<>
@@ -163,11 +208,12 @@ export function HandsFree({active,relay,beforeStart}:{active:boolean;relay:Relay
       </>}
       {!!note&&<Text style={{color:c.muted}}>{note}</Text>}
       {turn.map((line,i)=>line?<Text selectable key={i} style={{color:c.text}}>{line}</Text>:null)}
-      {review?.kind==='launcher'&&<PhoneCommands active={active} initialDraft={review.draft}/>}
-      {review?.kind==='agent'&&<><Text style={{color:c.muted}}>Requires the Overlay build and an app you choose. Review the steps below. If the panel is unavailable, nothing executes.</Text><PhoneAgentPanel active={active} initialSteps={review.steps}/></>}
-      {review?.kind==='media'&&<TeachButton label="Open local photo review" onPress={()=>void reviewMedia(review.entry)}/>}
-      {!!review&&<TeachButton label="Discard voice request" onPress={()=>{++mediaRevision.current;setReview(null);setNote('Request discarded.');}}/>}
-      <TeachButton label="Close hands-free" onPress={()=>{stop('');setOpen(false);setReview(null);setTurn(['','']);}}/>
+      {canExtend&&!stage&&<TeachButton label="Add a spoken draft step" onPress={()=>void captureFollowUp()}/>}
+      {review?.kind==='launcher'&&!stage&&<PhoneCommands active={active} initialDraft={review.draft}/>}
+      {review?.kind==='agent'&&!stage&&<><Text style={{color:c.muted}}>Requires the Overlay build and an app you choose. Review the steps below. If the panel is unavailable, nothing executes.</Text><PhoneAgentPanel key={draftVersion} active={active} initialSteps={review.steps} onAppPicked={()=>setContextUntil(0)}/></>}
+      {review?.kind==='media'&&!stage&&<TeachButton label="Open local photo review" onPress={()=>void reviewMedia(review.entry)}/>}
+      {!!review&&<TeachButton label="Discard voice request" onPress={()=>{++mediaRevision.current;setContextUntil(0);setReview(null);stop('Request discarded.');}}/>}
+      <TeachButton label="Close hands-free" onPress={()=>{stop('');setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}}/>
     </>}
   </View>;
 }

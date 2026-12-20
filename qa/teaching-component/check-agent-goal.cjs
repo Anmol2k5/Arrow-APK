@@ -37,6 +37,17 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    assert.ok(field,name);await R.act(async()=>field.props.onChangeText(s));};
  try{
    await press('Open Phone Agent');await press('Choose app for agent');await press('Draft steps from a goal');
+   await fill('Goal, e.g. Search for electric cars, then scroll','Scroll');
+   await press('Preview offline draft');
+   assert.match(text(ui.root),/Which way: scroll down or scroll up/);
+   await fill('Goal, e.g. Search for electric cars, then scroll','Search for electric cars');
+   await press('Preview offline draft');
+   assert.equal(requests.length,0);assert.equal(launches.length,0);
+   assert.match(text(ui.root),/Draft made on this phone/);
+   await press('Use offline draft');assert.match(text(ui.root),/Enter “electric cars” in Search/);
+   assert.equal(requests.length,0);assert.equal(launches.length,0);
+   await press('Remove step 1');
+   await press('Draft steps from a goal');
    await fill('Goal, e.g. Search for electric cars, then scroll','Search for electric cars');
    await fill('HTTPS relay address','https://relay.example');await fill('Relay access token',token);
    await press('Review goal request');

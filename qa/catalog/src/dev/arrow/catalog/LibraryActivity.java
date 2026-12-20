@@ -2,17 +2,52 @@ package dev.arrow.catalog;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.app.AlertDialog;
 import android.widget.*;
 
 /** Offline synthetic data, isolated from the Arrow application. */
 public final class LibraryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        Button browse=new Button(this);
-        browse.setText("Browse books");
-        browse.setAllCaps(false);
-        browse.setOnClickListener(v -> catalog());
-        setContentView(browse);
+        openLobby(false);
+    }
+    private Button button(String text, Runnable onClick) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setOnClickListener(v -> onClick.run());
+        return b;
+    }
+    private void openLobby(boolean duplicate) {
+        LinearLayout lobby = new LinearLayout(this);
+        lobby.setOrientation(LinearLayout.VERTICAL);
+        lobby.setPadding(30, 120, 30, 120);
+        lobby.addView(button("Browse books", () -> {
+            TextView loading = new TextView(this);
+            loading.setText("Catalog loading");
+            setContentView(loading);
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed() && loading.isAttachedToWindow()) catalog();
+            }, 740);
+        }));
+        if (duplicate) lobby.addView(button("Browse books", () -> {
+            TextView wrong = new TextView(this);
+            wrong.setText("Wrong fixture destination");
+            setContentView(wrong);
+        }));
+        lobby.addView(button("Switch layout", () -> openLobby(!duplicate)));
+        lobby.addView(button("Show account screen", () -> {
+            EditText password = new EditText(this);
+            password.setHint("Password");
+            password.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
+                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            password.setShowSoftInputOnFocus(false);
+            new AlertDialog.Builder(this).setTitle("Fixture account screen").setView(password)
+                    .setNegativeButton("Dismiss", null).show();
+        }));
+        setContentView(lobby);
     }
     private void catalog() {
         LinearLayout root=new LinearLayout(this);

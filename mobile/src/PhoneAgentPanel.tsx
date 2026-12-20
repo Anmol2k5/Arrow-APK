@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { assistantTaskStatus } from './assistantControlStatus';
 import { useArrowTheme } from './arrowTheme';
 import { PhoneAgentGoalComposer } from './PhoneAgentGoalComposer';
 import { pickedApp, type PickedApp } from './phoneCommandCore';
@@ -20,10 +21,10 @@ type Guide = {
 const guide = Platform.OS==='android' && Number(Platform.Version)>=33
   ? requireOptionalNativeModule<Guide>('ArrowPhoneGuide') : null;
 
-export function PhoneAgentPanel({active,initialSteps}:{active:boolean;initialSteps?:readonly AgentStep[]}) {
+export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{active:boolean;initialSteps?:readonly AgentStep[];requested?:boolean;onAppPicked?:()=>void}) {
   const {colors:c}=useArrowTheme();
   const [status,setStatus]=useState<(Status & {overlay:boolean; shortcut:boolean})|null>(null);
-  const [open,setOpen]=useState(initialSteps!==undefined), [busy,setBusy]=useState(false), [note,setNote]=useState('');
+  const [open,setOpen]=useState(initialSteps!==undefined || !!requested), [busy,setBusy]=useState(false), [note,setNote]=useState('');
   const [app,setApp]=useState<PickedApp|null>(null), [steps,setSteps]=useState<readonly AgentStep[]>([]);
   const [verb,setVerb]=useState<'tap'|'type'>('tap'), [value,setValue]=useState('');
   const [mode,setMode]=useState<AgentMode>('guide');
@@ -38,6 +39,7 @@ export function PhoneAgentPanel({active,initialSteps}:{active:boolean;initialSte
   function reset(){
     cancelReview();setMode('guide');setApp(null);setSteps([]);setVerb('tap');setValue('');setNote('');
   }
+  useEffect(()=>{if(active&&requested)setOpen(true);},[active,requested]);
   async function refresh(){
     if(!guide?.agentStatus || !foreground())return;
     const request=++refreshId.current;
@@ -94,7 +96,7 @@ export function PhoneAgentPanel({active,initialSteps}:{active:boolean;initialSte
         if(alive.current&&version.current===id&&picked){
           if(picked.packageName!==app?.packageName)reset();
           if(!app && seed.current){setSteps(seed.current);seed.current=undefined;}
-          setApp(picked);
+          setApp(picked);onAppPicked?.();
         }
       }else if(action==='overlay'){
         if(!await guide.openSystemShortcutPermission())throw Error();
@@ -134,9 +136,14 @@ export function PhoneAgentPanel({active,initialSteps}:{active:boolean;initialSte
       <Text style={{fontWeight:'700',color:primary?c.onAccent:c.navy}}>{label}</Text>
     </Pressable>;
   const ready=status.overlay&&status.connected&&!status.shortcut;
+  const progress=assistantTaskStatus(status);
   return <View style={[s.panel,{backgroundColor:c.paper,borderColor:c.border}]}>
     <Text accessibilityRole="header" style={title}>Phone Agent</Text>
     {!open&&!status.running?<>{button('Open Phone Agent',()=>setOpen(true),true)}</>:<>
+      {!!progress&&(progress.phase||progress.progress)&&
+        <Text accessibilityLiveRegion="polite" style={{color:c.text}}>
+          {[progress.phase,progress.progress].filter(Boolean).join(' · ')}
+        </Text>}
       {!!status.message&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{status.message}</Text>}
       {status.running?button('Stop Phone Agent',()=>void run('stop'),true):<>
         <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. Arrow may suggest opening Search or scrolling based on the current screen. Guide only explains; Assist can act once per approval. On Android 14+, you can separately approve one local screenshot of that window to locate missing text. Use Stop to cancel future actions.</Text>

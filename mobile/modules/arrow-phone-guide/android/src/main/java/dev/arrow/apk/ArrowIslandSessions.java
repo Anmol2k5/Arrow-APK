@@ -18,7 +18,8 @@ public final class ArrowIslandSessions {
     public enum Phase {
         STARTING("Starting"), WAKE_ENABLED("Wake word on"), LISTENING("Listening"), THINKING("Thinking"),
         SPEAKING("Speaking"), READING_SCREEN("Reading screen"), PLANNING("Planning"),
-        EXECUTING("Running step"), WAITING_CONFIRMATION("Waiting for review"), PAUSED("Paused");
+        EXECUTING("Running step"), VERIFYING("Checking result"), RECOVERING("Needs another route"),
+        WAITING_CONFIRMATION("Waiting for review"), PAUSED("Paused"), COMPLETE("Plan steps finished");
         public final String label;
         Phase(String label) { this.label = label; }
     }

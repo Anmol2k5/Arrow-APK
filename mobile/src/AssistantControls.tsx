@@ -1,4 +1,6 @@
 import { requireOptionalNativeModule } from 'expo';
+import { getRecordingPermissionsAsync } from 'expo-audio';
+import { assistantPermissions } from './assistantControlStatus';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { stopCurrentIslandActivity } from './ActivityIsland';
@@ -6,6 +8,8 @@ import { useArrowTheme } from './arrowTheme';
 
 type WakeStatus = Readonly<{ available: boolean; state: string }>;
 type AssistantNative = {
+  systemShortcutStatus?: () => Promise<unknown>;
+  agentStatus?: () => Promise<{available:boolean;connected:boolean;running:boolean}>;
   assistantWakeStatus?: () => Promise<WakeStatus>;
   openAssistantWakeSettings?: () => Promise<boolean>;
   stopAssistantParticipants?: () => Promise<boolean>;
@@ -32,25 +36,44 @@ export function subscribeToAssistantStop() {
   } catch { return undefined; }
 }
 
-export function AssistantControls({ active }: { active: boolean }) {
+export function usePhoneAgentAvailable(active: boolean):boolean {
+  const [available,setAvailable]=useState(false);
+  useEffect(()=>{
+    if(!active)return;
+    let live=true;
+    void native?.agentStatus?.().then(value=>{if(live) setAvailable(value?.available===true);},()=>{if(live)setAvailable(false);});
+    return ()=>{live=false;};
+  },[active]);
+  return active&&available;
+}
+
+export function AssistantControls({ active, onPhoneAgent, onVoice }: {
+  active: boolean; onPhoneAgent?:()=>void; onVoice?:()=>void;
+}) {
   const { colors } = useArrowTheme();
   const [wake, setWake] = useState<WakeStatus>();
+  const [access,setAccess]=useState<ReturnType<typeof assistantPermissions>>();
+  const hasAgent=usePhoneAgentAvailable(active);
   const [note, setNote] = useState('');
   const epoch = useRef(0);
   const pending = useRef(false);
   useEffect(() => {
     if (!active) return;
     const id = ++epoch.current;
-    const refresh = () => {
+    let sequence=0;
+    const refresh = async () => {
       if (AppState.currentState !== 'active') return;
-      void native?.assistantWakeStatus?.().then(
-        result => { if (epoch.current === id) setWake(result); },
-        () => { if (epoch.current === id) setWake(undefined); },
-      );
+      const request=++sequence;
+      const [nextWake,microphone,overlay,agent]=await Promise.allSettled([
+        native?.assistantWakeStatus?.(),getRecordingPermissionsAsync(),native?.systemShortcutStatus?.(),native?.agentStatus?.(),
+      ]);
+      if(epoch.current!==id || request!==sequence||AppState.currentState!=='active')return;
+      const settled=<T,>(r:PromiseSettledResult<T>)=>r.status==='fulfilled'?r.value:undefined;
+      setWake(settled(nextWake));setAccess(assistantPermissions({microphone:settled(microphone),overlay:settled(overlay),agent:settled(agent)}));
     };
     refresh();
     const state = AppState.addEventListener('change', next => { if (next === 'active') refresh(); });
-    const timer = setInterval(refresh, 2_000);
+    const timer = setInterval(()=>{void refresh();}, 2_000);
     return () => { ++epoch.current; state.remove(); clearInterval(timer); };
   }, [active]);
 
@@ -86,6 +109,16 @@ export function AssistantControls({ active }: { active: boolean }) {
   return <View style={[styles.panel, { borderColor: colors.border, backgroundColor: colors.paper }]}>
     <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Assistant controls</Text>
     <Text style={{ color: colors.muted }}>Stop active voice, wake listening, and Phone Agent sessions.</Text>
+    {!!access&&<View accessibilityLabel="Assistant access status">
+      {access.map(row=><Text key={row.label} style={{color:colors.text}}>{row.label} · {row.state}</Text>)}
+    </View>}
+    <Text accessibilityRole="header" style={{color:colors.text,fontWeight:'700'}}>What the assistant can use</Text>
+    <Text style={{color:colors.muted}}>Guide suggests an action. Assist waits for your approval before acting. Each reviewed task is limited to one app you pick on this device. Passwords, purchases, and other protected actions stay outside the agent.</Text>
+    <Text style={{color:colors.muted}}>Screen content stays local. A separate chat or task-draft review names the provider before sending any text. Manage opt-in history in Privacy below.</Text>
+    <View style={styles.row}>
+      {hasAgent&&onPhoneAgent&&<Pressable accessibilityRole="button" style={[styles.button,{backgroundColor:colors.soft}]} onPress={onPhoneAgent}><Text style={{color:colors.text,fontWeight:'700'}}>Review Phone Agent settings</Text></Pressable>}
+      {onVoice&&Platform.OS==='android'&&Number(Platform.Version)>=33&&<Pressable accessibilityRole="button" style={[styles.button,{backgroundColor:colors.soft}]} onPress={onVoice}><Text style={{color:colors.text,fontWeight:'700'}}>Open Chat voice controls</Text></Pressable>}
+    </View>
     {wake?.available && <>
       <Text style={{ color: colors.muted }}>Optional Hey Arrow listening uses a local enrolled voice sample. Android shows a notification while the microphone is active.</Text>
       <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>

@@ -20,7 +20,7 @@ import { PromptSkills } from './PromptSkills';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { SketchStudio } from './SketchStudio';
 import { ActivityIsland } from './ActivityIsland';
-import { AssistantControls, subscribeToAssistantStop } from './AssistantControls';
+import { AssistantControls, subscribeToAssistantStop, usePhoneAgentAvailable } from './AssistantControls';
 import { SystemShortcutOverlay, takeShortcutDestination } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
@@ -558,15 +558,16 @@ function ArrowHome() {
   const canUseFloating = onPhone && foreground && floatingEnabled;
   const compactActive = nav.quick && canUseFloating;
   const activePhoneTab = (tab: PhoneTab) => foreground && phoneInteractionActive(nav, tab);
+  const phoneAgentReady = usePhoneAgentAvailable(activePhoneTab('home'));
 
   useEffect(() => {
     if (onPhone) phoneScroll.current?.scrollTo({ y: 0, animated: false });
   }, [onPhone, nav.tab]);
 
-  const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'>();
+  const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'|'Agent'>();
   const locating = useRef<typeof shortcut>(undefined);
-  const offsets = useRef<Partial<Record<'Draw'|'Explain'|'Control',number>>>({});
-  function locate(tool:'Draw'|'Explain'|'Control', y:number) {
+  const offsets = useRef<Partial<Record<'Draw'|'Explain'|'Control'|'Agent',number>>>({});
+  function locate(tool:'Draw'|'Explain'|'Control'|'Agent', y:number) {
     offsets.current[tool]=y;
     if(shortcut===tool && locating.current===tool){
       locating.current=undefined;
@@ -607,6 +608,12 @@ function ArrowHome() {
     Keyboard.dismiss();
     setFocusTasks(false);
     dispatch({ type: 'tab', tab });
+  }
+
+  function openPhoneAgent(){
+    go('home');
+    locating.current='Agent';
+    setShortcut('Agent');
   }
 
   function revealChatSection(view:ComponentRef<typeof View>) {
@@ -735,10 +742,11 @@ function ArrowHome() {
               <Text style={styles.heroDescription}>Ask a question, understand a screenshot, or open a local tool. No PC pairing required.</Text>
               <View style={styles.flowRow}>
                 <Button title="Start a chat" onPress={() => go('chat')} />
+                {phoneAgentReady && <Button title="Go to Phone Agent" secondary onPress={openPhoneAgent} />}
                 {phoneGuideAvailable && <Button title="Ask about a screen" secondary onPress={openGuide} />}
               </View>
             </View>
-            <HomeWorkspace control={shortcut==='Control'} locate={y=>locate('Control',y)} active={activePhoneTab('home')} onDraft={(text) => {
+            <HomeWorkspace control={shortcut==='Control'} locate={y=>locate('Control',y)} agent={shortcut==='Agent'} locateAgent={y=>locate('Agent',y)} active={activePhoneTab('home')} onDraft={(text) => {
               setExternalDraft({ id: ++draftSequence.current, text }); go('chat');
             }} onChat={() => go('chat')} onSkills={() => go('skills')} onTasks={openTaskPlan} />
             <View style={styles.panel}>
@@ -806,7 +814,7 @@ function ArrowHome() {
                 <Button title="Open Android app settings" secondary onPress={() => { void Linking.openSettings().catch(() => Alert.alert('Settings', 'Could not open app settings.')); }} />
               </View>
             </View>
-            <AssistantControls active={activePhoneTab('settings')} />
+            <AssistantControls active={activePhoneTab('settings')} onPhoneAgent={openPhoneAgent} onVoice={()=>go('chat')} />
             <SystemShortcutOverlay active={activePhoneTab('settings')} />
             <AssistantLocalData active={activePhoneTab('settings')} section="settings" />
             {deviceFixtureAvailable && <View style={styles.panel}>

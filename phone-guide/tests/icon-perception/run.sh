@@ -11,7 +11,10 @@ fixtures=(
  'SEARCH actions/system-search' 'BACK actions/go-previous' 'CLOSE ui/window-close'
  'ADD actions/list-add' 'PAUSE actions/media-playback-pause' 'PLAY actions/media-playback-start'
  'UNKNOWN actions/document-save' 'UNKNOWN actions/edit-delete' 'UNKNOWN actions/edit-copy'
- 'UNKNOWN actions/mail-send' 'UNKNOWN actions/go-home' 'UNKNOWN actions/open-menu'
+ 'UNKNOWN actions/mail-send' 'UNKNOWN actions/go-home' 'MENU actions/open-menu'
+ 'MORE actions/view-more' 'MORE actions/view-more-horizontal' 'MICROPHONE devices/audio-input-microphone'
+ 'UNKNOWN status/microphone-disabled' 'UNKNOWN actions/list-remove' 'UNKNOWN actions/edit-find-replace'
+ 'UNKNOWN status/dialog-information'
  'UNKNOWN actions/view-refresh' 'UNKNOWN ui/checkbox-checked' 'UNKNOWN ui/radio'
 )
 raster() {

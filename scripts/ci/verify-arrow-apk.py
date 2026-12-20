@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from apk_camera_profile import validate_camera_manifest
 from apk_feature_profile import validate_nano_manifest
 from apk_overlay_profile import validate_overlay_manifest
 from apk_wake_profile import validate_wake_manifest
@@ -84,6 +85,7 @@ for attr in ('canPerformGestures', 'canTakeScreenshot'):
 permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permission')}
 assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
 try:
+    validate_camera_manifest(root, permissions)
     validate_nano_manifest('base' if mode == 'overlay' else mode, permissions, uses.get(ns + 'minSdkVersion'))
     validate_overlay_manifest(mode, root, permissions)
     validate_wake_manifest(mode, root, permissions)
@@ -143,6 +145,7 @@ with zipfile.ZipFile(apk) as archive:
         b'Ldev/arrow/apk/LocalAssistantVoice;',
         b'Ldev/arrow/apk/BluetoothSettingsObserver;',
         b'Ldev/arrow/apk/DeviceFixtureActivity;',
+        b'Ldev/arrow/apk/ArrowFrontCameraActivity;',
         b'Ldev/arrow/apk/clipboard/ArrowChatClipboardModule;',
         b'Ldev/arrow/localmodel/ArrowLocalModelModule;',
         b'openApprovedSetting',

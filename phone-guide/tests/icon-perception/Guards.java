@@ -21,6 +21,16 @@ public final class Guards {
         unknown(pixels,w,h); // clipped or nonuniform border
         for(int i=0;i<pixels.length;i++)pixels[i]=unchanged[i]==0xffffffff?0xffefefef:0xffeaeaea;
         unknown(pixels,w,h); // sub-threshold contrast
+        // Bare check marks can yield guidance, but a check enclosed in a filled button is unknown.
+        Arrays.fill(pixels,0xffffffff);
+        for(int y=9;y<39;y++)for(int x=9;x<39;x++) {
+            double dx=x-24,dy=y-24;
+            if(dx*dx+dy*dy<225 && !(x>=16&&x<=32&&Math.abs(y-(x<21?x+3:45-x))<=1)) pixels[y*w+x]=0xff000000;
+        }
+        unknown(pixels,w,h);
+        // Two or four horizontal marks are not a three-line menu or three-dot overflow.
+        Arrays.fill(pixels,0xffffffff);for(int y:new int[]{12,20,28,36})for(int x=12;x<35;x++)pixels[y*w+x]=0xff000000;
+        unknown(pixels,w,h);
         ScreenReadRevision revision=new ScreenReadRevision();
         revision.begin(10,12);
         revision.changed(10,33,false);
