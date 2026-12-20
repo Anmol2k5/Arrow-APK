@@ -1,0 +1,66 @@
+package dev.arrow.apk
+
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import dev.arrow.phone.AgentVisualHint
+import dev.arrow.phone.IconPerception
+import java.util.Locale
+
+/**
+ * Isolated, explicitly approved read of one selected window. Only unlabelled,
+ * non-sensitive semantic affordances get matched. A visual hypothesis is never
+ * converted into a Target or passed to AgentScreen.perform().
+ */
+internal object AgentVisualPerception {
+    private val matching=java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun requested(name:String):IconPerception.Glyph? = when(name.trim().lowercase(Locale.ROOT)) {
+        "search","खोज","खोजें" -> IconPerception.Glyph.SEARCH
+        "back","वापस" -> IconPerception.Glyph.BACK
+        "close","बंद" -> IconPerception.Glyph.CLOSE
+        "add","जोड़ें" -> IconPerception.Glyph.ADD
+        "pause","रोकें" -> IconPerception.Glyph.PAUSE
+        "play","चलाएँ" -> IconPerception.Glyph.PLAY
+        else -> null
+    }
+
+    fun locate(bitmap: Bitmap, query:String, page:AgentScreenPolicy.Page, current:()->Boolean, done:(String)->Unit) {
+        if (!current()) {bitmap.recycle(); return}
+        val wanted=requested(query)
+        if(wanted==null) {AgentVisualHint.locate(bitmap,query){done(it)};return}
+        if(!matching.compareAndSet(false,true)){bitmap.recycle();done("A visual lookup is already running. Try again.");return}
+        val main=Handler(Looper.getMainLooper())
+        Thread({
+            val hint=try {pixelHint(bitmap,page,wanted)}catch(_:RuntimeException){null}finally{matching.set(false)}
+            main.post {
+                if(!current()){bitmap.recycle();return@post}
+                // An actual OCR match takes precedence. Ambiguity never authorizes an action.
+                AgentVisualHint.locate(bitmap,query,hint){done(it)}
+            }
+        },"ArrowLocalIcon").start()
+    }
+
+    private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,want:IconPerception.Glyph):String? {
+        val frame=page.frame
+        if(bmp.width!=frame.right-frame.left||bmp.height!=frame.bottom-frame.top)return null
+        val nodes=page.nodes.filter{n -> n.tap && !n.edit && !n.unsafe && n.labels.isEmpty() &&
+            page.nodes.none{it.path.startsWith(n.path+"/") && (it.unsafe||it.edit||it.tap||it.labels.isNotEmpty())}}
+        // Refuse rather than pick only the first few. Duplicate hypotheses must abstain.
+        if(nodes.size !in 1..12)return null
+        var match:String?=null
+        for(n in nodes){
+            val b=n.box;val x=b.left-frame.left;val y=b.top-frame.top
+            val w=b.right-b.left;val h=b.bottom-b.top
+            if(w !in 10..256||h !in 10..256||x<0||y<0||x+w>bmp.width||y+h>bmp.height)return null
+            val pixels=IntArray(w*h)
+            val glyph=try{bmp.getPixels(pixels,0,w,x,y,w,h);IconPerception.classify(pixels,w,h).glyph}
+                finally{pixels.fill(0)}
+            if(glyph!=want)continue
+            if(match!=null)return null
+            val row=arrayOf("upper","middle","lower")[(y*2+h)*3/(2*bmp.height)]
+            val col=arrayOf("left","center","right")[(x*2+w)*3/(2*bmp.width)]
+            match="Possible "+want.name.lowercase(Locale.ROOT)+" icon in the "+row+" "+col+" of this window. Check manually; no tap was sent."
+        }
+        return match
+    }
+}

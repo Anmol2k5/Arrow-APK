@@ -20,6 +20,7 @@ import { PromptSkills } from './PromptSkills';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { SketchStudio } from './SketchStudio';
 import { ActivityIsland } from './ActivityIsland';
+import { AssistantControls, subscribeToAssistantStop } from './AssistantControls';
 import { SystemShortcutOverlay, takeShortcutDestination } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
@@ -805,6 +806,7 @@ function ArrowHome() {
                 <Button title="Open Android app settings" secondary onPress={() => { void Linking.openSettings().catch(() => Alert.alert('Settings', 'Could not open app settings.')); }} />
               </View>
             </View>
+            <AssistantControls active={activePhoneTab('settings')} />
             <SystemShortcutOverlay active={activePhoneTab('settings')} />
             <AssistantLocalData active={activePhoneTab('settings')} section="settings" />
             {deviceFixtureAvailable && <View style={styles.panel}>
@@ -848,6 +850,7 @@ function ArrowHome() {
 }
 
 export default function App() {
+  useEffect(subscribeToAssistantStop, []);
   return <SafeAreaProvider><ArrowThemeProvider><ArrowHome /></ArrowThemeProvider></SafeAreaProvider>;
 }
 

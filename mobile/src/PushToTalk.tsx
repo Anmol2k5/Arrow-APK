@@ -2,11 +2,20 @@ import {
   getRecordingPermissionsAsync, RecordingPresets, requestRecordingPermissionsAsync,
   setAudioModeAsync, useAudioRecorder,
 } from 'expo-audio';
+import { requireOptionalNativeModule } from 'expo';
 import { File } from 'expo-file-system';
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, Text } from 'react-native';
 
 import { maxAudioBytes } from './connection';
+
+type PairedVoiceNative = {
+  acquirePairedVoiceMic?: () => Promise<string | null>;
+  releasePairedVoiceMic?: (token: string) => Promise<void>;
+  addListener?: (event: 'onAssistantEmergencyStop', listener: () => void) => { remove: () => void };
+};
+const voiceNative = Platform.OS === 'android'
+  ? requireOptionalNativeModule<PairedVoiceNative>('ArrowPhoneGuide') : null;
 
 const recordingOptions = {
   ...RecordingPresets.HIGH_QUALITY,
@@ -25,6 +34,7 @@ type Capture = {
   discarded: boolean;
   prepared: boolean;
   previousUri: string | null;
+  micLease?: string;
   uri?: string | null;
   startedAt?: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -51,6 +61,13 @@ export function PushToTalk({ enabled, onClip, onError, onBusyChange }: {
     if (!permission.granted) {
       currentProps.current.onError('Enable microphone access for Arrow in your phone settings.');
       return;
+    }
+    if (current.released || AppState.currentState !== 'active') return;
+    // A reviewed, foreground PC recording must not compete with the optional wake microphone.
+    if (voiceNative?.acquirePairedVoiceMic) {
+      const lease = await voiceNative.acquirePairedVoiceMic();
+      if (!lease) throw new Error('Assistant microphone still active');
+      current.micLease = lease;
     }
     if (current.released || AppState.currentState !== 'active') return;
     await setAudioModeAsync({ allowsRecording: true, allowsBackgroundRecording: false, shouldPlayInBackground: false });
@@ -106,6 +123,8 @@ export function PushToTalk({ enabled, onClip, onError, onBusyChange }: {
         // The native recorder uses the app's cache directory.
       }
       await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      const microphone = current.micLease;
+      if (microphone) await voiceNative?.releasePairedVoiceMic?.(microphone).catch(() => {});
       if (capture.current === current) capture.current = null;
       if (mounted.current) {
         setPhase('idle');
@@ -138,8 +157,12 @@ export function PushToTalk({ enabled, onClip, onError, onBusyChange }: {
     const change = AppState.addEventListener('change', (state) => {
       if (state !== 'active' && capture.current) void finish(capture.current, true);
     });
+    const stop = voiceNative?.addListener?.('onAssistantEmergencyStop', () => {
+      if (capture.current) void finish(capture.current, true);
+    });
     return () => {
       mounted.current = false;
+      stop?.remove();
       change.remove();
       if (capture.current) void finish(capture.current, true);
     };

@@ -18,3 +18,13 @@ test('agent launch requires the reviewed picker handle, same plan and fresh appr
 test('agent drafts reject credentials, extra actions and arbitrary typing',()=>{
  for(const row of [{...tap,action:'send'},{...tap,label:'a\nb'},{...type,label:'Message'},{...type,text:'123456'},{...type,text:'password'},{...scroll,text:'abc'}])assert.equal(agentStep(row),null);
 });
+
+test('guide vs assist is bound to the launch review; unrecognized mode cannot be launched',()=>{
+  for (const mode of ['guide','assist']) {
+    const reviewed=reviewAgentPlan(app,[tap],1,mode);
+    assert.equal(agentLaunch(reviewed,reviewed,2).mode,mode);
+    assert.equal(agentLaunch(reviewed,{...reviewed,mode:mode==='guide'?'assist':'guide'},2),null);
+  }
+  assert.equal(reviewAgentPlan(app,[],0,'auto'),null);
+  assert.equal(reviewAgentPlan(app,[],0,null),null);
+});

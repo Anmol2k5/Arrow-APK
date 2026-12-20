@@ -8,8 +8,10 @@ export type AgentStep = Readonly<{
   label: string;
   text: string;
 }>;
+export type AgentMode = 'guide' | 'assist';
 export type AgentReview = Readonly<{
   app: PickedApp;
+  mode: AgentMode;
   steps: readonly AgentStep[];
   started: number;
 }>;
@@ -41,20 +43,20 @@ export function describeStep(step:AgentStep): string {
   }
 }
 
-export function reviewAgentPlan(rawApp:unknown, rows:unknown, now:number): AgentReview|null {
+export function reviewAgentPlan(rawApp:unknown, rows:unknown, now:number, mode:unknown='assist'): AgentReview|null {
   const app = pickedApp(rawApp);
-  if (!app || unsafe.test(app.label) || !Array.isArray(rows) || rows.length > AGENT_STEPS || !Number.isFinite(now) || now < 0) return null;
+  if ((mode!=='assist' && mode!=='guide') || !app || unsafe.test(app.label) || !Array.isArray(rows) || rows.length > AGENT_STEPS || !Number.isFinite(now) || now < 0) return null;
   const steps:AgentStep[] = [];
   for (const row of rows) {
     const step = agentStep(row);
     if (!step) return null;
     steps.push(step);
   }
-  return Object.freeze({app:Object.freeze(app),steps:Object.freeze(steps),started:now});
+  return Object.freeze({app:Object.freeze(app),mode,steps:Object.freeze(steps),started:now});
 }
 
 export function agentLaunch(review:AgentReview, current:AgentReview|null, now:number) {
   const elapsed = now - review.started;
   if (review !== current || !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= AGENT_REVIEW_MS) return null;
-  return {id:review.app.id, stepsJson:JSON.stringify(review.steps)};
+  return {id:review.app.id,mode:review.mode,stepsJson:JSON.stringify(review.steps)};
 }

@@ -37,7 +37,17 @@ class PhoneGuideModule : Module() {
   private fun onMain(work: () -> Unit) {
     if (Looper.myLooper() === Looper.getMainLooper()) work() else launchHandler.post { work() }
   }
+  private val emergencyStopListener = Runnable {
+    sendEvent("onAssistantEmergencyStop", mapOf("epoch" to ArrowIslandSessions.stopEpoch().toDouble()))
+  }
   private var launchTicket: AppLaunchTicket? = null
+  private var pairedMic: String? = null
+
+  private fun releasePairedMic(token: String) {
+    val owner = pairedMic?.takeIf { it == token } ?: return
+    pairedMic = null
+    WakeService.releaseForegroundMic(owner)
+  }
 
   private fun clearAppLaunch() {
     val previous = launchTicket ?: return
@@ -92,6 +102,8 @@ class PhoneGuideModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("ArrowPhoneGuide")
+    Events("onAssistantEmergencyStop")
+    OnCreate { onMain { ArrowIslandSessions.addStopListener(emergencyStopListener) } }
 
     // Voice is a draft, never an execution authorization. JS must review the returned
     // exact destination and call confirm only from a separate user action.
@@ -127,13 +139,23 @@ class PhoneGuideModule : Module() {
     }.runOnQueue(Queues.MAIN)
     OnActivityEntersBackground { onMain { voiceLaunch.stop() } }
     OnActivityDestroys { onMain { PhoneAgentService.stop(); voiceLaunch.clear() } }
-    OnDestroy { onMain { voiceLaunch.destroy() } }
+    OnDestroy {
+      onMain {
+        ArrowIslandSessions.removeStopListener(emergencyStopListener)
+        pairedMic?.let(::releasePairedMic)
+        voiceLaunch.destroy()
+      }
+    }
 
     AsyncFunction("takeShortcutDestination") {
       ArrowShortcutOverlayService.takeDestination()
     }
     AsyncFunction("openAgentMedia") {
       AgentMediaActivity.open(requireLaunchActivity())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openAgentMediaEntry") { entry:String ->
+      AgentMediaActivity.open(requireLaunchActivity(),entry)
+      true // An Arrow review Activity was requested; this is not a capture/share receipt.
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("agentStatus") {
       PhoneAgentService.status(checkNotNull(appContext.reactContext))
@@ -147,8 +169,63 @@ class PhoneGuideModule : Module() {
       val activity=requireLaunchActivity()
       PhoneAgentService.begin(activity,voiceLaunch.takeAgentTarget(activity,id),steps)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startAgentMode") { id:String, steps:String, mode:String ->
+      val activity=requireLaunchActivity()
+      PhoneAgentService.begin(activity,voiceLaunch.takeAgentTarget(activity,id),steps,mode)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopAgent") {
       PhoneAgentService.stop()
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("assistantWakeStatus") {
+      val context = checkNotNull(appContext.reactContext)
+      val available = Build.VERSION.SDK_INT >= 33 && ArrowShortcutOverlayService.available(context)
+      mapOf("available" to available, "state" to if (available) WakeService.state() else "off")
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openAssistantWakeSettings") {
+      val activity = requireLaunchActivity()
+      check(Build.VERSION.SDK_INT >= 33 && ArrowShortcutOverlayService.available(activity)) {
+        "Wake word is only available in the supported Overlay build."
+      }
+      activity.startActivity(Intent(activity, WakeSetupActivity::class.java))
+      true
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("consumeWakeDetection") {
+      val activity = requireLaunchActivity()
+      if (Build.VERSION.SDK_INT < 33 || !ArrowShortcutOverlayService.available(activity)) false
+      else if (WakeService.locked(activity) || !WakeService.allowed(activity)) {
+        WakeService.stop(activity)
+        false
+      } else WakeService.takeDetection()
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("resumeWakeAfterVoice") {
+      val activity = requireLaunchActivity()
+      Build.VERSION.SDK_INT >= 33 && ArrowShortcutOverlayService.available(activity) && WakeService.resumeAfterVoice(activity)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopWake") {
+      val context = checkNotNull(appContext.reactContext)
+      WakeService.stop(context)
+      true
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("acquirePairedVoiceMic") {
+      val activity = requireLaunchActivity()
+      if (pairedMic != null) null
+      else UUID.randomUUID().toString().let { token ->
+        if (!WakeService.prepareForegroundMic(activity, token)) null
+        else token.also { pairedMic = it }
+      }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("releasePairedVoiceMic") { token: String ->
+      releasePairedMic(token)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("assistantStopEpoch") { ArrowIslandSessions.stopEpoch().toDouble() }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopAssistantParticipants") {
+      val context = checkNotNull(appContext.reactContext)
+      WakeService.stop(context)
+      voiceLaunch.stop()
+      clearAppLaunch()
+      PhoneAgentService.stop()
+      ArrowIslandSessions.stopAll()
+      true
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("systemShortcutStatus") {
       val context = checkNotNull(appContext.reactContext)

@@ -1,0 +1,50 @@
+// Real shipped controls and reducer; only Android speech/Intent, Expo microphone
+// permissions, and the network transport are fixtures. No claim of acoustic QA.
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),Module=require('node:module');
+const root=path.resolve(__dirname,'../..'),ts=require(root+'/mobile/node_modules/typescript');
+const React=require('react'),R=require('react-test-renderer');globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText,file);
+const load=Module._load,words=[],previews=[],launched=[],network=[],audio=[],nativeStop=new Set();
+let nextResolve,epoch=0;
+const voice={dictateWithSilence:async(...args)=>{audio.push(args);return words.shift()??'stop';},speak:async()=>true,stopRequest:async()=>{},addListener:()=>({remove(){}})};
+const guide={
+  assistantWakeStatus:async()=>({available:false,state:'off'}),consumeWakeDetection:async()=>false,assistantStopEpoch:async()=>epoch,
+  stopWake:async()=>true,addListener:(name,cb)=>{if(name==='onAssistantEmergencyStop')nativeStop.add(cb);return {remove(){nativeStop.delete(cb);}};},
+  previewVoiceLaunch:async target=>{previews.push(target);return {token:'ad64373c-956a-41e8-8348-c2bfb1fd18fa',label:'Camera',packageName:'dev.arrow.camera'};},
+  cancelVoiceLaunch:async()=>{},confirmVoiceLaunch:async token=>{launched.push(token);return true;},
+};
+Module._load=function(n,...a){
+  if(n==='react')return React;
+  if(n==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
+  if(n==='expo')return {requireOptionalNativeModule:name=>name==='ArrowLocalAssistantVoice'?voice:name==='ArrowPhoneGuide'?guide:null};
+  if(n==='expo-audio')return {getRecordingPermissionsAsync:async()=>({granted:true}),requestRecordingPermissionsAsync:async()=>({granted:true})};
+  if(n==='expo-secure-store')return {};
+  if(n==='react-native')return {Platform:{OS:'android',Version:35},AppState:{currentState:'active',addEventListener:()=>({remove(){}})},Pressable:'Button',TextInput:'Input',Text:'Text',View:'View',StyleSheet:{create:s=>s}};
+  if(n==='./assistantTransport')return {...load.call(this,n,...a),streamAssistantChat:async opt=>{network.push(opt);return new Promise(r=>nextResolve=r);}};
+  return load.call(this,n,...a);
+};
+const {HandsFree}=require(root+'/mobile/src/HandsFree.tsx');
+const txt=x=>typeof x==='string'?x:(x.children??[]).map(txt).join('');
+const settle=()=>new Promise(r=>setImmediate(r));
+(async()=>{
+  let ui;const press=async name=>{const b=ui.root.findAllByType('Button').find(x=>txt(x)===name);assert.ok(b,'Missing '+name);await R.act(async()=>{await b.props.onPress();await settle();});};
+  const mount=async relay=>R.act(async()=>{ui=R.create(React.createElement(HandsFree,{active:true,relay,beforeStart:()=>{}}));});
+  try{
+    await mount(null);await press('Hey Arrow · hands-free');
+    words.push('हे एरो कैमरा खोलो');await press('Start hands-free phone commands');
+    assert.equal(audio.length,1);assert.deepEqual(network,[]);assert.deepEqual(previews,[]);assert.deepEqual(launched,[]);
+    const draft=ui.root.findAllByType('Input').find(n=>n.props.accessibilityLabel==='Local phone command');
+    assert.equal(draft.props.value,'कैमरा खोलो');await press('Preview command');assert.deepEqual(previews,['camera']);assert.deepEqual(launched,[]);
+    await press('Confirm and open');assert.equal(launched.length,1);
+    await R.act(async()=>ui.unmount());
+    await mount({provider:'openai',endpoint:'https://relay.example',token:'t'.repeat(32)});await press('Hey Arrow · hands-free');
+    words.push('Hey Arrow what is gravity?');await press('Start hands-free with auto-send');
+    assert.equal(network.length,1);assert.equal(network[0].signal.aborted,false);
+    await R.act(async()=>{epoch++;for(const cb of nativeStop)cb({epoch});await settle();});
+    assert.equal(network[0].signal.aborted,true);
+    await R.act(async()=>{nextResolve('late answer');await settle();});
+    assert.ok(!txt(ui.root).includes('late answer'));assert.match(txt(ui.root),/Emergency stop/);
+    assert.equal(audio.length,2);assert.equal(launched.length,1);
+    console.log('PASS shipped HandsFree → Hindi camera draft → Android preview → separate launch; native emergency Stop aborts pending relay and prevents late audio.');
+  }finally{if(ui)await R.act(async()=>ui.unmount());}
+})().catch(e=>{console.error(e);process.exitCode=1;});

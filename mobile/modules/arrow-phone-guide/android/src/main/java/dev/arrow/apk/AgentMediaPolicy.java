@@ -24,6 +24,25 @@ final class AgentMediaPolicy {
         return now >= start && now - start < REVIEW_MS;
     }
 
+    // Voice/UI may suggest an entry point, never a shutter, save or send operation.
+    static boolean knownEntry(String entry) {
+        return "capture".equals(entry) || "pick".equals(entry) || "review".equals(entry);
+    }
+
+    static boolean matchesCopy(InputStream input, byte[] expected) throws IOException {
+        if (input == null || expected == null || expected.length == 0 || expected.length > LIMIT) return false;
+        try (InputStream in = input) {
+            byte[] chunk = new byte[32768];
+            int at = 0, n;
+            while ((n = in.read(chunk)) != -1) {
+                if (n <= 0 || n > expected.length - at || Thread.currentThread().isInterrupted()) return false;
+                for (int i = 0; i < n; i++) if (chunk[i] != expected[at+i]) return false;
+                at += n;
+            }
+            return at == expected.length;
+        }
+    }
+
     static int[] target(int w, int h) throws IOException {
         if (w < 1 || h < 1 || (long) w * h > 100_000_000L || Math.max(w, h) > 20_000)
             throw new IOException("Unsupported dimensions");

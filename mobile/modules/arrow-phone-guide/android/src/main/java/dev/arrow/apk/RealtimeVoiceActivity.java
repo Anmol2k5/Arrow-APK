@@ -22,7 +22,7 @@ public final class RealtimeVoiceActivity extends Activity {
  private final Handler main=new Handler(Looper.getMainLooper());
  private final ExecutorService network=Executors.newSingleThreadExecutor();
  private final Object lock=new Object(); private volatile long ticket;
- private HttpsURLConnection signal;
+ private HttpsURLConnection signal; private ArrowIslandSessions.Lease island; private Object micLease;
  private WebView rtc; private LinearLayout layout; private TextView state,caption; private EditText key; private Spinner language;
  private Button start,stop,mute,interrupt,permission,captions;private AudioFocusRequest focus;
  private boolean grantedToPage,resumed,sessionLive,muted,showCaptions;private String oneUse;
@@ -80,6 +80,10 @@ public final class RealtimeVoiceActivity extends Activity {
   key.setText("");long id=++ticket;oneUse=secret;
   String pref=switch(language.getSelectedItemPosition()){case 1->"en";case 2->"hi";case 3->"mix";default->"auto";};
   try{
+   final Object owner=new Object();
+   if(!WakeService.prepareForegroundMic(this,owner)){end("Another Arrow audio session is active.");return;}
+   micLease=owner;
+   island=ArrowIslandSessions.register(ArrowIslandSessions.Source.VOICE,ArrowIslandSessions.Phase.THINKING,()->end("Emergency stop: live voice disconnected."),false);
    AudioManager audio=getSystemService(AudioManager.class);
    focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(
       new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -95,7 +99,7 @@ public final class RealtimeVoiceActivity extends Activity {
    view.setWebChromeClient(new WebChromeClient(){
     @Override public void onPermissionRequest(PermissionRequest req){
      String[] res=req.getResources();
-     if(rtc==view&&ticket==id&&inFront()&&hasMic()&&!grantedToPage&&ORIGIN.equals(req.getOrigin().toString().replaceFirst("/$",""))&&res.length==1&&PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res[0])){
+     if(rtc==view&&ticket==id&&inFront()&&hasMic()&&!grantedToPage&&ORIGIN.equals(req.getOrigin().toString().replaceFirst("/$",""))&&res.length==1&&PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res[0])&&micLease==owner&&WakeService.prepareForegroundMic(RealtimeVoiceActivity.this,owner)){
       grantedToPage=true;req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
      }else req.deny();
     }
@@ -138,7 +142,7 @@ public final class RealtimeVoiceActivity extends Activity {
       finally{synchronized(lock){if(id==ticket)signal=null;}}
      });
     }else if(phase.equals("live")&&!sessionLive){
-     sessionLive=true;state.setText("Live: microphone audio is shared with OpenAI. Talk over a reply to interrupt it.");controls();
+     sessionLive=true;if(island!=null)island.update(ArrowIslandSessions.Phase.LISTENING);state.setText("Live: microphone audio is shared with OpenAI. Talk over a reply to interrupt it.");controls();
     }
     if(sessionLive&&showCaptions&&report.has("caption")){String line=report.optString("caption","");if(line.length()<=500&&!line.contentEquals(caption.getText()))caption.setText(line);}
     main.postDelayed(()->poll(id,view),sessionLive?600:180);
@@ -157,6 +161,8 @@ public final class RealtimeVoiceActivity extends Activity {
    if(v.getParent()==layout)layout.removeView(v);
    try{v.destroy();}catch(RuntimeException ignored){}
   }
+  if(island!=null){island.close();island=null;}
+  if(micLease!=null){WakeService.releaseForegroundMic(micLease);micLease=null;}
   if(focus!=null){AudioManager am=getSystemService(AudioManager.class);if(am!=null)am.abandonAudioFocusRequest(focus);focus=null;}
   if(state!=null){caption.setText("");caption.setVisibility(View.GONE);captions.setText("Show reply captions");mute.setText("Mute microphone");state.setText(reason);key.setText("");controls();}
  }

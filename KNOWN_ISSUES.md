@@ -1,5 +1,7 @@
 # Known issues and boundaries
 
+The [current assistant acceptance checklist](docs/assistant-continuation.md) takes precedence over historical feature descriptions below. Wake-word accuracy, live AI, Android OEM controls and physical installation are not inferred from automated tests.
+
 - This is a test APK flow, not Play signing or production release. Signer
   match is not proof of in-place upgrade. Verify physical Android, OEM layout,
   clipboard, storage and offline engine behavior on a dedicated handset after

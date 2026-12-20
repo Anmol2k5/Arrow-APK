@@ -9,7 +9,7 @@ Module._load=function(name,...args){
   if(name==='react-native')return {ActivityIndicator:'Spinner',Pressable:'Button',StyleSheet:{create:s=>s},Text:'Text',View:'View'};
   return load.call(this,name,...args);
 };
-const {ActivityIsland,useIslandActivity}=require(root+'/mobile/src/ActivityIsland.tsx');
+const {ActivityIsland,useIslandActivity,stopCurrentIslandActivity}=require(root+'/mobile/src/ActivityIsland.tsx');
 let stops=0,finishes=0;
 function Screen({phase,level,active}){
   useIslandActivity(phase,['listening','processing','waiting','replying','speaking'].includes(phase)?()=>stops++:undefined,level,()=>finishes++);
@@ -37,5 +37,26 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
   await render('failed');assert.match(text(ui.root),/interrupted/);
   await render('speaking',undefined,false);assert.equal(text(ui.root),'Header');
   await R.act(async()=>ui.unmount());
-  console.log('PASS Arrow Island levels, expand, Finish, Stop, stale controls, completion, error, hidden state.');
+  const stopped=[];
+  function Producer({name,phase,canStop}){
+    useIslandActivity(phase,canStop?()=>stopped.push(name):undefined);
+    return null;
+  }
+  function Multi({second,canStop}){
+    return React.createElement(React.Fragment,null,
+      React.createElement(Producer,{name:'mic',phase:'listening',canStop:true}),
+      React.createElement(Producer,{name:'other',phase:second,canStop}),
+      React.createElement(ActivityIsland,{active:true},'Header'));
+  }
+  await R.act(async()=>{ui=R.create(React.createElement(Multi,{second:'done',canStop:false}));});
+  assert.match(text(ui.root),/Listening/); // a transient reply doesn't cover the mic
+  await R.act(async()=>{ui.update(React.createElement(Multi,{second:'waiting',canStop:true}));});
+  assert.match(text(ui.root),/Thinking/);
+  await R.act(async()=>{stopCurrentIslandActivity();});
+  assert.deepEqual(stopped,['mic','other']); // emergency stop isn't limited to the most recent owner
+  await R.act(async()=>{ui.update(React.createElement(Multi,{second:null,canStop:false}));});
+  assert.match(text(ui.root),/Listening/); // removing one owner restores the other live one
+  await R.act(async()=>ui.unmount());
+  stopCurrentIslandActivity(); assert.equal(stopped.length,2); // teardown invalidates callbacks
+  console.log('PASS Arrow Island real levels, expand, Finish, Stop, stale controls, completion/error, hidden state, concurrent owners and emergency Stop.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -7,17 +7,21 @@ import java.util.function.Consumer;
 public final class AgentVisualHint {
     private AgentVisualHint() {}
     public static void locate(Bitmap bitmap,String query,Consumer<String> callback) {
+        locate(bitmap,query,null,callback);
+    }
+    public static void locate(Bitmap bitmap,String query,String localShapeHint,Consumer<String> callback) {
         try {
             LocalOcrEngine engine=LocalOcrFactory.create();
             boolean hindi=query.codePoints().anyMatch(c->c>=0x900 && c<=0x97f);
             if(engine==null || (hindi && !engine.supportsDevanagari()) || !ScreenTextTargets.validQuery(query))
                 throw new IllegalArgumentException();
             engine.recognize(bitmap,hindi,reading->{
-                String hint="No unique match. Check the screen manually.";
+                String hint=localShapeHint==null?"No unique match. Check the screen manually.":localShapeHint;
                 try {
                     if(reading!=null) {
                         int w=bitmap.getWidth(), h=bitmap.getHeight();
                         ScreenTextTargets.Result result=ScreenTextTargets.find(query,reading.lines(),w,h);
+                        if(result.state()==ScreenTextTargets.State.AMBIGUOUS) hint="Several text labels matched. Check the screen manually.";
                         if(result.state()==ScreenTextTargets.State.FOUND) {
                             ScreenTextTargets.Box b=result.box();
                             String row=new String[]{"upper","middle","lower"}[(b.top()+b.bottom())*3/(2*h)];
@@ -30,7 +34,7 @@ public final class AgentVisualHint {
             });
         } catch(RuntimeException unavailable) {
             bitmap.recycle();
-            callback.accept("Visual lookup unavailable. Check the screen manually.");
+            callback.accept(localShapeHint==null?"Visual lookup unavailable. Check the screen manually.":localShapeHint);
         }
     }
 }

@@ -1,0 +1,28 @@
+appId: com.arrowcompanion.apk
+name: Wake word stays off until explicit setup; emergency stop is reachable
+tags: [android, offline, overlay]
+---
+- launchApp:
+    clearState: true
+    permissions:
+      all: deny
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-settings"
+- scrollUntilVisible:
+    element:
+      id: ".*arrow-assistant-stop"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: ".*arrow-wake-setup"
+- assertVisible: 'Wake word is off\.'
+- tapOn:
+    id: ".*arrow-assistant-stop"
+- extendedWaitUntil:
+    visible: 'Assistant stop requested\.'
+    timeout: 15000
+- assertVisible: 'Wake word is off\.'

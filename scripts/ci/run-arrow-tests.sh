@@ -78,3 +78,23 @@ bash phone-guide/tests/voice-launch/run.sh 2>&1 | tee "$report/voice-launch-poli
     "$drawing/test/java/dev/arrow/apk/drawing/BoardGeometrySelfTest.java"
   java -ea -cp "$work/java" dev.arrow.apk.drawing.BoardGeometrySelfTest
 } 2>&1 | tee "$report/board-geometry.log"
+
+
+# Test actual production components, in addition to the app test runner.
+# These Ubuntu packages are public fixture tooling only; none enters the APK.
+if [[ "${GITHUB_ACTIONS:-}" == true ]] &&
+   { ! command -v ffmpeg >/dev/null ||
+     ! (ffmpeg -hide_banner -filters 2>/dev/null | grep -F ' flite ' >/dev/null) ||
+     ! command -v rsvg-convert >/dev/null ||
+     [[ ! -d /usr/share/icons/Adwaita/symbolic ]]; }; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq ffmpeg librsvg2-bin adwaita-icon-theme
+fi
+bash qa/wake/test-invariants.sh 2>&1 | tee "$report/wake-invariants.log"
+bash qa/wake/test-keyword.sh 2>&1 | tee "$report/wake-acoustic.log"
+bash phone-guide/tests/icon-perception/run.sh 2>&1 | tee "$report/icon-perception.log"
+bash mobile/tests/island/run.sh 2>&1 | tee "$report/island-native.log"
+(cd qa/teaching-component && npm ci --no-audit --no-fund) 2>&1 | tee "$report/component-install.log"
+node qa/teaching-component/check-island.cjs 2>&1 | tee "$report/island-product-ui.log"
+node qa/teaching-component/check-agent-goal.cjs 2>&1 | tee "$report/phone-agent-product-ui.log"
+node qa/teaching-component/check-voice.cjs 2>&1 | tee "$report/voice-product-ui.log"

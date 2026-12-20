@@ -69,9 +69,9 @@ export function SystemShortcutOverlay({ active }: { active: boolean }) {
     </Pressable>;
   return <View testID="arrow-system-shortcut" style={[styles.panel, { borderColor: colors.border, backgroundColor: colors.paper }]}>
     <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Floating shortcut</Text>
-    <Text style={{ color: colors.muted }}>Choose the top island with a countdown or the draggable floating shortcut. Both run for up to 10 minutes outside Arrow. Tap for Ask, Control, Draw or Explain. Each opens its tool inside Arrow. The shortcut cannot read your screen, listen or touch another app. Android can hide it on protected screens.</Text>
+    <Text style={{ color: colors.muted }}>Choose the top island with a countdown or the draggable floating shortcut. Both run for up to 10 minutes outside Arrow. Tap for Ask, Control, Draw or Explain. Each opens its tool inside Arrow. The Island shows a generic status for connected assistant sessions, not screen contents or transcripts. Move switches it between top and bottom. The shortcut cannot read your screen, listen or touch another app. Android can hide it on protected screens.</Text>
     <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>
-      {status.running ? 'Shortcut on. Long press it to stop, or use this panel.' :
+      {status.running ? 'Shortcut on. Long press it or use its notification to stop connected assistant sessions. Stop floating shortcut below only removes the shortcut.' :
         status.allowed ? 'Android permission is on. Shortcut is off.' : 'Shortcut off. Android permission is needed before starting.'}
     </Text>
     <View style={styles.row}>

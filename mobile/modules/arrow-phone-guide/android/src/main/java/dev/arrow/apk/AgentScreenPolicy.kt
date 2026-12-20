@@ -115,3 +115,51 @@ internal object AgentScreenPolicy {
             (if (forward) fresh.backward && !old.backward else fresh.forward && !old.forward)
     }
 }
+
+
+// Relative regions are guidance only, never input coordinates.
+internal object AgentGuidePosition {
+    fun describe(box:AgentScreenPolicy.Box, frame:AgentScreenPolicy.Box):String {
+        fun band(lo:Int,hi:Int,start:Int,end:Int):Int {
+            val span=end.toLong()-start
+            if(span<=0L)return 1
+            val twiceOffset=lo.toLong()+hi.toLong()-2L*start
+            return ((3L*twiceOffset).coerceIn(0L,6L*span-1L)/(2L*span)).toInt()
+        }
+        val x=band(box.left,box.right,frame.left,frame.right)
+        val y=band(box.top,box.bottom,frame.top,frame.bottom)
+        return if(x==1 && y==1)"center" else
+            listOf("upper","middle","lower")[y]+" "+listOf("left","center","right")[x]
+    }
+}
+
+
+/** Explicitly requested, local read-only wait. A match is availability evidence only:
+ * the observed target never becomes approval or a handle for dispatch. */
+internal class AgentReadWait(initial:AgentScreenPolicy.Page, private val step:AgentStep, private val start:Long) {
+    enum class Result { WAITING, FOUND, CLOSED }
+    private val pkg=initial.pkg
+    private val window=initial.window
+    private val frame=initial.frame
+    private var previous:AgentScreenPolicy.Page?=null
+    private var pollCount=0
+    private var last=start
+    private var closed=false
+    fun next(fresh:AgentScreenPolicy.Page?,now:Long):Result {
+        fun close(result:Result):Result {closed=true;previous=null;return result}
+        if(closed || fresh==null || now<last || now-start !in 0L until 8000L ||
+            ++pollCount>10 || fresh.time !in start..now || fresh.time<last ||
+            fresh.pkg!=pkg || fresh.window!=window || fresh.frame!=frame ||
+            !AgentScreenPolicy.allowedPackage(pkg))return close(Result.CLOSED)
+        last=fresh.time
+        val entry=fresh.targets.singleOrNull { step.matches(it.label,it.verbs) }
+        if(entry==null){previous=null;return Result.WAITING}
+        val prev=previous
+        // Require two distinct, temporally separated fresh observations of the same
+        // sanitized layout. Do not trust a token, a hash, stale bounds or text alone.
+        if(prev!=null && fresh.time-prev.time in 250L..1800L && prev.nodes==fresh.nodes)
+            return close(Result.FOUND)
+        previous=fresh
+        return Result.WAITING
+    }
+}

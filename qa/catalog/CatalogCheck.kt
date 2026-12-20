@@ -35,6 +35,20 @@ object CatalogCheck {
                     ready=page
                 }
                 val before=checkNotNull(ready){"Could not verify discovery "+step.verb}
+                if(plan.index==0){
+                    // The read-only waiter sees the real fixture twice; it cannot navigate
+                    // away, advance the plan or authorize the following semantic action.
+                    val waiter=AgentReadWait(before,step,SystemClock.elapsedRealtime())
+                    var observed=AgentReadWait.Result.WAITING
+                    repeat(6){
+                        if(observed==AgentReadWait.Result.WAITING){
+                            SystemClock.sleep(320)
+                            val next=AgentScreen.scan(source,pkg)
+                            observed=waiter.next(next,SystemClock.elapsedRealtime())
+                        }
+                    }
+                    check(observed==AgentReadWait.Result.FOUND && plan.index==0){"Read-only result evidence unavailable"}
+                }
                 val ticket=plan.review(SystemClock.elapsedRealtime())
                 check(AgentScreen.perform(source,before,index,step){plan.consume(ticket,SystemClock.elapsedRealtime())}){
                     "Could not verify dispatch "+step.verb

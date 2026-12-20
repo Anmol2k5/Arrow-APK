@@ -28,6 +28,19 @@ class PhoneAgentService : AccessibilityService() {
     private var generation=0
     private var count=0
     private var detours=0
+    private var guideOnly=false
+    private var paused=false
+    private var inFlight=false
+    private var pauseButton:Button?=null
+    private var islandLease:ArrowIslandSessions.Lease?=null
+    private fun registerTask(){
+        islandLease=ArrowIslandSessions.register(ArrowIslandSessions.Source.TASK,
+            ArrowIslandSessions.Phase.STARTING,object:ArrowIslandSessions.Controls {
+                override fun stop(){end("Stopped")}
+                override fun pause(){guard {if(!paused && arrived && panel!=null)togglePause()}}
+                override fun resume(){guard {if(paused && panel!=null)togglePause()}}
+            },true)
+    }
     private fun now()=SystemClock.elapsedRealtime()
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun allowed()=ArrowShortcutOverlayService.allowed(this) && !ArrowShortcutOverlayService.running() &&
@@ -35,7 +48,16 @@ class PhoneAgentService : AccessibilityService() {
         getSystemService(PowerManager::class.java)?.isInteractive==true
 
     override fun onServiceConnected(){ live=this }
-    override fun onAccessibilityEvent(event:AccessibilityEvent?) { /* No event contents collected. */ }
+    private val visualRevision=dev.arrow.phone.ScreenReadRevision()
+    override fun onAccessibilityEvent(event:AccessibilityEvent?) {
+        // No tree, text, content descriptions, or event history. Inside an approved
+        // one-shot window read, a changed-then-restored screen is still stale.
+        if(event==null || !visualRevision.active(generation) || plan==null || paused)return
+        val transition=event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if(!transition && event.eventType!=AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)return
+        if(event.packageName?.toString()!=pkg)return
+        visualRevision.changed(generation,event.windowId,transition)
+    }
     override fun onInterrupt(){ end("Interrupted") }
     override fun onUnbind(intent:Intent?):Boolean {
         detach()
@@ -55,7 +77,11 @@ class PhoneAgentService : AccessibilityService() {
         if(plan==null)return
         report="$reason · $count verified actions."
         plan=null
+        islandLease?.close();islandLease=null
         generation++
+        paused=false
+        inFlight=false
+        pauseButton=null
         main.removeCallbacksAndMessages(null)
         panel?.let { runCatching { wm.removeViewImmediate(it) } }
         panel=null
@@ -71,6 +97,8 @@ class PhoneAgentService : AccessibilityService() {
     }
     private fun watch() {
         guard {
+            // While paused, do not request the accessibility tree, even for a focus check.
+            if(paused){main.postDelayed(::watch,400);return@guard}
             if(AgentScreen.focused(this,pkg)==null){
                 if(arrived || deadline-now()<170000){ end("Selected app unavailable");return@guard }
             } else if(!arrived){
@@ -96,18 +124,36 @@ class PhoneAgentService : AccessibilityService() {
             WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.TRANSLUCENT)
         params.gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL
         params.y=dp(6)
+        root.addView(TextView(this).apply {text=if(guideOnly)"Arrow • Guide" else "Arrow • Assist";setTextColor(Color.WHITE)})
         val header=LinearLayout(this)
-        header.addView(TextView(this).apply {text="Arrow • Agent";setTextColor(Color.WHITE)},LinearLayout.LayoutParams(0,-2,1f))
+        fun slot()=LinearLayout.LayoutParams(0,-2,1f)
         header.addView(button("Move"){
             params.gravity=(if(params.gravity and Gravity.TOP == Gravity.TOP)Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL
             wm.updateViewLayout(root,params)
-        })
-        header.addView(button("Stop"){end("Stopped")})
+        },slot())
+        pauseButton=button("Pause"){togglePause()}
+        header.addView(pauseButton,slot())
+        header.addView(button("Stop"){ArrowIslandSessions.stopAll()},slot())
         root.addView(header)
         body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         root.addView(ScrollView(this).apply{addView(body)},-1,minOf(dp(174),resources.displayMetrics.heightPixels/3))
         wm.addView(root,params)
         panel=root
+    }
+    private fun togglePause(){
+        val run=plan ?: return
+        if(paused){
+            if(AgentScreen.focused(this,pkg)==null){end("Selected app unavailable");return}
+            paused=false
+            pauseButton?.text="Pause"
+            discover("Resumed from a fresh observation. ")
+        }else{
+            if(inFlight){end("Stopped during verification; check the app before retrying");return}
+            run.cancelReview()
+            paused=true
+            pauseButton?.text="Resume"
+            page("Paused. No controls are read and no actions can run. Resume to rescan the selected app.")
+        }
     }
     private fun button(label:String,click:()->Unit)=Button(this).apply {
         text=label;isAllCaps=false;minHeight=dp(48);filterTouchesWhenObscured=true
@@ -115,9 +161,11 @@ class PhoneAgentService : AccessibilityService() {
         setBackgroundColor(Color.TRANSPARENT)
         setOnClickListener { guard(click) }
     }
-    private fun page(note:String):Int {
+    private fun page(note:String,phase:ArrowIslandSessions.Phase=ArrowIslandSessions.Phase.WAITING_CONFIRMATION):Int {
+        islandLease?.update(if(paused)ArrowIslandSessions.Phase.PAUSED else phase)
         val run=checkNotNull(plan)
         val title=when {
+            paused -> "Paused"
             run.done -> "Complete"
             run.current==null -> "Discover"
             else -> "Step "+(run.index+1)+"/"+run.steps.size
@@ -143,6 +191,7 @@ class PhoneAgentService : AccessibilityService() {
         val run=plan ?: return
         run.cancelReview()
         if(run.done){page("All $count actions verified. Tap Stop to close.");return}
+        if(run.budgetExhausted){page("Session action limit reached. Stop and review a shorter task.");return}
         val p=AgentScreen.scan(this,pkg)
         if(p==null){
             page("Screen unavailable or protected. Navigate manually or stop.")
@@ -157,17 +206,27 @@ class PhoneAgentService : AccessibilityService() {
                     }
                 }
             } else {
-                val suggestion=AgentPlanner.propose(step,p,detours)
-                if(suggestion!=null){
+                val decision=run.evaluate(p,detours)
+                val suggestion=decision.suggestion
+                if(run.alreadyMet(p)){
+                    page(note+"The unique Search field already contains the requested words. Verify the current field instead of typing again.")
+                    option("Verify existing search entry"){
+                        val after=AgentScreen.scan(this,pkg)
+                        if(after!=null && run.verifyExisting(p,after)){detours=0;discover("Existing search entry verified; no input was sent. ")}
+                        else discover("Could not confirm the same field. ")
+                    }
+                }else if(suggestion!=null){
                     val reason=if(suggestion.advances)"" else "To reach "+describe(step)+", first try this on the current screen. "
                     page(note+reason+describe(suggestion.step))
                     option(if(suggestion.advances)"Review step" else "Review suggested navigation"){
-                        review(p,suggestion.index,suggestion.step,suggestion.advances)
+                        if(run.select(p,suggestion,detours))review(p,suggestion.index,suggestion.step,suggestion.advances)
+                        else discover("Proposal no longer available. ")
                     }
                 }else{
-                    val choices=p.targets.take(6).joinToString { it.label }
-                    page(note+"No unique match for "+describe(step)+". Navigate manually, then rescan. Available: "+choices)
+                    page(note+decision.notice+" Goal: "+describe(step))
                 }
+                if(suggestion?.advances!=true && !run.alreadyMet(p))
+                    option("Wait up to 8s for the control"){waitForControl(p,step)}
                 if(step.verb=="tap" && suggestion?.advances!=true && Build.VERSION.SDK_INT>=34){
                     option("Find text visually"){confirmVision(p,step)}
                 }
@@ -176,15 +235,46 @@ class PhoneAgentService : AccessibilityService() {
         option("Rescan"){discover()}
     }
 
+    private fun waitForControl(before:Policy.Page,step:AgentStep){
+        val run=plan ?: return
+        if(paused || run.current!=step)return
+        val start=now()
+        val initial=AgentScreen.scan(this,pkg)
+        if(initial==null || before.pkg!=initial.pkg || before.window!=initial.window || before.frame!=initial.frame){
+            discover("Selected window changed. ");return
+        }
+        val watch=AgentReadWait(initial,step,start)
+        val id=page("Watching locally for the control for up to 8 seconds. No action, screenshot, or upload. Stop or Pause at any time.",
+            ArrowIslandSessions.Phase.READING_SCREEN)
+        option("Cancel wait"){discover("Read-only wait canceled. ")}
+        fun poll(){
+            if(id!=generation || paused || plan!==run || run.current!=step)return
+            guard {
+                val nowAt=now()
+                val state=if(nowAt-start>=8000L)AgentReadWait.Result.CLOSED
+                    else watch.next(AgentScreen.scan(this,pkg),now())
+                when(state){
+                    AgentReadWait.Result.FOUND->discover("Control verified in two fresh scans. No action was sent. ")
+                    AgentReadWait.Result.WAITING->main.postDelayed({poll()},750L)
+                    AgentReadWait.Result.CLOSED->{
+                        page("Wait ended; no control verified. Nothing was sent.")
+                        option("Rescan"){discover()}
+                    }
+                }
+            }
+        }
+        main.postDelayed({poll()},100L)
+    }
+
     private fun confirmVision(before:Policy.Page,step:AgentStep){
-        val id=page("Read one image of this app window to locate “"+step.label+"”? Check for private content first. Local text recognition only. No save, upload or tap.")
+        val id=page("Read one image of this app window to locate “"+step.label+"”? Check for private content first. Local text and icon recognition. No save, upload or tap.")
         option("Read this window once"){
             if(Build.VERSION.SDK_INT<34 || !samePage(before)){discover("Screen changed. ");return@option}
-            val request=page("Looking for text on this phone…")
+            val request=page("Looking for the text or a supported icon on this phone…",ArrowIslandSessions.Phase.READING_SCREEN)
             fun finish(note:String){
                 if(generation!=request)return
                 guard {
-                    page(if(samePage(before))note else "Screen changed. Result discarded.")
+                    page(if(visualRevision.fresh(request) && samePage(before))note else "Screen changed. Result discarded.")
                     option("Rescan"){discover()}
                 }
             }
@@ -196,7 +286,7 @@ class PhoneAgentService : AccessibilityService() {
                     override fun onSuccess(result:ScreenshotResult){
                         val copy=try {
                             result.hardwareBuffer.use { buffer->
-                                if(request!=generation || !allowed() || now()>=deadline ||
+                                if(request!=generation || !visualRevision.fresh(request) || !allowed() || now()>=deadline ||
                                     buffer.width.toLong()*buffer.height>10000000 || !samePage(before))null
                                 else android.graphics.Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)?.let { hw->
                                     try {hw.copy(android.graphics.Bitmap.Config.ARGB_8888,false)}
@@ -205,7 +295,7 @@ class PhoneAgentService : AccessibilityService() {
                             }
                         } catch(_:RuntimeException){null} catch(_:OutOfMemoryError){null}
                         if(copy==null){finish("Image unavailable or screen changed.");return}
-                        dev.arrow.phone.AgentVisualHint.locate(copy,step.label){finish(it)}
+                        AgentVisualPerception.locate(copy,step.label,before,{request==generation && visualRevision.fresh(request) && allowed() && now()<deadline && samePage(before)}){finish(it)}
                     }
                 })
             }catch(_:RuntimeException){finish("Visual lookup unavailable.")}
@@ -219,19 +309,68 @@ class PhoneAgentService : AccessibilityService() {
         return before.window==fresh.window && before.frame==fresh.frame && before.nodes==fresh.nodes &&
             fresh.time-before.time in 0L..29999L
     }
+    // Guide never dispatches Android input. The manual observation is checked using
+    // exactly the same result predicate as a user-approved Assist action.
+    private fun guide(before:Policy.Page,index:Int,step:AgentStep,advance:Boolean){
+        val run=plan ?: return
+        val target=before.targets.getOrNull(index) ?: return
+        val node=before.nodes.getOrNull(target.index) ?: return
+        if(!samePage(before)){discover("Screen changed. ");return}
+        val region=AgentGuidePosition.describe(node.box,before.frame)
+        val id=page("On the app's "+region+", "+describe(step)+". Do it yourself, then check the result. Arrow will not act.")
+        // Render a position-only map inside Arrow's existing panel. It contains no
+        // screen pixels or labels, never receives a touch and does not cover the target.
+        body.addView(object:View(this){
+            private val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas:android.graphics.Canvas){
+                super.onDraw(canvas)
+                val frame=before.frame
+                val w=frame.right.toFloat()-frame.left; val h=frame.bottom.toFloat()-frame.top
+                if(w<=0 || h<=0 || width<=0 || height<=0)return
+                val inset=dp(4).toFloat()
+                val scale=minOf((width-2*inset)/w,(height-2*inset)/h)
+                if(scale<=0)return
+                val l=(width-scale*w)/2f; val t=(height-scale*h)/2f
+                paint.style=android.graphics.Paint.Style.STROKE
+                paint.strokeWidth=dp(1).toFloat();paint.color=Color.LTGRAY
+                canvas.drawRect(l,t,l+w*scale,t+h*scale,paint)
+                val b=node.box
+                val x1=l+(b.left-frame.left)*scale; val y1=t+(b.top-frame.top)*scale
+                val x2=l+(b.right-frame.left)*scale; val y2=t+(b.bottom-frame.top)*scale
+                paint.strokeWidth=dp(3).toFloat();paint.color=0xff94e5ff.toInt()
+                canvas.drawRect(x1,y1,x2,y2,paint)
+            }
+        }.apply{contentDescription="Position of the control: "+region;isClickable=false},-1,dp(62))
+        option("Verify my action"){
+            if(paused || !guideOnly || now()-before.time !in 0L..29999L){
+                discover("Guide expired. ");return@option
+            }
+            val ticket=run.review(now())
+            if(!run.consume(ticket,now())){discover("Guide expired. ");return@option}
+            inFlight=true
+            page("Checking your action…",ArrowIslandSessions.Phase.READING_SCREEN)
+            verify(before,index,step,0,advance)
+        }
+        option("Cancel guidance"){discover()}
+        main.postDelayed({if(id==generation)guard {discover("Guide expired. ")}},12000)
+    }
     private fun review(before:Policy.Page,index:Int,step:AgentStep,advance:Boolean=true){
         val run=plan ?: return
+        if(paused)return
+        if(guideOnly){guide(before,index,step,advance);return}
         val at=now()
         val ticket=run.review(at)
         val id=page(describe(step)+"? Check the app behind this panel. Approval expires in 12 seconds.")
         option("Approve once"){
             if(!run.consume(ticket,now())){discover("Expired. ");return@option}
-            page("Checking the result…")
+            page("Checking the result…",ArrowIslandSessions.Phase.EXECUTING)
+            inFlight=true
             val accepted=AgentScreen.perform({AgentScreen.focused(this,pkg)},before,index,step){
-                now()<deadline && now()-at<12000 && allowed() && plan===run && panel?.isShown==true
+                !guideOnly && !paused && now()<deadline && now()-at<12000 && allowed() && plan===run && panel?.isShown==true
             }
             if(!accepted){
-                run.observe(false)
+                inFlight=false
+                run.observe(false,false)
                 page("Screen changed or request rejected. Check the app before trying again.")
                 option("Rescan"){discover()}
             }else verify(before,index,step,0,advance)
@@ -242,16 +381,18 @@ class PhoneAgentService : AccessibilityService() {
     private fun verify(before:Policy.Page,index:Int,step:AgentStep,attempt:Int,advance:Boolean){
         val run=plan ?: return
         main.postDelayed({guard {
-            if(plan!==run)return@guard
+            if(plan!==run || paused)return@guard
             val after=AgentScreen.scan(this,pkg)
             if(after!=null && (if(!advance && step.verb=="tap") AgentPlanner.openedSearch(before,after,index,run.current)
                 else Policy.verified(before,after,index,step.verb,step.text))){
+                inFlight=false
                 run.observe(true,advance)
                 detours=if(advance)0 else detours+1
                 count++
                 discover("Screen change verified. ")
             }else if(attempt<3) verify(before,index,step,attempt+1,advance)
             else {
+                inFlight=false
                 run.observe(false)
                 page("Result uncertain. The action may have happened. Check the app. Nothing will repeat automatically.")
                 option("Rescan current step"){discover()}
@@ -266,7 +407,8 @@ class PhoneAgentService : AccessibilityService() {
         fun status(c:Context)=mapOf<String,Any>("available" to available(c),"connected" to (live!=null),
             "running" to (live?.plan!=null),"message" to report)
         fun stop(){live?.end("Stopped")}
-        fun begin(activity:Activity,intent:Intent,json:String):Boolean {
+        fun begin(activity:Activity,intent:Intent,json:String,mode:String="assist"):Boolean {
+            if(mode!="assist" && mode!="guide")return false
             val service=live ?: return false
             val pkg=intent.component?.packageName ?: return false
             if(!available(activity)||service.plan!=null||!service.allowed()||!activity.hasWindowFocus()||
@@ -287,9 +429,13 @@ class PhoneAgentService : AccessibilityService() {
                 service.plan=plan
                 service.pkg=pkg
                 service.count=0
+                service.guideOnly=mode=="guide"
+                service.paused=false
+                service.inFlight=false
                 service.detours=0
                 service.deadline=service.now()+180000
                 service.arrived=false
+                service.registerTask()
                 service.filter(pkg)
                 report="Waiting for the selected app."
                 activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

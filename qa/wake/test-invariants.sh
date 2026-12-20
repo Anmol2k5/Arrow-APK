@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "$0")/../.." && pwd)"; t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+native="$here/mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk"
+if command -v javac >/dev/null; then jc=(javac); else jc=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{WakeHandoff,WakeAcoustic}.java "$here/qa/wake/WakeInvariants.java"
+java -cp "$t" dev.arrow.apk.WakeInvariants

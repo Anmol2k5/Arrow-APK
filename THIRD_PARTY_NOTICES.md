@@ -59,3 +59,23 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Android assistant architecture references
+
+- [Freedive](https://github.com/LarryWg/freedive) (MIT): reviewed bounded
+  workflow state, verification and front-end status patterns; existing Live Ink
+  attribution above still applies. No background wake runtime was copied.
+- [Mobilerun Portal](https://github.com/droidrun/mobilerun-portal)
+  (AGPL-3.0-or-later): reviewed visible observation and lifecycle concepts.
+  No source reused.
+- [Skydive iOS](https://github.com/JuanQuenga/skydive-ios)
+  (Apache-2.0 source, separate artwork notices): reviewed the status pill and
+  voice separation patterns. No source or artwork reused.
+- [Poki](https://github.com/JosssphZhou/poki) (AGPL): reviewed separation of
+  planning from platform execution. No source reused.
+- [Bob](https://github.com/Bndrwe/bob) (MIT): a 3D modelling reference rather
+  than a phone-control runtime; no source reused.
+- The icon test corpus is rendered from the runner's installed Adwaita theme
+  at test time. Those icon assets are not shipped in Arrow. The acoustic suite
+  generates test-only synthetic speech with the runner's FFmpeg/Flite build;
+  test audio is not stored or distributed by the app.

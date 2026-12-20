@@ -24,13 +24,13 @@ type Speech = {
 const launcher = Platform.OS === 'android' ? requireOptionalNativeModule<Launcher>('ArrowPhoneGuide') : null;
 const speech = Platform.OS === 'android' && Number(Platform.Version) >= 33 ? requireOptionalNativeModule<Speech>('ArrowLocalAssistantVoice') : null;
 
-export function PhoneCommands({active,requested}:{active:boolean;requested?:boolean}){
+export function PhoneCommands({active,requested,initialDraft}:{active:boolean;requested?:boolean;initialDraft?:string}){
   const { colors } = useArrowTheme();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(!!initialDraft);
   useEffect(()=>{if(requested&&active)setExpanded(true);},[requested,active]);
   const [guided,setGuided]=useState<SettingGoal|null>(null);
   const [selection, setSelection] = useState<PickedApp | null>(null);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(()=>initialDraft?.slice(0,PHONE_COMMAND_LIMIT)??'');
   const [search, setSearch] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [lang, setLang] = useState<'en-IN' | 'hi-IN'>('en-IN');

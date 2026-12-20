@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.*;
+import android.database.Cursor;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.graphics.*;
@@ -28,17 +29,33 @@ public final class AgentMediaActivity extends Activity {
     private ImageView image;
     private Button camera, pick, save, share, discard;
     private int sequence=PERMISSION, pending;
+    private final Runnable emergencyStop=()->{
+        if(isDestroyed() || isFinishing())return;
+        int code=pending; pending=0; busy=false;
+        if(code!=0){gate.receive(code,SystemClock.elapsedRealtime());finishActivity(code);}
+        clear("Stopped."); finish();
+    };
     private Uri output;
     private byte[] reviewed;
     private boolean busy, saved;
+    // The worker can outlive a window transition. An old preview/write must not
+    // re-appear on a new screen or start publication after review was cleared.
+    private final java.util.concurrent.atomic.AtomicInteger reviewEpoch=new java.util.concurrent.atomic.AtomicInteger();
     private long until;
 
-    public static void open(Activity host) {
+    public static void open(Activity host) { open(host, "review"); }
+    public static void open(Activity host, String entry) {
+        if (!AgentMediaPolicy.knownEntry(entry)) throw new IllegalArgumentException("Unknown photo entry.");
         if (Build.VERSION.SDK_INT < 29 || !host.hasWindowFocus() || host.isFinishing() || host.isDestroyed())
             throw new IllegalStateException("Open Arrow on Android 10 or newer.");
-        host.startActivity(new Intent(host,AgentMediaActivity.class));
+        host.startActivity(new Intent(host,AgentMediaActivity.class).putExtra("photo-entry",entry));
     }
-    private boolean ready(){return !isFinishing() && !isDestroyed() && hasWindowFocus() && !busy && pending==0;}
+    private boolean unlocked(){
+        android.app.KeyguardManager key=getSystemService(android.app.KeyguardManager.class);
+        android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
+        return key!=null && !key.isKeyguardLocked() && power!=null && power.isInteractive();
+    }
+    private boolean ready(){return unlocked() && !isFinishing() && !isDestroyed() && hasWindowFocus() && !busy && pending==0;}
     private int dp(int n){return Math.round(n * getResources().getDisplayMetrics().density);}
     private Button button(LinearLayout panel,String label,Runnable action) {
         Button b=new Button(this);
@@ -79,7 +96,12 @@ public final class AgentMediaActivity extends Activity {
         discard=button(panel,"Discard preview",()->clear("Preview removed. Saved or previously shared copies remain."));
         Button close=button(panel,"Back to Arrow",this::finish);
         close.setOnClickListener(v->finish());
-        clear(state==null?"Nothing selected.":"Review cleared. Please select again.");
+        String entry=getIntent().getStringExtra("photo-entry");
+        String hint="capture".equals(entry)?"To take a photo, tap Open camera, then use the camera shutter.":
+            "pick".equals(entry)?"To select a photo, tap Choose one photo. Nothing will be shared automatically.":
+            "Nothing selected.";
+        clear(state==null?hint:"Review cleared. Please select again.");
+        ArrowIslandSessions.addStopListener(emergencyStop);
     }
     private void update(String text) {
         boolean has=reviewed!=null;
@@ -93,11 +115,12 @@ public final class AgentMediaActivity extends Activity {
         status.setText(text);
     }
     private void clear(String message){
+        reviewEpoch.incrementAndGet();
         main.removeCallbacks(expire);
         AgentMediaProvider.discard(this,output);
         output=null;
         reviewed=null;
-        saved=false;
+        saved=false;busy=false;
         image.setImageDrawable(null);
         update(message);
     }
@@ -145,9 +168,10 @@ public final class AgentMediaActivity extends Activity {
         super.onActivityResult(code,result,data);
         if(pending==0 || code!=pending)return;
         pending=0;
-        if(!gate.receive(code,SystemClock.elapsedRealtime()) || result!=RESULT_OK){
+        if(!gate.receive(code,SystemClock.elapsedRealtime()) || result!=RESULT_OK || !unlocked()){
             clear("Canceled or expired. Nothing was saved by Arrow.");return;
         }
+        final int epoch=reviewEpoch.get();
         final Uri cameraUri=output, selected=data==null?null:data.getData();
         busy=true;
         update("Checking the image…");
@@ -167,7 +191,7 @@ public final class AgentMediaActivity extends Activity {
                 Bitmap preview=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
                 if(preview==null)throw new IOException();
                 main.post(()->{
-                    if(isDestroyed()||isFinishing())return;
+                    if(epoch!=reviewEpoch.get()||isDestroyed()||isFinishing()||!unlocked()){preview.recycle();return;}
                     output=null; busy=false;
                     reviewed=bytes;
                     image.setImageBitmap(preview);
@@ -176,7 +200,7 @@ public final class AgentMediaActivity extends Activity {
                     update("Review this "+preview.getWidth()+" × "+preview.getHeight()+" JPEG. Preview expires in three minutes.");
                 });
             }catch(Exception | OutOfMemoryError failed){
-                main.post(()->{if(!isDestroyed()&&!isFinishing()){busy=false;clear("Could not verify this photo. Choose a smaller still image up to 24 MB.");}});
+                main.post(()->{if(epoch==reviewEpoch.get()&&!isDestroyed()&&!isFinishing()){busy=false;clear("Could not verify this photo. Choose a smaller still image up to 24 MB.");}});
             }
         });
     }
@@ -203,7 +227,7 @@ public final class AgentMediaActivity extends Activity {
             .setMessage(sharing?"The app you choose receives the reviewed image and may send or store it immediately.":"This copy will be visible to gallery apps and may be backed up by your photo service.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton(sharing?"Choose recipient":"Save JPEG",(dialog,id)->{
-                if(copy!=reviewed || isFinishing() || isDestroyed() || busy)return;
+                if(copy!=reviewed || !unlocked() || isFinishing() || isDestroyed() || busy)return;
                 if(SystemClock.elapsedRealtime()>=until){clear("Review expired.");return;}
                 if(sharing)handoff(copy);else saveCopy(copy);
             }).show();
@@ -225,11 +249,13 @@ public final class AgentMediaActivity extends Activity {
         }
     }
     private void saveCopy(byte[] copy){
+        final int epoch=reviewEpoch.get();
         busy=true; update("Saving…");
         worker.execute(()->{
             ContentResolver resolver=getContentResolver();
             Uri destination=null;
             try{
+                if(epoch!=reviewEpoch.get() || !unlocked())throw new IOException();
                 ContentValues values=new ContentValues();
                 values.put(MediaStore.Images.Media.DISPLAY_NAME,"Arrow-"+System.currentTimeMillis()+".jpg");
                 values.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
@@ -239,18 +265,36 @@ public final class AgentMediaActivity extends Activity {
                 if(destination==null)throw new IOException();
                 try(OutputStream out=resolver.openOutputStream(destination,"w")){out.write(copy);}
                 try(InputStream input=resolver.openInputStream(destination)){
-                    if(!java.util.Arrays.equals(copy,AgentMediaPolicy.read(input)))throw new IOException();
+                    if(!AgentMediaPolicy.matchesCopy(input,copy))throw new IOException();
                 }
+                if(epoch!=reviewEpoch.get() || !unlocked() || Thread.currentThread().isInterrupted())throw new IOException();
                 values.clear();values.put(MediaStore.Images.Media.IS_PENDING,0);
                 if(resolver.update(destination,values,null,null)!=1)throw new IOException();
-                main.post(()->{if(!isDestroyed()){busy=false;saved=true;update("Verified and saved in Pictures/Arrow.");}});
+                // Do not acknowledge a save based on accepting an insert/update alone.
+                // Inspect the row and read the actual now-published bytes. Never log its URI.
+                try(Cursor row=resolver.query(destination,
+                    new String[]{MediaStore.Images.Media.IS_PENDING,MediaStore.Images.Media.MIME_TYPE},
+                    null,null,null)){
+                    if(row==null || !row.moveToFirst() || row.getInt(0)!=0 ||
+                        !"image/jpeg".equalsIgnoreCase(row.getString(1))) throw new IOException();
+                }
+                if(!AgentMediaPolicy.matchesCopy(resolver.openInputStream(destination),copy))throw new IOException();
+                main.post(()->{if(epoch==reviewEpoch.get()&&!isDestroyed()){busy=false;saved=true;update("Verified and saved in Pictures/Arrow.");}});
             }catch(Exception failed){
                 if(destination!=null)try{resolver.delete(destination,null,null);}catch(RuntimeException ignored){}
-                main.post(()->{if(!isDestroyed()){busy=false;update("Could not verify the saved copy. Check storage and try again.");}});
+                main.post(()->{if(epoch==reviewEpoch.get()&&!isDestroyed()){busy=false;update("Could not verify the saved copy. Check storage and try again.");}});
             }
         });
     }
+    @Override protected void onStop(){
+        // Returning a solicited camera/picker result is handled by the separate
+        // one-use request ticket. A review already on screen never survives blur.
+        if(pending==0 && image!=null){busy=false;clear("Review closed. Choose again to continue.");}
+        super.onStop();
+    }
     @Override protected void onDestroy(){
+        ArrowIslandSessions.removeStopListener(emergencyStop);
+        reviewEpoch.incrementAndGet();
         main.removeCallbacks(expire);
         worker.shutdownNow();
         AgentMediaProvider.discard(this,output);

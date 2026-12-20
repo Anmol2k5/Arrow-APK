@@ -32,9 +32,11 @@ public final class ArrowRunner extends Instrumentation {
             awaitVisible("Settings", true);
             awaitVisible("Appearance", false);
             verifyExports(target);
+            MediaReviewCheck.run(this,target);
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
             verifyPlayback();
+            IconGuideCheck.verify(this,target);
             assertNeverGranted(target, "android.permission.CAMERA");
             assertNeverGranted(target, "android.permission.RECORD_AUDIO");
             try {

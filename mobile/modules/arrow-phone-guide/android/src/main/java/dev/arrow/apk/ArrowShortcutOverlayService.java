@@ -52,6 +52,9 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
     private LinearLayout window;
     private boolean island;
     private Button islandHandle;
+    private Button sessionButton;
+    private ArrowIslandSessions.Snapshot shownSession;
+    private boolean islandAtBottom;
     private final Runnable fold = () -> {
         if (islandHandle != null && islandHandle.isSelected()) islandHandle.performClick();
     };
@@ -110,6 +113,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent == null || !START.equals(intent.getAction())) {
+            if (intent != null && STOP.equals(intent.getAction()) && active) stopParticipants();
             finishShortcut(); return START_NOT_STICKY;
         }
         if (active || closing) return START_NOT_STICKY;
@@ -138,6 +142,16 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
 
     private void registerActivityLifecycleCallbacks() { getApplication().registerActivityLifecycleCallbacks(this); }
 
+    private void stopParticipants() {
+        select(null); // Never replay a pending handoff after an explicit Stop.
+        ArrowIslandSessions.stopAll();
+        PhoneAgentService.Companion.stop();
+    }
+    private void stopFromControl() {
+        stopParticipants();
+        finishShortcut();
+    }
+
     private Notification makeNotification() {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm == null) throw new IllegalStateException();
@@ -146,10 +160,10 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, CHANNEL)
             .setContentTitle("Arrow floating shortcut is on")
-            .setContentText("Choose a tool or stop the shortcut. No screen access.")
+            .setContentText("Stop ends active assistant sessions and removes this shortcut.")
             .setSmallIcon(android.R.drawable.ic_menu_view).setOngoing(true).setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .addAction(new Notification.Action.Builder(null, "Stop shortcut", off).build()).build();
+            .addAction(new Notification.Action.Builder(null, "Stop assistant", off).build()).build();
     }
 
     private boolean updateWindow() {
@@ -186,7 +200,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         for (String route : new String[]{"Ask", "Control", "Draw", "Explain", "Stop"}) {
             Button action = button(route);
             action.setOnClickListener(v -> {
-                if ("Stop".equals(route)) finishShortcut();
+                if ("Stop".equals(route)) stopFromControl();
                 else launchOnly(route);
             });
             menu.addView(action, -1, dp(48));
@@ -205,7 +219,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
             layout.width = dp(expand ? 116 : 56);
             position(wm, layout, expand);
         });
-        handle.setOnLongClickListener(v -> { finishShortcut(); return true; });
+        handle.setOnLongClickListener(v -> { stopFromControl(); return true; });
         handle.setOnTouchListener(new View.OnTouchListener() {
             private float x, y;
             private int left, top;
@@ -230,7 +244,19 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
     }
     private void refreshIsland(long now) {
         String time = ArrowShortcutOverlayPolicy.remaining(started, now);
-        islandHandle.setText("↗   Arrow     " + time + (islandHandle.isSelected() ? "   ▴" : "   ▾"));
+        ArrowIslandSessions.Snapshot state = ArrowIslandSessions.snapshot();
+        String status = state.phase == null ? "Arrow" : state.phase.label;
+        String suffix = islandHandle.isSelected() ? " ▴" : " ▾";
+        String strength = state.meter < 0 ? "" : " " + new String[]{"▁","▂","▄","▆","█"}[state.meter];
+        String caption = "↗ " + status + strength + "  " + time + suffix;
+        if (!caption.contentEquals(islandHandle.getText())) islandHandle.setText(caption);
+        islandHandle.setContentDescription(status + ". " + (islandHandle.isSelected() ?
+            "Collapse Arrow tools." : "Expand Arrow tools.") + " Long press to stop the assistant.");
+        shownSession = state;
+        if (sessionButton != null) {
+            sessionButton.setVisibility(state.canPause ? View.VISIBLE : View.GONE);
+            sessionButton.setText(state.phase == ArrowIslandSessions.Phase.PAUSED ? "Resume" : "Pause");
+        }
     }
 
     private boolean showIsland(WindowManager wm, long now) {
@@ -250,14 +276,30 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         LinearLayout tools = new LinearLayout(this);
         tools.setOrientation(LinearLayout.VERTICAL);
         tools.setPadding(dp(10), 0, dp(10), dp(8));
-        for (String[] pair : new String[][]{{"Ask","Control"},{"Draw","Explain"},{"Stop"}}) {
+        sessionButton = button("Pause");
+        sessionButton.setOnClickListener(v -> {
+            ArrowIslandSessions.Snapshot shown = shownSession;
+            if (shown == null || !active || closing || !islandControlsVisible()) return;
+            try {
+                ArrowIslandSessions.setPaused(shown, shown.phase != ArrowIslandSessions.Phase.PAUSED);
+            } finally { if (islandHandle != null) refreshIsland(SystemClock.elapsedRealtime()); }
+        });
+        tools.addView(sessionButton, -1, dp(48));
+        for (String[] pair : new String[][]{{"Ask","Control"},{"Draw","Explain"},{"Move","Stop"}}) {
             LinearLayout row = new LinearLayout(this);
             for (String route : pair) {
                 Button action = button(route);
                 if ("Stop".equals(route)) action.setTextColor(0xffffacab);
                 action.setOnClickListener(v -> {
-                    if ("Stop".equals(route)) finishShortcut();
-                    else launchOnly(route);
+                    if ("Stop".equals(route)) stopFromControl();
+                    else if ("Move".equals(route)) {
+                        if (window != panel || !islandControlsVisible()) return;
+                        WindowManager.LayoutParams current = (WindowManager.LayoutParams)panel.getLayoutParams();
+                        islandAtBottom = !islandAtBottom;
+                        current.gravity = (islandAtBottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
+                        try { wm.updateViewLayout(panel, current); }
+                        catch (RuntimeException e) { finishShortcut(); }
+                    } else launchOnly(route);
                 });
                 row.addView(action, new LinearLayout.LayoutParams(0, dp(48), 1f));
             }
@@ -270,11 +312,11 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT);
         // Fit inside the system's available frame, below the status bar and camera cutout.
-        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        params.gravity = (islandAtBottom ? Gravity.BOTTOM : Gravity.TOP) | Gravity.CENTER_HORIZONTAL;
         params.y = dp(8);
         if (Build.VERSION.SDK_INT >= 28)
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
-        top.setOnLongClickListener(v -> { finishShortcut(); return true; });
+        top.setOnLongClickListener(v -> { stopFromControl(); return true; });
         top.setOnClickListener(v -> {
             if (window != panel || !updateWindow() || window != panel) return;
             boolean expand = !top.isSelected();
@@ -306,6 +348,13 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         catch (RuntimeException e) { finishShortcut(); return false; }
     }
 
+    private boolean islandControlsVisible() {
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        PowerManager power = getSystemService(PowerManager.class);
+        return window != null && window.isShown() && active && !closing && visible.isEmpty() &&
+            ArrowShortcutOverlayPolicy.valid(started, SystemClock.elapsedRealtime(), allowed(this),
+                power != null && power.isInteractive(), keyguard == null || keyguard.isKeyguardLocked());
+    }
     private Button button(String label) {
         Button b = new Button(this);
         b.setText(label); b.setAllCaps(false); b.setTextSize(13); b.setTextColor(Color.WHITE);
@@ -336,7 +385,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         finishShortcut();
     }
     private void removeWindow() {
-        main.removeCallbacks(fold); islandHandle = null;
+        main.removeCallbacks(fold); islandHandle = null; sessionButton = null; shownSession = null;
         View prior = window; window = null;
         if (prior == null) return;
         WindowManager wm = getSystemService(WindowManager.class);

@@ -7,6 +7,7 @@ from xml.etree import ElementTree as ET
 
 from apk_feature_profile import validate_nano_manifest
 from apk_overlay_profile import validate_overlay_manifest
+from apk_wake_profile import validate_wake_manifest
 from apk_secret_guard import verify_no_obvious_secrets
 
 apk, manifest, inspector, *flags = sys.argv[1:]
@@ -85,6 +86,7 @@ assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= per
 try:
     validate_nano_manifest('base' if mode == 'overlay' else mode, permissions, uses.get(ns + 'minSdkVersion'))
     validate_overlay_manifest(mode, root, permissions)
+    validate_wake_manifest(mode, root, permissions)
 except ValueError as error:
     sys.exit(f'Unexpected APK profile: {error}')
 assert not permissions.intersection({
@@ -152,6 +154,9 @@ with zipfile.ZipFile(apk) as archive:
     if mode == 'overlay':
         assert any(b'startArrowIsland' in item for item in dex), 'Missing Arrow Island bridge'
         assert any(b'Ldev/arrow/apk/ArrowShortcutOverlayService;' in item for item in dex), 'Missing overlay service bytecode'
+        for wake in (b'Ldev/arrow/apk/WakeService;', b'Ldev/arrow/apk/WakeSetupActivity;',
+                     b'openAssistantWakeSettings', b'consumeWakeDetection'):
+            assert any(wake in item for item in dex), wake
     models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
     for script in ('/Latn_ctc/', '/Deva_ctc/'):
         assert any(script in n and n.endswith('lstm_model.fb') for n in models), script

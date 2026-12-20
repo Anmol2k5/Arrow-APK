@@ -2,9 +2,10 @@ import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
+import { PhoneAgentGoalComposer } from './PhoneAgentGoalComposer';
 import { pickedApp, type PickedApp } from './phoneCommandCore';
 import { AGENT_INPUT_LIMIT, AGENT_REVIEW_MS, AGENT_STEPS, agentLaunch, agentStep, describeStep,
-  reviewAgentPlan, type AgentReview, type AgentStep } from './phoneAgentPlan';
+  reviewAgentPlan, type AgentReview, type AgentStep, type AgentMode } from './phoneAgentPlan';
 
 type Status = {available:boolean; connected:boolean; running:boolean; message:string};
 type Guide = {
@@ -13,26 +14,29 @@ type Guide = {
   openSystemShortcutPermission():Promise<boolean>;
   openAgentSettings():Promise<void>;
   pickLaunchApp():Promise<unknown>;
-  startAgent(id:string,stepsJson:string):Promise<boolean>;
+  startAgentMode(id:string,stepsJson:string,mode:AgentMode):Promise<boolean>;
   stopAgent():Promise<void>;
 };
 const guide = Platform.OS==='android' && Number(Platform.Version)>=33
   ? requireOptionalNativeModule<Guide>('ArrowPhoneGuide') : null;
 
-export function PhoneAgentPanel({active}:{active:boolean}) {
+export function PhoneAgentPanel({active,initialSteps}:{active:boolean;initialSteps?:readonly AgentStep[]}) {
   const {colors:c}=useArrowTheme();
   const [status,setStatus]=useState<(Status & {overlay:boolean; shortcut:boolean})|null>(null);
-  const [open,setOpen]=useState(false), [busy,setBusy]=useState(false), [note,setNote]=useState('');
+  const [open,setOpen]=useState(initialSteps!==undefined), [busy,setBusy]=useState(false), [note,setNote]=useState('');
   const [app,setApp]=useState<PickedApp|null>(null), [steps,setSteps]=useState<readonly AgentStep[]>([]);
   const [verb,setVerb]=useState<'tap'|'type'>('tap'), [value,setValue]=useState('');
+  const [mode,setMode]=useState<AgentMode>('guide');
   const [review,setReview]=useState<AgentReview|null>(null);
+  // A spoken seed becomes an editable plan only after the user picks the first app.
+  const seed=useRef(initialSteps?.slice(0,AGENT_STEPS).map(agentStep).filter((x):x is AgentStep=>!!x));
   const current=useRef<AgentReview|null>(null), alive=useRef(true), visible=useRef(active);
   const locked=useRef(false), version=useRef(0), refreshId=useRef(0), focused=useRef(true);
   visible.current=active;
   function foreground(){return alive.current && visible.current && focused.current && AppState.currentState==='active';}
   function cancelReview(){current.current=null;setReview(null);}
   function reset(){
-    cancelReview();setApp(null);setSteps([]);setVerb('tap');setValue('');setNote('');
+    cancelReview();setMode('guide');setApp(null);setSteps([]);setVerb('tap');setValue('');setNote('');
   }
   async function refresh(){
     if(!guide?.agentStatus || !foreground())return;
@@ -89,6 +93,7 @@ export function PhoneAgentPanel({active}:{active:boolean}) {
         const picked=pickedApp(await guide.pickLaunchApp());
         if(alive.current&&version.current===id&&picked){
           if(picked.packageName!==app?.packageName)reset();
+          if(!app && seed.current){setSteps(seed.current);seed.current=undefined;}
           setApp(picked);
         }
       }else if(action==='overlay'){
@@ -96,7 +101,7 @@ export function PhoneAgentPanel({active}:{active:boolean}) {
       }else if(action==='access')await guide.openAgentSettings();
       else if(action==='stop')await guide.stopAgent();
       else if(launch){
-        if(!await guide.startAgent(launch.id,launch.stepsJson))throw Error();
+        if(!await guide.startAgentMode(launch.id,launch.stepsJson,launch.mode))throw Error();
       }
     }catch{
       if(alive.current&&id===version.current)setNote(action==='stop'
@@ -116,7 +121,7 @@ export function PhoneAgentPanel({active}:{active:boolean}) {
   }
   function prepare(){
     if(!foreground()||locked.current||current.current||value.trim())return;
-    const next=reviewAgentPlan(app,steps,performance.now());
+    const next=reviewAgentPlan(app,steps,performance.now(),mode);
     if(!next){setNote('Choose the app again and check each step.');return;}
     current.current=next;setReview(next);setNote('');
   }
@@ -134,7 +139,7 @@ export function PhoneAgentPanel({active}:{active:boolean}) {
     {!open&&!status.running?<>{button('Open Phone Agent',()=>setOpen(true),true)}</>:<>
       {!!status.message&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{status.message}</Text>}
       {status.running?button('Stop Phone Agent',()=>void run('stop'),true):<>
-        <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. Arrow may suggest opening Search or scrolling based on the current screen. You approve each action. On Android 14+, you can separately approve one local screenshot of that window to locate missing text. Use Stop to cancel future actions.</Text>
+        <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. Arrow may suggest opening Search or scrolling based on the current screen. Guide only explains; Assist can act once per approval. On Android 14+, you can separately approve one local screenshot of that window to locate missing text. Use Stop to cancel future actions.</Text>
         {!ready?<View style={s.group}>
           <Text style={body}>Allow display over other apps and enable the Phone Agent accessibility service. You can turn both off in Android settings. System and sensitive apps are excluded.</Text>
           {!status.overlay&&button('Allow display over other apps',()=>void run('overlay'))}
@@ -148,17 +153,28 @@ export function PhoneAgentPanel({active}:{active:boolean}) {
           </View>}
           {!review&&button(app?'Choose another app':'Choose app for agent',()=>void run('choose'))}
           {app&&<>
+            {!review&&<View style={s.group}>
+              <Text style={title}>Control mode</Text>
+              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app.':'Assist: review and approve one action at a time.'}</Text>
+              <View style={s.row}>
+                {button('Guide only',()=>setMode('guide'),mode==='guide')}
+                {button('Assist with approval',()=>setMode('assist'),mode==='assist')}
+              </View>
+            </View>}
             {steps.map((step,index)=><View key={index} style={[s.row,{backgroundColor:c.surface}]}>
               <Text style={{color:c.text,flexGrow:1,flexShrink:1}}>{index+1}. {describeStep(step)}</Text>
               {!review&&button('Remove step '+(index+1),()=>{cancelReview();setSteps(old=>old.filter((_,i)=>i!==index));})}
             </View>)}
             {review?<View style={s.group}>
               <Text style={title}>{steps.length?'Review this plan':'Review discovery'}</Text>
-              <Text style={body}>Open the app above and inspect its visible controls locally. Each action needs a separate approval. Search words can reach the app’s servers immediately.</Text>
+              <Text style={body}>Open the app above and inspect its visible controls locally. {review.mode==='guide'?'Guide only: Arrow will not tap, scroll or enter text.':'Assist: each action needs a separate approval.'} Search words can reach the app’s servers immediately.</Text>
               {button('Open app and inspect controls',()=>void run('start',review),true)}
               {button('Back to editing',cancelReview)}
             </View>:<>
               {!steps.length&&<Text style={body}>Start with no steps to discover available controls and scroll. Or plan up to {AGENT_STEPS} steps using the exact labels in the app.</Text>}
+              {!steps.length&&!value.trim()&&!busy&&<PhoneAgentGoalComposer key={app.id} onDraft={draft=>{
+                if(foreground()&&!locked.current&&!current.current){setSteps(draft);setNote('Draft only. Review or remove steps before opening the chosen app.');}
+              }}/>}
               {steps.length<AGENT_STEPS&&<>
                 <View style={s.row}>
                   {button('Tap a button',()=>{setVerb('tap');setValue('');},verb==='tap')}
