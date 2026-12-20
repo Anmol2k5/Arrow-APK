@@ -17,3 +17,9 @@ Android 10 and later support **Home → Open camera and photos**. Use Android's 
 ## Test evidence boundaries
 
 The emulator workflow builds a separate permission-free Arrow Library app. Its instrumentation uses Android UiAutomation on that disposable device to exercise Arrow's scanner, action dispatch and verification for **Browse books → Search for Moon → Scroll forward**. The fixture driver is added only to the emulator build. It does not enable accessibility or grant overlay permission. To repeat manually, install only Arrow-Library-QA.apk from the emulator artifacts beside the matching ARM64 Overlay build, then select Arrow Library. Use the exact tap label “Browse books”, search words “Moon” and Scroll forward. Also test leaving the chosen app, expiry, lock, cancellation, camera denial, image selection and canceled sharing. Physical-device verification is separate.
+
+## When a target is missing
+
+A Search step can suggest opening a unique Search button first. A missing tap target can suggest up to three forward scrolls on a unique scrollable list. Review each suggestion separately. After each verified change, the agent scans again for the original step. If opening Search leaves the same label visible, Arrow checks for a newly available empty search field.
+
+On Android 14+ with bundled OCR, try **Find text visually → Read this window once** for a missing tap label. Approve only on non-private screens. Arrow checks one screenshot of the selected window for a unique text match and gives a rough location. Navigate manually and rescan. This cannot identify text-free icons or authorize taps. Changed, blocked or protected screens may produce no hint.

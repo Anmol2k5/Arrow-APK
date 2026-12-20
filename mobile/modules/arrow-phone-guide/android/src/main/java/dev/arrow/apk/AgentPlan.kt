@@ -44,9 +44,37 @@ internal class AgentPlan(val steps:List<AgentStep>) {
     verifying=true
     return true
   }
-  fun observe(verified:Boolean) {
+  fun observe(verified:Boolean,advance:Boolean=true) {
     check(verifying)
     verifying=false
-    if(verified && current!=null)index++
+    if(verified && advance && current!=null)index++
   }
+}
+
+/** A missing goal may need navigation first. Never substitute a different final action. */
+internal object AgentPlanner {
+    fun openedSearch(before:AgentScreenPolicy.Page,after:AgentScreenPolicy.Page,index:Int,goal:AgentStep?):Boolean =
+        goal?.verb=="type" && before.pkg==after.pkg && before.time<after.time &&
+        before.nodes.none{it.edit} && AgentScreenPolicy.authorized(before,before,index,"tap","") &&
+        propose(goal,after,1)?.advances==true
+
+    data class Proposal(val index:Int,val step:AgentStep,val advances:Boolean)
+    fun propose(goal:AgentStep,page:AgentScreenPolicy.Page,detours:Int):Proposal? {
+        fun match(step:AgentStep,advance:Boolean):Proposal? {
+            val index=page.targets.indices.singleOrNull {
+                val t=page.targets[it]
+                step.matches(t.label,t.verbs)
+            } ?: return null
+            return Proposal(index,step,advance)
+        }
+        match(goal,true)?.let{return it}
+        if(detours>=3)return null
+        if(goal.verb=="type"){
+            if(detours>0 || page.nodes.any{it.edit})return null
+            val options=listOf("Search","Open search","खोजें","खोज").mapNotNull{match(AgentStep("tap",it,""),false)}
+            return options.singleOrNull()
+        }
+        if(goal.verb!="tap" || page.findText(goal.label))return null
+        return match(AgentStep("forward","",""),false)
+    }
 }

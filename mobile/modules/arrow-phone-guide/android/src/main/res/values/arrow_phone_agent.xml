@@ -1,4 +1,4 @@
 <resources>
     <string name="arrow_phone_agent_label">Arrow Phone Agent</string>
-    <string name="arrow_phone_agent_description">When you start a session in Arrow, this service reads visible controls in the app you select. Review each tap, scroll or search text entry before it runs. Stop from the session panel. Screen data stays on this phone. You can turn off this service here at any time.</string>
+    <string name="arrow_phone_agent_description">When you start a session in Arrow, this service reads visible controls in the app you select. Review each tap, scroll or search text entry before it runs. Stop from the session panel. On Android 14 or newer you may approve one screenshot of the selected window to find visible text. Screen data stays on this phone. You can turn off this service here at any time.</string>
 </resources>

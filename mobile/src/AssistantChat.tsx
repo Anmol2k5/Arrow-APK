@@ -1,3 +1,4 @@
+import { HandsFree } from './HandsFree';
 import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { requireOptionalNativeModule } from 'expo';
@@ -499,6 +500,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
             placeholder={relay ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
             style={[styles.input, styles.composer]} value={draft} onChangeText={(text) => { setDraft(text); setLoadedSkill(false); }} />
         </View>
+        <HandsFree active={active && !editingSettings && !working} relay={relay} beforeStart={()=>voice.current?.closeConversation()}/>
         <AssistantVoice active={active && !editingSettings && !working} sessionAllowed={active && !editingSettings}
           reply={lastSpokenReply} completedReply={completedVoiceReply} ref={voice}
           onStopConversation={() => { setCompletedVoiceReply(null); stop('Voice conversation and reply stopped.'); }}

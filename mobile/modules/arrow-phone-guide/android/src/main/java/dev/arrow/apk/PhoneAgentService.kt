@@ -27,6 +27,7 @@ class PhoneAgentService : AccessibilityService() {
     private var arrived=false
     private var generation=0
     private var count=0
+    private var detours=0
     private fun now()=SystemClock.elapsedRealtime()
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun allowed()=ArrowShortcutOverlayService.allowed(this) && !ArrowShortcutOverlayService.running() &&
@@ -156,19 +157,69 @@ class PhoneAgentService : AccessibilityService() {
                     }
                 }
             } else {
-                val index=p.targets.indices.singleOrNull { step.matches(p.targets[it].label,p.targets[it].verbs) }
-                if(index!=null){
-                    page(note+describe(step))
-                    option("Review step"){review(p,index,step)}
+                val suggestion=AgentPlanner.propose(step,p,detours)
+                if(suggestion!=null){
+                    val reason=if(suggestion.advances)"" else "To reach "+describe(step)+", first try this on the current screen. "
+                    page(note+reason+describe(suggestion.step))
+                    option(if(suggestion.advances)"Review step" else "Review suggested navigation"){
+                        review(p,suggestion.index,suggestion.step,suggestion.advances)
+                    }
                 }else{
                     val choices=p.targets.take(6).joinToString { it.label }
                     page(note+"No unique match for "+describe(step)+". Navigate manually, then rescan. Available: "+choices)
+                }
+                if(step.verb=="tap" && suggestion?.advances!=true && Build.VERSION.SDK_INT>=34){
+                    option("Find text visually"){confirmVision(p,step)}
                 }
             }
         }
         option("Rescan"){discover()}
     }
-    private fun review(before:Policy.Page,index:Int,step:AgentStep){
+
+    private fun confirmVision(before:Policy.Page,step:AgentStep){
+        val id=page("Read one image of this app window to locate “"+step.label+"”? Check for private content first. Local text recognition only. No save, upload or tap.")
+        option("Read this window once"){
+            if(Build.VERSION.SDK_INT<34 || !samePage(before)){discover("Screen changed. ");return@option}
+            val request=page("Looking for text on this phone…")
+            fun finish(note:String){
+                if(generation!=request)return
+                guard {
+                    page(if(samePage(before))note else "Screen changed. Result discarded.")
+                    option("Rescan"){discover()}
+                }
+            }
+            option("Cancel visual lookup"){discover()}
+            main.postDelayed({finish("Visual lookup timed out.")},10000)
+            try {
+                takeScreenshotOfWindow(before.window,mainExecutor,object:TakeScreenshotCallback{
+                    override fun onFailure(errorCode:Int){finish("Window capture unavailable or protected.")}
+                    override fun onSuccess(result:ScreenshotResult){
+                        val copy=try {
+                            result.hardwareBuffer.use { buffer->
+                                if(request!=generation || !allowed() || now()>=deadline ||
+                                    buffer.width.toLong()*buffer.height>10000000 || !samePage(before))null
+                                else android.graphics.Bitmap.wrapHardwareBuffer(buffer,result.colorSpace)?.let { hw->
+                                    try {hw.copy(android.graphics.Bitmap.Config.ARGB_8888,false)}
+                                    finally {hw.recycle()}
+                                }
+                            }
+                        } catch(_:RuntimeException){null} catch(_:OutOfMemoryError){null}
+                        if(copy==null){finish("Image unavailable or screen changed.");return}
+                        dev.arrow.phone.AgentVisualHint.locate(copy,step.label){finish(it)}
+                    }
+                })
+            }catch(_:RuntimeException){finish("Visual lookup unavailable.")}
+        }
+        option("Cancel"){discover()}
+        main.postDelayed({if(id==generation)guard {discover("Visual approval expired. ")}},12000)
+    }
+
+    private fun samePage(before:Policy.Page):Boolean {
+        val fresh=AgentScreen.scan(this,pkg) ?: return false
+        return before.window==fresh.window && before.frame==fresh.frame && before.nodes==fresh.nodes &&
+            fresh.time-before.time in 0L..29999L
+    }
+    private fun review(before:Policy.Page,index:Int,step:AgentStep,advance:Boolean=true){
         val run=plan ?: return
         val at=now()
         val ticket=run.review(at)
@@ -183,21 +234,23 @@ class PhoneAgentService : AccessibilityService() {
                 run.observe(false)
                 page("Screen changed or request rejected. Check the app before trying again.")
                 option("Rescan"){discover()}
-            }else verify(before,index,step,0)
+            }else verify(before,index,step,0,advance)
         }
         option("Cancel"){discover()}
         main.postDelayed({if(id==generation)guard {discover("Approval expired. ")}},12000)
     }
-    private fun verify(before:Policy.Page,index:Int,step:AgentStep,attempt:Int){
+    private fun verify(before:Policy.Page,index:Int,step:AgentStep,attempt:Int,advance:Boolean){
         val run=plan ?: return
         main.postDelayed({guard {
             if(plan!==run)return@guard
             val after=AgentScreen.scan(this,pkg)
-            if(after!=null && Policy.verified(before,after,index,step.verb,step.text)){
-                run.observe(true)
+            if(after!=null && (if(!advance && step.verb=="tap") AgentPlanner.openedSearch(before,after,index,run.current)
+                else Policy.verified(before,after,index,step.verb,step.text))){
+                run.observe(true,advance)
+                detours=if(advance)0 else detours+1
                 count++
                 discover("Screen change verified. ")
-            }else if(attempt<3) verify(before,index,step,attempt+1)
+            }else if(attempt<3) verify(before,index,step,attempt+1,advance)
             else {
                 run.observe(false)
                 page("Result uncertain. The action may have happened. Check the app. Nothing will repeat automatically.")
@@ -234,6 +287,7 @@ class PhoneAgentService : AccessibilityService() {
                 service.plan=plan
                 service.pkg=pkg
                 service.count=0
+                service.detours=0
                 service.deadline=service.now()+180000
                 service.arrived=false
                 service.filter(pkg)

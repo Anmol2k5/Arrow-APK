@@ -15,3 +15,13 @@ On **This Phone → Home → Open phone commands**, tap **Speak command** or typ
 No screenshot, package names, speech transcript or prompt leaves the local command flow for a model. The chosen handle is not a persistent favorite. To remove the local selection, close the command panel.
 
 Validation: `cd mobile && npm run typecheck && node --test tests/phone-commands.test.mjs`. Device/OEM defaults, on-device recognition language availability and positive camera launch depend on the Android system and require runtime validation.
+
+## Hands-free questions in Chat
+
+Configure a relay and install offline speech recognition and read-aloud voices for English (India) or Hindi on Android 13+. In Chat, choose **Hey Arrow · hands-free**, choose the language and start with auto-send. After granting microphone access, reopen the control and start again if needed.
+
+1. Wait for the listening indicator. Say “Hey Arrow, what is gravity?” or say “हे एरो” and wait for the question prompt.
+2. After the spoken answer, wait for the follow-up indicator and ask “Can you give an example?” Silence returns to wake mode.
+3. Say “Stop” while listening, tap Stop at any time, or leave Chat.
+
+The microphone uses short foreground recognition sessions with possible gaps. Nearby voices can trigger sending. Only use this in private. The relay receives question text and recent conversational context. The session reads up to 740 characters per answer and ends after six questions, six consecutive misses or three minutes. Voice questions do not authorize Phone Agent actions.

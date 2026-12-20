@@ -134,7 +134,7 @@ export function PhoneAgentPanel({active}:{active:boolean}) {
     {!open&&!status.running?<>{button('Open Phone Agent',()=>setOpen(true),true)}</>:<>
       {!!status.message&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{status.message}</Text>}
       {status.running?button('Stop Phone Agent',()=>void run('stop'),true):<>
-        <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. You approve each tap, scroll or search entry. Use Stop to cancel future actions.</Text>
+        <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. Arrow may suggest opening Search or scrolling based on the current screen. You approve each action. On Android 14+, you can separately approve one local screenshot of that window to locate missing text. Use Stop to cancel future actions.</Text>
         {!ready?<View style={s.group}>
           <Text style={body}>Allow display over other apps and enable the Phone Agent accessibility service. You can turn both off in Android settings. System and sensitive apps are excluded.</Text>
           {!status.overlay&&button('Allow display over other apps',()=>void run('overlay'))}

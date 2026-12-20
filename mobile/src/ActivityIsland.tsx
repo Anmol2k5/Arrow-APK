@@ -31,7 +31,7 @@ export function useIslandActivity(phase:Phase|null,stop?:()=>void,level?:number,
     if(!phase)return;
     const value:Activity={phase,level};
     if(controls.current.stop)value.stop=()=>{if(current===value)controls.current.stop?.();};
-    if(phase==='listening')value.finish=()=>{if(current===value)controls.current.finish?.();};
+    if(phase==='listening'&&controls.current.finish)value.finish=()=>{if(current===value)controls.current.finish?.();};
     publish(value);
     const clear=()=>{if(current===value)publish(null);};
     const timer=value.stop?undefined:setTimeout(clear,phase==='failed'?6000:3000);

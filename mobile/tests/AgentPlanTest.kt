@@ -12,6 +12,9 @@ fun main(){
   }
   check(runCatching{AgentPlan(List(7){first})}.isFailure)
   val p=AgentPlan(listOf(first,next))
+  check(p.consume(p.review(0),0))
+  p.observe(true,false)
+  check(p.current==first)
   val expired=p.review(1)
   check(!p.consume(expired,12001))
   val old=p.review(2)
