@@ -23,3 +23,13 @@ On Android 13 or later in the Overlay build, allow display over other apps and k
 On a supported Settings screen, Arrow requests a non-interactive outline for up to three seconds around one enabled, clickable **Pair new device** row. Android may suppress it. The outline uses the inspected bounds, ignores touches, and clears on layout changes, focus loss, rotation, lock, interruption or expiry. A short window check uses metadata only. Arrow never selects the row or pairs a device. Returning to Arrow shows the recorded diagram even when the OS hid the outline.
 
 On hardware, check portrait and landscape placement, switch apps while the outline appears, and revoke overlay access. Confirm that ordinary inspection still works without an outline and that the highlight option stays hidden in Standard and Nano.
+
+## Arrow Island
+
+In Chat, a compact activity pill replaces the top brand during dictation, speech processing, read-aloud and streamed replies. Tap to expand and finish dictation or stop the current activity. Completion and failure feedback clears automatically. The five bars use the existing on-device recognition level and stay stationary under reduced motion. No message or transcript appears in the pill. This in-app view needs no overlay permission.
+
+For the optional top shortcut on other apps, use **This Phone → Settings → Floating shortcut → Open Android overlay settings** in the Overlay build. Allow Arrow, return, select **Start Arrow Island** and leave Arrow. The countdown measures time left in the ten-minute shortcut session. Tap for Ask, Control, Draw or Explain. Tap again to fold, or choose Stop. Long pressing the pill also stops the session. The menu normally folds after eight seconds and respects the Android accessibility timeout. The draggable shortcut remains a separate alternative.
+
+The top shortcut uses an Android application overlay below the status bar. Android determines its placement on cutout devices and can suppress it on protected screens. It hides when Arrow returns and stops at lock, revocation or expiry. It never listens in the background. The [iOS example](https://github.com/JuanQuenga/skydive-ios/blob/main/Examples/SkydiveActivity/SkydiveWidget.swift) informed the compact and expanded states. Arrow uses its own rendering and activity data.
+
+For device validation, check the countdown and touch targets on a cutout phone in both orientations. Exercise all four destinations, lock, permission revocation and Stop. The emulator consent flow checks the disabled controls before permission and leaves access off.

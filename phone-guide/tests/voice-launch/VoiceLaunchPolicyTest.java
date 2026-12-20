@@ -51,6 +51,10 @@ public final class VoiceLaunchPolicyTest {
     assert VoiceLaunchPolicy.isShareText("x".repeat(480));
     for(String value:new String[]{null,"","    ","a\nb"," a","x".repeat(481),"a\u202eb","a\udc00b"})
       assert !VoiceLaunchPolicy.isShareText(value);
+    assert ArrowShortcutOverlayPolicy.remaining(100,100).equals("10:00");
+    assert ArrowShortcutOverlayPolicy.remaining(100,1100).equals("9:59");
+    assert ArrowShortcutOverlayPolicy.remaining(100,600099).equals("0:01");
+    assert ArrowShortcutOverlayPolicy.remaining(100,600100).equals("0:00");
     assert ArrowShortcutOverlayPolicy.valid(10,20,true,true,false);
     assert ArrowShortcutOverlayPolicy.mayShow(10,20,true,true,false,false);
     assert !ArrowShortcutOverlayPolicy.mayShow(10,20,true,true,false,true);

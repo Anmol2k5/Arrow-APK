@@ -19,6 +19,7 @@ import { NanoLocalText } from './NanoLocalText';
 import { PromptSkills } from './PromptSkills';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { SketchStudio } from './SketchStudio';
+import { ActivityIsland } from './ActivityIsland';
 import { SystemShortcutOverlay, takeShortcutDestination } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
@@ -690,7 +691,9 @@ function ArrowHome() {
     <SafeAreaView style={styles.safe}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       {!(compactActive && keyboardVisible) && <View style={styles.chrome}>
-        <Brand right={<Text style={styles.shellBadge}>PERSONAL ASSISTANT</Text>} />
+        <ActivityIsland active={activePhoneTab('chat')}>
+          <Brand right={<Text style={styles.shellBadge}>PERSONAL ASSISTANT</Text>} />
+        </ActivityIsland>
         <View accessibilityRole="tablist" accessibilityLabel="Device" style={styles.modeBar}>
           {(['phone', 'pc'] as const).map((scope) => (
             <Pressable key={scope} testID={`arrow-scope-${scope}`} accessibilityRole="tab" accessibilityState={{ selected: nav.scope === scope }}

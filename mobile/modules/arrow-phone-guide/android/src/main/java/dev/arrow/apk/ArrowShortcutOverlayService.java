@@ -50,6 +50,11 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<Activity> visible = Collections.newSetFromMap(new IdentityHashMap<>());
     private LinearLayout window;
+    private boolean island;
+    private Button islandHandle;
+    private final Runnable fold = () -> {
+        if (islandHandle != null && islandHandle.isSelected()) islandHandle.performClick();
+    };
     // Private, in-process handoff only. No links, intent extras or saved state.
     private static String pending;
     private static long expires;
@@ -90,10 +95,10 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
             return true;
         } catch (RuntimeException e) { return false; }
     }
-    public static boolean start(Activity a) {
+    public static boolean start(Activity a, boolean island) {
         if (!foreground(a) || !allowed(a) || running || initialActivity.get() != null) return false;
         initialActivity = new WeakReference<>(a);
-        try { a.startForegroundService(new Intent(START).setComponent(component(a))); return true; }
+        try { a.startForegroundService(new Intent(START).putExtra("island", island).setComponent(component(a))); return true; }
         catch (RuntimeException e) { initialActivity.clear(); return false; }
     }
     public static boolean stop(Context c) {
@@ -117,6 +122,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
                 startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             else startForeground(NOTIFICATION, n);
             if (!foreground(owner) || !allowed(this)) { finishShortcut(); return START_NOT_STICKY; }
+            island = intent.getBooleanExtra("island", false);
             started = SystemClock.elapsedRealtime();
             visible.add(owner);
             active = running = true;
@@ -158,9 +164,13 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         if (!ArrowShortcutOverlayPolicy.mayShow(started, now, granted, on, locked, !visible.isEmpty())) {
             removeWindow(); return true;
         }
-        if (window != null) return true;
+        if (window != null) {
+            if (islandHandle != null) refreshIsland(now);
+            return true;
+        }
         WindowManager wm = getSystemService(WindowManager.class);
         if (wm == null) {finishShortcut();return false;}
+        if (island) return showIsland(wm, now);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setFilterTouchesWhenObscured(true);
@@ -218,6 +228,84 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         try { wm.addView(panel, layout); window = panel; return true; }
         catch (RuntimeException e) { finishShortcut(); return false; }
     }
+    private void refreshIsland(long now) {
+        String time = ArrowShortcutOverlayPolicy.remaining(started, now);
+        islandHandle.setText("↗   Arrow     " + time + (islandHandle.isSelected() ? "   ▴" : "   ▾"));
+    }
+
+    private boolean showIsland(WindowManager wm, long now) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setFilterTouchesWhenObscured(true);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(0xff080b12);
+        shape.setCornerRadius(dp(25));
+        shape.setStroke(dp(1), 0xff334155);
+        panel.setBackground(shape);
+        Button top = button("Arrow");
+        top.setTextColor(0xff80e2ff);
+        top.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        top.setContentDescription("Expand Arrow tools. Long press to stop.");
+        panel.addView(top, -1, dp(50));
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.VERTICAL);
+        tools.setPadding(dp(10), 0, dp(10), dp(8));
+        for (String[] pair : new String[][]{{"Ask","Control"},{"Draw","Explain"},{"Stop"}}) {
+            LinearLayout row = new LinearLayout(this);
+            for (String route : pair) {
+                Button action = button(route);
+                if ("Stop".equals(route)) action.setTextColor(0xffffacab);
+                action.setOnClickListener(v -> {
+                    if ("Stop".equals(route)) finishShortcut();
+                    else launchOnly(route);
+                });
+                row.addView(action, new LinearLayout.LayoutParams(0, dp(48), 1f));
+            }
+            tools.addView(row, -1, -2);
+        }
+        tools.setVisibility(View.GONE);
+        panel.addView(tools, -1, -2);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(dp(178), -2,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT);
+        // Fit inside the system's available frame, below the status bar and camera cutout.
+        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        params.y = dp(8);
+        if (Build.VERSION.SDK_INT >= 28)
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
+        top.setOnLongClickListener(v -> { finishShortcut(); return true; });
+        top.setOnClickListener(v -> {
+            if (window != panel || !updateWindow() || window != panel) return;
+            boolean expand = !top.isSelected();
+            top.setSelected(expand);
+            top.setContentDescription(expand ? "Collapse Arrow tools" : "Expand Arrow tools. Long press to stop.");
+            refreshIsland(SystemClock.elapsedRealtime());
+            tools.setVisibility(expand ? View.VISIBLE : View.GONE);
+            params.width = Math.min(dp(expand ? 288 : 178), getResources().getDisplayMetrics().widthPixels);
+            main.removeCallbacks(fold);
+            android.view.accessibility.AccessibilityManager accessibility =
+                getSystemService(android.view.accessibility.AccessibilityManager.class);
+            if (expand && accessibility != null && !accessibility.isTouchExplorationEnabled()) {
+                int delay = Build.VERSION.SDK_INT >= 29 ? accessibility.getRecommendedTimeoutMillis(8000,
+                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS) : 8000;
+                main.postDelayed(fold, delay);
+            }
+            try {
+                wm.updateViewLayout(panel, params);
+                if (expand && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    tools.setAlpha(0f);
+                    tools.setTranslationY(-dp(8));
+                    tools.animate().alpha(1f).translationY(0).setDuration(180).start();
+                }
+            } catch (RuntimeException e) { finishShortcut(); }
+        });
+        islandHandle = top;
+        refreshIsland(now);
+        try { wm.addView(panel, params); window = panel; return true; }
+        catch (RuntimeException e) { finishShortcut(); return false; }
+    }
+
     private Button button(String label) {
         Button b = new Button(this);
         b.setText(label); b.setAllCaps(false); b.setTextSize(13); b.setTextColor(Color.WHITE);
@@ -248,6 +336,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         finishShortcut();
     }
     private void removeWindow() {
+        main.removeCallbacks(fold); islandHandle = null;
         View prior = window; window = null;
         if (prior == null) return;
         WindowManager wm = getSystemService(WindowManager.class);

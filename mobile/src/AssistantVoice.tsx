@@ -1,3 +1,4 @@
+import { useIslandActivity } from './ActivityIsland';
 import { requireOptionalNativeModule } from 'expo';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
@@ -257,6 +258,9 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     try { await voice.finishDictation(request.id); }
     catch { if (owns(request)) cancel('On-device dictation could not finish.'); }
   }
+
+  useIslandActivity(active && sessionAllowed && !dictationOnly && phase!=='idle'?phase:null,
+    ()=>cancel('Voice stopped.'),phase==='listening'?(reduceMotion ? .45 : level):undefined,()=>void finishDictation());
 
   function releaseHold() {
     const request = held.current;

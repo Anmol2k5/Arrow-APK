@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "test": "node check.cjs && node check-sketch.cjs && node check-settings.cjs"
+    "test": "node check.cjs && node check-sketch.cjs && node check-settings.cjs && node check-island.cjs"
   },
   "devDependencies": {
     "react": "19.3.0",

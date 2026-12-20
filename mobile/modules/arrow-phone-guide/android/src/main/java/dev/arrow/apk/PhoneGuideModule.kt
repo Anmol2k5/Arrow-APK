@@ -142,7 +142,10 @@ class PhoneGuideModule : Module() {
       ArrowShortcutOverlayService.openPermissionSettings(requireLaunchActivity())
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("startSystemShortcut") {
-      ArrowShortcutOverlayService.start(requireLaunchActivity())
+      ArrowShortcutOverlayService.start(requireLaunchActivity(), false)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startArrowIsland") {
+      ArrowShortcutOverlayService.start(requireLaunchActivity(), true)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopSystemShortcut") {
       ArrowShortcutOverlayService.stop(appContext.reactContext)

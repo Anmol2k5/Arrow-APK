@@ -138,6 +138,7 @@ with zipfile.ZipFile(apk) as archive:
     ):
         assert any(marker in item for item in dex), marker
     if mode == 'overlay':
+        assert any(b'startArrowIsland' in item for item in dex), 'Missing Arrow Island bridge'
         assert any(b'Ldev/arrow/apk/ArrowShortcutOverlayService;' in item for item in dex), 'Missing overlay service bytecode'
     models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
     for script in ('/Latn_ctc/', '/Deva_ctc/'):
