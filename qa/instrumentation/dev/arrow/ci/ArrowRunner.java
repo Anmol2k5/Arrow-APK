@@ -32,9 +32,12 @@ public final class ArrowRunner extends Instrumentation {
             awaitVisible("Settings", true);
             awaitVisible("Appearance", false);
             verifyExports(target);
+            awaitVisible("Skills", true);
+            awaitVisible("Teaching whiteboard", false);
+            verifyPlayback();
             assertNeverGranted(target, "android.permission.CAMERA");
             assertNeverGranted(target, "android.permission.RECORD_AUDIO");
-            result.putString("arrow_result", "PASS: embedded launcher, tabs, offline skills, PNG pixels, SVG geometry, opt-in permissions");
+            result.putString("arrow_result", "PASS: embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable t) {
             result.putString("arrow_error", t.getClass().getSimpleName() + ": " + t.getMessage());
@@ -90,13 +93,51 @@ public final class ArrowRunner extends Instrumentation {
         awaitVisible(label,false);
     }
 
+    // Use the first live Pause node instead of waiting for the animated canvas
+    // to settle, which can consume the entire playback interval on a busy AVD.
+    private void verifyPlayback() {
+        awaitVisible("Open teaching whiteboard", true, true);
+        awaitVisible("Play silently", true, true);
+        awaitVisible("Pause lesson", true, true);
+        awaitVisible("Play silently", false, true);
+        awaitVisible("Show completed drawing", true, true);
+        awaitVisible("Replay this step", true, true);
+        awaitVisible("Pause lesson", true, true);
+        awaitVisible("Play silently", false, true);
+    }
+
+    private AccessibilityNodeInfo scrollContainer(AccessibilityNodeInfo node,int depth) {
+        if(node==null || depth>45)return null;
+        if(node.isVisibleToUser() && node.isScrollable())return node;
+        for(int i=0;i<node.getChildCount();i++){
+            AccessibilityNodeInfo found=scrollContainer(node.getChild(i),depth+1);
+            if(found!=null)return found;
+        }
+        return null;
+    }
+
     private void awaitVisible(String label, boolean click) {
+        awaitVisible(label,click,false);
+    }
+
+    private void awaitVisible(String label, boolean click, boolean reveal) {
+        long nextScroll=SystemClock.elapsedRealtime()+750;
         long deadline = SystemClock.elapsedRealtime() + 24000;
         while (SystemClock.elapsedRealtime() < deadline) {
             AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
             if (root != null && APP.contentEquals(String.valueOf(root.getPackageName()))) {
                 AccessibilityNodeInfo match = find(root, label, 0);
                 if (match != null && !click) return;
+                if (reveal && match==null && SystemClock.elapsedRealtime()>=nextScroll) {
+                    AccessibilityNodeInfo target=find(root,label,0,false);
+                    if(target!=null){
+                        target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
+                    } else if(!label.equals("Pause lesson")) {
+                        AccessibilityNodeInfo scroller=scrollContainer(root,0);
+                        if(scroller!=null)scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                    }
+                    nextScroll=SystemClock.elapsedRealtime()+1000;
+                }
                 for (int i = 0; match != null && i < 5; i++, match = match.getParent())
                     if (match.isClickable() && match.isEnabled() &&
                         match.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return;
@@ -107,11 +148,15 @@ public final class ArrowRunner extends Instrumentation {
     }
 
     private AccessibilityNodeInfo find(AccessibilityNodeInfo node, String label, int depth) {
+        return find(node,label,depth,true);
+    }
+
+    private AccessibilityNodeInfo find(AccessibilityNodeInfo node,String label,int depth,boolean visibleOnly) {
         if (depth > 45 || node == null) return null;
-        if (node.isVisibleToUser() && (label.equals(String.valueOf(node.getText())) ||
+        if ((!visibleOnly || node.isVisibleToUser()) && (label.equals(String.valueOf(node.getText())) ||
             label.equals(String.valueOf(node.getContentDescription())))) return node;
         for (int i = 0; i < node.getChildCount(); i++) {
-            AccessibilityNodeInfo found = find(node.getChild(i), label, depth + 1);
+            AccessibilityNodeInfo found = find(node.getChild(i), label, depth + 1,visibleOnly);
             if (found != null) return found;
         }
         return null;

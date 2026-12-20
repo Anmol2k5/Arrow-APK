@@ -1,5 +1,5 @@
 appId: com.arrowcompanion.apk
-name: Play the offline whiteboard, revisit a step, then answer its quiz
+name: Complete a whiteboard drawing, revisit a step, then answer its quiz
 tags: [android, offline]
 ---
 - launchApp:
@@ -21,28 +21,13 @@ tags: [android, offline]
     centerElement: true
     direction: DOWN
     timeout: 30000
-# The progress bar animates continuously. Waiting for the entire window
-# to settle would allow a short lesson to finish before testing Pause.
-- tapOn:
-    text: "Play silently"
-    waitToSettleTimeoutMs: 150
-- extendedWaitUntil:
-    visible: "Pause lesson"
-    timeout: 5000
-- tapOn:
-    text: "Pause lesson"
-    waitToSettleTimeoutMs: 150
-- assertVisible: "Play silently"
+# ArrowRunner exercises Play, Pause, completed drawing, Replay, Pause on the
+# same installed app. This flow checks manual step navigation and the quiz.
+- scrollUntilVisible:
+    element: "Show completed drawing"
+    direction: DOWN
+    timeout: 15000
 - tapOn: "Show completed drawing"
-- tapOn:
-    text: "Replay this step"
-    waitToSettleTimeoutMs: 150
-- extendedWaitUntil:
-    visible: "Pause lesson"
-    timeout: 5000
-- tapOn:
-    text: "Pause lesson"
-    waitToSettleTimeoutMs: 150
 - scrollUntilVisible:
     element: '3\. Draw the resultant'
     direction: DOWN
