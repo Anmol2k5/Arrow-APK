@@ -108,6 +108,9 @@ with zipfile.ZipFile(apk) as archive:
     names = archive.namelist()
     assert len(names) == len(set(names)), 'Duplicate ZIP member'
     assert archive.testzip() is None
+    notice = 'assets/licenses/Freedive-MIT.txt'
+    source = Path(__file__).resolve().parents[2] / 'mobile/modules/arrow-drawing-board/android/src/main' / notice
+    assert archive.read(notice) == source.read_bytes(), 'Missing or modified Freedive MIT notice'
     with archive.open('assets/index.android.bundle') as bundle:
         assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
     libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]

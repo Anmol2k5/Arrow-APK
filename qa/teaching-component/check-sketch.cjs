@@ -6,8 +6,9 @@ const listeners=new Map();let sent=0;const wrapped=(name,fn)=>{if(!listeners.has
 let storage=null,alertButtons=[];const exported=[];
 const sketchModule={async loadSketchShelf(){return storage;},async storeSketchShelf(value){storage=value;},async exportSketch(scene,format){exported.push([scene,format]);return true;}};
 const rn={Alert:{alert(_title,_body,buttons){alertButtons=buttons;}},Platform:{OS:'android',Version:35},AppState:{currentState:'active',addEventListener:wrapped},AccessibilityInfo:{isReduceMotionEnabled:async()=>false,addEventListener:wrapped},StyleSheet:{create:a=>a,absoluteFill:{}},View:'View',Text:'Text',Pressable:'Pressable',TextInput:'TextInput'};
+let mockInk=null;
 const load=Module._load;Module._load=function(r,...a){if(r==='react')return React;if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
- if(r==='react-native')return rn;if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowDrawingBoard'?sketchModule:null,requireNativeView:()=>'SceneCanvas'};if(r==='expo-audio')return{};if(r==='expo-secure-store')return{};if(r==='expo/fetch'){sent++;throw Error('Unexpected network fetch');}return load.call(this,r,...a);};
+ if(r==='react-native')return rn;if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowDrawingBoard'?sketchModule:null,requireNativeView:()=>'SceneCanvas'};if(r==='expo-audio')return{};if(r==='expo-secure-store')return{};if(r==='expo/fetch'){sent++;if(mockInk)return {fetch:mockInk};throw Error('Unexpected network fetch');}return load.call(this,r,...a);};
 const C=require(root+'/mobile/src/SketchStudio.tsx').SketchStudio;
 const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
 (async()=>{let ui;await R.act(async()=>{ui=R.create(React.createElement(C,{active:true}));});
@@ -54,6 +55,34 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
  assert.equal(marks.length,2);assert.equal(marks[0].color,'#B42352');assert.equal(marks[1].color,'#1D4ED8');
  await tap('Undo sketch edit');await tap('Undo sketch edit');
  assert.equal(JSON.parse(canvas().props.scenePacket).length,1);
+ await tap('Generate an animated sketch');await tap('Try offline sailboat');
+ assert.equal(sent,0);assert.equal(JSON.parse(canvas().props.scenePacket).length,15);
+ await tap('Use this sketch');await tap('Replace current sketch');await tap('Undo sketch edit');
+ assert.equal(JSON.parse(canvas().props.scenePacket).length,1);
+ let release;
+ mockInk=async()=>{
+   const chunk=text=>({value:new TextEncoder().encode(JSON.stringify({type:'delta',text})+'\n')});
+   let started=false;
+   return {ok:true,status:200,headers:{get:()=> 'application/x-ndjson'},body:{getReader:()=>({
+     async read(){
+       if(!started){started=true;return chunk('{"draw":[[4,2,0,1,10,20]');}
+       return new Promise(resolve=>{release=()=>resolve({done:true});});
+     },async cancel(){release?.();},releaseLock(){},
+   })}};
+ };
+ const requestInk=async()=>{
+   await tap('Generate an animated sketch');
+   await fill('Sketch description','Sailboat');await fill('Sketch relay HTTPS address','https://relay.example');
+   await fill('Sketch relay access token','a'.repeat(40));await tap('Review sketch request');
+   await tap('Send reviewed sketch request');
+   assert.equal(JSON.parse(canvas().props.scenePacket).length,1);
+   assert(allText(ui.root).includes('Live preview'));assert(!allText(ui.root).includes('Use this sketch'));
+ };
+ await requestInk();await tap('Stop sketch request');
+ assert.deepEqual(JSON.parse(canvas().props.scenePacket),[marks[0]]);
+ await requestInk();await R.act(async()=>release());
+ assert(allText(ui.root).includes('Nothing on your board changed.'));
+ await tap('Return to my drawing');assert.deepEqual(JSON.parse(canvas().props.scenePacket),[marks[0]]);
  await tap('Browse saved sketches');await tap('Delete Lesson sketch');await R.act(async()=>alertButtons.at(-1).onPress());assert.equal(JSON.parse(storage).items.length,0);
  await R.act(async()=>ui.unmount());console.log('PASS: Sketch Studio user component draw, brush, undo/redo, object eraser, save/reopen/delete and identical geometry handed to Android PNG and SVG writers (mocked native bridge).');
 })().catch(e=>{console.error(e);process.exitCode=1});

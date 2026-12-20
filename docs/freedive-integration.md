@@ -1,4 +1,29 @@
-# Freedive reference integration
+# Freedive integration
+
+## Live ink in Sketch Studio
+
+Open **This Phone → Skills → Open Sketch Studio → Generate an animated sketch**.
+Choose **Try offline sailboat** for an animated local sample. The sample uses the
+same curve and timing code as generated sketches. It requires no provider.
+
+For a new sketch, select **Live ink**, enter an idea and relay settings, review
+the prompt and send. Each complete row can appear before the full reply arrives.
+A buffering provider may deliver all rows together. Use **Shapes and labels**
+for text, arrows and other structured marks. That mode plays after validation.
+
+**Use this sketch** becomes available only after the entire reply passes validation.
+**Replace current sketch** adds an undoable edit. Individual strokes can then be
+edited, saved, exported or discussed with **Explain my sketch**. Stop, interrupted
+responses and malformed data leave the original board intact.
+
+The TypeScript adaptation of [Freedive's drawing code](https://github.com/LarryWg/freedive/tree/5eb6c7730e2d2f37c747ce27b9c1dc9cf32da945/src/control/kotlin/dev/freedive)
+uses InkStream row buffering, InkDrawing cubic tangents and InkLine duration
+estimates. Arrow uses its own six colors and constant-width paths inside a
+centered square. Up to 32 rows of 2–24 points and 192 points in all fit within
+the existing editor and renderer budgets. This feature draws inside Arrow
+and adds no device-control permissions. See [license](../THIRD_PARTY_NOTICES.md).
+
+## Earlier architecture review
 
 Baseline: released Arrow test build at
 `63d625f7fe0fc04b994dd5ba459e0744e16a37c0` (tree

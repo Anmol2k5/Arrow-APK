@@ -3,8 +3,10 @@
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
 import { BOARD_H, BOARD_W, drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 
-export type SketchForm = {prompt:string; relay:string; token:string; provider:AssistantProvider};
-export type SketchReview = Readonly<{endpoint:string;token:string;provider:AssistantProvider;message:string}>;
+import { INK_PROMPT, InkStream, parseInk } from './liveInk.ts';
+
+export type SketchForm = {liveInk?:boolean; prompt:string; relay:string; token:string; provider:AssistantProvider};
+export type SketchReview = Readonly<{liveInk:boolean;endpoint:string;token:string;provider:AssistantProvider;message:string}>;
 const TOKEN = /^[A-Za-z0-9_-]{32,128}$/;
 const PROVIDER_KEY = /^(?:sk-|AIza|gh[pousr]_|github_pat_)/;
 const SECRET = /(?:sk-[A-Za-z0-9_-]{18,}|(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]{18,}|AIza[A-Za-z0-9_-]{35}|Bearer [A-Za-z0-9_.-]{16,})/i;
@@ -21,7 +23,8 @@ export function prepareSketchRequest(form:SketchForm):SketchReview {
   if(!ASSISTANT_PROVIDERS.includes(form.provider)) throw Error('Choose a supported provider.');
   if(!idea||idea.length>400||INVALID_TEXT.test(idea)) throw Error('Describe a sketch using up to 400 characters.');
   if(idea.includes(token)||SECRET.test(idea)) throw Error('Remove credentials from the sketch idea before sending.');
-  return Object.freeze({endpoint,token,provider:form.provider,message:PROMPT+'\nIdea: '+JSON.stringify(idea)});
+  const liveInk=form.liveInk===true;
+  return Object.freeze({endpoint,token,liveInk,provider:form.provider,message:(liveInk?INK_PROMPT:PROMPT)+'\nIdea: '+JSON.stringify(idea)});
 }
 export function parseGeneratedSketch(raw:unknown):DrawingScene {
   try {
@@ -37,11 +40,17 @@ export function parseGeneratedSketch(raw:unknown):DrawingScene {
     return scene;
   }catch{throw Error('The provider did not return a usable drawing.');}
 }
-export async function requestGeneratedSketch(review:SketchReview, signal:AbortSignal, transport=streamAssistantChat):Promise<DrawingScene>{
+export async function requestGeneratedSketch(review:SketchReview, signal:AbortSignal, transport=streamAssistantChat,onPreview?:(scene:DrawingScene)=>void):Promise<DrawingScene>{
   if(signal.aborted) throw Error('Sketch request stopped.');
-  const raw=await transport({endpoint:review.endpoint,token:review.token,provider:review.provider,signal,messages:[{role:'user',content:review.message}]});
+  const ink=review.liveInk && onPreview ? new InkStream() : null;
+  const onDelta=ink ? (text:string)=>{
+    if(signal.aborted)return;
+    const snapshot=ink.feed(text);
+    if(snapshot&&!signal.aborted)onPreview?.(snapshot);
+  } : undefined;
+  const raw=await transport({endpoint:review.endpoint,token:review.token,provider:review.provider,signal,...(onDelta?{onDelta}:{}),messages:[{role:'user',content:review.message}]});
   if(signal.aborted) throw Error('Sketch request stopped.');
-  return parseGeneratedSketch(raw);
+  return review.liveInk?parseInk(raw):parseGeneratedSketch(raw);
 }
 
 export type SketchOperation =
