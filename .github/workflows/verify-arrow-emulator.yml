@@ -68,6 +68,9 @@ jobs:
           python3 ../scripts/ci/pin-gradle-wrapper.py android/gradle/wrapper/gradle-wrapper.properties
           printf '\n' >> android/app/proguard-rules.pro
           cat ../scripts/ci/apk-verification.pro >> android/app/proguard-rules.pro
+          # Only the disposable x86 test candidate contains this offline fixture driver.
+          cp ../qa/catalog/CatalogCheck.kt modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
+          echo '-keep class dev.arrow.apk.CatalogCheck { *; }' >> android/app/proguard-rules.pro
           cd android
           ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \
             -Dorg.gradle.jvmargs=-Xmx4g -PreactNativeArchitectures=x86_64 -ParrowEnableLocalOcr=true \

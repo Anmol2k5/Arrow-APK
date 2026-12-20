@@ -1,3 +1,5 @@
+import { PhoneAgentPanel } from './PhoneAgentPanel';
+import { AgentMedia } from './AgentMedia';
 import * as SecureStore from 'expo-secure-store';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -30,7 +32,7 @@ function Control({ label, primary, disabled, onPress }: {
 
 /** Local composer. Neither tapping a template nor a launcher shortcut sends, records, or starts a task. */
 export function HomeWorkspace(props: Props) {
-  return <><HomeDrafts {...props} /><View onLayout={e=>props.locate?.(e.nativeEvent.layout.y)}><PhoneCommands requested={props.control} active={props.active} /></View><ReviewedTextShare active={props.active} /><PhoneWorkflowPanel active={props.active} /></>;
+  return <><HomeDrafts {...props} /><View onLayout={e=>props.locate?.(e.nativeEvent.layout.y)}><PhoneCommands requested={props.control} active={props.active} /></View><ReviewedTextShare active={props.active} /><PhoneAgentPanel active={props.active} /><AgentMedia active={props.active} /><PhoneWorkflowPanel active={props.active} /></>;
 }
 
 function HomeDrafts({ active, onDraft, onChat, onSkills, onTasks }: Props) {

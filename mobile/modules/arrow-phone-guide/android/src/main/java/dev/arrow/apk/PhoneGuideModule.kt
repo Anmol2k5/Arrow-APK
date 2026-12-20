@@ -126,12 +126,30 @@ class PhoneGuideModule : Module() {
       voiceLaunch.confirm(appContext.currentActivity, token)
     }.runOnQueue(Queues.MAIN)
     OnActivityEntersBackground { onMain { voiceLaunch.stop() } }
-    OnActivityDestroys { onMain { voiceLaunch.clear() } }
+    OnActivityDestroys { onMain { PhoneAgentService.stop(); voiceLaunch.clear() } }
     OnDestroy { onMain { voiceLaunch.destroy() } }
 
     AsyncFunction("takeShortcutDestination") {
       ArrowShortcutOverlayService.takeDestination()
     }
+    AsyncFunction("openAgentMedia") {
+      AgentMediaActivity.open(requireLaunchActivity())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("agentStatus") {
+      PhoneAgentService.status(checkNotNull(appContext.reactContext))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openAgentSettings") {
+      val activity=requireLaunchActivity()
+      check(PhoneAgentService.available(activity))
+      activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).setPackage("com.android.settings"))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startAgent") { id:String, steps:String ->
+      val activity=requireLaunchActivity()
+      PhoneAgentService.begin(activity,voiceLaunch.takeAgentTarget(activity,id),steps)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopAgent") {
+      PhoneAgentService.stop()
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("systemShortcutStatus") {
       val context = checkNotNull(appContext.reactContext)
       mapOf("available" to ArrowShortcutOverlayService.available(context),

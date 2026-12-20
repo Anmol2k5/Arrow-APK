@@ -1,0 +1,194 @@
+import { requireOptionalNativeModule } from 'expo';
+import { useEffect, useRef, useState } from 'react';
+import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useArrowTheme } from './arrowTheme';
+import { pickedApp, type PickedApp } from './phoneCommandCore';
+import { AGENT_INPUT_LIMIT, AGENT_REVIEW_MS, AGENT_STEPS, agentLaunch, agentStep, describeStep,
+  reviewAgentPlan, type AgentReview, type AgentStep } from './phoneAgentPlan';
+
+type Status = {available:boolean; connected:boolean; running:boolean; message:string};
+type Guide = {
+  agentStatus():Promise<Status>;
+  systemShortcutStatus():Promise<{allowed:boolean; running:boolean}>;
+  openSystemShortcutPermission():Promise<boolean>;
+  openAgentSettings():Promise<void>;
+  pickLaunchApp():Promise<unknown>;
+  startAgent(id:string,stepsJson:string):Promise<boolean>;
+  stopAgent():Promise<void>;
+};
+const guide = Platform.OS==='android' && Number(Platform.Version)>=33
+  ? requireOptionalNativeModule<Guide>('ArrowPhoneGuide') : null;
+
+export function PhoneAgentPanel({active}:{active:boolean}) {
+  const {colors:c}=useArrowTheme();
+  const [status,setStatus]=useState<(Status & {overlay:boolean; shortcut:boolean})|null>(null);
+  const [open,setOpen]=useState(false), [busy,setBusy]=useState(false), [note,setNote]=useState('');
+  const [app,setApp]=useState<PickedApp|null>(null), [steps,setSteps]=useState<readonly AgentStep[]>([]);
+  const [verb,setVerb]=useState<'tap'|'type'>('tap'), [value,setValue]=useState('');
+  const [review,setReview]=useState<AgentReview|null>(null);
+  const current=useRef<AgentReview|null>(null), alive=useRef(true), visible=useRef(active);
+  const locked=useRef(false), version=useRef(0), refreshId=useRef(0), focused=useRef(true);
+  visible.current=active;
+  function foreground(){return alive.current && visible.current && focused.current && AppState.currentState==='active';}
+  function cancelReview(){current.current=null;setReview(null);}
+  function reset(){
+    cancelReview();setApp(null);setSteps([]);setVerb('tap');setValue('');setNote('');
+  }
+  async function refresh(){
+    if(!guide?.agentStatus || !foreground())return;
+    const request=++refreshId.current;
+    try{
+      const next=await guide.agentStatus();
+      if(request!==refreshId.current||!foreground())return;
+      if(next.available!==true){cancelReview();setStatus(null);return;}
+      const overlay=await guide.systemShortcutStatus();
+      if(request!==refreshId.current||!foreground())return;
+      if(!next.connected||next.running||!overlay.allowed||overlay.running)cancelReview();
+      setStatus({...next,overlay:overlay.allowed,shortcut:overlay.running});
+    }catch{
+      if(request!==refreshId.current||!foreground())return;
+      cancelReview();setStatus(null);
+    }
+  }
+  useEffect(()=>{
+    alive.current=true;
+    const state=AppState.addEventListener('change',s=>{
+      if(s==='active'){void refresh();return;}
+      // Android's own picker causes a window blur. A true background also
+      // invalidates its result. Neither event may preserve a pending review.
+      ++version.current; ++refreshId.current; cancelReview();
+    });
+    const blur=AppState.addEventListener('blur',()=>{focused.current=false;++refreshId.current;cancelReview();});
+    const focus=AppState.addEventListener('focus',()=>{focused.current=true;void refresh();});
+    return ()=>{alive.current=false;current.current=null;++version.current;state.remove();blur.remove();focus.remove();};
+  },[]);
+  useEffect(()=>{
+    if(!active){cancelReview();return;}
+    void refresh();
+    if(open){
+      const id=setInterval(()=>void refresh(),1500);
+      return ()=>clearInterval(id);
+    }
+  },[active,open]);
+  useEffect(()=>{
+    if(!review)return;
+    const id=setTimeout(()=>{
+      if(current.current===review){cancelReview();setNote('Review expired. Check the app and steps again.');}
+    },Math.max(0,review.started+AGENT_REVIEW_MS-performance.now()));
+    return ()=>clearTimeout(id);
+  },[review]);
+
+  async function run(action:'choose'|'access'|'overlay'|'stop'|'start',ticket?:AgentReview) {
+    if(!guide||!foreground()||locked.current)return;
+    const launch=ticket&&agentLaunch(ticket,current.current,performance.now());
+    if(action==='start'&&!launch)return;
+    locked.current=true;setBusy(true);cancelReview();setNote('');
+    const id=++version.current;
+    try{
+      if(action==='choose'){
+        const picked=pickedApp(await guide.pickLaunchApp());
+        if(alive.current&&version.current===id&&picked){
+          if(picked.packageName!==app?.packageName)reset();
+          setApp(picked);
+        }
+      }else if(action==='overlay'){
+        if(!await guide.openSystemShortcutPermission())throw Error();
+      }else if(action==='access')await guide.openAgentSettings();
+      else if(action==='stop')await guide.stopAgent();
+      else if(launch){
+        if(!await guide.startAgent(launch.id,launch.stepsJson))throw Error();
+      }
+    }catch{
+      if(alive.current&&id===version.current)setNote(action==='stop'
+        ?'Could not confirm Stop. Use Stop on the agent panel or turn the service off in Android Accessibility.'
+        :'Could not start that request. Check permissions and choose a supported app again.');
+    }finally{
+      locked.current=false;
+      if(alive.current){setBusy(false);void refresh();}
+    }
+  }
+  function add(kind:AgentStep['verb']){
+    if(!foreground()||locked.current||current.current||steps.length>=AGENT_STEPS)return;
+    const row=agentStep({verb:kind,label:kind==='tap'?value.trim():kind==='type'?'Search':'',text:kind==='type'?value.trim():''});
+    if(!row){setNote('Check the label or search words. Leave out links, private numbers and credentials.');return;}
+    setSteps(old=>old.length<AGENT_STEPS?[...old,row]:old);
+    setNote('');setValue('');
+  }
+  function prepare(){
+    if(!foreground()||locked.current||current.current||value.trim())return;
+    const next=reviewAgentPlan(app,steps,performance.now());
+    if(!next){setNote('Choose the app again and check each step.');return;}
+    current.current=next;setReview(next);setNote('');
+  }
+
+  if(!status?.available||!active)return null;
+  const body={color:c.muted,lineHeight:21}, title={color:c.text,fontWeight:'700' as const,fontSize:17};
+  const button=(label:string,onPress:()=>void,primary=false,disabled=false)=>
+    <Pressable accessibilityRole="button" accessibilityState={{disabled:busy||disabled}} disabled={busy||disabled}
+      onPress={onPress} style={({pressed})=>[s.button,{backgroundColor:primary?c.accent:c.soft,opacity:(busy||disabled||pressed) ? .55 : 1}]}>
+      <Text style={{fontWeight:'700',color:primary?c.onAccent:c.navy}}>{label}</Text>
+    </Pressable>;
+  const ready=status.overlay&&status.connected&&!status.shortcut;
+  return <View style={[s.panel,{backgroundColor:c.paper,borderColor:c.border}]}>
+    <Text accessibilityRole="header" style={title}>Phone Agent</Text>
+    {!open&&!status.running?<>{button('Open Phone Agent',()=>setOpen(true),true)}</>:<>
+      {!!status.message&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{status.message}</Text>}
+      {status.running?button('Stop Phone Agent',()=>void run('stop'),true):<>
+        <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. You approve each tap, scroll or search entry. Use Stop to cancel future actions.</Text>
+        {!ready?<View style={s.group}>
+          <Text style={body}>Allow display over other apps and enable the Phone Agent accessibility service. You can turn both off in Android settings. System and sensitive apps are excluded.</Text>
+          {!status.overlay&&button('Allow display over other apps',()=>void run('overlay'))}
+          {!status.connected&&button('Open agent accessibility settings',()=>void run('access'))}
+          {status.shortcut&&<Text style={body}>Stop Arrow Island or the floating shortcut before starting.</Text>}
+          {button('Check agent access',()=>void refresh())}
+        </View>:<>
+          {app&&<View style={s.group}>
+            <Text style={title}>{app.label}</Text>
+            <Text selectable style={body}>{app.packageName}</Text>
+          </View>}
+          {!review&&button(app?'Choose another app':'Choose app for agent',()=>void run('choose'))}
+          {app&&<>
+            {steps.map((step,index)=><View key={index} style={[s.row,{backgroundColor:c.surface}]}>
+              <Text style={{color:c.text,flexGrow:1,flexShrink:1}}>{index+1}. {describeStep(step)}</Text>
+              {!review&&button('Remove step '+(index+1),()=>{cancelReview();setSteps(old=>old.filter((_,i)=>i!==index));})}
+            </View>)}
+            {review?<View style={s.group}>
+              <Text style={title}>{steps.length?'Review this plan':'Review discovery'}</Text>
+              <Text style={body}>Open the app above and inspect its visible controls locally. Each action needs a separate approval. Search words can reach the app’s servers immediately.</Text>
+              {button('Open app and inspect controls',()=>void run('start',review),true)}
+              {button('Back to editing',cancelReview)}
+            </View>:<>
+              {!steps.length&&<Text style={body}>Start with no steps to discover available controls and scroll. Or plan up to {AGENT_STEPS} steps using the exact labels in the app.</Text>}
+              {steps.length<AGENT_STEPS&&<>
+                <View style={s.row}>
+                  {button('Tap a button',()=>{setVerb('tap');setValue('');},verb==='tap')}
+                  {button('Enter search words',()=>{setVerb('type');setValue('');},verb==='type')}
+                </View>
+                <TextInput accessibilityLabel={verb==='tap'?'Exact button label':'Search words'} placeholder={verb==='tap'?'Exact button label':'Search words only'}
+                  value={value} onChangeText={setValue} maxLength={AGENT_INPUT_LIMIT} editable={!busy} autoCorrect={false} autoCapitalize="none"
+                  importantForAutofill="no" autoComplete="off" placeholderTextColor={c.muted} style={[s.input,{color:c.text,borderColor:c.border}]}/>
+                <View style={s.row}>
+                  {button(verb==='tap'?'Add tap':'Add search entry',()=>add(verb),false,!value.trim())}
+                  {button('Add scroll forward',()=>add('forward'),false,!!value.trim())}
+                  {button('Add scroll backward',()=>add('backward'),false,!!value.trim())}
+                </View>
+              </>}
+              {steps.length>0&&<Text style={body}>If a run stopped, remove completed steps and check the app before starting again. Arrow cannot undo previous actions.</Text>}
+              {button(steps.length?'Review agent plan':'Review discovery',prepare,true,!!value.trim())}
+            </>}
+          </>}
+        </>}
+        {button('Close and clear agent plan',()=>{reset();setOpen(false);})}
+      </>}
+      {!!note&&<Text accessibilityLiveRegion="polite" style={{color:c.error}}>{note}</Text>}
+    </>}
+  </View>;
+}
+
+const s=StyleSheet.create({
+  panel:{borderWidth:1,borderRadius:18,padding:14,gap:10},
+  group:{gap:6},
+  row:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:8},
+  button:{minHeight:48,paddingHorizontal:14,borderRadius:12,justifyContent:'center',alignItems:'center'},
+  input:{minHeight:48,paddingHorizontal:12,borderRadius:10,borderWidth:1},
+});

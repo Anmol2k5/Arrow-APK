@@ -37,7 +37,14 @@ public final class ArrowRunner extends Instrumentation {
             verifyPlayback();
             assertNeverGranted(target, "android.permission.CAMERA");
             assertNeverGranted(target, "android.permission.RECORD_AUDIO");
-            result.putString("arrow_result", "PASS: embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
+            try {
+                target.getClassLoader().loadClass("dev.arrow.apk.CatalogCheck")
+                    .getMethod("run",Context.class,android.app.UiAutomation.class)
+                    .invoke(null,target,getUiAutomation());
+            } catch(java.lang.reflect.InvocationTargetException failure) {
+                throw failure.getCause();
+            }
+            result.putString("arrow_result", "PASS: synthetic catalog tap/search/scroll, embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable t) {
             result.putString("arrow_error", t.getClass().getSimpleName() + ": " + t.getMessage());

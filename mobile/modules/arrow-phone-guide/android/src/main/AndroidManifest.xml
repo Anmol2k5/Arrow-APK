@@ -23,6 +23,8 @@
   <intent><action android:name="android.intent.action.SHOW_TIMERS"/></intent>
  </queries>
  <application>
+  <activity android:name="dev.arrow.apk.AgentMediaActivity" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <provider android:name="dev.arrow.apk.AgentMediaProvider" android:authorities="${applicationId}.agentmedia" android:exported="false" android:grantUriPermissions="true"/>
   <activity android:name="dev.arrow.apk.CooperativeFixtureActivity" android:label="Review test fixture" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.RealtimeVoiceActivity" android:label="Arrow Live Voice" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.DeviceFixtureActivity" android:label="Arrow Device Engine Lab" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>

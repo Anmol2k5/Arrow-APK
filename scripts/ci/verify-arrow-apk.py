@@ -60,7 +60,19 @@ service = component('service', 'dev.arrow.apk.BluetoothSettingsObserver')
 action = 'android.accessibilityservice.AccessibilityService'
 accessibility = [node.get(ns + 'name') for node in app.findall('service')
                  if any(a.get(ns + 'name') == action for a in node.findall('intent-filter/action'))]
-assert accessibility == ['dev.arrow.apk.BluetoothSettingsObserver']
+expected = ['dev.arrow.apk.BluetoothSettingsObserver']
+if mode == 'overlay':
+    expected.append('dev.arrow.apk.PhoneAgentService')
+    agent = component('service', expected[-1])
+    assert agent.get(ns+'permission') == 'android.permission.BIND_ACCESSIBILITY_SERVICE'
+    assert any(m.get(ns+'name') == 'android.accessibilityservice' and m.get(ns+'resource') for m in agent.findall('meta-data'))
+else:
+    assert not any(m.get(ns+'name') == 'dev.arrow.apk.PhoneAgentService' for m in app.findall('service'))
+assert sorted(accessibility) == sorted(expected)
+assert component('activity','dev.arrow.apk.AgentMediaActivity').get(ns+'exported') == 'false'
+media = component('provider','dev.arrow.apk.AgentMediaProvider')
+assert media.get(ns+'exported') == 'false' and media.get(ns+'grantUriPermissions') == 'true'
+assert media.get(ns+'authorities') == 'com.arrowcompanion.apk.agentmedia'
 assert service.get(ns + 'permission') == 'android.permission.BIND_ACCESSIBILITY_SERVICE'
 assert any(n.get(ns + 'name') == 'android.accessibilityservice'
            and n.get(ns + 'resource') for n in service.findall('meta-data'))

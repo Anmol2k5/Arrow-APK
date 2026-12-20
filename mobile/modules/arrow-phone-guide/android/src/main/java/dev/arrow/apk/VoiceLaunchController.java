@@ -199,6 +199,15 @@ public final class VoiceLaunchController {
     String versions=stamp(a,subject)+(subject.equals(c.pkg)?"":";"+stamp(a,c.pkg));
     return new Plan(target,label,subject,i,versions,query);
   }
+  // Local picker handles only. Revalidate the same component and installation at launch.
+  Intent takeAgentTarget(Activity a,String target) {
+    if(target==null || !target.startsWith(VoiceLaunchPolicy.PICKED) || selection.get(target)==null)
+      throw unavailable();
+    Plan plan=resolve(a,target,null);
+    clear();
+    if(!foreground(a))throw unavailable();
+    return plan.intent;
+  }
   public Map<String,String> preview(Activity a,String target) {
     return issue(a,target,null);
   }

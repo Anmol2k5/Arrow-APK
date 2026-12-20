@@ -4,6 +4,7 @@ import plugin from '../plugins/withArrowAssistantOverlay.cjs';
 
 const SAW = 'android.permission.SYSTEM_ALERT_WINDOW';
 const SPECIAL = 'android.permission.FOREGROUND_SERVICE_SPECIAL_USE';
+const AGENT = 'dev.arrow.apk.PhoneAgentService';
 const SERVICE = 'dev.arrow.apk.ArrowShortcutOverlayService';
 const fixture = () => ({ application: [{ service: [{ $: { 'android:name': 'KeepThis' } }] }],
   'uses-permission': [{ $: { 'android:name': SAW, 'tools:node': 'remove' } }, { $: { 'android:name': 'android.permission.INTERNET' } }] });
@@ -13,7 +14,7 @@ test('opt-in overlay has exactly one private special-use foreground service and 
   for (let i = 0; i < 2; i++) plugin.applyOverlayPolicy(m, true);
   assert.deepEqual(get(m['uses-permission'], 'android:name'), ['android.permission.INTERNET', SAW, 'android.permission.FOREGROUND_SERVICE', SPECIAL]);
   assert.equal(m['uses-permission'][1].$['tools:node'], undefined);
-  assert.deepEqual(get(m.application[0].service, 'android:name'), ['KeepThis', SERVICE]);
+  assert.deepEqual(get(m.application[0].service, 'android:name'), ['KeepThis', SERVICE, AGENT]);
   const svc = m.application[0].service[1];
   assert.equal(svc.$['android:foregroundServiceType'], 'specialUse');
   assert.equal(svc.$['android:stopWithTask'], 'true');
@@ -30,4 +31,24 @@ test('standard build does not register or permit the overlay and preserves Expo 
   assert.ok(!get(m['uses-permission'], 'android:name').includes(SAW));
   assert.ok(!get(m['uses-permission'], 'android:name').includes(SPECIAL));
   assert.deepEqual(get(m.application[0].service, 'android:name'), ['KeepThis']);
+});
+
+test('overlay adds only a system-bound opt-in agent and preserves the separate inspector', () => {
+  const m = fixture();
+  const inspector = { $: { 'android:name': 'dev.arrow.apk.BluetoothSettingsObserver' } };
+  m.application[0].service.push(inspector);
+  for (const enabled of [true, true, false, true]) {
+    plugin.applyOverlayPolicy(m, enabled);
+    const services = m.application[0].service;
+    assert.equal(services[1], inspector);
+    const agents = services.filter(s => s.$['android:name'] === AGENT);
+    assert.equal(agents.length, Number(enabled));
+    if (!enabled) continue;
+    const [agent] = agents;
+    assert.equal(agent.$['android:permission'], 'android.permission.BIND_ACCESSIBILITY_SERVICE');
+    assert.equal(agent.$['android:exported'], 'true');
+    assert.equal(agent.$['android:label'], '@string/arrow_phone_agent_label');
+    assert.deepEqual(get(agent['intent-filter'][0].action, 'android:name'), ['android.accessibilityservice.AccessibilityService']);
+    assert.deepEqual(get(agent['meta-data'], 'android:resource'), ['@xml/arrow_phone_agent_service']);
+  }
 });

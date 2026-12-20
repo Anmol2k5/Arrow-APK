@@ -1,0 +1,32 @@
+package dev.arrow.apk
+import dev.arrow.apk.AgentScreenPolicy as P
+
+fun main(){
+    val box=P.Box(0,0,400,600)
+    val button=P.Node("r/0","button","open",box,listOf("Browse books"),tap=true)
+    val field=P.Node("r/1","input","search",box,listOf("Search"),edit=true,value="")
+    val scroll=P.Node("r/2","list","",box,forward=true)
+    val row=P.Node("r/2/0","label","",box.copy(top=150),listOf("Moon"))
+    fun page(vararg nodes:P.Node,time:Long=10L)=P.Page("dev.arrow.catalog",1,box,nodes.toList(),time)
+    val before=page(button)
+    val opened=page(field,scroll,row,time=20)
+    check(before.targets.single().label=="Browse books")
+    check(page(button,button.copy(path="r/1")).targets.isEmpty())
+    check(page(button.copy(unsafe=true)).targets.isEmpty())
+    check(page(button.copy(labels=listOf("Send"))).targets.isEmpty())
+    check(!P.allowedPackage("dev.mobile.bank") && !P.allowedPackage("com.android.settings"))
+    check(P.sensitive("Verification code") && P.sensitive("पासवर्ड"))
+    for(q in listOf("123456","user@site","password","http://site","x\ny"))check(!P.permittedQuery(q))
+    check(P.authorized(before,page(button,time=11),0,"tap",""))
+    check(!P.authorized(before,page(button,time=30010),0,"tap",""))
+    check(!P.authorized(before,page(button.copy(id="other")),0,"tap",""))
+    check(!P.authorized(before,opened,0,"tap",""))
+    check(!P.verified(before,page(button,time=20),0,"tap",""))
+    check(P.verified(before,opened,0,"tap",""))
+    check(P.verified(opened,page(field.copy(value="Moon"),time=30),0,"type","Moon"))
+    check(!P.verified(opened,page(field.copy(value="Sun"),time=30),0,"type","Moon"))
+    check(page(field.copy(value="existing")).targets.isEmpty())
+    check(P.verified(opened,page(field,scroll,row.copy(box=box.copy(top=120)),time=30),1,"forward",""))
+    check(!P.verified(opened,page(field,scroll,row.copy(box=box.copy(top=180)),time=30),1,"forward",""))
+    println("Agent screen policy passed for duplicate, stale and sensitive controls and fresh evidence")
+}

@@ -28,6 +28,8 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
     mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/RealtimeSignals.java \
     mobile/tests/RealtimeSignalsTest.java
   java -ea -cp "$work/java" dev.arrow.apk.RealtimeSignalsTest
+  "${javac[@]}" -d "$work/java" mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/AgentMediaPolicy.java mobile/tests/AgentMediaPolicyTest.java
+  java -ea -cp "$work/java" dev.arrow.apk.AgentMediaPolicyTest
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
     fixture-android/src/com/arrowcompanion/fixture/PracticeDraft.java \
     fixture-android/tests/com/arrowcompanion/fixture/PracticeDraftTest.java
@@ -53,11 +55,11 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   unzip -q "$work/kotlin.zip" -d "$work"
   native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
   "$work/kotlinc/bin/kotlinc" -jvm-target 17 -include-runtime -d "$work/native-tests.jar" \
-    "$native"/{BluetoothObservationPolicy,FixtureEngine}.kt \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentScreenPolicy,AgentPlan}.kt \
     mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/ExportCheck.kt \
-    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest}.kt
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest}.kt
   java -ea -cp "$work/native-tests.jar" dev.arrow.apk.drawing.ExportCheckTestKt
-  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest; do
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest; do
     java -ea -cp "$work/native-tests.jar" "dev.arrow.apk.${test}Kt"
   done
 } 2>&1 | tee "$report/native-policy.log"

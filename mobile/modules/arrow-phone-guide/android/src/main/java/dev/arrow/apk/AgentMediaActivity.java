@@ -1,0 +1,260 @@
+package dev.arrow.apk;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
+import android.graphics.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.MediaStore;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+
+/** User-operated full capture and review. Neither media bytes nor URIs cross the JS bridge. */
+public final class AgentMediaActivity extends Activity {
+    private static final int PERMISSION=100;
+    private final AgentMediaPolicy gate = new AgentMediaPolicy();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable expire = () -> clear("Review expired. Take or choose a new photo.");
+    private TextView status;
+    private ImageView image;
+    private Button camera, pick, save, share, discard;
+    private int sequence=PERMISSION, pending;
+    private Uri output;
+    private byte[] reviewed;
+    private boolean busy, saved;
+    private long until;
+
+    public static void open(Activity host) {
+        if (Build.VERSION.SDK_INT < 29 || !host.hasWindowFocus() || host.isFinishing() || host.isDestroyed())
+            throw new IllegalStateException("Open Arrow on Android 10 or newer.");
+        host.startActivity(new Intent(host,AgentMediaActivity.class));
+    }
+    private boolean ready(){return !isFinishing() && !isDestroyed() && hasWindowFocus() && !busy && pending==0;}
+    private int dp(int n){return Math.round(n * getResources().getDisplayMetrics().density);}
+    private Button button(LinearLayout panel,String label,Runnable action) {
+        Button b=new Button(this);
+        b.setText(label); b.setAllCaps(false); b.setFilterTouchesWhenObscured(true);
+        b.setOnClickListener(v->{if(ready()) action.run();});
+        panel.addView(b,-1,-2);
+        return b;
+    }
+    @Override protected void onCreate(Bundle state){
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        ScrollView page=new ScrollView(this);
+        int pad=dp(20);
+        page.setOnApplyWindowInsetsListener((v,i)->{
+            v.setPadding(pad+i.getSystemWindowInsetLeft(),pad+i.getSystemWindowInsetTop(),
+                pad+i.getSystemWindowInsetRight(),pad+i.getSystemWindowInsetBottom());
+            return i;
+        });
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        page.addView(panel); setContentView(page);
+        TextView title=new TextView(this);
+        title.setText("Camera & photos");title.setTextSize(24);title.setTypeface(Typeface.DEFAULT_BOLD);
+        panel.addView(title);
+        TextView detail=new TextView(this);
+        detail.setText("Take a photo with Android’s camera or select one image. Review a JPEG copy up to 2048 pixels per side. Arrow removes original metadata. The camera app may keep its own copy.");
+        panel.addView(detail);
+        camera=button(panel,"Open camera",()->choose(true));
+        pick=button(panel,"Choose one photo",()->choose(false));
+        status=new TextView(this); status.setTextSize(16);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        panel.addView(status);
+        image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setContentDescription("JPEG copy for review");
+        panel.addView(image,-1,dp(260));
+        save=button(panel,"Save a copy",()->confirm(false));
+        share=button(panel,"Share a copy",()->confirm(true));
+        discard=button(panel,"Discard preview",()->clear("Preview removed. Saved or previously shared copies remain."));
+        Button close=button(panel,"Back to Arrow",this::finish);
+        close.setOnClickListener(v->finish());
+        clear(state==null?"Nothing selected.":"Review cleared. Please select again.");
+    }
+    private void update(String text) {
+        boolean has=reviewed!=null;
+        image.setVisibility(has?View.VISIBLE:View.GONE);
+        for(Button b:new Button[]{save,share,discard}) b.setVisibility(has?View.VISIBLE:View.GONE);
+        camera.setEnabled(!busy && !has);
+        pick.setEnabled(!busy && !has);
+        save.setEnabled(!busy && !saved);
+        share.setEnabled(!busy);
+        discard.setEnabled(!busy);
+        status.setText(text);
+    }
+    private void clear(String message){
+        main.removeCallbacks(expire);
+        AgentMediaProvider.discard(this,output);
+        output=null;
+        reviewed=null;
+        saved=false;
+        image.setImageDrawable(null);
+        update(message);
+    }
+    private boolean cameraDeclared(){
+        try {
+            String[] permissions=getPackageManager().getPackageInfo(getPackageName(),PackageManager.GET_PERMISSIONS).requestedPermissions;
+            return permissions!=null && java.util.Arrays.asList(permissions).contains(Manifest.permission.CAMERA);
+        } catch(PackageManager.NameNotFoundException e){return false;}
+    }
+    private void choose(boolean capture){
+        if(reviewed!=null || sequence>=65000) return;
+        if(capture && cameraDeclared() && checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.CAMERA},PERMISSION);
+            return;
+        }
+        int code=++sequence;
+        try{
+            Intent intent;
+            if(capture){
+                output=AgentMediaProvider.create(this,null);
+                intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT,output)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                intent.setClipData(ClipData.newRawUri("Camera output",output));
+            }else{
+                intent=Build.VERSION.SDK_INT>=33 ? new Intent(MediaStore.ACTION_PICK_IMAGES) :
+                    new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("image/*");
+            }
+            if(!gate.begin(code,SystemClock.elapsedRealtime()))throw new IllegalStateException();
+            pending=code;
+            startActivityForResult(intent,code);
+        }catch(Exception failed){
+            gate.receive(code,SystemClock.elapsedRealtime());
+            pending=0;
+            clear("Android could not open that app. Check permissions or select another source.");
+        }
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants){
+        super.onRequestPermissionsResult(code,names,grants);
+        if(code==PERMISSION) update(grants.length>0 && grants[0]==PackageManager.PERMISSION_GRANTED?
+            "Camera permission granted. Tap Open camera when ready.":"Camera permission is off. You can still choose a photo.");
+    }
+    @Override protected void onActivityResult(int code,int result,Intent data){
+        super.onActivityResult(code,result,data);
+        if(pending==0 || code!=pending)return;
+        pending=0;
+        if(!gate.receive(code,SystemClock.elapsedRealtime()) || result!=RESULT_OK){
+            clear("Canceled or expired. Nothing was saved by Arrow.");return;
+        }
+        final Uri cameraUri=output, selected=data==null?null:data.getData();
+        busy=true;
+        update("Checking the image…");
+        worker.execute(()->{
+            try{
+                InputStream input;
+                if(cameraUri!=null)input=AgentMediaProvider.consume(this,cameraUri);
+                else{
+                    if(selected==null || !"content".equals(selected.getScheme()) ||
+                        selected.getAuthority()==null || selected.getAuthority().contains("@") ||
+                        selected.getAuthority().startsWith(getPackageName()+"."))throw new IOException();
+                    ProviderInfo source=getPackageManager().resolveContentProvider(selected.getAuthority(),0);
+                    if(source!=null && source.applicationInfo.uid==getApplicationInfo().uid)throw new IOException();
+                    input=getContentResolver().openInputStream(selected);
+                }
+                byte[] bytes=reviewCopy(AgentMediaPolicy.read(input));
+                Bitmap preview=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+                if(preview==null)throw new IOException();
+                main.post(()->{
+                    if(isDestroyed()||isFinishing())return;
+                    output=null; busy=false;
+                    reviewed=bytes;
+                    image.setImageBitmap(preview);
+                    until=SystemClock.elapsedRealtime()+AgentMediaPolicy.REVIEW_MS;
+                    main.postDelayed(expire,AgentMediaPolicy.REVIEW_MS);
+                    update("Review this "+preview.getWidth()+" × "+preview.getHeight()+" JPEG. Preview expires in three minutes.");
+                });
+            }catch(Exception | OutOfMemoryError failed){
+                main.post(()->{if(!isDestroyed()&&!isFinishing()){busy=false;clear("Could not verify this photo. Choose a smaller still image up to 24 MB.");}});
+            }
+        });
+    }
+    private static byte[] reviewCopy(byte[] source) throws IOException {
+        Bitmap bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(source)),(decoder,info,src)->{
+            if(info.isAnimated())throw new IllegalArgumentException();
+            try{
+                int[] size=AgentMediaPolicy.target(info.getSize().getWidth(),info.getSize().getHeight());
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                decoder.setTargetSize(size[0],size[1]);
+            }catch(IOException e){throw new IllegalArgumentException();}
+        });
+        try{
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            if(!bitmap.compress(Bitmap.CompressFormat.JPEG,92,out))throw new IOException();
+            return out.toByteArray();
+        }finally{bitmap.recycle();}
+    }
+    private void confirm(boolean sharing){
+        byte[] copy=reviewed;
+        if(copy==null || (!sharing && saved))return;
+        AlertDialog d=new AlertDialog.Builder(this)
+            .setTitle(sharing?"Open the Android share sheet?":"Save this JPEG to Pictures/Arrow?")
+            .setMessage(sharing?"The app you choose receives the reviewed image and may send or store it immediately.":"This copy will be visible to gallery apps and may be backed up by your photo service.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton(sharing?"Choose recipient":"Save JPEG",(dialog,id)->{
+                if(copy!=reviewed || isFinishing() || isDestroyed() || busy)return;
+                if(SystemClock.elapsedRealtime()>=until){clear("Review expired.");return;}
+                if(sharing)handoff(copy);else saveCopy(copy);
+            }).show();
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+    private void handoff(byte[] copy){
+        Uri uri=null;
+        try{
+            uri=AgentMediaProvider.create(this,copy);
+            Intent send=new Intent(Intent.ACTION_SEND).setType("image/jpeg")
+                .putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri("Reviewed photo",uri));
+            startActivity(Intent.createChooser(send,"Share reviewed photo"));
+            update("Share sheet opened. Delivery cannot be verified. The temporary link expires in three minutes.");
+        }catch(Exception failed){
+            AgentMediaProvider.discard(this,uri);
+            update("Could not open the share sheet.");
+        }
+    }
+    private void saveCopy(byte[] copy){
+        busy=true; update("Saving…");
+        worker.execute(()->{
+            ContentResolver resolver=getContentResolver();
+            Uri destination=null;
+            try{
+                ContentValues values=new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME,"Arrow-"+System.currentTimeMillis()+".jpg");
+                values.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
+                values.put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/Arrow");
+                values.put(MediaStore.Images.Media.IS_PENDING,1);
+                destination=resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
+                if(destination==null)throw new IOException();
+                try(OutputStream out=resolver.openOutputStream(destination,"w")){out.write(copy);}
+                try(InputStream input=resolver.openInputStream(destination)){
+                    if(!java.util.Arrays.equals(copy,AgentMediaPolicy.read(input)))throw new IOException();
+                }
+                values.clear();values.put(MediaStore.Images.Media.IS_PENDING,0);
+                if(resolver.update(destination,values,null,null)!=1)throw new IOException();
+                main.post(()->{if(!isDestroyed()){busy=false;saved=true;update("Verified and saved in Pictures/Arrow.");}});
+            }catch(Exception failed){
+                if(destination!=null)try{resolver.delete(destination,null,null);}catch(RuntimeException ignored){}
+                main.post(()->{if(!isDestroyed()){busy=false;update("Could not verify the saved copy. Check storage and try again.");}});
+            }
+        });
+    }
+    @Override protected void onDestroy(){
+        main.removeCallbacks(expire);
+        worker.shutdownNow();
+        AgentMediaProvider.discard(this,output);
+        reviewed=null;
+        super.onDestroy();
+    }
+}

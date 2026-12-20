@@ -66,6 +66,7 @@ done
 "${ad[@]}" install "$app"
 "${ad[@]}" install "$fixture"
 "${ad[@]}" install "$calculator"
+"${ad[@]}" install "$(dirname "$app")/Arrow-Library-QA.apk"
 "${ad[@]}" install -t "$tests"
 "${ad[@]}" shell getprop ro.build.fingerprint | tr -d '\r' > "$report/avd-build.txt"
 # Capture time-to-launch; this is one disposable emulator sample, not a hardware benchmark.
@@ -77,7 +78,7 @@ failed=0
 if ! timeout 150 "${ad[@]}" shell am instrument -w dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
    ! grep -q 'arrow_result=PASS:' "$report/instrumentation.txt" ||
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/instrumentation.txt"; then
-  reason="$(grep -oE 'Could not (activate|find) [A-Za-z ]+' "$report/instrumentation.txt" | head -1 || true)"
+  reason="$(grep -oE 'Could not (activate|find|verify) [A-Za-z ]+' "$report/instrumentation.txt" | head -1 || true)"
   echo "::error::Android instrumentation failed. ${reason:-See instrumentation report}" >&2; failed=1
 fi
 cat "$report/instrumentation.txt"
