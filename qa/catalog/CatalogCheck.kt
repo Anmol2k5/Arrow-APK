@@ -13,7 +13,8 @@ object CatalogCheck {
         val pkg="dev.arrow.catalog"
         val info=ui.serviceInfo
         val previous=info.flags
-        info.flags=previous or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        info.flags=previous or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         ui.serviceInfo=info
         try {
             context.startActivity(Intent().setClassName(pkg,"$pkg.LibraryActivity")
@@ -44,7 +45,7 @@ object CatalogCheck {
             val account=AgentScreen.scan(source,pkg)
             check(account==null || (account.nodes.none{it.edit || it.labels.any { label -> label.contains("password",true) }} &&
                 account.targets.none{it.verbs.contains("type")})){"Account UI was not filtered"}
-            clickFixtureControl(source,"Dismiss")
+            clickFixtureControl(source,"Dismiss","android:id/button2")
             val recovered=awaitPage(source,pkg){page -> page.targets.any{it.label=="Browse books"}}
             check(recovered.time>=first.time && recovered.pkg==first.pkg){"Did not recover the original fixture window"}
             val plan=AgentPlan(listOf(AgentStep("tap","Browse books",""),
@@ -112,22 +113,33 @@ object CatalogCheck {
 
     private fun contains(node:AccessibilityNodeInfo?,label:String)=find(node,label,0)!=null
 
-    private fun find(node:AccessibilityNodeInfo?,label:String,depth:Int):AccessibilityNodeInfo? {
+    private fun find(node:AccessibilityNodeInfo?,label:String,depth:Int,id:String?=null):AccessibilityNodeInfo? {
         if(node==null || depth>16)return null
-        if(node.isVisibleToUser && (node.text?.toString()==label || node.contentDescription?.toString()==label))return node
-        for(i in 0 until node.childCount)find(node.getChild(i),label,depth+1)?.let{return it}
+        if(node.isVisibleToUser && (label.equals(node.text?.toString(),true) ||
+            label.equals(node.contentDescription?.toString(),true) || (id!=null && node.viewIdResourceName==id)))return node
+        for(i in 0 until node.childCount)find(node.getChild(i),label,depth+1,id)?.let{return it}
         return null
     }
 
     // Simulate the user's explicit clicks only inside this ephemeral fixture.
-    private fun clickFixtureControl(source:()->AccessibilityNodeInfo?,label:String){
+    private fun clickFixtureControl(source:()->AccessibilityNodeInfo?,label:String,id:String?=null){
         val deadline=SystemClock.elapsedRealtime()+7000
         while(SystemClock.elapsedRealtime()<deadline){
-            val node=find(source(),label,0)
-            if(node!=null && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK))return
+            val root=source()
+            var node=find(root,label,0,id)
+            // Android themes can expose transformed button labels or a label child.
+            repeat(3){
+                val candidate=node ?: return@repeat
+                if(root==null || candidate.windowId!=root.windowId || candidate.packageName!=root.packageName)
+                    return@repeat
+                if(candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable &&
+                    candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK))return
+                node=candidate.parent
+            }
             SystemClock.sleep(120)
         }
-        error("Could not activate known fixture control")
+        // label is a hardcoded synthetic fixture identifier, never screen data.
+        error("Could not activate known fixture control: "+label)
     }
 
 }

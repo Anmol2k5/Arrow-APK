@@ -44,8 +44,10 @@ public final class LibraryActivity extends Activity {
             password.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
                     android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
             password.setShowSoftInputOnFocus(false);
-            new AlertDialog.Builder(this).setTitle("Fixture account screen").setView(password)
-                    .setNegativeButton("Dismiss", null).show();
+            AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Fixture account screen")
+                    .setView(password).setNegativeButton("Dismiss", null).create();
+            dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false));
+            dialog.show();
         }));
         setContentView(lobby);
     }
