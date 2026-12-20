@@ -94,11 +94,12 @@ function boundedConversation(entries: ChatEntry[]): AssistantMessage[] {
   return newestFirst.reverse();
 }
 
-export function AssistantChat({ active, attachmentScope = false, externalDraft, hideSkillShelf, onExternalDraftConsumed }: {
+export function AssistantChat({ active, attachmentScope = false, externalDraft, hideSkillShelf, onReveal, onExternalDraftConsumed }: {
   active: boolean;
   attachmentScope?: boolean;
   externalDraft?: { id: number; text: string };
   hideSkillShelf?: boolean;
+  onReveal?:(view:ComponentRef<typeof View>)=>void;
   onExternalDraftConsumed?: () => void;
 }) {
   const { color, styles } = useChatTheme();
@@ -121,6 +122,8 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
   const clipboardEvent = useRef(0);
   const recentExternalDraft = useRef<number | null>(null);
   const voice = useRef<VoiceControls | null>(null);
+  const taskSection=useRef<ComponentRef<typeof View> | null>(null);
+  const messageSection=useRef<ComponentRef<typeof View> | null>(null);
   const composer = useRef<ComponentRef<typeof TextInput> | null>(null);
   const operation = useRef<Request | null>(null);
   const mounted = useRef(true);
@@ -333,7 +336,13 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
       setSearch('');
       setSearching(false);
       setNotice('Prompt loaded as a draft. Fill in any placeholders and review before sending.');
-      composer.current?.focus();
+      // Wait for the Chat tab and the populated text field to lay out.
+      requestAnimationFrame(()=>{
+        const next=composerState.current;
+        if(!mounted.current||!next.active||next.editingSettings||next.draft!==prompt||AppState.currentState!=='active')return;
+        if(messageSection.current)onReveal?.(messageSection.current);
+        composer.current?.focus();
+      });
     };
     if (before.draft.trim() || before.editingEntry !== null) {
       Alert.alert('Replace draft?', 'Using this prompt replaces the current unsent draft. Nothing will be sent.', [
@@ -378,6 +387,10 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
     <View style={styles.section}>
       <Text accessibilityRole="header" style={styles.heading}>Ask Arrow</Text>
       <Text style={styles.body}>Chat on this phone in English, Hindi or Hinglish. No PC pairing needed.</Text>
+      {onReveal&&!editingSettings&&<View style={styles.row}>
+        <Action title="Go to message" onPress={()=>{if(active&&messageSection.current)onReveal(messageSection.current);}}/>
+        <Action title="Go to phone tasks" onPress={()=>{if(active&&taskSection.current)onReveal(taskSection.current);}}/>
+      </View>}
       <View style={styles.panel}>
         <Text style={styles.label}>{relay ? 'Configured relay' : 'Set up a trusted relay'}</Text>
         <Text style={styles.body}>{relay
@@ -471,9 +484,11 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
         {editingEntry !== null && <Text style={styles.body}>Sending this edit starts again from that message.</Text>}
         <TextAttachmentPanel active={active && !editingSettings && !working} scope={attachmentScope && !editingSettings && !working}
           relay={relay} history={entries} draft={draft} onDraft={useSkillDraft} />
-        <TextInput ref={composer} accessibilityLabel="Message for Arrow" editable={!editingSettings} multiline maxLength={4_000}
-          placeholder={relay ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
-          style={[styles.input, styles.composer]} value={draft} onChangeText={(text) => { setDraft(text); setLoadedSkill(false); }} />
+        <View ref={messageSection} collapsable={false}>
+          <TextInput ref={composer} testID="arrow-chat-composer" accessibilityLabel="Message for Arrow" editable={!editingSettings} multiline maxLength={4_000}
+            placeholder={relay ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
+            style={[styles.input, styles.composer]} value={draft} onChangeText={(text) => { setDraft(text); setLoadedSkill(false); }} />
+        </View>
         <AssistantVoice active={active && !editingSettings && !working} sessionAllowed={active && !editingSettings}
           reply={lastSpokenReply} completedReply={completedVoiceReply} ref={voice}
           onStopConversation={() => { setCompletedVoiceReply(null); stop('Voice conversation and reply stopped.'); }}
@@ -499,7 +514,9 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
         canLoad={!editingSettings && !working} snapshot={() => prepareArchiveMessages(entries, relay?.token)}
         hasActiveCredential={(text) => !!relay?.token && text.includes(relay.token)} onLoad={loadArchived} />
       {!hideSkillShelf && <PromptSkills active={active} canLoad={!editingSettings && !working} onLoadDraft={useSkillDraft} />}
-      <TaskPlanner active={active && !editingSettings} relay={relay} />
+      <View ref={taskSection} collapsable={false}>
+        <TaskPlanner active={active && !editingSettings} relay={relay} />
+      </View>
       <ManualAppShortcuts active={active && !editingSettings} />
       <ApprovedActions active={active} draft={loadedSkill ? undefined : draft} />
     </View>

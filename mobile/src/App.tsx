@@ -607,6 +607,15 @@ function ArrowHome() {
     dispatch({ type: 'tab', tab });
   }
 
+  function revealChatSection(view:ComponentRef<typeof View>) {
+    const scroll=phoneScroll.current;
+    const inner=scroll?.getInnerViewRef();
+    if(!scroll||!inner||!activePhoneTab('chat'))return;
+    view.measureLayout(inner,(_x,y)=>{
+      if(scroll===phoneScroll.current&&Number.isFinite(y))scroll.scrollTo({y:Math.max(0,y-18),animated:false});
+    });
+  }
+
   function openTaskPlan() {
     go('chat');
     setFocusTasks(true);
@@ -739,7 +748,7 @@ function ArrowHome() {
           <View style={nav.tab === 'chat' ? styles.chatSection : styles.hiddenMode}
             accessibilityElementsHidden={!activePhoneTab('chat')}
             importantForAccessibility={activePhoneTab('chat') ? 'auto' : 'no-hide-descendants'}>
-            <AssistantChat active={activePhoneTab('chat')} hideSkillShelf
+            <AssistantChat active={activePhoneTab('chat')} hideSkillShelf onReveal={revealChatSection}
               attachmentScope={onPhone && nav.tab === 'chat' && !nav.quick}
               externalDraft={externalDraft} onExternalDraftConsumed={() => setExternalDraft(undefined)} />
           </View>

@@ -11,6 +11,7 @@ tags: [android, controlled-fixture]
     timeout: 30000
 - tapOn:
     id: ".*arrow-tab-chat"
+- tapOn: "Go to phone tasks"
 - scrollUntilVisible:
     element: "Open verified tasks"
     direction: DOWN

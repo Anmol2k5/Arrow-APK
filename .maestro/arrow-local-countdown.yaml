@@ -13,6 +13,7 @@ tags:
     timeout: 30000
 - tapOn:
     id: ".*arrow-tab-chat"
+- tapOn: "Go to phone tasks"
 - scrollUntilVisible:
     element:
       text: "Start an Arrow countdown task"
