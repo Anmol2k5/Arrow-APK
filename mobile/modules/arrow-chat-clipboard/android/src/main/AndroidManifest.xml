@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Narrow provider identity checks for user-selected local plain-text documents. No storage permission. -->
+  <queries>
+    <provider android:authorities="com.android.externalstorage.documents"/>
+    <provider android:authorities="com.android.providers.downloads.documents"/>
+  </queries>
+  <application>
+    <activity android:name="dev.arrow.apk.clipboard.ArrowReadingCardActivity"
+      android:label="Arrow reading card" android:exported="false" android:resizeableActivity="true"
+      android:taskAffinity="${applicationId}.readingcard" android:allowTaskReparenting="false"
+      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+      android:stateNotNeeded="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/>
+  </application>
+</manifest>

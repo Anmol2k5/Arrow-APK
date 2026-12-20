@@ -23,3 +23,7 @@ The combined Expo Android app autolinks this code through a local module and der
 - Add Quick Settings tile and unlock to launch. The demo should work in airplane mode. Physical phone results are not implied by a JVM test or APK signature check.
 
 References: [Android sharing](https://developer.android.com/training/sharing/send), [MediaProjection](https://developer.android.com/media/grow/media-projection), [TileService](https://developer.android.com/reference/android/service/quicksettings/TileService).
+
+On-device text recognition is available only in an explicitly OCR-enabled combined Arrow APK. See the
+[local OCR guide and acceptance checks](../docs/phone-local-ocr.md). The plain-Java
+Guide-only APK requires no ML Kit dependencies.

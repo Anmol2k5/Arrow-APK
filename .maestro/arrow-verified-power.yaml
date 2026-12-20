@@ -1,0 +1,32 @@
+appId: com.arrowcompanion.apk
+name: Evidence-backed power state check (offline)
+tags:
+  - android
+  - offline
+---
+- launchApp:
+    permissions:
+      all: deny
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-chat"
+- tapOn: "Go to phone tasks"
+- scrollUntilVisible:
+    element: "Open verified tasks"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open verified tasks"
+- scrollUntilVisible:
+    element: "Check current state"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Check current state"
+- tapOn: "Allow local reads for this task"
+- tapOn: "Read Battery Saver now"
+- tapOn: "Propose next step locally"
+- assertNotVisible: "Verified by a fresh Android reading:.*"
+- tapOn: "Approve verification"
+- assertVisible: 'Verified by a fresh Android reading: Battery Saver is (on|off)\.'

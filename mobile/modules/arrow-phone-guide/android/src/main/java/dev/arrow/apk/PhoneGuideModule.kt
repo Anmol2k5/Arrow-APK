@@ -1,19 +1,344 @@
 package dev.arrow.apk
 
+import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.ViewTreeObserver
+import java.util.UUID
+import android.provider.Settings
 import dev.arrow.phone.MainActivity
+import dev.arrow.phoneguide.R
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class PhoneGuideModule : Module() {
+  private data class AppLaunchTicket(
+    val token: String,
+    val target: String,
+    val activity: Activity,
+    val component: ComponentName,
+    val expiresAt: Long,
+    val observer: ViewTreeObserver,
+    val focus: ViewTreeObserver.OnWindowFocusChangeListener,
+    val timeout: Runnable
+  )
+
+  private val voiceLaunch = VoiceLaunchController()
+  private val launchHandler = Handler(Looper.getMainLooper())
+  private fun onMain(work: () -> Unit) {
+    if (Looper.myLooper() === Looper.getMainLooper()) work() else launchHandler.post { work() }
+  }
+  private var launchTicket: AppLaunchTicket? = null
+
+  private fun clearAppLaunch() {
+    val previous = launchTicket ?: return
+    launchTicket = null
+    launchHandler.removeCallbacks(previous.timeout)
+    if (previous.observer.isAlive) previous.observer.removeOnWindowFocusChangeListener(previous.focus)
+  }
+
+  private fun requireLaunchActivity(): Activity {
+    val activity = checkNotNull(appContext.currentActivity) { "Open Arrow to use app shortcuts." }
+    check(activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed) {
+      "Open Arrow to use app shortcuts."
+    }
+    return activity
+  }
+
+  private fun launcherIntent(): Intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+
+  private fun resolveApprovedApp(activity: Activity, target: String): ComponentName {
+    val packages = when (target) {
+      "youtube" -> listOf("com.google.android.youtube")
+      "calculator" -> listOf("com.google.android.calculator", "com.android.calculator2")
+      else -> throw IllegalArgumentException("This app shortcut is not supported.")
+    }
+    val destination = packages.flatMap { pkg ->
+      // MAIN/LAUNCHER does not require CATEGORY_DEFAULT. Match only the fixed package name.
+      @Suppress("DEPRECATION")
+      val handlers = activity.packageManager.queryIntentActivities(launcherIntent().setPackage(pkg), 0)
+      handlers.mapNotNull { candidate ->
+        val info = candidate.activityInfo ?: return@mapNotNull null
+        if (info.packageName != pkg || !info.exported || !info.enabled || !info.applicationInfo.enabled ||
+          (!info.permission.isNullOrEmpty() && activity.checkSelfPermission(info.permission) != PackageManager.PERMISSION_GRANTED)
+        ) return@mapNotNull null
+        ComponentName(info.packageName, info.name)
+      }
+    }.distinct().singleOrNull() ?: throw IllegalStateException("A unique supported launcher is unavailable.")
+    return destination
+  }
+
+  private fun inspectorEnabled(): Boolean =
+    Build.VERSION.SDK_INT >= 33 &&
+      appContext.reactContext?.resources?.getBoolean(R.bool.arrow_settings_inspector_enabled) == true
+
+  private fun requireInspectorActivity(): Activity {
+    check(inspectorEnabled()) { "Bluetooth Inspector is not available in this build." }
+    val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
+    check(!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()) {
+      "Open Arrow to use Bluetooth Inspector."
+    }
+    return activity
+  }
+
   override fun definition() = ModuleDefinition {
     Name("ArrowPhoneGuide")
+
+    // Voice is a draft, never an execution authorization. JS must review the returned
+    // exact destination and call confirm only from a separate user action.
+    AsyncFunction("pickLaunchApp") { promise: expo.modules.kotlin.Promise ->
+      clearAppLaunch()
+      voiceLaunch.pick(requireLaunchActivity()) { chosen -> promise.resolve(chosen) }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("findLaunchApp") { name: String, promise: expo.modules.kotlin.Promise ->
+      clearAppLaunch()
+      voiceLaunch.findApp(requireLaunchActivity(), name) { chosen -> promise.resolve(chosen) }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewVoiceLaunch") { target: String ->
+      clearAppLaunch()
+      voiceLaunch.preview(requireLaunchActivity(), target)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewYouTubeSearch") { query: String ->
+      clearAppLaunch()
+      voiceLaunch.previewSearch(requireLaunchActivity(), query)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("pickTextShareApp") { promise: expo.modules.kotlin.Promise ->
+      clearAppLaunch()
+      voiceLaunch.pickShare(requireLaunchActivity()) { chosen -> promise.resolve(chosen) }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewTextShare") { target: String, text: String ->
+      clearAppLaunch()
+      voiceLaunch.previewShare(requireLaunchActivity(), target, text)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelVoiceLaunch") { token: String ->
+      voiceLaunch.cancel(token)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("confirmVoiceLaunch") { token: String ->
+      voiceLaunch.confirm(appContext.currentActivity, token)
+    }.runOnQueue(Queues.MAIN)
+    OnActivityEntersBackground { onMain { voiceLaunch.stop() } }
+    OnActivityDestroys { onMain { voiceLaunch.clear() } }
+    OnDestroy { onMain { voiceLaunch.destroy() } }
+
+    AsyncFunction("takeShortcutDestination") {
+      ArrowShortcutOverlayService.takeDestination()
+    }
+    AsyncFunction("systemShortcutStatus") {
+      val context = checkNotNull(appContext.reactContext)
+      mapOf("available" to ArrowShortcutOverlayService.available(context),
+        "allowed" to ArrowShortcutOverlayService.allowed(context),
+        "running" to ArrowShortcutOverlayService.running())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openSystemShortcutPermission") {
+      ArrowShortcutOverlayService.openPermissionSettings(requireLaunchActivity())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startSystemShortcut") {
+      ArrowShortcutOverlayService.start(requireLaunchActivity())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopSystemShortcut") {
+      ArrowShortcutOverlayService.stop(appContext.reactContext)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("open") {
       check(Build.VERSION.SDK_INT >= 33) { "Phone Guide needs Android 13 or later." }
       val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
       activity.startActivity(Intent(activity, MainActivity::class.java))
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openCooperativeFixture") { mode: String ->
+      CooperativeFixtureActivity.open(requireLaunchActivity(),mode)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("getCooperativeFixtureResult") {
+      requireLaunchActivity()
+      CooperativeFixtureActivity.result()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openDeviceFixture") {
+      check(Build.VERSION.SDK_INT >= 33) { "Device Engine Lab needs Android 13 or later." }
+      val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
+      check(activity.hasWindowFocus() && !activity.isFinishing) { "Open Arrow to start the lab." }
+      activity.startActivity(Intent(activity, DeviceFixtureActivity::class.java))
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("bluetoothInspectorState") { cancelPendingOnReturn: Boolean ->
+      val enabled = inspectorEnabled()
+      if (!enabled) {
+        mapOf("enabled" to false)
+      } else {
+        val activity = appContext.currentActivity
+        val mayShowSnapshot = activity != null && !activity.isFinishing && !activity.isDestroyed &&
+          activity.hasWindowFocus()
+        // Returning to Arrow ends an incomplete handoff. Preserve a completed
+        // sanitized observation, but only expose it while Arrow is focused.
+        var inspection = if (mayShowSnapshot || cancelPendingOnReturn) BluetoothSettingsObserver.status() else null
+        if (cancelPendingOnReturn && inspection?.get("status") == "pending") {
+          BluetoothSettingsObserver.stop()
+          inspection = BluetoothSettingsObserver.status()
+        }
+        mapOf(
+          "enabled" to true,
+          "connected" to BluetoothSettingsObserver.connected(),
+          "overlayBuild" to ArrowShortcutOverlayService.available(appContext.reactContext),
+          "outlineAllowed" to (ArrowShortcutOverlayService.allowed(appContext.reactContext) &&
+            !ArrowShortcutOverlayService.running()),
+          "inspection" to if (mayShowSnapshot) inspection else null
+        )
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openBluetoothInspectorPermissionSettings") {
+      val activity = requireInspectorActivity()
+      val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).setPackage("com.android.settings")
+      val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
+      @Suppress("DEPRECATION")
+      val handlers = activity.packageManager.queryIntentActivities(intent, flags)
+      val components = handlers.mapNotNull { result ->
+        val info = result.activityInfo ?: return@mapNotNull null
+        val system = info.applicationInfo.flags and
+          (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        if (!system || info.packageName != "com.android.settings" || !info.exported || !info.enabled ||
+          (!info.permission.isNullOrEmpty() && activity.checkSelfPermission(info.permission) != PackageManager.PERMISSION_GRANTED)
+        ) {
+          return@mapNotNull null
+        }
+        ComponentName(info.packageName, info.name)
+      }.distinct()
+      val destination = components.singleOrNull()
+        ?: throw IllegalStateException("System Accessibility settings are not available.")
+      try {
+        BluetoothSettingsObserver.stop()
+        activity.startActivity(intent.setComponent(destination))
+      } catch (_: ActivityNotFoundException) {
+        throw IllegalStateException("System Accessibility settings are not available.")
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("startBluetoothInspection") {
+      BluetoothSettingsObserver.begin(requireInspectorActivity())
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("startBluetoothHighlight") {
+      BluetoothSettingsObserver.begin(requireInspectorActivity(), highlight = true)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("finishPairingCheck") { id: String, verify: Boolean ->
+      if (verify) requireInspectorActivity()
+      BluetoothSettingsObserver.finishPairingCheck(id, verify)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopBluetoothInspection") {
+      if (inspectorEnabled()) BluetoothSettingsObserver.stop()
+    }.runOnQueue(Queues.MAIN)
+
+    // Foreground-only, read-only Android signals. No broadcast receiver, storage,
+    // configuration changes, app-launch side effects, or extra permissions.
+    AsyncFunction("readScreenTimeoutMs") {
+      val activity = requireLaunchActivity()
+      Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, -1)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("readBatterySaverState") {
+      val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
+      check(activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed) {
+        "Open Arrow to check Battery Saver."
+      }
+      val power = checkNotNull(activity.getSystemService(PowerManager::class.java)) {
+        "Android Battery Saver state is unavailable."
+      }
+      power.isPowerSaveMode
+    }.runOnQueue(Queues.MAIN)
+
+    // Return only an inert package preview plus an ephemeral one-use token, never an Intent.
+    AsyncFunction("previewApprovedApp") { target: String ->
+      voiceLaunch.stop()
+      clearAppLaunch()
+      val activity = requireLaunchActivity()
+      val component = resolveApprovedApp(activity, target)
+      check(requireLaunchActivity() === activity) { "Open Arrow to use app shortcuts." }
+      val observer = activity.window.decorView.viewTreeObserver
+      check(observer.isAlive) { "Open Arrow to use app shortcuts." }
+      val token = UUID.randomUUID().toString()
+      val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+        if (!focused && launchTicket?.token == token) clearAppLaunch()
+      }
+      val timeout = Runnable { if (launchTicket?.token == token) clearAppLaunch() }
+      launchTicket = AppLaunchTicket(
+        token, target, activity, component, SystemClock.elapsedRealtime() + 15_000, observer, focus, timeout
+      )
+      observer.addOnWindowFocusChangeListener(focus)
+      launchHandler.postDelayed(timeout, 15_000)
+      mapOf("token" to token, "packageName" to component.packageName)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("cancelApprovedAppPreview") { token: String ->
+      if (launchTicket?.token == token) clearAppLaunch()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("confirmApprovedApp") { token: String ->
+      val preview = checkNotNull(launchTicket?.takeIf { it.token == token }) {
+        "This app shortcut preview is no longer available."
+      }
+      clearAppLaunch() // Consume before attempting any handoff, even if resolution fails.
+      val activity = requireLaunchActivity()
+      check(activity === preview.activity && SystemClock.elapsedRealtime() < preview.expiresAt) {
+        "This app shortcut preview expired."
+      }
+      val destination = resolveApprovedApp(activity, preview.target)
+      check(destination == preview.component && requireLaunchActivity() === activity) {
+        "The app shortcut destination changed. Preview again."
+      }
+      try {
+        activity.startActivity(launcherIntent().setComponent(destination))
+      } catch (_: ActivityNotFoundException) {
+        throw IllegalStateException("The app shortcut is unavailable.")
+      } catch (_: SecurityException) {
+        throw IllegalStateException("Android didn’t accept the app shortcut.")
+      }
+      true // Android accepted startActivity; Arrow does not observe the target's screen.
+    }.runOnQueue(Queues.MAIN)
+
+    // Only these user-facing system screens can be opened through this bridge.
+    // No extras, URI strings, explicit components or arbitrary intent actions.
+    AsyncFunction("openApprovedSetting") { target: String ->
+      val action = when (target) {
+        "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+        "display" -> Settings.ACTION_DISPLAY_SETTINGS
+        "battery-saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+        "wifi" -> Settings.ACTION_WIFI_SETTINGS
+        else -> throw IllegalArgumentException("This Android setting is not supported.")
+      }
+      val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
+      check(activity.hasWindowFocus() && !activity.isFinishing) { "Open the Arrow app to continue." }
+      val intent = Intent(action)
+      // Do not use an implicit launch or system chooser: a non-system app
+      // registering the same action must not become the Settings handoff.
+      val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
+      @Suppress("DEPRECATION")
+      val handlers = activity.packageManager.queryIntentActivities(intent, flags)
+      val components = handlers.mapNotNull { result ->
+        val info = result.activityInfo ?: return@mapNotNull null
+        val system = info.applicationInfo.flags and
+          (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        if (!system || !info.exported || !info.enabled) return@mapNotNull null
+        ComponentName(info.packageName, info.name)
+      }.distinct()
+      val destination = components.singleOrNull()
+        ?: throw IllegalStateException("A unique system Settings page is not available.")
+      try {
+        activity.startActivity(intent.setComponent(destination))
+      } catch (_: ActivityNotFoundException) {
+        throw IllegalStateException("This setting is not available on this Android device.")
+      }
     }.runOnQueue(Queues.MAIN)
   }
 }

@@ -1,6 +1,27 @@
 # Arrow Mobile
 
-This Expo app pairs with the Arrow desktop companion and streams answers.
+**This Phone** opens standalone Ask by default. Configure the [Arrow HTTPS
+relay](../vision-relay/README.md) with its relay access token (not a provider
+key). Nothing is sent during setup. Send explicitly to get a streamed reply
+with recent chat context. Stop cancels the current request. Chat and its relay
+settings are session-only, and changing the relay clears the chat.
+
+The on-phone settings guide opens a supported Android Settings page only after
+confirmation. It cannot read or change the current value; you mark the outcome
+yourself. Phone Guide screenshot consent and relay settings remain separate.
+
+On Android 13+ you can explicitly dictate in Hindi or English when that
+language is installed on the Android on-device recognizer. The transcript
+goes to the editable draft, not directly to a relay. Read aloud requires an
+installed voice marked offline by the Android TTS engine. Arrow does not
+fall back to a network speech provider.
+
+**Saved prompts** are optional templates stored on this device. Use loads a
+prompt into the editable composer; Arrow sends nothing until you tap Send.
+Saved prompts can be edited, individually removed, or deleted together.
+Do not put API keys, relay access tokens, or other credentials in prompts.
+
+**Paired PC** pairs with the Arrow desktop companion and streams answers.
 Select **Include PC screen** to send an explicit screen request, then use the
 screenshot marker to find the target. Screen sharing must also be enabled on
 the PC.

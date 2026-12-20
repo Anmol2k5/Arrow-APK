@@ -1,0 +1,40 @@
+appId: com.arrowcompanion.apk
+name: Home prepares an offline draft without automatically sending it
+tags:
+  - android
+  - offline
+---
+- launchApp:
+    permissions:
+      all: deny
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-home"
+- scrollUntilVisible:
+    element: "Question draft on Home"
+    centerElement: true
+    direction: DOWN
+    timeout: 15000
+- tapOn: "Question draft on Home"
+- inputText: "Explain the water cycle"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Review in Chat"
+    direction: DOWN
+    timeout: 10000
+- tapOn: "Review in Chat"
+# The handoff should bring the populated message field into view.
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-chat-composer"
+      text: "Explain the water cycle"
+    timeout: 15000
+- assertNotVisible: "Waiting for reply"
+- openLink: "arrow://open/skills"
+- scrollUntilVisible:
+    element: "Offline Calculator"
+    direction: DOWN
+    timeout: 15000

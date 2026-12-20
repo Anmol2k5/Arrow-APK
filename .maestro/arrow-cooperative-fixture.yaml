@@ -1,0 +1,51 @@
+appId: com.arrowcompanion.apk
+name: Cooperative fixture requires separate review before acting
+tags: [android, offline, fixture]
+---
+- launchApp:
+    permissions:
+      all: deny
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-chat"
+- tapOn: "Go to phone tasks"
+- scrollUntilVisible:
+    element: "Open verified tasks"
+    direction: DOWN
+- tapOn: "Open verified tasks"
+- scrollUntilVisible:
+    element: "Try an approved two-step task"
+    direction: DOWN
+- tapOn: "Try an approved two-step task"
+- scrollUntilVisible:
+    element: "Open fixture review"
+    direction: DOWN
+- tapOn: "Open fixture review"
+- tapOn: "Open test fixture"
+- assertVisible: "Find target"
+- scrollUntilVisible:
+    element: "Review catalog search"
+    direction: DOWN
+- tapOn: "Review catalog search"
+- tapOn: "Approve catalog entry"
+- assertVisible: "Entry verified.*"
+- tapOn: "Approve catalog scroll"
+- assertVisible: "Scroll verified.*"
+- tapOn: "Close catalog"
+- scrollUntilVisible:
+    element: "Fixture catalog"
+    direction: UP
+- tapOn: "Find target"
+- tapOn: "Change layout"
+- assertVisible: "Layout changed. Review the new target."
+- assertNotVisible:
+    text: "Confirm one tap"
+    enabled: true
+- tapOn: "Find target"
+- tapOn: "Confirm one tap"
+- assertVisible: "Verified step 1 of 2"
+- tapOn: "Stop session"
+- assertNotVisible: "Confirm one tap"

@@ -1,0 +1,47 @@
+appId: com.arrowcompanion.apk
+name: Verified two-step receipt after user-approved external fixture session
+tags: [android, offline, fixture]
+---
+- launchApp:
+    permissions:
+      all: deny
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-chat"
+- tapOn: "Go to phone tasks"
+- scrollUntilVisible:
+    element: "Open verified tasks"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open verified tasks"
+- scrollUntilVisible:
+    element: "Try an approved two-step task"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Try an approved two-step task"
+- scrollUntilVisible:
+    element: "Open fixture review"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open fixture review"
+- tapOn: "Open test fixture"
+- assertVisible: "Find target"
+- tapOn: "Find target"
+- tapOn: "Confirm one tap"
+- assertVisible: "Verified step 1 of 2"
+- tapOn: "Find target"
+- tapOn: "Confirm one tap"
+- assertVisible: "Verified step 2 of 2"
+- tapOn: "Return result"
+- scrollUntilVisible:
+    element: "Check fixture result"
+    centerElement: true
+    direction: DOWN
+    timeout: 20000
+- tapOn: "Check fixture result"
+- extendedWaitUntil:
+    timeout: 15000
+    visible: "Verified by the fixture: both approved transitions reached their expected screens."

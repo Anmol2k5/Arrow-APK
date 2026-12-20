@@ -4,16 +4,42 @@ plugins {
 }
 group = 'dev.arrow.phoneguide'
 version = '0.2.0'
+def enableLocalOcr = providers.gradleProperty('arrowEnableLocalOcr').orElse('false').get().toBoolean()
+def bundleDevanagari = providers.gradleProperty('arrowBundleDevanagari').orElse('true').get().toBoolean()
+// Personal-development build only. Never register the service in a default build.
+def enableSettingsInspector = providers.gradleProperty('arrowEnableSettingsInspector').orElse('false').get() == 'true'
 android {
   namespace 'dev.arrow.phoneguide'
   sourceSets {
     main {
       java.srcDir '../../../../phone-guide/src'
+      if (enableLocalOcr) {
+        java.srcDir 'src/ocr/java'
+        java.srcDir(bundleDevanagari ? 'src/devanagari/java' : 'src/latinOnly/java')
+      } else {
+        java.srcDir '../../../../phone-guide/standalone-src'
+      }
       res.srcDir '../../../../phone-guide/res'
+      res.srcDir(enableSettingsInspector ? 'src/settingsInspector/res' : 'src/settingsInspectorOff/res')
+    }
+    if (enableSettingsInspector) {
+      // Use build-type manifest overlays so the shared main manifest stays identical.
+      debug.manifest.srcFile 'src/settingsInspector/AndroidManifest.xml'
+      release.manifest.srcFile 'src/settingsInspector/AndroidManifest.xml'
     }
   }
   compileOptions {
     sourceCompatibility JavaVersion.VERSION_17
     targetCompatibility JavaVersion.VERSION_17
+  }
+}
+
+dependencies {
+  // Bundle the model(s); no first-run download / Play Services dynamic model grant needed.
+  if (enableLocalOcr) {
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    if (bundleDevanagari) {
+      implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
+    }
   }
 }

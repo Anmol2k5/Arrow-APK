@@ -1,5 +1,31 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <queries>
+  <!-- User-invoked picker: only activities exposed as ordinary home-screen launchers.
+       No QUERY_ALL_PACKAGES; no package list is returned to JavaScript or sent off-device. -->
+  <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+  <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
+  <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA"/></intent>
+  <intent><action android:name="android.media.action.VIDEO_CAMERA"/></intent>
+  <intent><action android:name="android.settings.SETTINGS"/></intent>
+  <intent><action android:name="android.settings.APPLICATION_DETAILS_SETTINGS"/><data android:scheme="package"/></intent>
+  <!-- Fixed manual app-shortcut targets. -->
+  <package android:name="com.arrowcompanion.fixture"/>
+  <package android:name="com.google.android.youtube"/>
+  <package android:name="com.google.android.calculator"/>
+  <package android:name="com.android.calculator2"/>
+  <intent><action android:name="android.speech.RecognitionService"/></intent>
+  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+  <intent><action android:name="android.settings.BLUETOOTH_SETTINGS"/></intent>
+  <intent><action android:name="android.settings.DISPLAY_SETTINGS"/></intent>
+  <intent><action android:name="android.settings.BATTERY_SAVER_SETTINGS"/></intent>
+  <intent><action android:name="android.settings.WIFI_SETTINGS"/></intent>
+  <intent><action android:name="android.intent.action.SHOW_TIMERS"/></intent>
+ </queries>
  <application>
+  <activity android:name="dev.arrow.apk.CooperativeFixtureActivity" android:label="Review test fixture" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <activity android:name="dev.arrow.apk.RealtimeVoiceActivity" android:label="Arrow Live Voice" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <activity android:name="dev.arrow.apk.DeviceFixtureActivity" android:label="Arrow Device Engine Lab" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.phone.MainActivity" android:label="Arrow Phone Guide" android:enabled="@bool/arrow_guide_supported" android:exported="true" android:launchMode="singleTop" android:theme="@style/ArrowPhoneGuideTheme" android:windowSoftInputMode="adjustResize" android:enableOnBackInvokedCallback="false">
    <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="image/*"/></intent-filter>
   </activity>

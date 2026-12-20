@@ -1,0 +1,144 @@
+// Real Studio, review panels, drawing compiler and local dictation UI with
+// deterministic React Native, mic and relay fixtures. Never sends real HTTP.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const Module = require('node:module');
+const root = path.resolve(__dirname,'../..');
+const ts = require(root+'/mobile/node_modules/typescript');
+const React = require('react');
+const Renderer = require('react-test-renderer');
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,
+  compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022},
+}).outputText,file);
+const listeners=new Map();
+const listen=(name,fn)=>{
+  if(!listeners.has(name))listeners.set(name,new Set());
+  listeners.get(name).add(fn);
+  return{remove:()=>listeners.get(name).delete(fn)};
+};
+const emit=(name,value)=>{for(const fn of [...(listeners.get(name)??[])])fn(value);};
+const rn={
+  Platform:{OS:'android',Version:35}, AppState:{currentState:'active',addEventListener:listen},
+  AccessibilityInfo:{isReduceMotionEnabled:async()=>false,addEventListener:listen},
+  StyleSheet:{create:a=>a,absoluteFill:{}}, View:'View', Text:'Text', Pressable:'Pressable', TextInput:'TextInput', Alert:{alert:()=>{}},
+};
+const reply={
+  version:1,title:'Relay lighthouse sketch',elements:[
+    {id:'tower',kind:'rect',color:'blue',startMs:0,durationMs:600,x:.44,y:.28,w:.13,h:.55},
+    {id:'beam',kind:'arrow',color:'amber',startMs:500,durationMs:600,x1:.54,y1:.4,x2:.86,y2:.22},
+  ],
+};
+const fixtureSends=[],dictations=[],stopped=[];
+const speech={
+  dictate:(language,id)=>new Promise(resolve=>dictations.push({language,id,resolve})),
+  finishDictation:async()=>{},
+  stopRequest:async id=>{stopped.push(id);},
+  addListener:()=>({remove(){}}),
+};
+const stream=()=>new Response(
+  JSON.stringify({type:'delta',text:JSON.stringify(reply)})+'\n{"type":"done"}\n',
+  {headers:{'content-type':'application/x-ndjson'}},
+);
+const load=Module._load;
+Module._load=function(r,...args) {
+  if(r==='react')return React;
+  if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
+  if(r==='react-native')return rn;
+  if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowLocalAssistantVoice'?speech:null,requireNativeView:()=>'SceneCanvas'};
+  if(r==='expo-audio')return{getRecordingPermissionsAsync:async()=>({granted:true})};
+  if(r==='expo-secure-store')return{};
+  if(r==='expo/fetch')return{fetch:(url,opts)=>new Promise(resolve=>fixtureSends.push({url,opts,resolve}))};
+  return load.call(this,r,...args);
+};
+const {SketchStudio}=require(root+'/mobile/src/SketchStudio.tsx');
+const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
+(async()=>{
+  let ui;
+  await Renderer.act(async()=>{ui=Renderer.create(React.createElement(SketchStudio,{active:true}));});
+  const buttons=()=>ui.root.findAllByType('Pressable');
+  const button=label=>{
+    const el=buttons().find(b=>allText(b)===label);assert.ok(el,'no button '+label);return el;
+  };
+  async function tap(label){const b=button(label);assert.ok(!b.props.disabled,label+' disabled');await Renderer.act(async()=>{b.props.onPress();});}
+  const field=label=>{
+    const el=ui.root.findAllByType('TextInput').find(f=>f.props.accessibilityLabel===label);
+    assert.ok(el,'no field '+label);return el;
+  };
+  const input=async(label,value)=>Renderer.act(async()=>{field(label).props.onChangeText(value);});
+  const canvas=()=>ui.root.findAllByType('SceneCanvas');
+  const packet=(i=0)=>JSON.parse(canvas()[i].props.scenePacket);
+  const drawingTarget=()=>ui.root.findAllByType('View').find(v=>v.props.onResponderGrant);
+  const tapAt=(locationX,locationY)=>({nativeEvent:{locationX,locationY}});
+
+  await tap('Open Sketch Studio');
+  assert.match(allText(ui.root),/Blank sketch/);
+  await tap('Arrow');
+  await Renderer.act(async()=>drawingTarget().props.onLayout({nativeEvent:{layout:{width:320,height:180}}}));
+  await Renderer.act(async()=>{
+    drawingTarget().props.onResponderGrant(tapAt(20,20));
+    drawingTarget().props.onResponderMove(tapAt(220,135));
+    drawingTarget().props.onResponderRelease(tapAt(235,145));
+  });
+  assert.equal(packet().length,1);assert.equal(packet()[0].paths.length,3);
+
+  await tap('Generate an animated sketch');
+  const describe=()=>input('Sketch description','A lighthouse under clouds');
+  const relay=()=>input('Sketch relay HTTPS address','https://relay.example');
+  const token=()=>input('Sketch relay access token','A'.repeat(35));
+  await describe();await relay();await token();await tap('Anthropic');
+  await tap('Review sketch request');
+  assert.equal(fixtureSends.length,0);
+  assert.match(allText(ui.root),/Anthropic via https:\/\/relay.example\/v1\/chat/);
+  const staleSend=button('Send reviewed sketch request').props.onPress;
+  await tap('Send reviewed sketch request');
+  assert.equal(fixtureSends[0].url,'https://relay.example/v1/chat');
+  assert.equal(JSON.parse(fixtureSends[0].opts.body).provider,'anthropic');
+  await Renderer.act(async()=>emit('blur'));
+  assert.ok(fixtureSends[0].opts.signal.aborted);
+  await Renderer.act(async()=>{fixtureSends[0].resolve(stream());staleSend();});
+  assert.equal(fixtureSends.length,1);
+  await Renderer.act(async()=>emit('focus'));
+  assert.equal(packet().length,1,'backgrounded request left original board unchanged');
+
+  await tap('Generate an animated sketch');
+  await describe();await relay();await token();await tap('Review sketch request');await tap('Send reviewed sketch request');
+  await Renderer.act(async()=>{fixtureSends[1].resolve(stream());});
+  assert.equal(packet().length,2);button('Use this sketch');
+  await Renderer.act(async()=>new Promise(r=>setTimeout(r,100)));
+  assert.ok(canvas()[0].props.cursorMs>0,'creative sketch actually animates');
+  await tap('Use this sketch');
+  assert.match(allText(ui.root),/Replace the current board/);
+  await tap('Replace current sketch');
+  assert.deepEqual(packet().map(m=>m.id),['tower','beam']);
+
+  await tap('Edit sketch by voice');
+  await tap('Mark 1: rect');
+  await tap('हिन्दी (भारत)');await tap('Dictate');
+  assert.equal(dictations[0].language,'hi-IN');
+  await Renderer.act(async()=>{dictations[0].resolve('इसे नीला कर दो');});
+  assert.equal(field('Sketch edit command').props.value,'इसे नीला कर दो');
+  assert.equal(packet()[0].color,'#1D4ED8','spoken words did not edit the board');
+  await input('Sketch edit command','make it purple');await tap('Review sketch edit');
+  assert.equal(packet(1)[0].color,'#6D28D9','color changed only in preview');
+  assert.equal(packet()[0].color,'#1D4ED8');
+  const staleApply=button('Apply reviewed sketch edit').props.onPress;
+  await tap('Mark 2: arrow');
+  await Renderer.act(async()=>staleApply());
+  assert.equal(packet()[0].color,'#1D4ED8','changing the selected mark revoked the old edit');
+  await input('Sketch edit command','make it purple');await tap('Review sketch edit');await tap('Apply reviewed sketch edit');
+  assert.equal(packet()[1].color,'#6D28D9','only the selected arrow changed');
+  assert.equal(packet()[0].color,'#1D4ED8');
+  await tap('Undo sketch edit');assert.equal(packet()[1].color,'#92400E');
+  await tap('Undo sketch edit');assert.equal(packet().length,1);
+
+  await tap('Edit sketch by voice');await tap('Mark 1: arrow');await tap('Dictate');
+  const mic=dictations[1];assert.ok(mic);
+  await Renderer.act(async()=>emit('blur'));assert.ok(stopped.includes(mic.id));
+  await Renderer.act(async()=>{mic.resolve('delete');emit('focus');});
+  assert.equal(packet().length,1,'blur cancelled speech; no command auto-applied');
+  assert.equal(fixtureSends.length,2,'no local voice command was uploaded');
+  await Renderer.act(async()=>{ui.unmount();});
+  console.log('PASS: sketch drawing, reviewed provider request/abort, animated generation, confirmed replacement, offline Hindi dictation, edit preview, stale target rejection, undo and focus cancellation (mocked Android + relay).');
+})().catch(error=>{console.error(error);process.exitCode=1;});

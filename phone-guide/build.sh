@@ -15,7 +15,7 @@ javac=(java -m jdk.compiler/com.sun.tools.javac.Main)
 if command -v javac >/dev/null; then javac=(javac); fi
 "$tools/aapt2" compile --dir res -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml --java "$work/gen" -o "$work/unsigned.apk" "$work/resources.zip"
-mapfile -t sources < <(find src "$work/gen" -name '*.java' -print | sort)
+mapfile -t sources < <(find src standalone-src "$work/gen" -name '*.java' -print | sort)
 "${javac[@]}" -source 17 -target 17 -cp "$platform" -d "$work/classes" "${sources[@]}"
 python3 - "$work/classes" "$work/input.jar" <<'PY'
 import pathlib, sys, zipfile
@@ -39,6 +39,11 @@ fi
 "$tools/apksigner" verify --verbose --print-certs "$apk"
 "$tools/zipalign" -c 4 "$apk"
 "$tools/aapt" dump badging "$apk" | grep -E '^(package|sdkVersion|targetSdkVersion|launchable-activity|uses-permission)'
-"${javac[@]}" -source 17 -target 17 -d "$work/test-classes" src/dev/arrow/phone/GuideCore.java tests/GuideCoreTest.java
-java -ea -cp "$work/test-classes" dev.arrow.phone.GuideCoreTest
+guide=src/dev/arrow/phone
+"${javac[@]}" -source 17 -target 17 -d "$work/test-classes" \
+ "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}.java \
+ tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}Test.java
+for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets CameraReviewGate; do
+ java -ea -cp "$work/test-classes" "dev.arrow.phone.${test}Test"
+done
 sha256sum "$apk"

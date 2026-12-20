@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+report="$(realpath -m "${1:?Pass a test-report directory}")"
+mkdir -p "$report"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+(
+  cd mobile
+  npm run typecheck 2>&1 | tee "$report/typescript.log"
+  node --test --test-reporter=tap tests/*.test.mjs 2>&1 | tee "$report/app-tests.tap"
+)
+python3 -B -m unittest discover -s scripts/ci -p "test_*.py" -v 2>&1 | tee "$report/apk-package-tests.log"
+python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tests.log"
+
+{
+  guide=phone-guide/src/dev/arrow/phone
+  javac=(java -m jdk.compiler/com.sun.tools.javac.Main)
+  if command -v javac >/dev/null; then javac=(javac); fi
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    "$guide"/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}.java \
+    phone-guide/tests/{GuideCore,OcrSession,GuideProgress,SavedGuideRecipes,ScreenTextTargets,CameraReviewGate}Test.java
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    mobile/modules/arrow-chat-clipboard/android/src/main/java/dev/arrow/apk/clipboard/{ReadingCardSession,TextAttachment}.java \
+    mobile/tests/{ReadingCardSession,TextAttachment}Test.java
+  java -ea -cp "$work/java" dev.arrow.apk.clipboard.ReadingCardSessionTest
+  java -ea -cp "$work/java" dev.arrow.apk.clipboard.TextAttachmentTest
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/RealtimeSignals.java \
+    mobile/tests/RealtimeSignalsTest.java
+  java -ea -cp "$work/java" dev.arrow.apk.RealtimeSignalsTest
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    fixture-android/src/com/arrowcompanion/fixture/PracticeDraft.java \
+    fixture-android/tests/com/arrowcompanion/fixture/PracticeDraftTest.java
+  java -ea -cp "$work/java" com.arrowcompanion.fixture.PracticeDraftTest
+  for test in GuideCore OcrSession GuideProgress SavedGuideRecipes ScreenTextTargets CameraReviewGate; do
+    java -ea -cp "$work/java" "dev.arrow.phone.${test}Test"
+  done
+} 2>&1 | tee "$report/guide-jvm.log"
+
+{
+  jar_path='com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar'
+  bash scripts/ci/fetch-locked-test-tool.sh \
+    dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79 "$work/android-json.jar" \
+    "https://maven-central.storage-download.googleapis.com/maven2/$jar_path" \
+    "https://repo.maven.apache.org/maven2/$jar_path"
+  ARROW_ANDROID_JSON_JAR="$work/android-json.jar" bash phone-guide/tests/vision-transport/run.sh
+} 2>&1 | tee "$report/guide-transport.log"
+{
+  bash scripts/ci/fetch-locked-test-tool.sh \
+    1adb6f1a5845ba0aa5a59e412e44c8e405236b957de1a9683619f1dca3b16932 "$work/kotlin.zip" \
+    'https://github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip' \
+    'https://cache-redirector.jetbrains.com/github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip'
+  unzip -q "$work/kotlin.zip" -d "$work"
+  native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
+  "$work/kotlinc/bin/kotlinc" -jvm-target 17 -include-runtime -d "$work/native-tests.jar" \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine}.kt \
+    mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/ExportCheck.kt \
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest}.kt
+  java -ea -cp "$work/native-tests.jar" dev.arrow.apk.drawing.ExportCheckTestKt
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest; do
+    java -ea -cp "$work/native-tests.jar" "dev.arrow.apk.${test}Kt"
+  done
+} 2>&1 | tee "$report/native-policy.log"
+
+# Cooperative fixture pure logic tests are required; do not skip missing sources.
+bash fixture-android/test.sh 2>&1 | tee "$report/cooperative-fixture.log"
+
+# Pure foreground-launch grant policy tests; required.
+bash phone-guide/tests/voice-launch/run.sh 2>&1 | tee "$report/voice-launch-policy.log"
+{
+  drawing=mobile/modules/arrow-drawing-board/android/src
+  javac=(java -m jdk.compiler/com.sun.tools.javac.Main)
+  if command -v javac >/dev/null; then javac=(javac); fi
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" \
+    "$drawing/main/java/dev/arrow/apk/drawing/BoardGeometry.java" \
+    "$drawing/test/java/dev/arrow/apk/drawing/BoardGeometrySelfTest.java"
+  java -ea -cp "$work/java" dev.arrow.apk.drawing.BoardGeometrySelfTest
+} 2>&1 | tee "$report/board-geometry.log"

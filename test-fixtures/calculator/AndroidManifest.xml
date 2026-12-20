@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.arrow.practice.calculator"
+ android:versionCode="1" android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+  <queries><package android:name="com.arrowcompanion.apk"/></queries>
+  <application android:label="Arrow Practice Calculator" android:allowBackup="false"
+    android:theme="@android:style/Theme.Material.Light">
+    <activity android:name=".CalculatorActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

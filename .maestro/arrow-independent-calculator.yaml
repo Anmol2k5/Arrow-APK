@@ -1,0 +1,42 @@
+appId: com.arrowcompanion.apk
+name: Cross-package synthetic practice calculator with a displayed result
+tags:
+  - emulator
+  - controlled-fixture
+---
+- launchApp:
+    permissions:
+      all: deny
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-chat"
+- tapOn: "Go to phone tasks"
+- scrollUntilVisible:
+    element: "Open verified tasks"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open verified tasks"
+- scrollUntilVisible:
+    element: "Preview 125 × 8 in practice calculator"
+    centerElement: true
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Preview 125 × 8 in practice calculator"
+- tapOn: "Open practice calculator"
+- tapOn: "Approve entering 125 × 8"
+- assertVisible: "1000"
+- tapOn: "Return displayed result to Arrow"
+- scrollUntilVisible:
+    element: "Verify calculator result"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Verify calculator result"
+# After the receipt arrives the button row shrinks and the result moves.
+- scrollUntilVisible:
+    element: 'Verified: the separate practice calculator displayed 125 × 8 = 1000\.'
+    direction: DOWN
+    timeout: 20000

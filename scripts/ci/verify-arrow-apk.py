@@ -1,0 +1,142 @@
+"""Fail closed on an unexpected ABI, package, component, permission or missing release payload."""
+import re
+import sys
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from apk_feature_profile import validate_nano_manifest
+from apk_overlay_profile import validate_overlay_manifest
+from apk_secret_guard import verify_no_obvious_secrets
+
+apk, manifest, inspector, *flags = sys.argv[1:]
+mode = flags[0] if flags else 'base'
+abi = flags[1] if len(flags) == 2 else 'arm64-v8a'
+if len(flags) > 2 or abi not in ('arm64-v8a', 'x86_64') or (abi == 'x86_64' and mode not in ('base', 'overlay')):
+    sys.exit('Unexpected APK profile / ABI')
+ns = '{http://schemas.android.com/apk/res/android}'
+root = ET.parse(manifest).getroot()
+assert root.get('package') == 'com.arrowcompanion.apk', 'Unexpected app identity'
+uses = root.find('uses-sdk')
+assert uses is not None and uses.get(ns + 'targetSdkVersion') == '36'
+app = root.find('application')
+assert app is not None and app.get(ns + 'debuggable', 'false') == 'false'
+assert app.get(ns + 'testOnly', 'false') == 'false'
+launchers = [node for node in app.findall('activity')
+             if any(n.get(ns + 'name') == 'android.intent.category.LAUNCHER'
+                    for n in node.findall('intent-filter/category'))]
+assert len(launchers) == 1, 'Missing or ambiguous launch activity'
+assert any(n.get(ns + 'name') == 'android.app.shortcuts' and n.get(ns + 'resource')
+           for n in launchers[0].findall('meta-data')), 'Phone Guide launcher shortcut not registered'
+
+
+def component(tag, name):
+    matches = [node for node in app.findall(tag) if node.get(ns + 'name') == name]
+    assert len(matches) == 1, f'Missing or duplicate {name}'
+    return matches[0]
+
+
+provider = component('provider', 'dev.arrow.phone.CropProvider')
+assert provider.get(ns + 'authorities') == 'com.arrowcompanion.apk.crop'
+assert provider.get(ns + 'exported') == 'false'
+assert provider.get(ns + 'grantUriPermissions') == 'true'
+guide = component('activity', 'dev.arrow.phone.MainActivity')
+assert any(n.get(ns + 'name') == 'android.intent.action.SEND' for n in guide.findall('intent-filter/action'))
+calculator_review = component('activity', 'dev.arrow.calccheck.CalculatorHandoffActivity')
+assert calculator_review.get(ns + 'exported') == 'false'
+realtime = component('activity', 'dev.arrow.apk.RealtimeVoiceActivity')
+assert realtime.get(ns + 'exported') == 'false' and not realtime.findall('intent-filter')
+reading_card = component('activity', 'dev.arrow.apk.clipboard.ArrowReadingCardActivity')
+assert reading_card.get(ns + 'exported') == 'false' and not reading_card.findall('intent-filter')
+assert reading_card.get(ns + 'taskAffinity') == 'com.arrowcompanion.apk.readingcard'
+assert reading_card.get(ns + 'resizeableActivity') == 'true'
+lab = component('activity', 'dev.arrow.apk.DeviceFixtureActivity')
+assert lab.get(ns + 'exported') == 'false'
+review = component('activity', 'dev.arrow.apk.CooperativeFixtureActivity')
+assert review.get(ns + 'exported') == 'false', 'Fixture launch/review must stay private'
+tile = component('service', 'dev.arrow.phone.GuideTile')
+assert tile.get(ns + 'permission') == 'android.permission.BIND_QUICK_SETTINGS_TILE'
+service = component('service', 'dev.arrow.apk.BluetoothSettingsObserver')
+action = 'android.accessibilityservice.AccessibilityService'
+accessibility = [node.get(ns + 'name') for node in app.findall('service')
+                 if any(a.get(ns + 'name') == action for a in node.findall('intent-filter/action'))]
+assert accessibility == ['dev.arrow.apk.BluetoothSettingsObserver']
+assert service.get(ns + 'permission') == 'android.permission.BIND_ACCESSIBILITY_SERVICE'
+assert any(n.get(ns + 'name') == 'android.accessibilityservice'
+           and n.get(ns + 'resource') for n in service.findall('meta-data'))
+xmltree = Path(inspector).read_text()
+assert re.search(r'packageNames[^\n]*="com\.android\.settings"', xmltree)
+for attr in ('canPerformGestures', 'canTakeScreenshot'):
+    assert re.search(rf'{attr}[^\n]*=(?:\(type 0x12\)\s*)?(?:false|0x0+)(?:\s|$)', xmltree), attr
+permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permission')}
+assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
+try:
+    validate_nano_manifest('base' if mode == 'overlay' else mode, permissions, uses.get(ns + 'minSdkVersion'))
+    validate_overlay_manifest(mode, root, permissions)
+except ValueError as error:
+    sys.exit(f'Unexpected APK profile: {error}')
+assert not permissions.intersection({
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
+    'android.permission.READ_EXTERNAL_STORAGE',
+    'android.permission.WRITE_EXTERNAL_STORAGE',
+    'android.permission.MANAGE_EXTERNAL_STORAGE',
+    'android.permission.QUERY_ALL_PACKAGES',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
+}), 'Unexpected privileged permission'
+visible_packages = {node.get(ns + 'name') for node in root.findall('./queries/package')}
+assert {'com.google.android.youtube', 'com.google.android.calculator', 'com.android.calculator2', 'com.arrowcompanion.fixture', 'dev.arrow.practice.calculator'} <= visible_packages
+visible_document_providers = {
+    node.get(ns + 'authorities') for node in root.findall('./queries/provider')
+}
+assert {'com.android.externalstorage.documents', 'com.android.providers.downloads.documents'} <= visible_document_providers, (
+    'Missing reviewed local document provider visibility')
+queries = {node.get(ns+'name') for node in root.findall('./queries/intent/action')}
+assert {'android.speech.RecognitionService', 'android.intent.action.TTS_SERVICE',
+        'android.settings.BLUETOOTH_SETTINGS', 'android.settings.DISPLAY_SETTINGS',
+        'android.settings.BATTERY_SAVER_SETTINGS', 'android.settings.WIFI_SETTINGS',
+        'android.intent.action.SHOW_TIMERS', 'android.media.action.STILL_IMAGE_CAMERA',
+        'android.media.action.VIDEO_CAMERA', 'android.settings.SETTINGS',
+        'android.settings.APPLICATION_DETAILS_SETTINGS'} <= queries, 'Missing reviewed destination visibility query'
+assert any(intent.find(f"action[@{ns}name='android.intent.action.MAIN']") is not None
+           and intent.find(f"category[@{ns}name='android.intent.category.LAUNCHER']") is not None
+           for intent in root.findall('./queries/intent')), 'Missing launchable-app picker query'
+assert 'com.android.alarm.permission.SET_ALARM' not in permissions, 'Unexpected authority to set timers or alarms'
+assert {'android.intent.action.SET_TIMER', 'android.intent.action.SET_ALARM'}.isdisjoint(queries), 'Unexpected timer write destination query'
+
+with zipfile.ZipFile(apk) as archive:
+    verify_no_obvious_secrets(archive)
+    names = archive.namelist()
+    assert len(names) == len(set(names)), 'Duplicate ZIP member'
+    assert archive.testzip() is None
+    with archive.open('assets/index.android.bundle') as bundle:
+        assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
+    libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]
+    assert {n.split('/')[1] for n in libraries} == {abi}
+    assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so'} <= {Path(n).name for n in libraries}
+    for name in libraries:
+        with archive.open(name) as lib:
+            elf = lib.read(20)
+        assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == {'arm64-v8a': 183, 'x86_64': 62}[abi], name
+    dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
+    for marker in (
+        b'Ldev/arrow/apk/PhoneGuideModule;',
+        b'Ldev/arrow/apk/drawing/ArrowDrawingBoardModule;',
+        b'previewVoiceLaunch', b'confirmVoiceLaunch', b'cancelVoiceLaunch',
+        b'Ldev/arrow/calccheck/ArrowCalculatorCheckModule;',
+        b'Ldev/arrow/apk/LocalAssistantVoice;',
+        b'Ldev/arrow/apk/BluetoothSettingsObserver;',
+        b'Ldev/arrow/apk/DeviceFixtureActivity;',
+        b'Ldev/arrow/apk/clipboard/ArrowChatClipboardModule;',
+        b'Ldev/arrow/localmodel/ArrowLocalModelModule;',
+        b'openApprovedSetting',
+        b'readBatterySaverState',
+        b'previewApprovedApp',
+        b'confirmApprovedApp',
+    ):
+        assert any(marker in item for item in dex), marker
+    if mode == 'overlay':
+        assert any(b'Ldev/arrow/apk/ArrowShortcutOverlayService;' in item for item in dex), 'Missing overlay service bytecode'
+    models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
+    for script in ('/Latn_ctc/', '/Deva_ctc/'):
+        assert any(script in n and n.endswith('lstm_model.fb') for n in models), script
+print(f'Verified release Hermes bundle, {abi} ELF libraries, Bluetooth inspector scope, OCR models, native modules and manifest (profile: {mode}).')

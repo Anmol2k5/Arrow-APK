@@ -1,0 +1,50 @@
+appId: com.arrowcompanion.apk
+name: Optional floating shortcut respects Android overlay consent
+tags: [android, offline, overlay]
+---
+- launchApp:
+    permissions:
+      all: deny
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-settings"
+- scrollUntilVisible:
+    element:
+      id: ".*arrow-overlay-start"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: ".*arrow-overlay-start"
+    enabled: false
+- assertNotVisible:
+    id: ".*arrow-overlay-stop"
+- tapOn:
+    id: ".*arrow-overlay-permission"
+# The stock API 35 Settings page uses Compose and may have no view IDs.
+# Verify its actual title and that Arrow has left the foreground. Never grant permission.
+- extendedWaitUntil:
+    visible: '(?i).*(display|appear|draw) (over|on top of) other apps.*'
+    timeout: 15000
+- assertNotVisible:
+    id: ".*arrow-tab-settings"
+- back
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-tab-settings"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      id: ".*arrow-overlay-start"
+    direction: DOWN
+    timeout: 15000
+- extendedWaitUntil:
+    visible: 'Shortcut off\. Android permission is needed before starting\.'
+    timeout: 15000
+- assertVisible:
+    id: ".*arrow-overlay-start"
+    enabled: false
+- assertNotVisible:
+    id: ".*arrow-overlay-stop"

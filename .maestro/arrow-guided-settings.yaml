@@ -1,0 +1,40 @@
+appId: com.arrowcompanion.apk
+name: Read the Android timeout in a local plan without changing Settings
+tags: [android, offline]
+---
+- launchApp:
+    permissions:
+      all: deny
+- extendedWaitUntil:
+    visible:
+      id: ".*arrow-scope-phone"
+    timeout: 30000
+- tapOn:
+    id: ".*arrow-tab-home"
+- scrollUntilVisible:
+    element: "Open phone workflow planner"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Open phone workflow planner"
+- scrollUntilVisible:
+    element: "Try offline battery plan"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Try offline battery plan"
+- scrollUntilVisible:
+    element: "Check current setting"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Check current setting"
+# Either a match or a suggested adjustment must include a fresh Android value.
+- scrollUntilVisible:
+    element: ".*Android reports a screen timeout of .*"
+    direction: DOWN
+    timeout: 30000
+- assertNotVisible: "Open and verify on return"
+- scrollUntilVisible:
+    element: "Stop workflow"
+    direction: DOWN
+    timeout: 30000
+- tapOn: "Stop workflow"
+- assertNotVisible: "Open and verify on return"

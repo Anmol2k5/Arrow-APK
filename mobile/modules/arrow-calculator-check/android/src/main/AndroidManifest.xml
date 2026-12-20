@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries><package android:name="dev.arrow.practice.calculator" /></queries>
+  <application><activity android:name="dev.arrow.calccheck.CalculatorHandoffActivity"
+    android:exported="false" android:excludeFromRecents="true" /></application>
+</manifest>

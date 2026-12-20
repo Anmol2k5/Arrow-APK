@@ -1,9 +1,14 @@
 name: Arrow Android checks
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/phone-vision']
   pull_request:
   workflow_dispatch:
+    inputs:
+      enable_local_ocr:
+        description: Bundle the Latin and Devanagari on-device OCR models
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -14,6 +19,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Test the phone vision relay without live credentials
+        run: python3 -B -m unittest discover -s vision-relay -v
       - name: Build and verify the Guide-only test APK
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
@@ -34,6 +41,8 @@ jobs:
   companion:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    env:
+      ARROW_LOCAL_OCR: ${{ inputs.enable_local_ocr && 'true' || 'false' }}
     defaults:
       run:
         working-directory: mobile
@@ -52,7 +61,9 @@ jobs:
           EXPO_NO_TELEMETRY: '1'
         run: |
           npx --no-install expo prebuild --platform android --no-install
-          npx --no-install expo-modules-autolinking resolve --platform android | grep -F dev.arrow.apk.PhoneGuideModule
+          npx --no-install expo-modules-autolinking resolve --platform android > "$RUNNER_TEMP/arrow-autolink.txt"
+          grep -F dev.arrow.apk.PhoneGuideModule "$RUNNER_TEMP/arrow-autolink.txt"
+          grep -F dev.arrow.apk.LocalAssistantVoice "$RUNNER_TEMP/arrow-autolink.txt"
           npx --no-install expo export --platform android --output-dir "$RUNNER_TEMP/arrow-android-bundle"
       - name: Set up Android SDK for the combined build
         run: |
@@ -80,7 +91,7 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
           cd android
-          ./gradlew :app:assembleRelease --no-daemon --console=plain -PreactNativeArchitectures=arm64-v8a
+          ./gradlew :app:assembleRelease --no-daemon --console=plain -PreactNativeArchitectures=arm64-v8a "-ParrowEnableLocalOcr=$ARROW_LOCAL_OCR"
       - name: Verify signature, contents and manifest
         run: |
           apk=android/app/build/outputs/apk/release/app-release.apk
@@ -89,7 +100,7 @@ jobs:
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           apkanalyzer manifest print "$apk" > "$RUNNER_TEMP/arrow-manifest.xml"
           python3 - "$apk" "$RUNNER_TEMP/arrow-manifest.xml" <<'PY'
-          import sys, zipfile
+          import os, re, sys, zipfile
           from xml.etree import ElementTree as ET
           apk, manifest = sys.argv[1:]
           ns = '{http://schemas.android.com/apk/res/android}'
@@ -107,15 +118,31 @@ jobs:
           tile = component('service', 'dev.arrow.phone.GuideTile')
           assert tile.get(ns+'permission') == 'android.permission.BIND_QUICK_SETTINGS_TILE'
           perms = {x.get(ns+'name') for x in root.findall('uses-permission')}
+          assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= perms
           assert not perms.intersection({'android.permission.SYSTEM_ALERT_WINDOW',
+                                        'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION',
                                         'android.permission.READ_EXTERNAL_STORAGE',
                                         'android.permission.WRITE_EXTERNAL_STORAGE'})
+          queries = {node.get(ns+'name') for node in root.findall('./queries/intent/action')}
+          assert {'android.speech.RecognitionService', 'android.intent.action.TTS_SERVICE',
+                  'android.settings.BLUETOOTH_SETTINGS', 'android.settings.DISPLAY_SETTINGS',
+                  'android.settings.BATTERY_SAVER_SETTINGS', 'android.settings.WIFI_SETTINGS'} <= queries
           with zipfile.ZipFile(apk) as z:
               names = z.namelist()
               assert z.testzip() is None
               assert 'assets/index.android.bundle' in names and 'classes.dex' in names
               assert any(n.startswith('lib/arm64-v8a/') and n.endswith('.so') for n in names)
-          print('Combined APK package, guide components, bundled app, and ARM64 verified.')
+              assert not any(re.match(r'lib/(x86_64|x86|armeabi-v7a)/', n) for n in names)
+              dex = [z.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
+              assert any(b'Ldev/arrow/apk/LocalAssistantVoice;' in item for item in dex)
+              assert any(b'openApprovedSetting' in item for item in dex)
+              models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
+              if os.environ['ARROW_LOCAL_OCR'] == 'true':
+                  for script in ('/Latn_ctc/', '/Deva_ctc/'):
+                      assert any(script in n and n.endswith('lstm_model.fb') for n in models)
+              else:
+                  assert not models
+          print('Verified package, permissions, merged Guide/voice, ARM64, and expected OCR models.')
           PY
           mkdir -p "$RUNNER_TEMP/arrow-combined"
           cp "$apk" "$RUNNER_TEMP/arrow-combined/Arrow-Combined-ARM64-test.apk"
@@ -125,7 +152,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name != 'pull_request'
         with:
-          name: arrow-combined-arm64-test
+          name: ${{ inputs.enable_local_ocr && 'arrow-combined-ocr-arm64-test' || 'arrow-combined-arm64-test' }}
           path: ${{ runner.temp }}/arrow-combined/
           if-no-files-found: error
           retention-days: 7
