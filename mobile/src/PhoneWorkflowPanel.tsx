@@ -5,9 +5,12 @@ import { useArrowTheme } from './arrowTheme';
 import { ASSISTANT_PROVIDERS, ASSISTANT_PROVIDER_LABELS, type AssistantProvider } from './assistantTransport';
 import { parsePhoneWorkflow, describeWorkflowStep, newWorkflow, nextWorkflow, prepareWorkflowRequest, requestPhoneWorkflow,
   type WorkflowRequest, type WorkflowState, type WorkflowEvent } from './phoneWorkflow';
+import { isSettingGoal, settingPage, settingTitle, type SettingGoal } from './settingGoals';
 import { PHONE_REVIEW_MS, previewToken } from './phoneCommandCore';
 
 type Launch = {
+  readBatterySaverState():Promise<unknown>;
+  readScreenTimeoutMs():Promise<unknown>;
   previewYouTubeSearch(query:string):Promise<unknown>;
   startBluetoothInspection():Promise<string>;
   finishPairingCheck(id:string,verify:boolean):Promise<unknown>;
@@ -20,18 +23,24 @@ const launch = Platform.OS==='android'?requireOptionalNativeModule<Launch>('Arro
 const empty = {goal:'',endpoint:'',token:'',provider:'openai' as AssistantProvider};
 const mountedAt = () => AppState.currentState === 'active';
 
-export function PhoneWorkflowPanel({active}:{active:boolean}) {
+export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
+  active:boolean;initialGoal?:SettingGoal;onClose?:()=>void;
+}) {
   const {colors:c}=useArrowTheme();
-  const [open,setOpen]=useState(false), [form,setForm]=useState(empty), [review,setReview]=useState<WorkflowRequest|null>(null);
-  const [working,setWorking]=useState(false), [note,setNote]=useState(''), [state,setState]=useState<WorkflowState|null>(null);
+  const [open,setOpen]=useState(!!initialGoal), [form,setForm]=useState(empty), [review,setReview]=useState<WorkflowRequest|null>(null);
+  const [working,setWorking]=useState(false), [note,setNote]=useState(''), [state,setState]=useState<WorkflowState|null>(()=>
+    initialGoal?newWorkflow({title:settingTitle(initialGoal),steps:[initialGoal]},0):null);
   const alive=useRef(true), enabled=useRef(false), focus=useRef(mountedAt()), formNow=useRef(empty), consent=useRef<WorkflowRequest|null>(null);
-  const current=useRef<WorkflowState|null>(null), flight=useRef<AbortController|null>(null), revision=useRef(0);
+  const current=useRef<WorkflowState|null>(state), flight=useRef<AbortController|null>(null), revision=useRef(0);
+  const returning=useRef<{plan:WorkflowState;started:number;away:boolean}|null>(null);
+  const [resume,setResume]=useState(0);
   enabled.current = open && active;
   const foreground = () => alive.current && enabled.current && focus.current && mountedAt();
 
   function cancelToken(token:string) { try { void launch?.cancelVoiceLaunch?.(token).catch(()=>{}); } catch { /* already gone */ } }
   function update(next:WorkflowState|null, consumed=false) {
     const old=current.current; current.current=next;
+    if(next?.phase!=='return')returning.current=null;
     if(old?.observation && old!==next)void launch?.finishPairingCheck(old.observation,false).catch(()=>{});
     if (old?.preview && old!==next && !consumed) cancelToken(old.preview.token);
     if (alive.current) setState(next);
@@ -55,11 +64,13 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
   useEffect(()=>{
     alive.current=true;
     const sub=AppState.addEventListener('change',status=>{
-      focus.current=status==='active';
-      if (!focus.current) loseFocus(true);
+      if(status!=='active')focus.current=false;
+      if(status==='background'&&returning.current)returning.current.away=true;
+      if (status!=='active') loseFocus(true);
+      else setResume(n=>n+1);
     });
     const blur=AppState.addEventListener('blur',()=>{focus.current=false;loseFocus();});
-    const gained=AppState.addEventListener('focus',()=>{focus.current=mountedAt();});
+    const gained=AppState.addEventListener('focus',()=>{focus.current=true;setResume(n=>n+1);});
     return ()=>{alive.current=false;stopAll();sub.remove();blur.remove();gained.remove();};
   },[]);
   useEffect(()=>{if(!active)loseFocus();},[active]);
@@ -123,10 +134,32 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
     finally{reading.current=false;}
     if(current.current===plan)change({type:'checked',revision:plan.revision,id,position:foreground()?position:null});
   }
+  async function readSetting(plan:WorkflowState) {
+    if(!foreground()||current.current!==plan||!launch)return;
+    const step=plan.workflow.steps[plan.index];
+    if(!isSettingGoal(step))return;
+    const reading=change({type:'read_setting',revision:plan.revision});
+    if(!reading||reading===plan||reading.phase!=='reading_setting')return;
+    let raw:unknown;
+    try{
+      raw=step.kind==='battery_saver'?await launch.readBatterySaverState():await launch.readScreenTimeoutMs();
+    }catch{raw=null;}
+    if(current.current===reading&&foreground())change({type:'setting_read',revision:reading.revision,raw});
+  }
+  // Consent covers a single return reading. A notification blur alone cannot
+  // trigger it. Stop, changing steps and an expired handoff disarm it.
+  useEffect(()=>{
+    const arm=returning.current;
+    if(!state||state.phase!=='return'||arm?.plan!==state||!arm.away||!foreground())return;
+    const elapsed=Date.now()-arm.started;
+    returning.current=null;
+    if(elapsed>=0&&elapsed<120000)void readSetting(state);
+  },[active,resume,state]);
+
   async function preview(plan:WorkflowState) {
     if (!foreground() || current.current!==plan || !launch?.previewVoiceLaunch) return;
     const step=plan.workflow.steps[plan.index];
-    const target=step?.kind==='open_app'?step.target:step?.kind==='open_chosen_app'?plan.picked?.id:null;
+    const target=isSettingGoal(step)?settingPage(step):step?.kind==='open_app'?step.target:step?.kind==='open_chosen_app'?plan.picked?.id:null;
     if(!target&&step?.kind!=='youtube_search')return;
     const checking=change({type:'prepare',revision:plan.revision});
     if (!checking || checking.phase!=='checking') return;
@@ -144,9 +177,15 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
     const token=plan.preview.token;
     const started=change({type:'confirm',revision:plan.revision,now:performance.now()});
     if(!started || started.phase!=='dispatching')return;
+    if(isSettingGoal(plan.workflow.steps[plan.index])){
+      returning.current={plan:started,started:Date.now(),away:false};
+    }
     let accepted=false;
     try {accepted=await launch.confirmVoiceLaunch(token)===true;} catch { /* no automatic retry */ }
-    if(current.current===started) change({type:'dispatched',revision:started.revision,accepted});
+    if(current.current===started){
+      const next=change({type:'dispatched',revision:started.revision,accepted});
+      if(next?.phase==='return'&&returning.current?.plan===started)returning.current.plan=next;
+    }
   }
 
   if(!active||!launch?.previewVoiceLaunch||!launch?.confirmVoiceLaunch||!launch?.cancelVoiceLaunch)return null;
@@ -159,10 +198,17 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
     </Pressable>;
   const step=state?.workflow.steps[state.index], description=step?describeWorkflowStep(step):null;
   return <View style={[s.card,{borderColor:c.border,backgroundColor:c.paper}]}>
-    <Text accessibilityRole="header" style={hdr}>Plan a phone workflow</Text>
-    <Text style={body}>Ask your selected AI provider for steps. Review them yourself. Only your taps can run them.</Text>
+    <Text accessibilityRole="header" style={hdr}>{initialGoal?'Guided setting':'Plan a phone workflow'}</Text>
+    {!initialGoal&&<Text style={body}>Try an offline check or ask your AI provider for steps. Review each action before it runs.</Text>}
     {!open?btn('Open phone workflow planner',()=>{if(active&&mountedAt())setOpen(true);},{primary:true}):<>
       {!state&&!review&&<>
+        {btn('Try offline battery plan',()=>{
+          if(!foreground()||current.current||flight.current)return;
+          wipeInputs();setNote('');
+          update(newWorkflow(parsePhoneWorkflow({version:1,title:'Save power',steps:[
+            {kind:'screen_timeout',seconds:30},{kind:'battery_saver',enabled:true},
+          ]}),++revision.current));
+        })}
         {btn('Try offline Bluetooth check',()=>{
           if(!foreground()||current.current||flight.current)return;
           wipeInputs(); setNote('');
@@ -196,7 +242,17 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
         </Text>:description&&<View style={[s.card,{borderColor:c.border,backgroundColor:c.surface}]}>
           <Text accessibilityRole="header" style={hdr}>Step {state.index+1}: {description.title}</Text>
           <Text selectable style={body}>{description.effect}</Text>
-          {state.phase==='ready'&&(step?.kind==='find_pairing_control'
+          {isSettingGoal(step)&&<>
+            {state.phase==='reading_setting'&&<Text accessibilityLiveRegion="polite" style={body}>Checking Android…</Text>}
+            {state.phase==='unavailable'&&<Text style={body}>Android did not provide a usable value. Nothing was verified.</Text>}
+            {state.phase==='adjust'&&<>
+              <Text accessibilityLiveRegion="polite" style={tone}>{state.result}</Text>
+              {btn('Preview Settings page',()=>void preview(state),{primary:true})}
+            </>}
+            {state.phase==='return'&&<Text style={body}>Return from Settings to check your choice. If needed, check the value manually below.</Text>}
+            {['ready','adjust','return','unavailable'].includes(state.phase)&&btn(state.phase==='ready'?'Check current setting':'Check setting again',()=>void readSetting(state),{primary:state.phase!=='adjust'})}
+          </>}
+          {state.phase==='ready'&&!isSettingGoal(step)&&(step?.kind==='find_pairing_control'
             ?btn('Approve one Bluetooth inspection',()=>void inspect(state),{primary:true})
             :step?.kind==='open_app'||step?.kind==='youtube_search'
             ?btn('Preview Android step',()=>void preview(state),{primary:true})
@@ -218,11 +274,12 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
           {state.phase==='review'&&state.preview&&<>
             <Text selectable style={tone}>Exact destination: {state.preview.label} ({state.preview.packageName})</Text>
             {step?.kind==='youtube_search'&&<Text selectable style={tone}>Exact search words: {step.query}</Text>}
-            {btn('Approve and open this step',()=>void run(state),{primary:true})}
+            {isSettingGoal(step)&&<Text style={body}>Make the change yourself. On return within two minutes Arrow will read this setting once.</Text>}
+            {btn(isSettingGoal(step)?'Open and verify on return':'Approve and open this step',()=>void run(state),{primary:true})}
             {btn('Cancel step preview',()=>{if(current.current===state)change({type:'blur'});})}
           </>}
           {state.phase==='dispatching'&&<Text accessibilityLiveRegion="polite" style={body}>Waiting for Android to accept this one action…</Text>}
-          {state.phase==='return'&&<>
+          {state.phase==='return'&&!isSettingGoal(step)&&<>
             <Text accessibilityLiveRegion="polite" style={body}>Android accepted the open request. Arrow did not see what appeared. Return here to report what you saw.</Text>
             {btn('I saw the expected screen',()=>{if(foreground()&&current.current===state)change({type:'saw',revision:state.revision});},{primary:true})}
             {btn('It did not open as expected',()=>{if(foreground()&&current.current===state){stopAll();setNote('Workflow stopped; no later step was attempted.');}})}
@@ -232,10 +289,10 @@ export function PhoneWorkflowPanel({active}:{active:boolean}) {
           {state.phase==='local_result'&&<><Text accessibilityLiveRegion="polite" selectable style={tone}>Calculated on this phone: {state.result}</Text>
             {btn('Continue after this result',()=>{if(foreground()&&current.current===state)change({type:'continue',revision:state.revision});},{primary:true})}</>}
         </View>}
-        {btn(state.phase==='done'?'Plan something else':'Stop workflow',stopAll)}
+        {!initialGoal&&btn(state.phase==='done'?'Plan something else':'Stop workflow',stopAll)}
       </>}
       {note!==''&&<Text accessibilityLiveRegion="polite" style={{color:c.error}}>{note}</Text>}
-      {btn(working?'Cancel provider request and close':'Close workflow planner',()=>{enabled.current=false;stopAll();setOpen(false);})}
+      {btn(initialGoal?(state?.phase==='done'?'Back to phone commands':'Stop and return to commands'):working?'Cancel provider request and close':'Close workflow planner',()=>{enabled.current=false;stopAll();setOpen(false);onClose?.();})}
     </>}
   </View>;
 }

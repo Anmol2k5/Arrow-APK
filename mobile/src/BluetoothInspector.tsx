@@ -8,12 +8,13 @@ type InspectorModule = {
   bluetoothInspectorState(cancelPendingOnReturn: boolean): Promise<unknown>;
   openBluetoothInspectorPermissionSettings(): Promise<void>;
   startBluetoothInspection(): Promise<string>;
+  startBluetoothHighlight(): Promise<string>;
   stopBluetoothInspection(): Promise<void>;
 };
 type Phase = 'idle' | 'pending' | 'success' | 'stopped' | 'timeout' | 'unsupported';
 type Bounds = { left: number; top: number; right: number; bottom: number };
 type Element = { label: string; bounds: Bounds; clickable: boolean; enabled: boolean };
-type InspectorState = { enabled: boolean; connected: boolean; phase: Phase; elements: Element[]; targetLabel?: string; observationId?: string };
+type InspectorState = { outline?: 'allowed' | 'off'; enabled: boolean; connected: boolean; phase: Phase; elements: Element[]; targetLabel?: string; observationId?: string };
 const empty: InspectorState = { enabled: false, connected: false, phase: 'idle', elements: [] };
 const native = Platform.OS === 'android' && Number(Platform.Version) >= 33
   ? requireOptionalNativeModule<InspectorModule>('ArrowPhoneGuide') : null;
@@ -88,7 +89,11 @@ export function BluetoothInspector({ active }: { active: boolean }) {
     const cancelPending = cancelPendingOnReturn.current;
     if (cancelPending) cancelPendingOnReturn.current = false;
     try {
-      const next = decode(await native.bluetoothInspectorState(cancelPending));
+      const response = record(await native.bluetoothInspectorState(cancelPending));
+      const next = decode(response);
+      if (response?.overlayBuild === true && next.connected) {
+        next.outline = response.outlineAllowed === true ? 'allowed' : 'off';
+      }
       if (revision === generation.current && visible.current && foreground.current) setState(next);
     } catch {
       if (cancelPending) cancelPendingOnReturn.current = true;
@@ -142,25 +147,27 @@ export function BluetoothInspector({ active }: { active: boolean }) {
     return () => clearInterval(timer);
   }, [active, isForeground, state.enabled, refresh]);
 
-  async function perform(action: 'permission' | 'inspect' | 'stop') {
+  async function perform(action: 'permission' | 'inspect' | 'highlight' | 'stop') {
     if (!native || !visible.current || !foreground.current || locked.current) return;
     locked.current = true;
     generation.current++;
     setBusy(true);
     setError('');
-    if (action === 'stop' || action === 'inspect') {
+    if (action !== 'permission') {
       setState((current) => ({ ...current, phase: action === 'stop' ? 'stopped' : 'pending', elements: [], targetLabel: undefined }));
     }
     try {
       if (action === 'permission') await native.openBluetoothInspectorPermissionSettings();
-      if (action === 'inspect') {
+      if (action === 'inspect' || action === 'highlight') {
         cancelPendingOnReturn.current = false;
-        await native.startBluetoothInspection();
+        if (action === 'highlight') await native.startBluetoothHighlight();
+        else await native.startBluetoothInspection();
       }
       if (action === 'stop') await native.stopBluetoothInspection();
     } catch {
       if (visible.current && foreground.current) {
         setError(action === 'permission' ? 'System Accessibility settings could not open.'
+          : action === 'highlight' ? 'Check overlay permission, stop the floating shortcut and try again.'
           : action === 'inspect' ? 'Arrow could not start the one-time Bluetooth inspection.'
           : 'Could not confirm that inspection stopped. Turn off the Arrow service in Android Accessibility settings.');
       }
@@ -185,6 +192,11 @@ export function BluetoothInspector({ active }: { active: boolean }) {
     {state.connected
       ? <>
           <Action title="Open Bluetooth settings and inspect once" disabled={busy || state.phase === 'pending'} onPress={() => { void perform('inspect'); }} />
+          {state.outline === 'allowed' && <>
+            <Text style={styles.body}>Arrow can outline one enabled “Pair new device” row for up to three seconds. You control every tap. Android may hide the outline.</Text>
+            <Action title="Inspect and highlight once" disabled={busy || state.phase === 'pending'} onPress={() => { void perform('highlight'); }} />
+          </>}
+          {state.outline === 'off' && <Text style={styles.body}>For a brief highlight, allow Arrow to display over other apps in Android settings and leave the floating shortcut off.</Text>}
           {(state.phase === 'pending' || state.phase === 'success') &&
             <Action title="Stop and clear inspection" disabled={busy} onPress={() => { void perform('stop'); }} />}
         </>

@@ -162,3 +162,44 @@ test('search handoff binds the reviewed query to the official YouTube package an
  for(const q of ['https://example.com','me@example.org','a\nb','', 'a'.repeat(101)])
    assert.throws(()=>parsePhoneWorkflow({...fixture,steps:[{kind:'youtube_search',query:q}]}));
 });
+
+import {parseSettingGoal,evaluateSetting} from '../src/settingGoals.ts';
+const saver={kind:'battery_saver',enabled:true};
+const timeout={kind:'screen_timeout',seconds:120};
+const guided=()=>newWorkflow(parsePhoneWorkflow({...fixture,steps:[timeout,saver]}),0);
+const read=(s,raw)=>go(go(s,'read_setting'),'setting_read',{raw});
+test('typed and spoken setting proposals are bounded whole phrases in English, Hindi or Hinglish',()=>{
+  for(const text of ['Turn on battery saver!','battery saver on kar do','बैटरी सेवर चालू करो।'])
+    assert.deepEqual(parseSettingGoal(text),saver);
+  assert.equal(parseSettingGoal('बैटरी सेवर बंद कर दो').enabled,false);
+  for(const text of ['set screen timeout to 120 seconds','screen time out 2 mins karo','स्क्रीन टाइमआउट २ मिनट करो'])
+    assert.deepEqual(parseSettingGoal(text),timeout);
+  for(const text of ['turn on battery saver and open settings','battery saver','screen timeout 5','screen timeout 31 seconds','screen timeout 2\nminutes','screen timeout 2 minutes\u202e'])
+    assert.equal(parseSettingGoal(text),null);
+  for(const step of [{...timeout,matched:true},{...timeout,seconds:120000},{...timeout,seconds:'120'},{...saver,enabled:1},{...saver,approved:true}])
+    assert.throws(()=>parsePhoneWorkflow({...fixture,steps:[step]}));
+});
+test('a settings handoff needs approval and fresh evidence before the next step',()=>{
+  let s=guided();
+  for(const type of ['saw','continue','prepare','local','setting_read'])assert.equal(go(s,type,{raw:120000}),s);
+  s=read(s,30000);assert.equal(s.phase,'adjust');assert.match(s.result,/30 seconds.*2 minutes/);
+  s=go(s,'prepare');
+  assert.equal(go(s,'resolved',{raw:ticket,now:1}).phase,'retry');
+  s=go(s,'resolved',{raw:{...ticket,label:'Display settings',packageName:'com.android.settings'},now:1});
+  assert.equal(go(s,'confirm',{now:12001}).phase,'retry');
+  s=go(go(s,'confirm',{now:10}),'dispatched',{accepted:true});assert.equal(s.phase,'return');
+  for(const type of ['saw','continue','prepare','confirm'])assert.equal(go(s,type),s);
+  s=read(s,120);assert.equal(s.phase,'adjust');
+  s=read(s,120000);assert.equal(s.phase,'verified');assert.equal(s.index,0);
+  assert.equal(go(s,'prepare'),s);assert.equal(go(s,'blur').phase,'ready');
+  s=go(s,'continue');assert.equal(s.index,1);
+  s=read(s,false);assert.equal(s.phase,'adjust');
+  s=read(s,true);assert.equal(s.phase,'verified');
+  s=go(s,'continue');assert.equal(s.phase,'done');assert.deepEqual(s.observed,['verified','verified']);
+});
+test('no proof from an unavailable value, interrupted read or stale callback',()=>{
+  for(const raw of [-1,null,true,NaN,Infinity,0,2147483648,'120000',{}])assert.equal(read(guided(),raw).phase,'unavailable');
+  for(const raw of [1,null,'true',{}])assert.equal(evaluateSetting(saver,raw),null);
+  const pending=go(guided(),'read_setting'),fresh=go(go(pending,'background'),'read_setting');
+  assert.equal(nextWorkflow(fresh,{type:'setting_read',revision:pending.revision,raw:120000}),fresh);
+});

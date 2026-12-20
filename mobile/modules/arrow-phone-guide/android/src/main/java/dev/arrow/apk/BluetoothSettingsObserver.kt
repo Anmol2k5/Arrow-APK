@@ -32,6 +32,7 @@ import java.util.UUID
  */
 class BluetoothSettingsObserver : AccessibilityService() {
   private val main = Handler(Looper.getMainLooper())
+  private val outline = PairingOutline(main)
   private var timeout: Runnable? = null
   private var trackingScreenOff = false
   private val screenOff = object : BroadcastReceiver() {
@@ -58,8 +59,10 @@ class BluetoothSettingsObserver : AccessibilityService() {
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-    val grant = pending ?: return
     if (service !== this || event == null) return
+    // Never leave the previous bounds on screen after a layout or window event.
+    outline.clear()
+    val grant = pending ?: return
     val now = SystemClock.elapsedRealtime()
     if (now >= grant.deadline) {
       setStopped("timeout")
@@ -97,7 +100,7 @@ class BluetoothSettingsObserver : AccessibilityService() {
 
     grant.scans++
     grant.lastScan = now
-    val result = try {
+    val inspection = try {
       inspectActiveSettings(event.windowId, grant.deadline)
     } catch (_: RuntimeException) {
       null // Never log raw node/window data, including exception messages.
@@ -106,7 +109,7 @@ class BluetoothSettingsObserver : AccessibilityService() {
       setStopped("timeout")
       return
     }
-    val snapshot = Snapshot(grant.id, result, SystemClock.elapsedRealtime() + RESULT_MS)
+    val snapshot = Snapshot(grant.id, inspection.result, SystemClock.elapsedRealtime() + RESULT_MS)
     saved = snapshot
     pending = null
     terminal = "success"
@@ -114,6 +117,13 @@ class BluetoothSettingsObserver : AccessibilityService() {
     timeout = Runnable {
       if (saved === snapshot) setStopped("stopped")
     }.also { main.postDelayed(it, RESULT_MS) }
+    if (grant.highlight) {
+      val bounds = BluetoothObservationPolicy.outlineBounds(inspection.result, inspection.viewport) ?: return
+      val windowId = event.windowId
+      outline.show(this, inspection.display, bounds) {
+        saved === snapshot && deviceAvailable() && canHighlight(this) && sameWindow(windowId, inspection)
+      }
+    }
   }
 
   override fun onInterrupt() {
@@ -131,6 +141,7 @@ class BluetoothSettingsObserver : AccessibilityService() {
   }
 
   private fun disconnect() {
+    outline.clear()
     clearTimer()
     if (trackingScreenOff) {
       trackingScreenOff = false
@@ -163,8 +174,33 @@ class BluetoothSettingsObserver : AccessibilityService() {
     getSystemService(PowerManager::class.java)?.isInteractive == true &&
       getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
+  private data class Inspection(
+    val result: BluetoothObservationPolicy.Result,
+    val viewport: BluetoothObservationPolicy.Pixels,
+    val display: Display,
+    val rotation: Int,
+    val size: Point,
+  )
+
+  // During the brief outline, check window metadata only. Never fetch more nodes.
   @Suppress("DEPRECATION")
-  private fun inspectActiveSettings(expectedWindow: Int, deadline: Long): BluetoothObservationPolicy.Result? {
+  private fun sameWindow(id: Int, inspection: Inspection): Boolean {
+    val display = inspection.display
+    if (!display.isValid || display.rotation != inspection.rotation ||
+      Point().also(display::getRealSize) != inspection.size) return false
+    val current = windows
+    return try {
+      val window = current.singleOrNull { it.isActive && it.isFocused } ?: return false
+      window.id == id && window.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+        window.displayId == Display.DEFAULT_DISPLAY &&
+        Rect().also(window::getBoundsInScreen).pixels() == inspection.viewport
+    } finally {
+      current.forEach { it.recycle() }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun inspectActiveSettings(expectedWindow: Int, deadline: Long): Inspection? {
     if (Build.VERSION.SDK_INT < 33) return null
     // No screen texts are read unless the root and its actual window both pass
     // scope checks. XML packageNames is only an event filter, never our boundary.
@@ -200,7 +236,9 @@ class BluetoothSettingsObserver : AccessibilityService() {
       } finally {
         current.recycle()
       }
-      BluetoothObservationPolicy.inspectProjected(filtered)
+      BluetoothObservationPolicy.inspectProjected(filtered)?.let {
+        Inspection(it, viewport, display, originalRotation, originalSize)
+      }
     } finally {
       root.recycle()
     }
@@ -294,6 +332,7 @@ class BluetoothSettingsObserver : AccessibilityService() {
     val component: ComponentName,
     val deadline: Long,
     val startedAtUptime: Long,
+    val highlight: Boolean,
     var allowedWindow: Int? = null,
     var scans: Int = 0,
     var lastScan: Long = 0,
@@ -330,11 +369,15 @@ class BluetoothSettingsObserver : AccessibilityService() {
       return Build.VERSION.SDK_INT >= 33 && service != null
     }
 
-    fun begin(activity: Activity): String {
+    private fun canHighlight(context: Context) =
+      ArrowShortcutOverlayService.allowed(context) && !ArrowShortcutOverlayService.running()
+
+    fun begin(activity: Activity, highlight: Boolean = false): String {
       requireMain()
       val live = service ?: throw IllegalStateException("Enable the optional Bluetooth inspector in Android Settings first.")
       check(Build.VERSION.SDK_INT >= 33 && !activity.isDestroyed && !activity.isFinishing &&
         activity.hasWindowFocus() && live.deviceAvailable()) { "Open Arrow in the foreground before starting." }
+      check(!highlight || canHighlight(activity)) { "Allow overlays and stop the floating shortcut first." }
       check(pending == null) { "Stop the current inspection before starting again." }
       setStopped("idle")
       val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).setPackage(SETTINGS_PACKAGE)
@@ -355,7 +398,7 @@ class BluetoothSettingsObserver : AccessibilityService() {
         ?: throw IllegalStateException("A unique supported system Bluetooth page was not available.")
       val grant = Grant(
         UUID.randomUUID().toString(), component, SystemClock.elapsedRealtime() + GRANT_MS,
-        SystemClock.uptimeMillis(),
+        SystemClock.uptimeMillis(), highlight,
       )
       pending = grant
       terminal = "pending"
@@ -420,6 +463,7 @@ class BluetoothSettingsObserver : AccessibilityService() {
       pending = null
       saved = null
       terminal = reason
+      service?.outline?.clear()
       service?.clearTimer()
     }
 

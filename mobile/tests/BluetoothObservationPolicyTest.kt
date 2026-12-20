@@ -14,6 +14,15 @@ fun main() {
   check(target.kind.id == "pair_new_device")
   check(target.bounds == BluetoothObservationPolicy.Normalized(0.0, 0.375, 0.5, 0.5125))
   check(observed.elements.size == 2)
+  check(BluetoothObservationPolicy.outlineBounds(observed,viewport)==Rect(100,200,300,255))
+  check(BluetoothObservationPolicy.outlineBounds(observed,Rect(0,0,800,800))==Rect(0,300,400,410))
+  check(BluetoothObservationPolicy.outlineBounds(observed,Rect(-1,0,800,800))==null)
+  check(BluetoothObservationPolicy.outlineBounds(observed.copy(elements=observed.elements + target),viewport)==null)
+  for (invalid in listOf(target.copy(enabled=false),target.copy(clickable=false),
+    target.copy(bounds=BluetoothObservationPolicy.Normalized(0.0,0.1,1.0,0.8)),
+    target.copy(bounds=BluetoothObservationPolicy.Normalized(0.0,Double.NaN,1.0,0.2)))) {
+    check(BluetoothObservationPolicy.outlineBounds(observed.copy(elements=listOf(invalid),pairNewDevice=invalid),viewport)==null)
+  }
   // Move the controls independently; geometry follows bounds, not an encoded position.
   val moved = checkNotNull(BluetoothObservationPolicy.inspect(listOf(title,pair.copy(bounds=Rect(200,320,530,470))),viewport))
   check(moved.pairNewDevice?.bounds == BluetoothObservationPolicy.Normalized(0.25, 0.675, 1.0, 1.0))

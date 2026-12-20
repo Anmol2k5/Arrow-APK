@@ -188,6 +188,9 @@ class PhoneGuideModule : Module() {
         mapOf(
           "enabled" to true,
           "connected" to BluetoothSettingsObserver.connected(),
+          "overlayBuild" to ArrowShortcutOverlayService.available(appContext.reactContext),
+          "outlineAllowed" to (ArrowShortcutOverlayService.allowed(appContext.reactContext) &&
+            !ArrowShortcutOverlayService.running()),
           "inspection" to if (mayShowSnapshot) inspection else null
         )
       }
@@ -224,6 +227,10 @@ class PhoneGuideModule : Module() {
       BluetoothSettingsObserver.begin(requireInspectorActivity())
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("startBluetoothHighlight") {
+      BluetoothSettingsObserver.begin(requireInspectorActivity(), highlight = true)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("finishPairingCheck") { id: String, verify: Boolean ->
       if (verify) requireInspectorActivity()
       BluetoothSettingsObserver.finishPairingCheck(id, verify)
@@ -233,8 +240,13 @@ class PhoneGuideModule : Module() {
       if (inspectorEnabled()) BluetoothSettingsObserver.stop()
     }.runOnQueue(Queues.MAIN)
 
-    // One foreground-only, read-only Android signal. No broadcast receiver, storage,
+    // Foreground-only, read-only Android signals. No broadcast receiver, storage,
     // configuration changes, app-launch side effects, or extra permissions.
+    AsyncFunction("readScreenTimeoutMs") {
+      val activity = requireLaunchActivity()
+      Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, -1)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("readBatterySaverState") {
       val activity = checkNotNull(appContext.currentActivity) { "Arrow is not in the foreground." }
       check(activity.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed) {

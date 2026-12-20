@@ -2,6 +2,7 @@ package dev.arrow.apk
 
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Read-only projection for a narrowly scoped, native Bluetooth Settings inspection.
@@ -44,6 +45,21 @@ internal object BluetoothObservationPolicy {
   )
 
   data class Result(val elements: List<Element>, val pairNewDevice: Element?)
+
+  fun outlineBounds(result: Result, viewport: Pixels): Pixels? {
+    val pair = result.pairNewDevice ?: return null
+    if (!pair.clickable || pairingPosition(result) == null) return null
+    if (viewport.left < 0 || viewport.top < 0 || viewport.right <= viewport.left || viewport.bottom <= viewport.top) return null
+    val width = viewport.right - viewport.left
+    val height = viewport.bottom - viewport.top
+    val b = pair.bounds
+    val rect = Pixels(
+      viewport.left + (width * b.left).roundToInt(), viewport.top + (height * b.top).roundToInt(),
+      viewport.left + (width * b.right).roundToInt(), viewport.top + (height * b.bottom).roundToInt(),
+    )
+    // A row must be compact and fit wholly inside the inspected window.
+    return rect.takeIf { it.right > it.left && it.bottom > it.top && (it.bottom - it.top) * 5L <= height }
+  }
 
   fun pairingPosition(result: Result): String? {
     val match = result.elements.singleOrNull { it.kind == Kind.PAIR_NEW_DEVICE } ?: return null

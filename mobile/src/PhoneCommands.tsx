@@ -2,6 +2,8 @@ import { requireOptionalNativeModule } from 'expo';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { PhoneWorkflowPanel } from './PhoneWorkflowPanel';
+import { parseSettingGoal, type SettingGoal } from './settingGoals';
 import { useArrowTheme } from './arrowTheme';
 import { nextPhoneSpeechId, stopPhoneSpeech } from './phoneSpeechOwner';
 import { appSearchDraft, EMPTY_REVIEW, PHONE_COMMAND_LIMIT, PHONE_REVIEW_MS, YOUTUBE_QUERY_LIMIT, previewToken, spokenYouTubeDraft, youtubeSearch, type PhoneCommand, phoneCommand, pickedApp, reviewStep, type PickedApp } from './phoneCommandCore';
@@ -26,6 +28,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
   const { colors } = useArrowTheme();
   const [expanded, setExpanded] = useState(false);
   useEffect(()=>{if(requested&&active)setExpanded(true);},[requested,active]);
+  const [guided,setGuided]=useState<SettingGoal|null>(null);
   const [selection, setSelection] = useState<PickedApp | null>(null);
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState<string | null>(null);
@@ -78,6 +81,8 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
   async function prepare(input: string) {
     if (!foreground() || !launcher?.previewVoiceLaunch || voice.current !== null || waitingPicker.current || current.current.phase === 'opening') return;
     dispatch({ type: 'invalidate' }); setNote('');
+    const goal=parseSettingGoal(input);
+    if(goal){clear();setGuided(goal);return;}
     const searchDraft = spokenYouTubeDraft(input);
     if (searchDraft !== null) {
       if (!launcher.previewYouTubeSearch) { setNote('YouTube search is not available in this build.'); return; }
@@ -174,6 +179,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     setMic('processing');
     try { await speech.finishDictation(id); } catch { if (voice.current === id) { cancelVoice(); setNote('Dictation stopped.'); } }
   }
+  if(guided)return <PhoneWorkflowPanel active={active} initialGoal={guided} onClose={()=>setGuided(null)}/>;
   if (!active || !launcher?.confirmVoiceLaunch || !launcher?.previewVoiceLaunch || !launcher?.cancelVoiceLaunch) return null;
   const filter=launcher.findLaunchApp && !phoneCommand(draft,selection) && search===null ? appSearchDraft(draft) : null;
   const busy = mic !== 'off' || picking || review.phase === 'opening';
@@ -193,6 +199,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
       <Text style={[s.body, { color: colors.muted }]}>Open Camera, Video camera, Settings, Bluetooth, Wi-Fi, Display settings, Battery saver, YouTube or Calculator. For another app, choose its launcher first.</Text>
       {btn(selection ? 'Choose a different app' : 'Choose an installed app', () => void chooseApp(), busy)}
       {selection && <Text selectable style={{ color: colors.text }}>Selected: {selection.label} ({selection.packageName}). Say “open selected app” or “open selected app info”.</Text>}
+      <Text style={{color:colors.muted}}>For a guided change, try “turn on battery saver”, “screen timeout 2 minutes” or “बैटरी सेवर चालू करो”.</Text>
       <TextInput accessibilityLabel="Local phone command" value={draft} editable={!busy} maxLength={PHONE_COMMAND_LIMIT}
         onChangeText={v => { dispatch({ type: 'invalidate' }); setNote(''); setSearch(null); setDraft(v); }}
         placeholder="open camera" placeholderTextColor={colors.muted} autoCorrect={false} returnKeyType="done"

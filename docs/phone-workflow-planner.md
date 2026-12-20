@@ -16,3 +16,14 @@ Validation: `cd mobile && npm run typecheck && node --test tests/phone-workflow.
 Use **Try offline Bluetooth check** for a local run without a relay. On Android 13 or newer, enable the optional Bluetooth inspector first. Select **Approve one Bluetooth inspection**, then return from system Settings and tap **Check inspected screen**. The inspector has ten seconds to find a supported screen and retains the sanitized result for up to one minute.
 
 A matching one-use observation must contain one enabled “Pair new device” control. Arrow reports its screen region. Missing, ambiguous and expired results stop the step. A successful check confirms only the presence of the control. It leaves Bluetooth and device pairing unchanged. No inspection result goes to the planner.
+
+## Guided changes with Android verification
+
+Open **This Phone → Home → Open phone commands** and type or dictate “turn on battery saver”, “बैटरी सेवर बंद करो”, “screen timeout 2 minutes” or “स्क्रीन टाइमआउट ३० सेकंड करो”. Preview the command. For a two-step run without an AI provider, use **Open phone workflow planner → Try offline battery plan**. It checks for a 30-second timeout followed by Battery Saver on.
+
+1. Tap **Check current setting**. Arrow reads only this value on your phone. A match allows you to continue immediately.
+2. If the value differs, use **Preview Settings page** and review the destination. **Open and verify on return** opens the system page. Make your own selection there. Some phones restrict Battery Saver while charging or limit the available timeouts.
+3. Return to Arrow within two minutes for one automatic check. You can also choose **Check setting again**. If Android supplies no usable reading or the value differs, the step remains incomplete. The reported timeout is the configured value. Device policies may affect when the screen actually turns off.
+4. Select **Continue after verified check** to advance. Stopping discards the plan and any pending return check. It cannot reverse changes you made in Android Settings.
+
+The planner can propose a boolean `battery_saver` goal or a `screen_timeout` of 15, 30, 60, 120, 300, 600 or 1800 seconds. The provider never supplies verification results or receives device readings. No settings-write permission is required.
