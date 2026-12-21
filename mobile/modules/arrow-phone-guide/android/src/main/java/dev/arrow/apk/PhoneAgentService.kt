@@ -76,7 +76,7 @@ class PhoneAgentService : AccessibilityService() {
         if(transition)windowRevision++
         if(!visualRevision.active(generation))return
         if(!transition && event.eventType!=AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)return
-        if(event.packageName?.toString()!=pkg)return
+        if(!transition && event.packageName?.toString()!=pkg)return
         visualRevision.changed(generation,event.windowId,transition)
     }
     override fun onInterrupt(){ end("Interrupted") }
@@ -238,7 +238,21 @@ class PhoneAgentService : AccessibilityService() {
         val run=plan ?: return
         run.cancelReview()
         updateTaskPhase("observing")
-        if(run.done){page("$count verified actions and $navigationCount observed navigation changes. Check the app for the final result. Tap Stop to close.");return}
+        if(run.done){
+            page("$count verified actions and $navigationCount observed navigation changes. Check the app for the final result. Tap Stop to close.")
+            val shape = run.verifiedShortcutShape()
+            val app = pkg
+            if(shape != null && app in shortcutApps) option("Save verified search pattern only"){
+                guard {
+                    if(plan!==run || paused || pkg!=app || AgentScreen.focused(this,app)==null)return@guard
+                    val version = appVersion(this,app) ?: return@guard
+                    if(shortcutPrefs(this).edit().putString(app,"$version:${System.currentTimeMillis()}:$shape").commit()){
+                        page("Search pattern saved on this phone. Search words were not stored. Return to Arrow to review it.")
+                    }else page("Could not save the search pattern.")
+                }
+            }
+            return
+        }
         if(run.budgetExhausted){page("Session action limit reached. Stop and review a shorter task.");return}
         val p=AgentScreen.scan(this,pkg)
         if(p==null){
@@ -339,10 +353,30 @@ class PhoneAgentService : AccessibilityService() {
         option("Read this window once"){
             if(Build.VERSION.SDK_INT<34 || !samePage(before)){discover("Screen changed. ");return@option}
             val request=page("Looking for the text or a supported icon on this phone…",ArrowIslandSessions.Phase.READING_SCREEN)
-            fun finish(note:String){
+            visualRevision.begin(request,before.window)
+            fun finish(note:String, evidence:dev.arrow.phone.AgentVisualHint.Evidence?=null){
                 if(generation!=request)return
                 guard {
-                    page(if(visualRevision.fresh(request) && samePage(before))note else "Screen changed. Result discarded.")
+                    val fresh=visualRevision.fresh(request) && samePage(before)
+                    val id=page(if(!fresh) "Screen changed. Result discarded."
+                        else if(evidence?.box()!=null) note+" If you confirm it visually, perform the step yourself and rescan."
+                        else note)
+                    if(fresh && evidence!=null){
+                        val display=panel?.display
+                        val box=evidence.box()
+                        val frame=before.frame
+                        // Require exact dimensions. Never scale/rotate a hypothesis onto
+                        // another surface. Even valid visual bounds grant no input.
+                        if(display!=null && box!=null &&
+                            dev.arrow.phone.ScreenReadRevision.fits(evidence.width(),evidence.height(),
+                                frame.right.toLong()-frame.left,frame.bottom.toLong()-frame.top,
+                                box.left(),box.top(),box.right(),box.bottom())){
+                            visualRevision.begin(id,before.window)
+                            marker.show(this,display,BluetoothObservationPolicy.Pixels(
+                                frame.left+box.left(),frame.top+box.top(),frame.left+box.right(),frame.top+box.bottom()
+                            ),true) { id==generation && visualRevision.fresh(id) && !paused && allowed() && samePage(before) }
+                        }
+                    }
                     option("Rescan"){discover()}
                 }
             }
@@ -363,7 +397,7 @@ class PhoneAgentService : AccessibilityService() {
                             }
                         } catch(_:RuntimeException){null} catch(_:OutOfMemoryError){null}
                         if(copy==null){finish("Image unavailable or screen changed.");return}
-                        AgentVisualPerception.locate(copy,step.label,before,{request==generation && visualRevision.fresh(request) && allowed() && now()<deadline && samePage(before)}){finish(it)}
+                        AgentVisualPerception.locate(copy,step.label,before,{request==generation && visualRevision.fresh(request) && allowed() && now()<deadline && samePage(before)}){finish(it.message(),it)}
                     }
                 })
             }catch(_:RuntimeException){finish("Visual lookup unavailable.")}
@@ -491,6 +525,7 @@ class PhoneAgentService : AccessibilityService() {
                 AgentActionProof.Result.VERIFIED, AgentActionProof.Result.NAVIGATION_CHANGE -> {
                     val observedOnly=result==AgentActionProof.Result.NAVIGATION_CHANGE
                     inFlight=false
+                    if(observedOnly && advance)run.markNavigationOnlyGoal()
                     run.observe(true,advance)
                     detours=if(advance)0 else detours+1
                     if(observedOnly)navigationCount++ else count++
@@ -504,6 +539,21 @@ class PhoneAgentService : AccessibilityService() {
     companion object {
         private var live:PhoneAgentService?=null
         private var report=""
+        private val shortcutApps=setOf("com.google.android.youtube","com.android.chrome",
+            "com.google.android.apps.maps","com.spotify.music","com.google.android.apps.photos")
+        private fun shortcutPrefs(c:Context)=c.getSharedPreferences("arrow_verified_shapes",Context.MODE_PRIVATE)
+        private fun appVersion(c:Context,pkg:String)=runCatching {
+            c.packageManager.getPackageInfo(pkg,0).longVersionCode
+        }.getOrNull()
+        fun verifiedShortcut(c:Context,pkg:String):String? {
+            if(pkg !in shortcutApps)return null
+            val version=appVersion(c,pkg) ?: return null
+            val raw=shortcutPrefs(c).getString(pkg,null) ?: return null
+            return AgentShortcutProof.fromRecord(raw, version, System.currentTimeMillis())
+        }
+        fun forgetVerifiedShortcut(c:Context,pkg:String):Boolean =
+            pkg in shortcutApps && shortcutPrefs(c).edit().remove(pkg).commit()
+
         fun available(c:Context)=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
         fun status(c:Context)=buildMap<String,Any>{
             val service=live

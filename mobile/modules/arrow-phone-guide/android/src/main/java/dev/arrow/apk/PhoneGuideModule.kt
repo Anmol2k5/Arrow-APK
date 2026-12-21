@@ -164,6 +164,12 @@ class PhoneGuideModule : Module() {
     AsyncFunction("agentStatus") {
       PhoneAgentService.status(checkNotNull(appContext.reactContext))
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("verifiedAgentShortcut") { pkg:String ->
+      PhoneAgentService.verifiedShortcut(requireLaunchActivity(),pkg)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("forgetVerifiedAgentShortcut") { pkg:String ->
+      PhoneAgentService.forgetVerifiedShortcut(requireLaunchActivity(),pkg)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("openAgentSettings") {
       val activity=requireLaunchActivity()
       check(PhoneAgentService.available(activity))

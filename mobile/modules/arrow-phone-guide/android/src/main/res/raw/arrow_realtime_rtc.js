@@ -32,6 +32,12 @@
       if (audio.srcObject) { await audio.play(); }
     } catch { release(source); if (phase !== 'stopped') fail(); }
   }
+  // WebRTC server VAD cancels/truncates the remote response and clears its
+  // output buffer. Locally silence any in-flight audio and drop late captions;
+  // only a fresh response starting playback can reopen the speaker.
+  function discardPlayback() {
+    audio.muted=true; played=false; caption=""; responseId=null;
+  }
   function onEvent(event) {
     if (typeof event.data !== 'string' || event.data.length > 131072) { fail(); return; }
     let data; try { data=JSON.parse(event.data); } catch { fail(); return; }
@@ -41,14 +47,20 @@
           s.audio?.input?.turn_detection?.type !== 'server_vad' ||
           s.audio.input.turn_detection.interrupt_response !== true) { fail(); return; }
       void activate();
-    } else if (data.type === 'response.created') {
+    } else if (data.type === 'input_audio_buffer.speech_started' && phase==='live' && !muted) {
+      discardPlayback();
+    } else if (data.type === 'response.created' && phase==='live') {
       played = true; caption=''; responseId=typeof data.response?.id==='string'?data.response.id:null;
+    } else if (data.type === 'output_audio_buffer.started' && phase==='live' &&
+        responseId && data.response_id===responseId) {
+      audio.muted=false;
     } else if ((data.type==='response.output_audio_transcript.delta' || data.type==='response.output_audio_transcript.done') &&
         showCaptions && phase==='live' && responseId && data.response_id===responseId) {
       if(data.type.endsWith('.delta') && typeof data.delta==='string') caption=(caption+clean(data.delta)).slice(-500);
       if(data.type.endsWith('.done') && typeof data.transcript==='string') caption=clean(data.transcript).slice(-500);
-    } else if (data.type === 'response.done') {
-      played = false;
+    } else if (data.type === 'response.done' && data.response?.id===responseId) {
+      if (data.response?.status==='cancelled') discardPlayback();
+      else played = false;
     } else if (data.type === 'error') {
       // An interrupt may race the end of playback. All other protocol errors end the session.
       if (!['response_cancel_not_active', 'output_audio_buffer_empty'].includes(data.error?.code)) fail();
@@ -103,6 +115,7 @@
   function interrupt() {
     if (phase!=='live'||dc?.readyState!=='open') return;
     if (played) dc.send(JSON.stringify({type:'response.cancel'}));
+    discardPlayback();
     dc.send(JSON.stringify({type:'output_audio_buffer.clear'}));
   }
   function mute(value) {

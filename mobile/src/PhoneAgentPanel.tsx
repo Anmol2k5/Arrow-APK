@@ -1,3 +1,5 @@
+import * as SecureStore from 'expo-secure-store';
+import {playbookFor, previewShortcut, readShortcut, shortcutFrom, type Shortcut} from './phonePlaybooks';
 import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -17,6 +19,8 @@ type Guide = {
   pickLaunchApp():Promise<unknown>;
   startAgentMode(id:string,stepsJson:string,mode:AgentMode):Promise<boolean>;
   stopAgent():Promise<void>;
+  verifiedAgentShortcut?(pkg:string):Promise<unknown>;
+  forgetVerifiedAgentShortcut?(pkg:string):Promise<boolean>;
 };
 const guide = Platform.OS==='android' && Number(Platform.Version)>=33
   ? requireOptionalNativeModule<Guide>('ArrowPhoneGuide') : null;
@@ -27,6 +31,9 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
   const [open,setOpen]=useState(initialSteps!==undefined || !!requested), [busy,setBusy]=useState(false), [note,setNote]=useState('');
   const [app,setApp]=useState<PickedApp|null>(null), [steps,setSteps]=useState<readonly AgentStep[]>([]);
   const [verb,setVerb]=useState<'tap'|'type'>('tap'), [value,setValue]=useState('');
+  const [shortcut,setShortcut]=useState<Shortcut|null>(null), [shortcutQuery,setShortcutQuery]=useState('');
+  const [verifiedPattern,setVerifiedPattern]=useState<Shortcut|null>(null);
+  const [shortcutBusy,setShortcutBusy]=useState(false), [reviewedStarter,setReviewedStarter]=useState(false);
   const [mode,setMode]=useState<AgentMode>('guide');
   const [review,setReview]=useState<AgentReview|null>(null);
   // A spoken seed becomes an editable plan only after the user picks the first app.
@@ -34,7 +41,47 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
   const current=useRef<AgentReview|null>(null), alive=useRef(true), visible=useRef(active);
   const locked=useRef(false), version=useRef(0), refreshId=useRef(0), focused=useRef(true);
   visible.current=active;
+  const latestApp=useRef(app);
+  latestApp.current=app;
+  const playbook=app ? playbookFor(app.packageName) : null;
+  const shortcutKey=playbook&&app ? 'phone.playbook.v1.'+app.packageName : null;
+  const storageEpoch=useRef(0);
+  useEffect(()=>{
+    const epoch=++storageEpoch.current;
+    setShortcut(null);setVerifiedPattern(null);setShortcutQuery('');setShortcutBusy(false);setReviewedStarter(false);
+    if(shortcutKey)void SecureStore.getItemAsync(shortcutKey).then(raw=>{
+      if(alive.current&&epoch===storageEpoch.current)setShortcut(readShortcut(raw));
+    }).catch(()=>{});
+    return ()=>{++storageEpoch.current;};
+  },[shortcutKey,app?.id]);
   function foreground(){return alive.current && visible.current && focused.current && AppState.currentState==='active';}
+  async function storeStarter(shape:Shortcut|null){
+    if(!shortcutKey||shortcutBusy||!foreground()||locked.current||current.current)return;
+    const epoch=++storageEpoch.current;
+    setShortcutBusy(true);
+    try{
+      if(shape)await SecureStore.setItemAsync(shortcutKey,'v1:'+shape,{keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY});
+      else {
+        await SecureStore.deleteItemAsync(shortcutKey);
+        if (app && guide?.forgetVerifiedAgentShortcut && !await guide.forgetVerifiedAgentShortcut(app.packageName)) throw Error();
+        setVerifiedPattern(null);
+      }
+      if(alive.current&&epoch===storageEpoch.current){
+        setShortcut(shape);setNote(shape?'Saved the step pattern only. Enter new words to use it.':'Removed the saved step pattern.');
+      }
+    }catch{
+      if(alive.current&&epoch===storageEpoch.current)setNote('Could not change the local shortcut.');
+    }finally{
+      if(alive.current&&epoch===storageEpoch.current)setShortcutBusy(false);
+    }
+  }
+  function loadStarter(shape:Shortcut){
+    if(!app||steps.length||value.trim()||!foreground()||locked.current||current.current)return;
+    const next=previewShortcut(app.packageName,shape,shortcutQuery);
+    if(!next){setNote('Enter new, non-sensitive search words without numbers or links.');return;}
+    cancelReview();setMode('assist');setReviewedStarter(true);setSteps(next);setShortcutQuery('');
+    setNote('Draft only. Review the steps, then approve applicable actions one at a time.');
+  }
   function cancelReview(){current.current=null;setReview(null);}
   function reset(){
     cancelReview();setMode('guide');setApp(null);setSteps([]);setVerb('tap');setValue('');setNote('');
@@ -51,6 +98,12 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
       if(request!==refreshId.current||!foreground())return;
       if(!next.connected||next.running||!overlay.allowed||overlay.running)cancelReview();
       setStatus({...next,overlay:overlay.allowed,shortcut:overlay.running});
+      const chosen=latestApp.current;
+      if(chosen && playbookFor(chosen.packageName) && guide.verifiedAgentShortcut){
+        const learned=await guide.verifiedAgentShortcut(chosen.packageName).catch(()=>null);
+        if(request===refreshId.current && foreground() && latestApp.current===chosen)
+          setVerifiedPattern(typeof learned==='string' ? readShortcut(learned) : null);
+      }
     }catch{
       if(request!==refreshId.current||!foreground())return;
       cancelReview();setStatus(null);
@@ -165,7 +218,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
               <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review and approve one action at a time.'}</Text>
               <View style={s.row}>
                 {button('Guide only',()=>setMode('guide'),mode==='guide')}
-                {button('Auto search and scroll',()=>setMode('automatic'),mode==='automatic')}
+                {!reviewedStarter&&button('Auto search and scroll',()=>setMode('automatic'),mode==='automatic')}
                 {button('Assist with approval',()=>setMode('assist'),mode==='assist')}
               </View>
             </View>}
@@ -181,6 +234,20 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
             </View>:<>
               {!steps.length&&mode==='automatic'&&<Text style={body}>Add a step or draft a goal to enable Auto.</Text>}
               {!steps.length&&mode!=='automatic'&&<Text style={body}>Start with no steps to discover available controls and scroll. Or plan up to {AGENT_STEPS} steps using the exact labels in the app.</Text>}
+              {!!playbook&&<View style={s.group}>
+                <Text style={title}>{playbook.name} search playbook</Text>
+                <Text style={body}>{playbook.hint}</Text>
+                {!steps.length&&<>
+                  <TextInput accessibilityLabel="New playbook search words" placeholder="Enter new search words"
+                    value={shortcutQuery} onChangeText={setShortcutQuery} maxLength={AGENT_INPUT_LIMIT} autoCorrect={false}
+                    importantForAutofill="no" autoComplete="off" placeholderTextColor={c.muted} style={[s.input,{color:c.text,borderColor:c.border}]}/>
+                  {button('Draft playbook search',()=>loadStarter('search'),false,!shortcutQuery.trim())}
+                  {!!verifiedPattern&&button('Draft verified shortcut',()=>loadStarter(verifiedPattern),false,!shortcutQuery.trim()||shortcutBusy)}
+                  {!verifiedPattern&&!!shortcut&&button('Draft saved shortcut',()=>loadStarter(shortcut),false,!shortcutQuery.trim()||shortcutBusy)}
+                </>}
+                {!!shortcutFrom(steps)&&button('Save step pattern only',()=>void storeStarter(shortcutFrom(steps)),false,shortcutBusy)}
+                {(!!shortcut||!!verifiedPattern)&&button('Forget saved shortcut',()=>void storeStarter(null),false,shortcutBusy)}
+              </View>}
               {!steps.length&&!value.trim()&&!busy&&<PhoneAgentGoalComposer key={app.id} onDraft={draft=>{
                 if(foreground()&&!locked.current&&!current.current){setSteps(draft);setNote('Draft only. Review or remove steps before opening the chosen app.');}
               }}/>}

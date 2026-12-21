@@ -17,6 +17,7 @@ import { AssistantChat } from './AssistantChat';
 import { OfflineCalculator } from './OfflineCalculator';
 import { NanoLocalText } from './NanoLocalText';
 import { ProviderReadiness } from './ProviderReadiness';
+import { ArrowAccountPanel } from './ArrowAccountPanel';
 import { PromptSkills } from './PromptSkills';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { SketchStudio } from './SketchStudio';
@@ -810,6 +811,7 @@ function ArrowHome() {
             <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Connections and permissions</Text>
               <ProviderReadiness color={color.muted} />
+              <ArrowAccountPanel color={color.muted} />
               <Text style={styles.body}>Phone Chat and Phone Guide use separate relay settings. PC pairing is independent from access on this phone.</Text>
               <View style={styles.flowRow}>
                 <Button title="Chat provider settings" secondary onPress={() => go('chat')} />

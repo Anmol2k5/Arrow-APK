@@ -11,7 +11,7 @@ export function ProviderReadiness({ color = '#9da7b7' }: { color?: string }) {
         Cloud replies require a configured model connection. Local Gemini Nano requires a supported device.
       </Text>
       <Text style={{ color }}>
-        Arrow accounts and ChatGPT plan sign-in are not available in this build. A relay connection does not connect your ChatGPT subscription.
+        Arrow account sign-in is separate from model access. ChatGPT plan sign-in is not available; a relay does not connect your ChatGPT subscription.
       </Text>
     </View>
   );

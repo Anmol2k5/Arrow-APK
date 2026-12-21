@@ -36,6 +36,13 @@ export function parseTeachingLesson(value:unknown):TeachingLesson {
   return {version:1,title:value.title.trim(),steps};
 }
 
+/** Edit the spoken caption without changing drawing geometry, step order or quizzes. */
+export function editTeachingCaption(lesson:TeachingLesson,index:number,caption:string):TeachingLesson {
+  if(!Number.isInteger(index)||index<0||index>=lesson.steps.length||!text(caption,320))
+    throw new Error('Enter a nonempty caption on one line, up to 320 characters.');
+  return parseTeachingLesson({...lesson,steps:lesson.steps.map((step,i)=>i===index?{...step,caption}:step)});
+}
+
 const instruction = [
   'Create an illustrated whiteboard lesson, answering the topic or question below. JSON only, no fences.',
   'Schema {"version":1,"title":"lesson","steps":[{"caption":"one spoken explanation","scene":{"version":1,"title":"step","elements":[{"kind":"arrow","id":"a","color":"blue","startMs":0,"durationMs":1100,"x1":0.1,"y1":0.5,"x2":0.8,"y2":0.5}]},"quiz":{"question":"...","choices":["...","..."],"answerIndex":0,"explanation":"..."}}]}',

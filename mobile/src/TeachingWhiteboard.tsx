@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, AppState, Platform, Pressable, Text, View } from 'react-native';
+import { AccessibilityInfo, AppState, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
 import { DrawingBoard, DrawingDescription } from './DrawingBoard';
 import { drawingDurationMs } from './drawingScene';
 import { createTeachingNarrator } from './teachingNarration';
-import { demoTeachingLesson, type TeachingLesson } from './teachingLesson';
+import { demoTeachingLesson, editTeachingCaption, type TeachingLesson } from './teachingLesson';
 import { createTeachingPlayback, teachingDrawingTime, type TeachingFrame, type TeachingSpeed, type TeachingLanguage } from './teachingPlayback';
 import { TeachingRequestPanel } from './TeachingRequestPanel';
 import { TeachingInkOverlay } from './TeachingInkOverlay';
@@ -22,6 +22,7 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
 }){
   const {colors:c}=useArrowTheme(),[lesson,setLesson]=useState<TeachingLesson>(()=>initial??demoTeachingLesson());
   const [source,setSource]=useState<LessonOrigin>(initial?'ai':'demo'),[language,setLanguage]=useState<TeachingLanguage>(locale);
+  const [captionDraft,setCaptionDraft]=useState<string|null>(null),[captionError,setCaptionError]=useState('');
   const [speed,setSpeed]=useState<TeachingSpeed>(1);
   const [frame,setFrame]=useState<TeachingFrame>(initialFrame),[reduce,setReduce]=useState(false);
   const [ink,setInk]=useState(false),[lines,setLines]=useState<Record<number,readonly InkLine[]>>({});
@@ -36,7 +37,7 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
   routeActive.current=active;
   const foreground=()=>routeActive.current&&windowFocused.current&&AppState.currentState==='active';
   function suspend(){
-    clock.current?.pause();setForm(null);setLocalPanel(null);setInk(false); // forget transient UI; retain only local lesson state
+    clock.current?.pause();setForm(null);setLocalPanel(null);setInk(false);setCaptionDraft(null);setCaptionError(''); // forget transient UI; retain only local lesson state
   }
   useEffect(()=>{if(!active)suspend();},[active]);
   useEffect(()=>{
@@ -76,6 +77,15 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
     clock.current?.dispose();backTo.current=idx;
     setFrame(initialFrame);setInk(false);setAnswers({});setLines({});setForm(null);setLocalPanel(null);setSavedName(name);setSavedRef(ref);setLanguage(voiceLocale);setSource(kind);setLesson(next);
   }
+  function applyCaption(){
+    if(!foreground()||captionDraft===null)return;
+    try{
+      const edited=editTeachingCaption(lesson,i,captionDraft);
+      remember();
+      switchTo(edited,source,i,null,language);
+      setCaptionDraft(null);setCaptionError('');
+    }catch(error){setCaptionError(error instanceof Error?error.message:'Unable to edit this caption.');}
+  }
   function remember(){setLast({lesson,source,index:i,language,name:savedName,ref:savedRef});}
   function openLocalPanel(mode:'diagrams'|'library'){if(foreground()){clock.current?.pause();setInk(false);setLocalPanel(mode);}}
   function request(mode:'new'|'followup'){if(!foreground())return;clock.current?.pause();setInk(false);setForm(mode);}
@@ -85,7 +95,17 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
     frame.status==='finished'?'Lesson complete. Choose a step to revisit.':
     frame.status==='playing'?'Playing':frame.status==='paused'?'Paused':'Ready';
   return <View style={{gap:12}}>
-    {form?<TeachingRequestPanel key={form} locale={language} diagram={form==='followup'?step.scene:undefined} contextCaption={form==='followup'?step.caption:undefined}
+    {captionDraft!==null?<View style={{gap:8}}>
+      <Text accessibilityRole="header" style={text}>Edit step {i+1} narration</Text>
+      <Text style={body}>This edits a local copy of the lesson. It changes both the caption and the words read aloud; it does not replace any saved lesson. Save the copy from Saved lessons.</Text>
+      <TextInput accessibilityLabel="Step narration text" value={captionDraft} maxLength={320} onChangeText={v=>{setCaptionDraft(v);setCaptionError('');}}
+        selectTextOnFocus style={{...text,borderColor:c.border,borderWidth:1,minHeight:44,padding:10}}/>
+      {!!captionError&&<Text accessibilityLiveRegion="polite" style={body}>{captionError}</Text>}
+      <View style={row}>
+        <TeachButton primary label="Apply caption to local copy" onPress={applyCaption}/>
+        <TeachButton label="Cancel caption edit" onPress={()=>{setCaptionDraft(null);setCaptionError('');}}/>
+      </View>
+    </View>:form?<TeachingRequestPanel key={form} locale={language} diagram={form==='followup'?step.scene:undefined} contextCaption={form==='followup'?step.caption:undefined}
       onClose={()=>setForm(null)} onLesson={next=>{if(!foreground())return;remember();switchTo(next,'ai');}}/>:localPanel?<>
       {localPanel==='library'?<SavedLessonShelf current={{lesson,origin:source,locale:language}} foreground={foreground}
         onLoad={(entry,name,id,savedAt)=>{if(foreground()){remember();switchTo(entry.lesson,entry.origin,0,name,entry.locale,{id,savedAt});}}}
@@ -143,7 +163,8 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
         {quiz.choices.map((ch,n)=><TeachButton key={n} selected={choice===n} label={ch} onPress={()=>{if(!foreground())return;clock.current?.pause();setAnswers({...answers,[i]:n});}}/>)}
         {typeof choice==='number'&&<Text accessibilityLiveRegion="polite" style={body}>{choice===quiz.answerIndex?'Correct. ':'Not quite. '}{quiz.explanation}</Text>}
       </View>}
-      <View style={row}><TeachButton label="Ask about this step" onPress={()=>request('followup')}/>
+      <View style={row}><TeachButton label="Edit step narration" onPress={()=>{if(foreground()){clock.current?.pause();setInk(false);setCaptionDraft(step.caption);}}}/>
+        <TeachButton label="Ask about this step"  onPress={()=>request('followup')}/>
         <TeachButton label="Create an AI lesson" onPress={()=>request('new')}/>
         <TeachButton label="Build offline diagram" onPress={()=>openLocalPanel('diagrams')}/>
         <TeachButton label="Saved lessons" onPress={()=>openLocalPanel('library')}/>

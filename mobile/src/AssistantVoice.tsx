@@ -78,6 +78,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   const held = useRef<Pending | null>(null);
   const stopped = useRef<Promise<void>>(Promise.resolve());
   const mounted = useRef(true);
+  const openingLiveVoice = useRef(false);
   const current = useRef({ active, sessionAllowed, onTranscript });
   current.current = { active, sessionAllowed, onTranscript };
 
@@ -155,7 +156,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
       closeConversation();
     };
   }, []);
-  useEffect(() => { if (!active) cancel(); }, [active]);
+  useEffect(() => { if (!active) closeConversation('Voice stopped when this view closed.'); }, [active]);
   useEffect(() => { if (!sessionAllowed) closeConversation(); }, [sessionAllowed]);
   useEffect(() => {
     if (!completedReply || !active || !sessionAllowed || AppState.currentState !== 'active') return;
@@ -293,12 +294,22 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     <View style={styles.section}>
       <Text style={styles.label}>Voice on this phone</Text>
       <Text style={styles.body}>{dictationOnly ? 'On-device dictation fills the editable command. It never changes the drawing by itself.' : 'Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.'}</Text>
-      {!dictationOnly && onStopConversation && voice.openRealtimeVoice && <Control title="Open live voice · OpenAI" disabled={!active || busy || !sessionAllowed}
-        onPress={() => {
-          closeConversation();
-          onStopConversation();
-          void voice.openRealtimeVoice!().catch(() => setNotice('OpenAI live voice is unavailable on this device.'));
-        }} />}
+      {!dictationOnly && onStopConversation && voice.openRealtimeVoice && <View style={styles.session}>
+        <Text style={styles.body}>Optional online audio with OpenAI. Opening setup does not turn on the microphone. A temporary client secret and a separate Start are required each time. Arrow does not share your screen or camera in this mode.</Text>
+        <Control title="Open live voice setup · OpenAI" disabled={!active || busy || !sessionAllowed}
+          onPress={() => {
+            if (!mounted.current || !current.current.active || !current.current.sessionAllowed || pending.current
+              || AppState.currentState !== 'active' || openingLiveVoice.current || !voice.openRealtimeVoice) return;
+            openingLiveVoice.current = true;
+            closeConversation();
+            onStopConversation();
+            void voice.openRealtimeVoice().catch(() => {
+              if (mounted.current && current.current.active && AppState.currentState === 'active') {
+                setNotice('OpenAI live voice is unavailable on this device. You can still use on-device dictation.');
+              }
+            }).finally(() => { openingLiveVoice.current = false; });
+          }} />
+      </View>}
       {!dictationOnly && onStopConversation && <View style={styles.session}>
         <Text style={styles.body}>{conversationOn
           ? 'Voice conversation is on. Record each turn yourself and tap Send after review. New complete replies are read on this phone.'

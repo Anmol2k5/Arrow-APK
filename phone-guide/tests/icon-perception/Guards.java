@@ -31,6 +31,11 @@ public final class Guards {
         // Two or four horizontal marks are not a three-line menu or three-dot overflow.
         Arrays.fill(pixels,0xffffffff);for(int y:new int[]{12,20,28,36})for(int x=12;x<35;x++)pixels[y*w+x]=0xff000000;
         unknown(pixels,w,h);
+        assert ScreenReadRevision.fits(600,800,600,800,0,1,600,800);
+        assert !ScreenReadRevision.fits(600,800,800,600,0,1,600,800);
+        assert !ScreenReadRevision.fits(600,800,600,800,-1,1,600,800);
+        assert !ScreenReadRevision.fits(600,800,600,800,0,1,601,800);
+        assert !ScreenReadRevision.fits(600,800,600,800,0,1,0,800);
         ScreenReadRevision revision=new ScreenReadRevision();
         revision.begin(10,12);
         revision.changed(10,33,false);

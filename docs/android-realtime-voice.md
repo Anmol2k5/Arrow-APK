@@ -58,3 +58,7 @@ test. For the consolidated device pass, use a low-budget test project and
 non-sensitive audio: verify voice both ways, Hindi and English, a mid-reply
 interruption, mute/unmute, focus loss, immediate Stop, denied audio permission,
 an expired credential and no restart when returning from background.
+
+### Spoken interruption
+
+The consented foreground OpenAI Realtime session uses WebRTC server voice activity detection, not a second local recording session. New speech silences the current playback locally and clears its captions; the server cancels and truncates the response. Late playback and captions for that response stay suppressed. A new response can restore output only when the server reports playback for its matching response ID. This does not change local/offline dictation or add a background microphone. Android microphone/echo cancellation and latency still need physical-device verification with a configured Realtime connection.

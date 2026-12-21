@@ -27,6 +27,16 @@ internal class AgentPlan(val steps:List<AgentStep>) {
     private set
   val current get() = steps.getOrNull(index)
   val done get() = steps.isNotEmpty() && index==steps.size
+  // Only verified goal steps can yield an inert parameterized shortcut.
+  private var observedOnlyGoal = false
+  fun verifiedShortcutShape(): String? {
+    if (!done || observedOnlyGoal || steps.size !in 1..2 ||
+        steps.first().verb != "type" || steps.first().label != "Search") return null
+    return if (steps.size == 1) "search"
+      else if (steps[1].verb == "forward") "search-scroll" else null
+  }
+  fun markNavigationOnlyGoal() { observedOnlyGoal = true }
+
   private var revision=0L
   private var reviewAt:Long?=null
   private var verifying=false
@@ -189,4 +199,17 @@ internal class AgentAutomation(private val app:String,private val plan:AgentPlan
             else -> false
         } }
     }
+}
+
+/** A saved shape has no arguments and is invalid after update, expiry or clock rollback. */
+internal object AgentShortcutProof {
+  private const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+  fun fromRecord(record:String, version:Long, now:Long):String? {
+    if (record.length > 80) return null
+    val parts=record.split(':')
+    if (parts.size!=3 || parts[0].toLongOrNull()!=version) return null
+    val created=parts[1].toLongOrNull() ?: return null
+    if (created<=0 || created>now || now-created>=MAX_AGE_MS) return null
+    return when(parts[2]) { "search" -> "v1:search"; "search-scroll" -> "v1:search-scroll"; else -> null }
+  }
 }

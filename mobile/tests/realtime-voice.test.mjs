@@ -70,3 +70,23 @@ test('reply captions are opt-in, bounded, inert text for this response and disap
  m.rtc.captions(false);assert.equal(m.rtc.snapshot().caption,undefined);
  m.rtc.stop();assert.equal(m.rtc.snapshot().caption,undefined);
 });
+
+test('spoken barge-in silences in-flight playback and drops stale captions until new output',async()=>{
+ const m=mock();await negotiate(m);m.emit(safeSession);await flush();m.rtc.captions(true);
+ const create=id=>m.emit({type:'response.created',response:{id}});
+ const play=id=>m.emit({type:'output_audio_buffer.started',response_id:id});
+ const delta=(id,text)=>m.emit({type:'response.output_audio_transcript.delta',response_id:id,delta:text});
+ create('old');play('old');delta('old','partial answer');
+ assert.equal(m.audio.muted,false);assert.equal(m.rtc.snapshot().caption,'partial answer');
+ m.emit({type:'input_audio_buffer.speech_started'});
+ assert.equal(m.audio.muted,true);assert.equal(m.rtc.snapshot().caption,'');
+ assert.equal(m.track.enabled,true);assert.equal(m.calls(),1);
+ assert.equal(m.sent.length,1,'WebRTC server VAD handles cancellation');
+ play('old');delta('old','stale');assert.equal(m.audio.muted,true);assert.equal(m.rtc.snapshot().caption,'');
+ create('next');play('old');assert.equal(m.audio.muted,true);
+ play('next');delta('next','new answer');assert.equal(m.audio.muted,false);
+ assert.equal(m.rtc.snapshot().caption,'new answer');
+ m.rtc.mute(true);m.emit({type:'input_audio_buffer.speech_started'});
+ assert.equal(m.audio.muted,false,'late VAD cannot interrupt while the mic is muted');
+ m.rtc.stop();play('next');assert.equal(m.track.readyState,'ended');assert.equal(m.audio.srcObject,null);
+});

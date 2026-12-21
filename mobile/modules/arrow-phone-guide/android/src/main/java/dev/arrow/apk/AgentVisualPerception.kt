@@ -47,20 +47,20 @@ internal object AgentVisualPerception {
         else -> null
     }
 
-    fun locate(bitmap: Bitmap, query:String, page:AgentScreenPolicy.Page, current:()->Boolean, done:(String)->Unit) {
+    fun locate(bitmap: Bitmap, query:String, page:AgentScreenPolicy.Page, current:()->Boolean, done:(AgentVisualHint.Evidence)->Unit) {
         if (!current()) {bitmap.recycle(); return}
         // Keep the lease through OCR as well as icon inference. Cancelling discards
         // the result, but ML Kit may still be reading the bitmap asynchronously.
         if (!matching.compareAndSet(false, true)) {
             bitmap.recycle()
-            done("A visual lookup is already running. Try again.")
+            done(AgentVisualHint.Evidence("A visual lookup is already running. Try again.",null,0,0))
             return
         }
         fun release() {
             bitmap.recycle()
             matching.set(false)
         }
-        fun readText(shapeHint: String?) {
+        fun readText(shapeHint: AgentVisualHint.Evidence?) {
             if (!current()) {
                 release()
                 return
@@ -85,21 +85,21 @@ internal object AgentVisualPerception {
             }, "ArrowLocalIcon").start()
         } catch (_: RuntimeException) {
             release()
-            if (current()) done("Visual lookup unavailable. Check the screen manually.")
+            if (current()) done(AgentVisualHint.Evidence("Visual lookup unavailable. Check the screen manually.",null,0,0))
         } catch (_: OutOfMemoryError) {
             release()
-            if (current()) done("Visual lookup unavailable. Check the screen manually.")
+            if (current()) done(AgentVisualHint.Evidence("Visual lookup unavailable. Check the screen manually.",null,0,0))
         }
     }
 
-    private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,want:IconPerception.Glyph):String? {
+    private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,want:IconPerception.Glyph):AgentVisualHint.Evidence? {
         val frame=page.frame
         if(bmp.width!=frame.right-frame.left||bmp.height!=frame.bottom-frame.top)return null
         val nodes=page.nodes.filter{n -> n.tap && !n.edit && !n.unsafe && n.labels.isEmpty() &&
             page.nodes.none{it.path.startsWith(n.path+"/") && (it.unsafe||it.edit||it.tap||it.labels.isNotEmpty())}}
         // Refuse rather than pick only the first few. Duplicate hypotheses must abstain.
         if(nodes.size !in 1..12)return null
-        var match:String?=null
+        var match:AgentVisualHint.Evidence?=null
         for(n in nodes){
             val b=n.box;val x=b.left-frame.left;val y=b.top-frame.top
             val w=b.right-b.left;val h=b.bottom-b.top
@@ -111,7 +111,9 @@ internal object AgentVisualPerception {
             if(match!=null)return null
             val row=arrayOf("upper","middle","lower")[(y*2+h)*3/(2*bmp.height)]
             val col=arrayOf("left","center","right")[(x*2+w)*3/(2*bmp.width)]
-            match="Possible "+want.name.lowercase(Locale.ROOT).replace('_',' ')+" icon in the "+row+" "+col+" of this window. Check manually; no tap was sent."
+            match=AgentVisualHint.Evidence(
+                "Possible "+want.name.lowercase(Locale.ROOT).replace('_',' ')+" icon in the "+row+" "+col+" of this window. Check manually; no tap was sent.",
+                AgentVisualHint.Bounds(x,y,x+w,y+h),bmp.width,bmp.height)
         }
         return match
     }

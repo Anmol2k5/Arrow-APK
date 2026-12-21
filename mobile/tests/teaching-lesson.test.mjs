@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { demoTeachingLesson, parseTeachingLesson, requestTeachingLesson, teachingRequestText } from '../src/teachingLesson.ts';
+import { demoTeachingLesson, editTeachingCaption, parseTeachingLesson, requestTeachingLesson, teachingRequestText } from '../src/teachingLesson.ts';
 import { lessonSpeechSession } from '../src/teachingNarrationCore.ts';
 import { streamAssistantChat } from '../src/assistantTransport.ts';
 
@@ -99,4 +99,14 @@ test('a drawing follow-up includes only opted-in geometry, visible labels and bo
  assert.deepEqual(data.drawing.at(-1).sample.at(-1),[.99,.75]);
  assert.doesNotMatch(prompt,/privateId|private document name/);
  assert.throws(()=>teachingRequestText('Why?', 'en-IN',undefined,{...scene,elements:[]}));
+});
+test('offline caption edit changes only the chosen step and round-trips through saved lesson validation',()=>{
+  const original=demoTeachingLesson(), edited=editTeachingCaption(original,1,'  नई व्याख्या  ');
+  assert.equal(edited.steps[1].caption,'नई व्याख्या');
+  assert.deepEqual(edited.steps[1].scene,original.steps[1].scene);
+  assert.deepEqual(edited.steps[2],original.steps[2]);
+  assert.notEqual(original.steps[1].caption,edited.steps[1].caption);
+  assert.deepEqual(parseTeachingLesson(JSON.parse(JSON.stringify(edited))),edited);
+  for(const [index,text] of [[-1,'good'],[3,'good'],[1.5,'good'],[0,' '],[0,'line\nbreak'],[0,'x'.repeat(321)]])
+    assert.throws(()=>editTeachingCaption(original,index,text),/nonempty caption/);
 });
