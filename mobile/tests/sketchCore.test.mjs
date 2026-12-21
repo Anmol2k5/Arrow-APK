@@ -121,3 +121,22 @@ test('quarter turns preserve physical length, size and shape limits fail closed'
  assert.throws(()=>prepareSketchEdit(scene,'tip','make the arrow red then delete'));
  assert.throws(()=>prepareSketchEdit({...scene,elements:[{...shape,x:0}]},'box','make it bigger'),/fit/);
 });
+
+test('offline dictation starts from a blank board and selects the new shape for a follow-up',()=>{
+ const blank={version:1,title:'New',elements:[]};
+ const one=prepareSketchEdit(blank,null,'Draw a red circle at the top left.');
+ const c=one.result.elements[0];
+ assert.equal(c.kind,'ellipse');assert.equal(c.color,'rose');assert.equal(c.id,one.nextId);
+ assert.ok(Math.abs(c.w*640-c.h*360)<1e-8);assert.ok(c.x<.2&&c.y<.2);
+ assert.equal(blank.elements.length,0);
+ const two=prepareSketchEdit(one.result,one.nextId,'लाल तीर बनाओ।');
+ assert.equal(two.result.elements[1].kind,'arrow');assert.notEqual(two.nextId,one.nextId);
+ assert.equal(two.result.elements[1].startMs,c.durationMs);
+ const three=prepareSketchEdit(two.result,two.nextId,'isko neela karo');
+ assert.equal(three.result.elements[1].color,'blue');
+ const triangle=prepareSketchEdit(blank,null,'add a triangle in the bottom right').result.elements[0];
+ assert.deepEqual(triangle.points[0],triangle.points.at(-1));
+ assert.ok(triangle.points.every(([x,y])=>x>.6&&y>.6));
+ for(const bad of ['draw a circle and delete','draw violet red square','draw a secret','draw a circle on the right and left'])
+   assert.throws(()=>prepareSketchEdit(blank,null,bad));
+});

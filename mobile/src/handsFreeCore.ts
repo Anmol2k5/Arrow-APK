@@ -5,9 +5,14 @@ import type {AssistantMessage} from './assistantTransport.ts';
 export type ListenMode='wake'|'question'|'follow';
 export type VoiceStage=ListenMode|'waiting'|'speaking';
 export const SESSION_MS=180000;
-const wake=/^(?:hey[ ,]+(?:arrow|aero)|हे[ ,]+(?:एरो|ऐरो)|हे[ ,]+arrow)(?=$|[\s,.!?।])/iu;
-const stop=/^(?:(?:arrow|एरो|ऐरो)[ ,]+)?(?:stop|stop listening|end conversation|ruk ja|ruk jao|bas|suno mat|बस|रुको|रुक जा|रुक जाओ|बंद करो)[.!?।]*$/iu;
-const privateContent=/[\p{Cc}\p{Cf}]|\b(?:otp|passcode|password|cvv|bearer|pin|api key|one[- ]time (?:password|code))\b|पासवर्ड|ओटीपी|\p{N}{4,}|sk-|gh[pousr]_|github_pat_|[^\s@]+@[^\s@]+\.[^\s@]+/iu;
+export const VOICE_WINDOWS=[
+  {ms:SESSION_MS,turns:6},
+  {ms:600000,turns:20},
+  {ms:60000,turns:6},
+] as const;
+const wake=/^(?:hey|हे|हाय)[ ,]+(?:arrow|aero|एरो|ऐरो)(?=$|[\s,.!?।])/iu;
+const stop=/^(?:(?:arrow|aero|एरो|ऐरो)[ ,]+)?(?:please )?(?:stop|stop listening|end conversation|cancel|ruk(?: jao?|o)|bas|suno mat|band (?:karo|kar do)|bas karo|बस(?: करो)?|रुको|रुक जा(?:ओ)?|बंद (?:करो|कर दो)|स्टॉप|स्टॉप लिसनिंग)[.!?।]*$/iu;
+const privateContent=/[\p{Cc}\p{Cf}]|\b(?:o[ .-]*t[ .-]*p|passcode|password|cvv|bearer|pin|api key|one[- ]time (?:password|code))\b|पासवर्ड|ओ[ .-]*टी[ .-]*पी|\p{N}(?:[ -]*\p{N}){3}|sk-|gh[pousr]_|github_pat_|[^\s@]+@[^\s@]+\.[^\s@]+/iu;
 export function privateVoiceText(value:string,token:string){return (!!token&&value.includes(token)) || privateContent.test(value);}
 
 export function heard(raw:string,mode:ListenMode,token:string) {
@@ -30,8 +35,10 @@ type Session={
   skipWake?:boolean;
   readAloud?:boolean;
   streamSpeech?:boolean;
-  say:(s:string)=>Promise<void|'interrupted'>;
-  ask:(messages:AssistantMessage[],onDelta?:(part:string)=>void)=>Promise<string>;
+  turns?:6|20;
+  bindReply?:(turn:AbortController|null)=>void;
+  say:(s:string,signal:AbortSignal)=>Promise<void|'interrupted'>;
+  ask:(messages:AssistantMessage[],onDelta:(part:string)=>void,signal:AbortSignal)=>Promise<string>;
   stage:(name:VoiceStage)=>void;
   display:(question:string,answer:string)=>void;
   pause:()=>Promise<void>;
@@ -39,7 +46,7 @@ type Session={
 export async function converse(s:Session){
   const history:AssistantMessage[]=[];
   let mode:ListenMode=s.skipWake?'question':'wake',misses=0,turns=0;
-  while(!s.signal.aborted && turns<6){
+  while(!s.signal.aborted && turns<(s.turns===20?20:6)){
     s.stage(mode);
     let text:string;
     try{text=await s.listen();}
@@ -66,35 +73,65 @@ export async function converse(s:Session){
         return 'Microphone stopped. Review the local phone request before doing anything.';
       }
       if(s.localOnly)return 'No supported phone command matched. Nothing was sent or executed.';
-      s.stage('waiting');
-      s.display(input.body,'');
-      history.push({role:'user',content:input.body});
-      let preview='',streamed=false;
-      const queue=s.streamSpeech&&s.readAloud!==false?voiceReplyQueue({
-        signal:s.signal,privateText:t=>privateVoiceText(t,s.token),say:s.say,
-        beforeSpeak:()=>s.stage('speaking'),
-      }):null;
-      let reply:string;
-      try{
-        reply=await s.ask(history.slice(-7),part=>{
-          if(!s.signal.aborted&&typeof part==='string'){
-            if(preview.length<1800){preview=(preview+part).slice(0,1800);s.display(input.body,preview);}
-            if(part){streamed=true;queue?.append(part);}
-          }
-        });
-      }catch(err){queue?.discard();throw err;}
-      if(s.signal.aborted){queue?.discard();return;}
-      s.display(input.body,reply);
-      const privateReply=privateVoiceText(reply.replace(/[\r\n\t]/g,' '),s.token);
-      if(queue&&streamed)await queue.finish(privateReply);
+      const question:AssistantMessage={role:'user',content:input.body};
+      const result=await replyTurn(s,[...history,question],input.body);
       if(s.signal.aborted)return;
-      if(privateReply)return 'Possible private content. Speech and follow-ups stopped; check the reply on screen.';
-      const spoken=Array.from(reply).slice(0,740).join('');
-      history.push({role:'assistant',content:spoken});
-      if(s.readAloud!==false && spoken && !(queue&&streamed)){s.stage('speaking');await s.say(spoken);}
+      if(result.kind==='private')return 'Possible private content. Speech and follow-ups stopped. Check the reply on screen.';
+      if(result.kind==='complete'){
+        history.push(question,{role:'assistant',content:result.spoken});
+        if(history.length>6)history.splice(0,2);
+      }
       mode='follow';turns++;
     }
     if(!s.signal.aborted)await s.pause();
   }
   return 'Voice session ended.';
+}
+
+// A user can skip a turn while the relay is still sending text. The session
+// keeps only complete exchanges, and a late chunk has no access to the next turn.
+async function replyTurn(s:Session,messages:AssistantMessage[],question:string){
+  const turn=new AbortController(),signal=turn.signal;
+  const cancel=()=>turn.abort();
+  s.signal.addEventListener('abort',cancel,{once:true});
+  const say=(text:string)=>s.say(text,signal);
+  const queue=s.streamSpeech&&s.readAloud!==false?voiceReplyQueue({
+    signal,privateText:t=>privateVoiceText(t,s.token),say,
+    beforeSpeak:()=>s.stage('speaking'),
+  }):null;
+  let preview='',streamed=false,closed=false,privateReply=false;
+  try{
+    s.bindReply?.(turn);
+    s.stage('waiting');
+    s.display(question,'');
+    const reply=await s.ask(messages,part=>{
+      if(closed||signal.aborted||typeof part!=='string'||!part)return;
+      if(preview.length<1800){
+        preview=(preview+part).slice(0,1800);
+        s.display(question,preview);
+      }
+      streamed=true;
+      queue?.append(part);
+    },signal);
+    closed=true;
+    if(signal.aborted)return {kind:'skipped'} as const;
+    privateReply=privateVoiceText(reply.replace(/[\r\n\t]/g,' '),s.token);
+    s.display(question,reply);
+    if(queue&&streamed)await queue.finish(privateReply);
+    if(privateReply)return {kind:'private'} as const;
+    const spoken=Array.from(reply).slice(0,740).join('');
+    if(!signal.aborted&&s.readAloud!==false&&spoken&&!(queue&&streamed)){
+      s.stage('speaking');
+      await say(spoken);
+    }
+    if(!signal.aborted)return {kind:'complete',spoken} as const;
+  }catch(err){
+    if(!signal.aborted)throw err;
+  }finally{
+    closed=true;
+    queue?.discard();
+    s.signal.removeEventListener('abort',cancel);
+    s.bindReply?.(null);
+  }
+  return privateReply?{kind:'private'} as const:{kind:'skipped'} as const;
 }

@@ -12,7 +12,7 @@ export function AgentMedia({active}:{active:boolean}){
   if(!active||!guide?.openAgentMedia)return null;
   return <View style={{backgroundColor:c.paper,borderColor:c.border,borderWidth:1,borderRadius:18,padding:16,gap:10}}>
     <Text accessibilityRole="header" style={{fontWeight:'700',fontSize:18,color:c.text}}>Camera &amp; photos</Text>
-    <Text style={{color:c.muted}}>Take or choose one photo. Review a JPEG copy before saving or sharing it.</Text>
+    <Text style={{color:c.muted}}>Use the front or rear camera, or choose one photo. Review a JPEG copy before saving or sharing it.</Text>
     <Pressable accessibilityRole="button" onPress={()=>{
       if(AppState.currentState!=='active')return;
       setError(false);

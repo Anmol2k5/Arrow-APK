@@ -10,28 +10,44 @@ public class AgentMediaPolicyTest {
         try { AgentMediaPolicy.target(20000,20000); throw new AssertionError(); } catch(IOException expected){}
         try { AgentMediaPolicy.read(new ByteArrayInputStream(new byte[0])); throw new AssertionError(); } catch(IOException expected){}
         assert AgentMediaPolicy.read(new ByteArrayInputStream(new byte[]{1,2})).length==2;
-        assert AgentMediaPolicy.knownEntry("capture") && AgentMediaPolicy.knownEntry("front-camera") && AgentMediaPolicy.knownEntry("review") && AgentMediaPolicy.knownEntry("pick");
+        assert AgentMediaPolicy.knownEntry("capture") && AgentMediaPolicy.knownEntry("rear-camera") && AgentMediaPolicy.knownEntry("front-camera") && AgentMediaPolicy.knownEntry("review") && AgentMediaPolicy.knownEntry("pick");
         assert !AgentMediaPolicy.knownEntry(null) && !AgentMediaPolicy.knownEntry("send") && !AgentMediaPolicy.knownEntry("save");
-        AgentMediaPolicy.FrontCapture view=new AgentMediaPolicy.FrontCapture(100);
-        assert !view.shutter(100) && !view.claimImage(110) && !view.previewFrame(99);
-        assert view.previewFrame(150) && !view.previewFrame(151) && !view.claimImage(151);
+        AgentMediaPolicy.LensCapture view=new AgentMediaPolicy.LensCapture(100);
+        assert !view.shutter(100) && !view.claimImage(110) && !view.previewFrame(0,99);
+        assert view.previewFrame(0,150) && !view.previewFrame(0,151) && !view.claimImage(151);
         assert view.shutter(160) && !view.shutter(170) && !view.complete(171);
         assert view.claimImage(172) && !view.claimImage(173);
         assert view.complete(180) && !view.live(181) && !view.complete(182);
-        view=new AgentMediaPolicy.FrontCapture(200);
-        assert view.previewFrame(201) && view.shutter(202) && !view.claimImage(8202);
-        view=new AgentMediaPolicy.FrontCapture(300);
-        assert view.previewFrame(301) && view.shutter(302) && view.claimImage(303);
+        view=new AgentMediaPolicy.LensCapture(200);
+        assert view.previewFrame(0,201) && view.shutter(202) && !view.claimImage(8202);
+        view=new AgentMediaPolicy.LensCapture(300);
+        assert view.previewFrame(0,301) && view.shutter(302) && view.claimImage(303);
         view.stop();
         assert !view.live(304) && !view.complete(305) && !view.shutter(306);
-        view=new AgentMediaPolicy.FrontCapture(400);
-        assert view.previewFrame(401) && !view.shutter(90_400);
-        view=new AgentMediaPolicy.FrontCapture(500);
-        assert view.previewFrame(501) && view.shutter(90_499) && view.remaining(90_499)==1 && !view.claimImage(90_500);
-        assert AgentMediaPolicy.frontJpegRotation(270,0)==270 && AgentMediaPolicy.frontJpegRotation(270,90)==0;
-        assert AgentMediaPolicy.frontJpegRotation(270,270)==180 && AgentMediaPolicy.frontJpegRotation(0,180)==180;
-        int[] portrait=AgentMediaPolicy.fitFrontPreview(640,480,320,500,270,0);
-        int[] landscape=AgentMediaPolicy.fitFrontPreview(640,480,500,320,270,90);
+        view=new AgentMediaPolicy.LensCapture(400);
+        assert view.previewFrame(0,401) && !view.shutter(90_400);
+        view=new AgentMediaPolicy.LensCapture(500);
+        assert view.previewFrame(0,501) && view.shutter(90_499) && view.remaining(90_499)==1 && !view.claimImage(90_500);
+        assert AgentMediaPolicy.jpegRotation(false,270,0)==270 && AgentMediaPolicy.jpegRotation(false,270,90)==0;
+        assert AgentMediaPolicy.jpegRotation(false,270,270)==180 && AgentMediaPolicy.jpegRotation(false,0,180)==180;
+        assert AgentMediaPolicy.jpegRotation(true,90,90)==0 && AgentMediaPolicy.jpegRotation(true,90,270)==180;
+        assert AgentMediaPolicy.jpegRotation(true,90,180)==270;
+        view=new AgentMediaPolicy.LensCapture(100);
+        assert !view.switchLens(105) && view.previewFrame(0,110);
+        assert view.switchLens(120) && view.lensEpoch()==1 && !view.switchLens(121);
+        assert !view.shutter(123) && !view.previewFrame(0,124) && !view.claimImage(125);
+        assert view.previewFrame(1,126) && view.switchLens(127) && !view.previewFrame(1,128);
+        assert view.previewFrame(2,129) && view.shutter(130) && !view.switchLens(131);
+        assert view.claimImage(132) && view.complete(133) && !view.switchLens(134);
+        view=new AgentMediaPolicy.LensCapture(0);
+        assert view.previewFrame(0,100) && view.switchLens(89_999) && view.remaining(89_999)==1;
+        assert !view.previewFrame(1,90_000);
+        view=new AgentMediaPolicy.LensCapture(100);
+        assert view.previewFrame(0,110) && view.switchLens(120);
+        view.stop();
+        assert !view.previewFrame(1,121) && !view.shutter(122);
+        int[] portrait=AgentMediaPolicy.fitPreview(640,480,320,500,270,0);
+        int[] landscape=AgentMediaPolicy.fitPreview(640,480,500,320,270,90);
         assert portrait[0]==320 && portrait[1]==426;
         assert landscape[0]==426 && landscape[1]==320;
         byte[] copy = new byte[32771];
@@ -43,6 +59,6 @@ public class AgentMediaPolicyTest {
         assert !AgentMediaPolicy.matchesCopy(new ByteArrayInputStream(wrong),copy);
         assert !AgentMediaPolicy.matchesCopy(null,copy);
         assert !AgentMediaPolicy.matchesCopy(new ByteArrayInputStream(new byte[0]),new byte[0]);
-        System.out.println("Media request freshness, front-camera one-shot lifecycle and decode limits passed");
+        System.out.println("Media request freshness, dual-lens switching, one-shot lifecycle and decode limits passed");
     }
 }

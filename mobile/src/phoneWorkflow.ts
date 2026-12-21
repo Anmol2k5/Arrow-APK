@@ -3,7 +3,7 @@
 import { assistantChatEndpoint, ASSISTANT_PROVIDERS, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
 import { evaluateSetting, isSettingGoal, settingGoal, settingPage, settingTitle, type SettingGoal } from './settingGoals.ts';
 import { calculateOffline } from './offlineArithmetic.ts';
-import { youtubeSearch, launchReview, PHONE_REVIEW_MS, pickedApp, type PickedApp, type LaunchReview } from './phoneCommandCore.ts';
+import { chromeSearch, youtubeSearch, launchReview, PHONE_REVIEW_MS, pickedApp, type PickedApp, type LaunchReview } from './phoneCommandCore.ts';
 
 const targets = {
   camera: ['Camera', 'Open the system photo viewfinder. Arrow will not capture.'],
@@ -18,7 +18,7 @@ const targets = {
 } as const;
 export type LaunchTarget = keyof typeof targets;
 export type WorkflowStep = SettingGoal | Readonly<
-  { kind:'find_pairing_control' } | { kind:'youtube_search'; query:string } |
+  { kind:'find_pairing_control' } | { kind:'youtube_search'; query:string } | { kind:'chrome_search'; query:string } |
   { kind: 'open_app'; target: LaunchTarget } | { kind:'open_chosen_app' } | { kind: 'calculate'; expression: string } | { kind: 'read_note'; text: string }>;
 export type PhoneWorkflow = Readonly<{ title: string; steps: readonly WorkflowStep[] }>;
 const safeText = (s: unknown, max: number): s is string =>
@@ -38,8 +38,8 @@ export function parsePhoneWorkflow(value: unknown): PhoneWorkflow {
     if(goal)steps.push(goal);
     else if (s.kind === 'open_app' && exactKeys(s,['kind','target']) && typeof s.target === 'string' && Object.hasOwn(targets,s.target)) {
       steps.push(Object.freeze({ kind:s.kind, target:s.target as LaunchTarget }));
-    } else if (s.kind==='youtube_search' && exactKeys(s,['kind','query']) && safeText(s.query,100)
-      && youtubeSearch(s.query) && !credInText.test(s.query) && !/[:/@]/.test(s.query)) {
+    } else if ((s.kind==='youtube_search'||s.kind==='chrome_search') && exactKeys(s,['kind','query']) && safeText(s.query,100)
+      && (s.kind==='chrome_search'?chromeSearch:youtubeSearch)(s.query) && !credInText.test(s.query) && !/[:/@]/.test(s.query)) {
       steps.push(Object.freeze({kind:s.kind,query:s.query}));
     } else if (s.kind==='find_pairing_control' && exactKeys(s,['kind'])) {
       steps.push(Object.freeze({kind:s.kind}));
@@ -57,6 +57,7 @@ export function parsePhoneWorkflow(value: unknown): PhoneWorkflow {
 
 export function describeWorkflowStep(step: WorkflowStep): { title:string; effect:string } {
   if(isSettingGoal(step))return {title:settingTitle(step),effect:'Check the current setting locally. If needed, review opening Android Settings and make the change yourself. Arrow checks the value once on return. No data leaves this phone.'};
+  if (step.kind==='chrome_search') return {title:'Search Google in Chrome for “'+step.query+'”',effect:chromeSearch(step.query)!.effect};
   if (step.kind==='youtube_search') return {title:'Search YouTube for “'+step.query+'”',effect:youtubeSearch(step.query)!.effect};
   if (step.kind==='find_pairing_control') return {title:'Find Pair new device',effect:'Open Android Bluetooth Settings and check the visible pairing control once. Requires the optional read-only inspector. No pairing, settings changes or screen data sent. Return to Arrow within one minute.'};
   if (step.kind === 'open_app') { const [title,effect]=targets[step.target]; return {title:'Open '+title,effect}; }
@@ -79,6 +80,7 @@ export function prepareWorkflowRequest(input: ReviewInput): WorkflowRequest {
     'Return a single JSON object with version 1, a short title, and steps. Allowed step shapes:',
     '{"kind":"open_app","target":"camera"} (target must be camera, video-camera, settings, bluetooth-settings, wifi-settings, display-settings, battery-settings, calculator, or youtube);',
     '{"kind":"open_chosen_app"} (the user, not the provider, chooses an installed app using the native picker, then approves opening it; no names, packages or parameters accepted);',
+    '{"kind":"chrome_search","query":"Delhi weather"} (plain words only, at most 100 characters, no links or personal data, only on explicit request to search Google in Chrome);',
     '{"kind":"youtube_search","query":"paper plane tutorial"} (plain search words, at most 100 characters, no links or personal data, only if explicitly asked to search YouTube);',
     '{"kind":"battery_saver","enabled":true} (true or false, guided change and local verification only);',
     '{"kind":"screen_timeout","seconds":60} (15, 30, 60, 120, 300, 600 or 1800 seconds, guided change and local verification only);',
@@ -160,7 +162,7 @@ export function nextWorkflow(state: WorkflowState, event: Event): WorkflowState 
     if(phase==='verified'&&event.type==='continue')return {...next(false),observed:[...observed,'verified']};
     return state;
   }
-  if (goal || step.kind==='open_app' || step.kind==='open_chosen_app' || step.kind==='youtube_search') {
+  if (goal || step.kind==='open_app' || step.kind==='open_chosen_app' || step.kind==='youtube_search' || step.kind==='chrome_search') {
     const dynamic=step.kind==='open_chosen_app';
     if (dynamic && event.type==='pick' && (phase==='ready'||phase==='chosen')) return move('picking');
     if (dynamic && event.type==='chosen' && phase==='picking') {
@@ -171,6 +173,8 @@ export function nextWorkflow(state: WorkflowState, event: Event): WorkflowState 
     if (event.type==='resolved' && phase==='checking') {
       const preview=goal
         ? launchReview(event.raw,undefined,targets[settingPage(step)][0])
+        : step.kind==='chrome_search'
+        ? launchReview(event.raw,'com.android.chrome','Chrome search',step.query)
         : step.kind==='youtube_search'
         ? launchReview(event.raw,'com.google.android.youtube','YouTube search',step.query)
         : step.kind==='open_app'

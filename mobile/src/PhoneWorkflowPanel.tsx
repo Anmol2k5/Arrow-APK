@@ -11,6 +11,7 @@ import { PHONE_REVIEW_MS, previewToken } from './phoneCommandCore';
 type Launch = {
   readBatterySaverState():Promise<unknown>;
   readScreenTimeoutMs():Promise<unknown>;
+  previewChromeSearch(query:string):Promise<unknown>;
   previewYouTubeSearch(query:string):Promise<unknown>;
   startBluetoothInspection():Promise<string>;
   finishPairingCheck(id:string,verify:boolean):Promise<unknown>;
@@ -160,12 +161,12 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
     if (!foreground() || current.current!==plan || !launch?.previewVoiceLaunch) return;
     const step=plan.workflow.steps[plan.index];
     const target=isSettingGoal(step)?settingPage(step):step?.kind==='open_app'?step.target:step?.kind==='open_chosen_app'?plan.picked?.id:null;
-    if(!target&&step?.kind!=='youtube_search')return;
+    if(!target&&step?.kind!=='youtube_search'&&step?.kind!=='chrome_search')return;
     const checking=change({type:'prepare',revision:plan.revision});
     if (!checking || checking.phase!=='checking') return;
     setNote('');
     let raw:unknown;
-    try {raw=step.kind==='youtube_search'?await launch.previewYouTubeSearch(step.query):await launch.previewVoiceLaunch(target!);} catch {raw=null;}
+    try {raw=step.kind==='chrome_search'?await launch.previewChromeSearch(step.query):step.kind==='youtube_search'?await launch.previewYouTubeSearch(step.query):await launch.previewVoiceLaunch(target!);} catch {raw=null;}
     if(!foreground() || current.current!==checking) {
       const token=previewToken(raw);if(token)cancelToken(token);return;
     }
@@ -254,7 +255,7 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
           </>}
           {state.phase==='ready'&&!isSettingGoal(step)&&(step?.kind==='find_pairing_control'
             ?btn('Approve one Bluetooth inspection',()=>void inspect(state),{primary:true})
-            :step?.kind==='open_app'||step?.kind==='youtube_search'
+            :step?.kind==='open_app'||(step?.kind==='youtube_search'||step?.kind==='chrome_search')
             ?btn('Preview Android step',()=>void preview(state),{primary:true})
             :step?.kind==='open_chosen_app'?btn('Choose an app for this step',()=>void pick(state),{primary:true,disabled:!launch.pickLaunchApp})
             :btn(step?.kind==='calculate'?'Run local calculation':'Mark note read',()=>{if(foreground()&&current.current===state)change({type:'local',revision:state.revision});},{primary:true}))}
@@ -273,7 +274,7 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
           {state.phase==='checking'&&<Text accessibilityLiveRegion="polite" style={body}>Finding Android destination…</Text>}
           {state.phase==='review'&&state.preview&&<>
             <Text selectable style={tone}>Exact destination: {state.preview.label} ({state.preview.packageName})</Text>
-            {step?.kind==='youtube_search'&&<Text selectable style={tone}>Exact search words: {step.query}</Text>}
+            {(step?.kind==='youtube_search'||step?.kind==='chrome_search')&&<Text selectable style={tone}>Exact search words: {step.query}</Text>}
             {isSettingGoal(step)&&<Text style={body}>Make the change yourself. On return within two minutes Arrow will read this setting once.</Text>}
             {btn(isSettingGoal(step)?'Open and verify on return':'Approve and open this step',()=>void run(state),{primary:true})}
             {btn('Cancel step preview',()=>{if(current.current===state)change({type:'blur'});})}

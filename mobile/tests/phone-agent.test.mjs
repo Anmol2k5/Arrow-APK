@@ -20,11 +20,12 @@ test('agent drafts reject credentials, extra actions and arbitrary typing',()=>{
 });
 
 test('guide vs assist is bound to the launch review; unrecognized mode cannot be launched',()=>{
-  for (const mode of ['guide','assist']) {
+  for (const mode of ['guide','assist','automatic']) {
     const reviewed=reviewAgentPlan(app,[tap],1,mode);
     assert.equal(agentLaunch(reviewed,reviewed,2).mode,mode);
     assert.equal(agentLaunch(reviewed,{...reviewed,mode:mode==='guide'?'assist':'guide'},2),null);
   }
+  assert.equal(reviewAgentPlan(app,[],0,'automatic'),null);
   assert.equal(reviewAgentPlan(app,[],0,'auto'),null);
   assert.equal(reviewAgentPlan(app,[],0,null),null);
 });

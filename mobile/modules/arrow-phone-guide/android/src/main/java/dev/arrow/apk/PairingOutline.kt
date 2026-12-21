@@ -13,7 +13,7 @@ import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import kotlin.math.roundToInt
 
-/** A passive outline for one inspected Settings row. No input handlers or saved view data. */
+/** A passive outline for one verified control. No input handlers or saved view data. */
 internal class PairingOutline(private val main: Handler) {
   private var remove: (() -> Unit)? = null
   fun clear() {
@@ -22,14 +22,30 @@ internal class PairingOutline(private val main: Handler) {
     previous?.invoke()
   }
 
-  fun show(context: Context, display: Display, bounds: BluetoothObservationPolicy.Pixels, stillCurrent: () -> Boolean) {
+  fun show(context: Context, display: Display, bounds: BluetoothObservationPolicy.Pixels, pointer:Boolean=false, stillCurrent: () -> Boolean) {
     clear()
     try {
       if (!stillCurrent()) return
       val ui = context.createWindowContext(display, LayoutParams.TYPE_APPLICATION_OVERLAY, null)
       val manager = ui.getSystemService(WindowManager::class.java) ?: return
       val density = ui.resources.displayMetrics.density
-      val view = View(ui).apply {
+      val view = object: View(ui) {
+        val ink=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color=Color.CYAN }
+        override fun onDraw(canvas:android.graphics.Canvas){
+          if(!pointer)return
+          val phase=((SystemClock.elapsedRealtime()-started)%1000L)/1000f
+          val x=width*0.5f
+          val y=height*0.5f
+          val radius=minOf(width,height)*0.4f
+          ink.style=android.graphics.Paint.Style.FILL
+          canvas.drawCircle(x,y,minOf(radius,5*density),ink)
+          ink.style=android.graphics.Paint.Style.STROKE
+          ink.strokeWidth=2*density
+          canvas.drawCircle(x,y,minOf(radius,(7+12*phase)*density),ink)
+          postInvalidateDelayed(40)
+        }
+        val started=SystemClock.elapsedRealtime()
+      }.apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         background = GradientDrawable().apply {
           setColor(Color.TRANSPARENT)

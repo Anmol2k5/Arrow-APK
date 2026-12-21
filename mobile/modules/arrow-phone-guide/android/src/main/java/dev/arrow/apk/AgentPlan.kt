@@ -158,3 +158,35 @@ internal object AgentPlanner {
         return match(AgentStep("forward","",""),false) ?: match(AgentStep("backward","",""),false)
     }
 }
+
+/** One approved app and plan. Only deterministic search entry and list navigation
+ * can run without a separate tap review. No model, text or image grants authority. */
+internal class AgentAutomation(private val app:String,private val plan:AgentPlan) {
+    private var window:Int?=null
+    private var frame:AgentScreenPolicy.Box?=null
+    private var active=true
+    fun stop(){active=false}
+    fun candidate(page:AgentScreenPolicy.Page,detours:Int):AgentPlanner.Proposal? {
+        if(!active || page.pkg!=app || page.context.multiWindow || page.nodes.any {
+            it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT
+        })return null
+        if(window==null){window=page.window;frame=page.frame}
+        if(window!=page.window || frame!=page.frame)return null
+        val goal=plan.current ?: return null
+        val proposal=plan.evaluate(page,detours).suggestion ?: return null
+        val target=page.targets.getOrNull(proposal.index) ?: return null
+        val node=page.nodes[target.index]
+        val step=proposal.step
+        if(node.unsafe || node.checked!=null || !node.enabled ||
+            !AgentScreenPolicy.authorized(page,page,proposal.index,step.verb,step.text))return null
+        return proposal.takeIf { when(step.verb) {
+            "tap" -> !proposal.advances && goal.verb=="type" && node.kind==AgentScreenPolicy.Role.BUTTON &&
+                node.labels.singleOrNull()?.equals(step.label,true)==true
+            "type" -> goal==step && node.kind==AgentScreenPolicy.Role.SEARCH_FIELD &&
+                page.nodes.count{it.edit}==1 && node.value==""
+            "forward","backward" -> node.kind==AgentScreenPolicy.Role.LIST &&
+                page.nodes.count{it.scrollable}==1 && !page.context.keyboardVisible
+            else -> false
+        } }
+    }
+}

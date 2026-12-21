@@ -3,7 +3,7 @@ import { AppState, Platform, Text, View } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { ASSISTANT_PROVIDER_LABELS, streamAssistantChat, type AssistantProvider } from './assistantTransport';
-import { converse, SESSION_MS, type VoiceStage } from './handsFreeCore';
+import { converse, VOICE_WINDOWS, type VoiceStage } from './handsFreeCore';
 import { nextPhoneSpeechId, stopPhoneSpeech } from './phoneSpeechOwner';
 import { claimVoiceMic } from './voiceWakeLease';
 import { AGENT_STEPS } from './phoneAgentPlan';
@@ -19,6 +19,7 @@ type Speech={
   dictate(language:string,id:number):Promise<string>;
   dictateWithSilence?(language:string,id:number,silence:number):Promise<string>;
   speak(text:string,language:string,rate:number,name:null,id:number):Promise<boolean>;
+  finishDictation?(id:number):Promise<void>;
   stopRequest(id:number):Promise<void>;
   addListener?(name:'onVoiceProgress',handler:(e:{id?:number;phase?:string;preview?:string;level?:number})=>void):{remove():void};
 };
@@ -46,7 +47,10 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
   const {colors:c}=useArrowTheme();
   const [open,setOpen]=useState(false),[lang,setLang]=useState('en-IN');
   const [local,setLocal]=useState(!relay),[aloud,setAloud]=useState(false);
-  const [duration,setDuration]=useState(SESSION_MS),[silence,setSilence]=useState(1600);
+  const [windowIndex,setWindowIndex]=useState(0),[silence,setSilence]=useState(1600);
+  const {ms:duration,turns}=VOICE_WINDOWS[windowIndex]!;
+  const [seconds,setSeconds]=useState(0),[attempt,setAttempt]=useState(0);
+  const [micId,setMicId]=useState(0),[reply,setReply]=useState<AbortController|null>(null);
   const [stage,setStage]=useState<VoiceStage|null>(null),[note,setNote]=useState('');
   const [level,setLevel]=useState<number|undefined>(),[partial,setPartial]=useState('');
   const [turn,setTurn]=useState(['','']),[review,setReview]=useState<VoiceIntent|null>(null);
@@ -54,12 +58,12 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
   const [contextUntil,setContextUntil]=useState(0);
   const [heardStep,setHeardStep]=useState(false);
   const canExtend=active&&contextUntil>0&&review?.kind==='agent'&&review.steps.length<AGENT_STEPS;
-  const lease=useRef<AbortController|null>(null),id=useRef(0),interrupt=useRef(0),speaking=useRef(0);
+  const lease=useRef<AbortController|null>(null),id=useRef(0),currentReply=useRef<AbortController|null>(null),speaking=useRef(0);
   const mediaLock=useRef(false),mediaRevision=useRef(0);
   const state=useRef({active,relay});state.current={active,relay};
   function stop(message='Voice session stopped.',manual=false){
     const run=lease.current;lease.current=null;run?.abort();
-    void stopPhoneSpeech(voice,id.current);id.current=0;speaking.current=0;interrupt.current=0;
+    void stopPhoneSpeech(voice,id.current);id.current=0;speaking.current=0;currentReply.current=null;setReply(null);setMicId(0);
     if(manual){
       ++mediaRevision.current;setContextUntil(0);setReview(null);
       // Voice Stop reaches the same native global stop as Settings/Island. Its
@@ -70,12 +74,17 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
     setStage(null);setHeardStep(false);setPartial('');setLevel(undefined);setNote(message);
   }
   function interruptReply(){
+    if(!reply||currentReply.current!==reply||reply.signal.aborted||!lease.current)return;
+    reply.abort();
     const mine=speaking.current;
-    if(mine && id.current===mine && lease.current){
-      interrupt.current=mine;void stopPhoneSpeech(voice,mine);
-    }
+    if(mine&&id.current===mine)void stopPhoneSpeech(voice,mine);
   }
-  useIslandActivity(stage==='waiting'||stage==='speaking'?stage:stage?'listening':null,()=>stop(undefined,true),level);
+  const finish=micId&&voice?.finishDictation?()=>{
+    if(id.current!==micId||!lease.current)return;
+    setMicId(0);
+    void voice.finishDictation?.(micId).catch(()=>{if(id.current===micId)stop('Could not finish dictation.');});
+  }:undefined;
+  useIslandActivity(stage==='waiting'||stage==='speaking'?stage:stage?'listening':null,()=>stop(undefined,true),level,finish);
   useEffect(()=>{
     function clear(){++mediaRevision.current;stop('');setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}
     // In-app picker dialogs also blur Chat. Retain inert draft editors there;
@@ -86,7 +95,9 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
     });
     const change=AppState.addEventListener('change',v=>{if(v!=='active')clear();});
     const sub=voice?.addListener?.('onVoiceProgress',e=>{
-      if(!lease.current||e?.phase!=='listening'||!e.id||e.id!==id.current||AppState.currentState!=='active')return;
+      if(!lease.current||!e?.id||e.id!==id.current||AppState.currentState!=='active')return;
+      if(e.phase!=='listening'){setMicId(0);return;}
+      setMicId(e.id);
       if(Number.isFinite(e.level))setLevel(Math.max(0,Math.min(1,e.level!)));
       if(e.preview)setPartial(e.preview.slice(0,160));
     });
@@ -103,12 +114,24 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
     const timer=setTimeout(()=>setContextUntil(0),Math.max(0,contextUntil-performance.now()));
     return ()=>clearTimeout(timer);
   },[contextUntil]);
+  async function dictate(speech:Speech){
+    const mine=id.current=nextPhoneSpeechId();
+    setLevel(undefined);setPartial('');
+    try{
+      return await (speech.dictateWithSilence?speech.dictateWithSilence(lang,mine,silence):speech.dictate(lang,mine));
+    }finally{
+      if(id.current===mine){id.current=0;setMicId(0);}
+    }
+  }
   async function start(){
     const offline=local||!relay;
     if(!voice||!active||lease.current||AppState.currentState!=='active')return;
     const run=new AbortController();lease.current=run;
     const owns=()=>lease.current===run&&state.current.active&&state.current.relay===relay&&AppState.currentState==='active';
     function check(){if(!owns())throw Error('Inactive session');}
+    const until=performance.now()+duration;
+    setSeconds(duration/1000);setAttempt(0);
+    const clock=setInterval(()=>{if(owns())setSeconds(Math.max(0,Math.ceil((until-performance.now())/1000)));},1000);
     const timer=setTimeout(()=>{if(owns())stop('Voice session time limit reached.');},duration);
     try{
       beforeStart();setStage('wake');setNote('');setContextUntil(0);setReview(null);setTurn(['','']);setPartial('');
@@ -127,19 +150,25 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
       }
       let handedOff=false;
       const result=await converse({
-        signal:run.signal,token:relay?.token??'',skipWake:fromKeyword,localOnly:offline,readAloud:aloud,streamSpeech:aloud,
-        listen:async()=>{await ensure();const mine=id.current=nextPhoneSpeechId();setLevel(undefined);setPartial('');
-          return voice.dictateWithSilence?voice.dictateWithSilence(lang,mine,silence):voice.dictate(lang,mine);},
-        say:async text=>{
-          await ensure();const mine=id.current=nextPhoneSpeechId();speaking.current=mine;
-          try{if(!await voice.speak(text,lang,1,null,mine))throw Error('Speech unavailable');}
-          catch(err){if(interrupt.current!==mine||!owns())throw err;return 'interrupted' as const;}
-          finally{if(speaking.current===mine)speaking.current=0;if(interrupt.current===mine)interrupt.current=0;}
+        turns,signal:run.signal,token:relay?.token??'',skipWake:fromKeyword,localOnly:offline,readAloud:aloud,streamSpeech:aloud,
+        listen:async()=>{await ensure();check();return dictate(voice);},
+        bindReply:turn=>{
+          if(!owns())return;
+          currentReply.current=turn;setReply(turn);
+          if(turn)setAttempt(v=>v+1);
         },
-        ask:async(messages,onDelta)=>{await ensure();if(offline||!relay)throw Error('No relay session');
-          return streamAssistantChat({...relay,messages,signal:run.signal,onDelta});},
+        say:async(text,signal)=>{
+          await ensure();
+          if(signal.aborted)return 'interrupted' as const;
+          const mine=id.current=nextPhoneSpeechId();speaking.current=mine;
+          try{if(!await voice.speak(text,lang,1,null,mine))throw Error('Speech unavailable');}
+          catch(err){if(!signal.aborted||!owns())throw err;return 'interrupted' as const;}
+          finally{if(speaking.current===mine)speaking.current=0;}
+        },
+        ask:async(messages,onDelta,signal)=>{await ensure();if(offline||!relay||signal.aborted)throw Error('No relay session');
+          return streamAssistantChat({...relay,messages,signal,onDelta});},
         route:intent=>{check();handedOff=true;setReview(intent);setDraftVersion(v=>v+1);setContextUntil(intent.kind==='agent'?performance.now()+VOICE_DRAFT_MS:0);},
-        stage:value=>{check();setStage(value);setPartial('');setLevel(undefined);},
+        stage:value=>{check();setMicId(0);setStage(value);setPartial('');setLevel(undefined);},
         display:(q,a)=>{check();setTurn([q,a]);},pause:()=>sleep(500),
       });
       if(owns()){
@@ -149,7 +178,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
         if(fromKeyword&&!handedOff&&!explicit && (result==='Wake session ended.'||result==='Voice session ended.'))void guide?.resumeWakeAfterVoice?.().catch(()=>false);
       }
     }catch{if(owns())stop('Session interrupted. Check the installed offline language, microphone and selected connection.');}
-    finally{clearTimeout(timer);if(lease.current===run)stop();}
+    finally{clearInterval(clock);clearTimeout(timer);if(lease.current===run)stop();}
   }
   async function captureFollowUp(){
     if(!voice||!canExtend||review?.kind!=='agent'||lease.current||AppState.currentState!=='active')return;
@@ -164,8 +193,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
       if(!own())return;
       if(!perm.granted){stop('Allow microphone access, then retry. Your earlier draft was not changed.');return;}
       const epoch=await guide?.assistantStopEpoch?.();if(!own())return;
-      const mine=id.current=nextPhoneSpeechId();
-      const phrase=await (voice.dictateWithSilence?voice.dictateWithSilence(lang,mine,silence):voice.dictate(lang,mine));
+      const phrase=await dictate(voice);
       if(!own())return;
       if(epoch!==undefined && await guide?.assistantStopEpoch?.()!==epoch){
         if(own())stop('Emergency stop. No draft step added.');return;
@@ -180,7 +208,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
     }catch{if(own())stop('Could not hear the next step. Your earlier draft was not changed.');}
     finally{clearTimeout(timer);if(lease.current===run)stop();}
   }
-  async function reviewMedia(entry:'capture'|'pick'|'review'|'front-camera'){
+  async function reviewMedia(entry:'capture'|'pick'|'review'|'front-camera'|'rear-camera'){
     if(!active||mediaLock.current||AppState.currentState!=='active')return;
     const ticket=++mediaRevision.current;mediaLock.current=true;
     try{
@@ -192,17 +220,19 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
   if(!voice||(!active&&!retainLocalDraft))return null;
   return <View style={{gap:8}}>
     {!open?<TeachButton label="Hey Arrow · hands-free" onPress={()=>setOpen(true)}/>:<>
-      <Text style={{color:c.text}}>Say “Hey Arrow” or “हे एरो”. Phone commands open a local review; voice alone never authorizes a phone action. Say “Arrow ruk ja” while listening, or tap Stop anytime.</Text>
-      <Text style={{color:c.muted}}>Keep Chat open. Six turns maximum. Hindi, English and mixed speech depend on the installed offline recognizer. Nearby voices can trigger requests.</Text>
-      <Text style={{color:c.text}}>{local||!relay?'Phone commands only. No relay or network speech fallback.':'Chat questions and recent turns auto-send to '+ASSISTANT_PROVIDER_LABELS[relay.provider]+' via '+relay.endpoint+'. No audio or screen is sent.'}</Text>
+      <Text style={{color:c.text}}>Say “Hey Arrow” or “हे एरो”. Review phone commands locally before they run. Say “Arrow ruk ja” while listening, or tap Stop anytime.</Text>
+      <Text style={{color:c.muted}}>Keep Chat open. Sessions end after {duration/60000} min or {turns} questions. Hindi, English and mixed speech depend on the installed offline recognizer. Nearby voices can trigger requests.</Text>
+      <Text style={{color:c.text}}>{local||!relay?'Phone commands only. No relay or network speech fallback.':'Chat questions and up to three recent exchanges auto-send to '+ASSISTANT_PROVIDER_LABELS[relay.provider]+' via '+relay.endpoint+'. No audio or screen is sent.'}</Text>
       {stage?<><Text accessibilityLiveRegion="polite" style={{color:c.text}}>{heardStep?'Listening for one local draft step':captions[stage]}</Text>
         {!!partial&&<Text style={{color:c.muted}}>Heard locally: {partial}</Text>}
-        {stage==='speaking'&&<TeachButton label="Interrupt reply and listen" onPress={interruptReply}/>}
+        {!heardStep&&<Text style={{color:c.muted}}>{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')} remaining{!local&&relay?' · '+attempt+'/'+turns+' questions':''}</Text>}
+        {finish&&<TeachButton label="Finish speaking" onPress={finish}/>}
+        {reply&&(stage==='speaking'||stage==='waiting')&&<TeachButton label="Interrupt reply and listen" onPress={interruptReply}/>}
         <TeachButton primary label="Stop hands-free" onPress={()=>stop(undefined,true)}/></>:<>
         <TeachButton label={lang==='en-IN'?'English · switch to Hindi':'हिन्दी · switch to English'} onPress={()=>setLang(lang==='en-IN'?'hi-IN':'en-IN')}/>
         {relay&&<TeachButton label={local?'Phone commands only · switch to chat and commands':'Chat and commands · switch to phone only'} onPress={()=>setLocal(!local)}/>}
         {!local&&relay&&<TeachButton label={aloud?'Read replies aloud: on':'Read replies aloud: off'} onPress={()=>setAloud(!aloud)}/>}
-        <TeachButton label={'Time limit: '+(duration/60000)+' min · change'} onPress={()=>setDuration(duration===60000?180000:60000)}/>
+        <TeachButton label={'Time limit: '+(duration/60000)+' min · change'} onPress={()=>setWindowIndex((windowIndex+1)%VOICE_WINDOWS.length)}/>
         <TeachButton label={'Silence hint: '+(silence/1000)+' s · change'} onPress={()=>setSilence(silence===900?1600:silence===1600?2600:900)}/>
         <TeachButton primary label={local||!relay?'Start hands-free phone commands':'Start hands-free with auto-send'} onPress={()=>void start()}/>
       </>}

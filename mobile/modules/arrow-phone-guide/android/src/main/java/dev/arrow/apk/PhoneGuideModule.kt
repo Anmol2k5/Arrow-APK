@@ -119,6 +119,10 @@ class PhoneGuideModule : Module() {
       clearAppLaunch()
       voiceLaunch.preview(requireLaunchActivity(), target)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("previewChromeSearch") { query: String ->
+      clearAppLaunch()
+      voiceLaunch.previewChromeSearch(requireLaunchActivity(), query)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("previewYouTubeSearch") { query: String ->
       clearAppLaunch()
       voiceLaunch.previewSearch(requireLaunchActivity(), query)

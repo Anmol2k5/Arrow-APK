@@ -131,3 +131,50 @@ test('unknown launcher names become local filter drafts only, never authority to
   for(const text of ['open camera','open com.any.app','open youtube and tap','open Mail aur delete','open https://a','send hello','open '+'x'.repeat(49)])
     assert.equal(appSearchDraft(text),null);
 });
+
+import { chromeSearch, spokenChromeDraft, whatsappDraft } from '../src/phoneCommandCore.ts';
+import { phoneIntent } from '../src/voiceIntent.ts';
+
+test('English, Hindi and Hinglish searches are editable local drafts bound to the selected provider',()=>{
+  for(const [phrase,query] of [
+    ['Chrome mein Delhi ka weather search karo','Delhi ka weather'],
+    ['Open Chrome and search for Delhi weather','Delhi weather'],
+    ['Search Chrome for Delhi weather','Delhi weather'],
+    ['क्रोम में दिल्ली का मौसम सर्च करो','दिल्ली का मौसम'],
+  ]){
+    assert.equal(spokenChromeDraft(phrase),query);
+    assert.deepEqual(phoneIntent(phrase),{kind:'launcher',draft:phrase});
+    assert.equal(spokenYouTubeDraft(phrase),null);
+    const command=chromeSearch(query);
+    const state=reviewStep(EMPTY_REVIEW,{type:'prepare',command});
+    const raw={token:uuid,packageName:'com.android.chrome',label:'Chrome search',query};
+    assert.equal(resolve(state,raw).phase,'review');
+    for(const change of [{packageName:'com.google.android.youtube'},{query:query+'?'},{label:'YouTube search'}])
+      assert.equal(resolve(state,{...raw,...change}).phase,'unavailable');
+  }
+  assert.equal(spokenYouTubeDraft('YouTube kholo aur electric cars search karo'),'electric cars');
+  assert.equal(spokenYouTubeDraft('Open YouTube and search for electric cars'),'electric cars');
+  assert.equal(spokenChromeDraft('open chrome'),null);
+  assert.equal(spokenChromeDraft('search Chrome for '+'a'.repeat(101)),null);
+});
+test('WhatsApp contact is a local reminder, never an ID or part of the message body',()=>{
+  for(const [phrase,contact,text] of [
+    ['WhatsApp mein Rahul ko message draft karo ki main late hoon','Rahul','main late hoon'],
+    ['Draft a WhatsApp message to Rahul Singh saying I am late','Rahul Singh','I am late'],
+    ['व्हाट्सएप में राहुल को मैसेज ड्राफ्ट करो कि मैं देर से आऊंगा','राहुल','मैं देर से आऊंगा'],
+  ]){
+    assert.deepEqual(whatsappDraft(phrase),{contact,text});
+    assert.equal(phoneIntent(phrase).kind,'launcher');
+    assert.equal(phoneCommand(phrase),null);
+  }
+  for(const phrase of ['WhatsApp send Hello','Draft a WhatsApp message to Greg and Ari saying hello',
+      'Draft a WhatsApp message to Ari saying My OTP is 123456','WhatsApp mein Rahul ko message draft karo ki x\ny']){
+    assert.equal(whatsappDraft(phrase),null);
+    assert.equal(phoneIntent(phrase)?.kind,'unsupported');
+  }
+});
+test('rear and front camera instructions route to local review screens only',()=>{
+  for(const phrase of ['back camera kholo','रियर कैमरा खोलो','open the rear camera'])
+    assert.deepEqual(phoneIntent(phrase),{kind:'media',entry:'rear-camera'});
+  assert.deepEqual(phoneIntent('Front camera se meri photo lo'),{kind:'media',entry:'front-camera'});
+});

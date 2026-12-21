@@ -36,8 +36,14 @@ public final class VoiceLaunchPolicyTest {
     assert "https".equals(uri.getScheme()) && "www.youtube.com".equals(uri.getHost());
     assert uri.getFragment()==null && "/results".equals(uri.getPath()) && uri.getRawQuery().startsWith("search_query=") && !uri.getRawQuery().contains("&");
     assert java.net.URLDecoder.decode(uri.getRawQuery().substring("search_query=".length()),java.nio.charset.StandardCharsets.UTF_8).equals(term);
+    java.net.URI chrome=java.net.URI.create(VoiceLaunchPolicy.chromeURL(term));
+    assert "https://www.google.com/search".equals(chrome.getScheme()+"://"+chrome.getAuthority()+chrome.getPath());
+    assert chrome.getRawQuery().startsWith("q=")&&!chrome.getRawQuery().contains("&")&&chrome.getFragment()==null;
+    assert java.net.URLDecoder.decode(chrome.getRawQuery().substring(2),java.nio.charset.StandardCharsets.UTF_8).equals(term);
+    assert !VoiceLaunchPolicy.fixed("chrome-search");
     assert VoiceLaunchPolicy.youtubeURL("x".repeat(100)).endsWith("x".repeat(100));
     for(String s1:new String[]{"",null," x","x ","\u00a0x","a\nb","a\u202Eb","b\u2029c","x".repeat(101),"alone\ud800","\udc00alone"}) {
+      try {VoiceLaunchPolicy.chromeURL(s1);throw new AssertionError("bad Chrome query");}catch(IllegalArgumentException expected){}
       try {VoiceLaunchPolicy.youtubeURL(s1);throw new AssertionError("query should fail closed");}catch(IllegalArgumentException expected){}
     }
     assert !VoiceLaunchPolicy.fixed("youtube-search");

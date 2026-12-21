@@ -146,7 +146,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
         </Text>}
       {!!status.message&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{status.message}</Text>}
       {status.running?button('Stop Phone Agent',()=>void run('stop'),true):<>
-        <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. Arrow may suggest opening Search or scrolling based on the current screen. Guide only explains; Assist can act once per approval. On Android 14+, you can separately approve one local screenshot of that window to locate missing text. Use Stop to cancel future actions.</Text>
+        <Text style={body}>For up to 3 minutes, Arrow can read visible controls in one app and show a review panel over it. Arrow may suggest opening Search or scrolling based on the current screen. Guide explains. Assist asks before each action. Auto can scroll and search under a reviewed plan. On Android 14+, you can separately approve one local screenshot of that window to locate missing text. Use Stop to cancel future actions.</Text>
         {!ready?<View style={s.group}>
           <Text style={body}>Allow display over other apps and enable the Phone Agent accessibility service. You can turn both off in Android settings. System and sensitive apps are excluded.</Text>
           {!status.overlay&&button('Allow display over other apps',()=>void run('overlay'))}
@@ -162,9 +162,10 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
           {app&&<>
             {!review&&<View style={s.group}>
               <Text style={title}>Control mode</Text>
-              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app.':'Assist: review and approve one action at a time.'}</Text>
+              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review and approve one action at a time.'}</Text>
               <View style={s.row}>
                 {button('Guide only',()=>setMode('guide'),mode==='guide')}
+                {button('Auto search and scroll',()=>setMode('automatic'),mode==='automatic')}
                 {button('Assist with approval',()=>setMode('assist'),mode==='assist')}
               </View>
             </View>}
@@ -174,11 +175,12 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
             </View>)}
             {review?<View style={s.group}>
               <Text style={title}>{steps.length?'Review this plan':'Review discovery'}</Text>
-              <Text style={body}>Open the app above and inspect its visible controls locally. {review.mode==='guide'?'Guide only: Arrow will not tap, scroll or enter text.':'Assist: each action needs a separate approval.'} Search words can reach the app’s servers immediately.</Text>
-              {button('Open app and inspect controls',()=>void run('start',review),true)}
+              <Text style={body}>Open the app above and inspect its visible controls locally. {review.mode==='guide'?'Guide only: Arrow will not tap, scroll or enter text.':review.mode==='automatic'?'Allow automatic scrolling, including up to three scrolls to find a target per step, opening Search and entering the reviewed words. Other taps require approval. Up to 3 minutes in this app.':'Assist: each action needs a separate approval.'} Search words can reach the app’s servers immediately.</Text>
+              {button(review.mode==='automatic'?'Allow this plan and start Auto':'Open app and inspect controls',()=>void run('start',review),true)}
               {button('Back to editing',cancelReview)}
             </View>:<>
-              {!steps.length&&<Text style={body}>Start with no steps to discover available controls and scroll. Or plan up to {AGENT_STEPS} steps using the exact labels in the app.</Text>}
+              {!steps.length&&mode==='automatic'&&<Text style={body}>Add a step or draft a goal to enable Auto.</Text>}
+              {!steps.length&&mode!=='automatic'&&<Text style={body}>Start with no steps to discover available controls and scroll. Or plan up to {AGENT_STEPS} steps using the exact labels in the app.</Text>}
               {!steps.length&&!value.trim()&&!busy&&<PhoneAgentGoalComposer key={app.id} onDraft={draft=>{
                 if(foreground()&&!locked.current&&!current.current){setSteps(draft);setNote('Draft only. Review or remove steps before opening the chosen app.');}
               }}/>}
@@ -197,7 +199,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
                 </View>
               </>}
               {steps.length>0&&<Text style={body}>If a run stopped, remove completed steps and check the app before starting again. Arrow cannot undo previous actions.</Text>}
-              {button(steps.length?'Review agent plan':'Review discovery',prepare,true,!!value.trim())}
+              {button(steps.length?'Review agent plan':'Review discovery',prepare,true,!!value.trim()||(mode==='automatic'&&!steps.length))}
             </>}
           </>}
         </>}

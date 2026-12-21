@@ -13,7 +13,9 @@ public final class IconPerception {
     private IconPerception() {}
     static final int N = 24;
     private static final int SIDE = 256;
-    public enum Glyph { UNKNOWN, SEARCH, BACK, CLOSE, ADD, PAUSE, PLAY, MENU, MORE, CHECK, MICROPHONE }
+    public enum Glyph { UNKNOWN, SEARCH, BACK, CLOSE, ADD, PAUSE, PLAY, MENU, MORE, CHECK, MICROPHONE,
+        HOME, CAMERA, SHUTTER, SWITCH_CAMERA, NEXT, PREVIOUS, SETTINGS, ATTACHMENT, GALLERY, SHARE,
+        SEND, DELETE, EDIT, SAVE, DOWNLOAD, REFRESH, TAB, FULLSCREEN, EXIT_FULLSCREEN }
     public static final class Result {
         public final Glyph glyph;
         public final int similarity;
@@ -22,8 +24,13 @@ public final class IconPerception {
     private static final Result UNKNOWN=new Result(Glyph.UNKNOWN,0);
     private static final class Prototype {
         final Glyph glyph;
-        final boolean[] mask;
-        Prototype(Glyph g,boolean[] m) {glyph=g;mask=m;}
+        final long[] mask;
+        Prototype(Glyph g,boolean[] m) {glyph=g;mask=pack(m);}
+    }
+    private static long[] pack(boolean[] shape) {
+        long[] bits=new long[N*N/64];
+        for(int i=0;i<shape.length;i++)if(shape[i])bits[i/64]|=1L<<(i%64);
+        return bits;
     }
     private static final List<Prototype> TEMPLATES=templates();
 
@@ -63,14 +70,17 @@ public final class IconPerception {
         boolean[] norm=normalize(mask,w,h,true);
         if(norm==null) return UNKNOWN;
         int pieces=componentCount(mask,w,h);
+        long[] bits=pack(norm);
         double[] scores=new double[Glyph.values().length];
         for(Prototype proto:TEMPLATES){
+            if((proto.glyph==Glyph.NEXT||proto.glyph==Glyph.PREVIOUS)&&pieces!=2)continue;
+            if(proto.glyph==Glyph.PLAY&&pieces!=1)continue;
             if(proto.glyph==Glyph.PAUSE&&pieces!=2|| (proto.glyph==Glyph.MENU||proto.glyph==Glyph.MORE)&&pieces!=3)continue;
             if(proto.glyph==Glyph.CHECK&&pieces!=1||proto.glyph==Glyph.MICROPHONE&&pieces>2)continue;
             int intersect=0,union=0;
-            for(int i=0;i<norm.length;i++) {
-                if(norm[i]&&proto.mask[i]) intersect++;
-                if(norm[i]||proto.mask[i]) union++;
+            for(int i=0;i<bits.length;i++) {
+                intersect+=Long.bitCount(bits[i]&proto.mask[i]);
+                union+=Long.bitCount(bits[i]|proto.mask[i]);
             }
             if(union>0) scores[proto.glyph.ordinal()]=Math.max(scores[proto.glyph.ordinal()],intersect/(double)union);
         }
@@ -79,9 +89,11 @@ public final class IconPerception {
             if(scores[i]>scores[winner]){second=scores[winner];winner=i;}
             else second=Math.max(second,scores[i]);
         }
+        // A similar rejected exemplar (e.g. a crossed-out camera) vetoes a close match.
+        if(winner==0)return UNKNOWN;
         Glyph glyph=Glyph.values()[winner];
         double floor=(glyph==Glyph.MORE||glyph==Glyph.MENU||glyph==Glyph.MICROPHONE||glyph==Glyph.CHECK)?.72:.69;
-        return scores[winner]>=floor && scores[winner]-second>=.10 ? new Result(glyph,scores[winner]) : UNKNOWN;
+        return scores[winner]>=floor && scores[winner]-second>=(scores[winner]>.86?.055:.10) ? new Result(glyph,scores[winner]) : UNKNOWN;
     }
     private static int componentCount(boolean[] mask,int w,int h) {
         // Count 8-connected blobs on the original crop. A check inside a solid circle
@@ -128,7 +140,18 @@ public final class IconPerception {
     }
     private static List<Prototype> templates(){
         List<Prototype> result=new ArrayList<>();
-        for(Glyph g:Glyph.values())if(g!=Glyph.UNKNOWN)for(double weight:new double[]{.04,.055,.075,.095,.115,.135})
+        for(String item:IconExemplars.DATA) {
+            int sep=item.indexOf(':');
+            byte[] packed=java.util.Base64.getDecoder().decode(item.substring(sep+1));
+            boolean[] mask=new boolean[N*N];
+            for(int i=0;i<mask.length;i++)mask[i]=(packed[i/8] & (1<<(i%8)))!=0;
+            result.add(new Prototype(Glyph.valueOf(item.substring(0,sep)),mask));
+        }
+        java.util.EnumSet<Glyph> shapes=java.util.EnumSet.range(Glyph.SEARCH,Glyph.MICROPHONE);
+        shapes.add(Glyph.HOME);
+        shapes.add(Glyph.CAMERA);
+        shapes.add(Glyph.EDIT);
+        for(Glyph g:shapes)for(double weight:new double[]{.04,.055,.075,.095,.115,.135})
             for(int style=0;style<3;style++){
                 int side=72;boolean[] mask=new boolean[side*side];
                 for(int j=0;j<side;j++)for(int i=0;i<side;i++){
@@ -136,6 +159,22 @@ public final class IconPerception {
                     double pos=style==0?.38:.42,rad=style==0?.27:.31;
                     boolean ink;
                     switch(g){
+                    case CAMERA:
+                        double offset=Math.abs(x-.5), border=weight*1.6;
+                        double roof=offset<(style==1?.19:.16)?.10:.18;
+                        ink=(offset<=.44 && y>=roof && y<=.90 &&
+                            (offset>.44-border || y<roof+border || y>.90-border)) ||
+                            Math.hypot(x-.5,y-.54)<(style==2?.14:.176);break;
+                    case HOME:
+                        double edge=Math.abs(x-.5), pitch=style==0?.4:.34;
+                        ink=segment(edge,y,0,.08,.36,.08+pitch)<weight ||
+                            (y>=pitch+.08 && y<=.90 && Math.abs(edge-.36)<weight) ||
+                            (edge<.36 && Math.abs(y-.9)<weight) ||
+                            (edge<=.12 && y>.52 && y<=.90);break;
+                    case EDIT:
+                        double width=style==0?.14:.17;
+                        ink=segment(x,y,.22,.78,.77,.23)<width &&
+                            segment(x,y,.32,.68,.65,.35)>weight*.6;break;
                     case SEARCH: ink=Math.abs(Math.hypot(x-pos,y-pos)-rad)<weight||
                         segment(x,y,pos+rad*.70,pos+rad*.70,.89,.89)<weight;break;
                     case BACK: ink=segment(x,y,.12,.50,.52,.1)<weight||segment(x,y,.12,.50,.52,.90)<weight||
@@ -143,7 +182,9 @@ public final class IconPerception {
                     case CLOSE: ink=segment(x,y,.15,.15,.85,.85)<weight||segment(x,y,.15,.85,.85,.15)<weight;break;
                     case ADD: ink=segment(x,y,.10,.50,.90,.50)<weight||segment(x,y,.5,.10,.5,.90)<weight;break;
                     case PAUSE: ink=y>.12&&y<.88&&(Math.abs(x-.30)<weight*1.4||Math.abs(x-.70)<weight*1.4);break;
-                    case PLAY: ink=x>=.17&&x<=.85&&Math.abs(y-.50)<=((.85-x)/.68)*(style==0?.40:.32);break;
+                    case PLAY:
+                        ink=x>=.17&&x<=.85&&Math.abs(y-.50)<=((.85-x)/.68)*(style==0?.40:.32)
+                            +(style==2?.07:0);break;
                     case MENU: double spread=style==0?.27:style==1?.22:.32;
                         ink=x>=.10&&x<=.90&&(Math.abs(y-(.50-spread))<weight*.72||Math.abs(y-.50)<weight*.72||
                             Math.abs(y-(.50+spread))<weight*.72);break;

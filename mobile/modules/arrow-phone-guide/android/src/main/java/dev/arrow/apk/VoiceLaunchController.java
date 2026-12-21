@@ -150,6 +150,13 @@ public final class VoiceLaunchController {
       if(c==null)throw unavailable();
       i.putExtra(Intent.EXTRA_TEXT,query); // No ClipData, streams, URI grants, recipient IDs or implied confirmation.
       label=c.label;subject=c.pkg;
+    } else if("chrome-search".equals(target)) {
+      // Resolve only Chrome installed as a system app or a verified update to one.
+      Uri uri=Uri.parse(VoiceLaunchPolicy.chromeURL(query));
+      i=new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(VoiceLaunchPolicy.CHROME);
+      c=resolveSystem(a,i);
+      if(!VoiceLaunchPolicy.CHROME.equals(c.pkg))throw unavailable();
+      label="Chrome search";subject=c.pkg;
     } else if("youtube-search".equals(target)) {
       // Validate before resolving. Never accept a URL, host, package or action from JS.
       Uri uri=Uri.parse(VoiceLaunchPolicy.youtubeURL(query));
@@ -214,6 +221,9 @@ public final class VoiceLaunchController {
   public Map<String,String> previewShare(Activity a,String target,String text) {
     if(target==null||!target.startsWith(VoiceLaunchPolicy.SHARE))throw unavailable();
     return issue(a,target,text);
+  }
+  public Map<String,String> previewChromeSearch(Activity a,String query) {
+    return issue(a,"chrome-search",query);
   }
   public Map<String,String> previewSearch(Activity a,String query) {
     return issue(a,"youtube-search",query);

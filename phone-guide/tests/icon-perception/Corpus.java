@@ -6,11 +6,14 @@ import javax.imageio.ImageIO;
 
 public final class Corpus {
  public static void main(String[] args) throws Exception {
+    java.util.Set<String> missed=new java.util.TreeSet<>();
+    java.util.Set<String> hits=new java.util.HashSet<>();
     int positive=0,correct=0,negative=0,falseLabels=0,wrong=0; java.util.ArrayList<Long> timings=new java.util.ArrayList<>();
     if(args.length==0) throw new AssertionError("No fixture images supplied");
     for(String path:args){
         File file=new File(path);
         String expected=file.getName().split("-")[0].toUpperCase(java.util.Locale.ROOT);
+        if(!"UNKNOWN".equals(expected))missed.add(expected);
         BufferedImage glyph=ImageIO.read(file);
         if(glyph==null) throw new AssertionError("Not a decoded image: "+path);
         for(int variant=0;variant<6;variant++){
@@ -41,7 +44,7 @@ public final class Corpus {
                 if(timed.glyph!=r.glyph)throw new AssertionError("Unstable classification");
             }
             if(expected.equals("UNKNOWN")){negative++;if(r.glyph!=IconPerception.Glyph.UNKNOWN)falseLabels++;}
-            else{positive++;if(expected.equals(r.glyph.name()))correct++;else if(r.glyph!=IconPerception.Glyph.UNKNOWN)wrong++;}
+            else{positive++;if(expected.equals(r.glyph.name())){correct++;hits.add(expected);}else if(r.glyph!=IconPerception.Glyph.UNKNOWN)wrong++;}
             System.out.printf("%s %dpx %s => %s (%d%%)%n",file.getName(),size,(tint?"tinted-":"")+(dark?"dark":"light"),r.glyph,r.similarity);
         }
     }
@@ -49,6 +52,11 @@ public final class Corpus {
     java.util.Collections.sort(timings);
     System.out.printf(java.util.Locale.ROOT,"Host classifier-only timing: %d samples, p50 %.3f ms, p95 %.3f ms (not a phone measurement).%n",
         timings.size(),timings.get(timings.size()/2)/1e6,timings.get((95*timings.size()-1)/100)/1e6);
+    missed.removeAll(hits);
+    if(!missed.isEmpty()){
+        System.out.println("No match on this corpus for "+missed);
+        if(Boolean.getBoolean("icon.requireCoverage"))throw new AssertionError("Missing classes "+missed);
+    }
     if(correct<positive*.60||wrong!=0||falseLabels!=0||positive<Integer.getInteger("icon.expectedPositive",24)||negative<24)throw new AssertionError("Quality floor not met");
  }
 }

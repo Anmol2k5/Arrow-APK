@@ -1,9 +1,9 @@
 import { parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 import { parseTeachingLesson, type LessonQuiz, type TeachingLesson } from './teachingLesson.ts';
 
-export const DIAGRAM_KINDS = ['linear', 'quadratic', 'sine', 'cosine', 'exponential', 'forces', 'flow', 'decision', 'circuit', 'series', 'parallel'] as const;
+export const DIAGRAM_KINDS = ['linear', 'quadratic', 'cubic', 'projectile', 'charging', 'sine', 'cosine', 'exponential', 'forces', 'flow', 'decision', 'circuit', 'series', 'parallel'] as const;
 export type DiagramKind = typeof DIAGRAM_KINDS[number];
-type GraphKind = 'linear'|'quadratic'|'sine'|'cosine'|'exponential';
+type GraphKind = 'linear'|'quadratic'|'cubic'|'sine'|'cosine'|'exponential';
 type CircuitKind = 'circuit'|'series'|'parallel';
 const resistors = [{label:'Battery (V, 0.1–12)',initial:'6',numeric:true},
   {label:'Resistor R1 (Ω, 100–100000)',initial:'1000',numeric:true},
@@ -12,6 +12,9 @@ type Form = {title:string; fields:readonly {label:string; initial:string; numeri
 export const DIAGRAM_FORMS: Record<DiagramKind, Form> = {
   linear: {title:'Line', fields:[{label:'Slope m',initial:'1',numeric:true},{label:'Intercept b',initial:'0',numeric:true}]},
   quadratic: {title:'Parabola', fields:[{label:'Quadratic coefficient a',initial:'1',numeric:true},{label:'Linear coefficient b',initial:'0',numeric:true},{label:'Intercept c',initial:'0',numeric:true}]},
+  cubic: {title:'Cubic',fields:['Cubic coefficient a','Quadratic coefficient b','Linear coefficient c','Intercept d'].map((label,i)=>({label,initial:['1','0','-3','0'][i],numeric:true}))},
+  projectile: {title:'Projectile motion',fields:[{label:'Launch speed (m/s, 1–100)',initial:'20',numeric:true},{label:'Launch angle (degrees, 5–85)',initial:'45',numeric:true}]},
+  charging: {title:'RC charging',fields:[resistors[0],resistors[1],{label:'Capacitance (µF, 1–10000)',initial:'100',numeric:true}]},
   sine: {title:'Sine wave', fields:[{label:'Amplitude A',initial:'1',numeric:true},{label:'Angular frequency k (radians per unit)',initial:'1',numeric:true},{label:'Vertical offset b',initial:'0',numeric:true}]},
   cosine: {title:'Cosine wave', fields:[{label:'Amplitude A',initial:'1',numeric:true},{label:'Angular frequency k (radians per unit)',initial:'1',numeric:true},{label:'Vertical offset b',initial:'0',numeric:true}]},
   exponential: {title:'Exponential', fields:[{label:'Scale A (−20 to 20)',initial:'1',numeric:true},{label:'Base b (0.25–4)',initial:'2',numeric:true},{label:'Vertical offset c (−20 to 20)',initial:'0',numeric:true}]},
@@ -57,10 +60,11 @@ function graph(kind:GraphKind,input:readonly string[],m:Marks) {
   const trig=kind==='sine'||kind==='cosine';
   const a=decimal(input[0],-20,20), b=decimal(input[1],kind==='exponential'?0.25:trig?0:-20,kind==='exponential'?4:trig?3:20),
     c=kind==='linear'?0:decimal(input[2],-20,20);
-  const f=kind==='linear'?(x:number)=>a*x+b:
+  const d=kind==='cubic'?decimal(input[3],-20,20):0;
+  const f=kind==='cubic'?(x:number)=>((a*x+b)*x+c)*x+d:kind==='linear'?(x:number)=>a*x+b:
     kind==='quadratic'?(x:number)=>a*x*x+b*x+c:
     kind==='exponential'?(x:number)=>a*b**x+c:kind==='cosine'?(x:number)=>a*Math.cos(b*x)+c:(x:number)=>a*Math.sin(b*x)+c;
-  const formula=kind==='linear'?'y = '+tidy(a)+'x'+positiveTerm(b):kind==='quadratic'?'y = '+tidy(a)+'x²'+positiveTerm(b,'x')+positiveTerm(c):
+  const formula=kind==='cubic'?'y = '+tidy(a)+'x³'+positiveTerm(b,'x²')+positiveTerm(c,'x')+positiveTerm(d):kind==='linear'?'y = '+tidy(a)+'x'+positiveTerm(b):kind==='quadratic'?'y = '+tidy(a)+'x²'+positiveTerm(b,'x')+positiveTerm(c):
     kind==='exponential'?'y = '+tidy(a)+' × '+tidy(b)+'^x'+positiveTerm(c):
     'y = '+tidy(a)+(kind==='sine'?' sin(':' cos(')+tidy(b)+'x)'+positiveTerm(c);
   // A fixed x-domain and an explicitly labelled, symmetric y-scale. Every
@@ -82,7 +86,7 @@ function graph(kind:GraphKind,input:readonly string[],m:Marks) {
   }
   m.label('x',right+0.037,center-0.025,0.05,'ink',650);
   m.label('y',middle-0.04,top-0.069,0.04,'ink',650);
-  m.label(formula,0.08,0.03,0.65,'blue',800,24);
+  m.label(formula,0.08,0.03,kind==='cubic'?.87:.65,'blue',800,kind==='cubic'?18:24);
   m.stroke(ys.map((y,i)=>[left+(right-left)*i/120,Math.max(top,Math.min(bottom,center-y/ymax*(bottom-top)/2))]),'blue',1050,1800,4);
   return {
     caption:'This plots '+formula+' from x equals minus five to x equals five. The vertical axis uses a scale from minus '+tidy(ymax)+' to '+tidy(ymax)+'. At x equals zero, y equals '+tidy(f(0))+'.',
@@ -210,9 +214,82 @@ function dualCircuit(kind:Exclude<CircuitKind,'circuit'>,input:readonly string[]
   };
 }
 
+// The final scene also works as a single editable sketch. Earlier steps
+// reveal the setup first, with independent narration and a replayable quiz.
+function experiment(kind:'projectile'|'charging',input:readonly string[]){
+  const m=marks(), title=DIAGRAM_FORMS[kind].title;
+  const steps:TeachingLesson['steps']=[];
+  function step(name:string,caption:string,quiz?:LessonQuiz){
+    const scene=parseDrawingScene({version:1,title:name,elements:m.elements});
+    if(!scene)throw Error('Check the diagram values.');
+    steps.push({scene,caption,...(quiz?{quiz}:{})});
+  }
+  if(kind==='projectile'){
+    const speed=decimal(input[0],1,100), angle=decimal(input[1],5,85);
+    const radians=angle*Math.PI/180;
+    const vx=speed*Math.cos(radians),vy=speed*Math.sin(radians),g=9.81;
+    const flight=2*vy/g,range=vx*flight,height=vy*vy/(2*g);
+    m.label(tidy(speed)+' m/s at '+tidy(angle)+'°',.06,.04,.4,'ink',0,22);
+    m.label('Horizontal '+tidy(vx)+' m/s',.5,.04,.48,'blue',350,19);
+    m.label('Vertical '+tidy(vy)+' m/s',.5,.12,.48,'teal',640,19);
+    m.segment([.095,.79],[.945,.79],'ink',680,'arrow');
+    m.segment([.115,.81],[.115,.23],'ink',770,'arrow');
+    m.label('0',.075,.82,.06,'ink',880);
+    step('Launch velocity','Split the initial velocity into horizontal and vertical parts. Multiply speed by the cosine of the launch angle for horizontal speed, and by the sine for vertical speed. Assume level ground and no air resistance.');
+    // Independently scaled axes keep even very steep or flat flights readable.
+    const arc:Point[]=Array.from({length:101},(_,i)=>{
+      const t=flight*i/100;
+      return [.115+.785*vx*t/range,.79-.46*(vy*t-g*t*t/2)/height];
+    });
+    m.stroke(arc.slice(0,51),'blue',1150,1000,4);
+    m.segment([.5075,.33],[.5075,.79],'teal',2050);
+    m.label('Peak '+tidy(height)+' m',.345,.235,.42,'teal',2220);
+    step('At the peak','Gravity slows upward motion by 9.81 metres per second each second. At '+tidy(flight/2)+' seconds, vertical speed reaches zero. The projectile is still moving horizontally. The axes use different scales.');
+    m.stroke(arc.slice(50),'rose',2400,1000,4);
+    m.label('Range '+tidy(range)+' m',.56,.84,.42,'rose',3400);
+    m.label('Flight '+tidy(flight)+' s',.145,.84,.38,'blue',3500);
+    step(title,'The return to ground takes as long as the rise. Multiply the horizontal speed by '+tidy(flight)+' seconds of flight to get a range of '+tidy(range)+' metres. Height and distance have different scales.',{
+      question:'Which component of velocity is zero at the peak?',choices:['Horizontal only','Vertical only','Both components'],answerIndex:1,
+      explanation:'Gravity acts vertically. Without air resistance the horizontal velocity stays constant.'});
+  }else{
+    const v=decimal(input[0],.1,12),r=decimal(input[1],100,100000),c=decimal(input[2],1,10000);
+    const tauMs=r*c/1000;
+    const time=(ms:number)=>ms<1000?tidy(ms)+' ms':tidy(ms/1000)+' s';
+    m.label('Charging a capacitor',.045,.045,.5,'ink',0,22);
+    m.label('τ = RC = '+time(tauMs),.56,.045,.4,'teal',150);
+    m.segment([.135,.46],[.235,.46],'blue',200);
+    m.segment([.16,.54],[.21,.54],'blue',240);
+    m.label('+',.085,.395,.05,'blue',260);
+    m.label(tidy(v)+' V',.045,.58,.13,'blue',310,18);
+    m.stroke([[.185,.46],[.185,.27],[.29,.27]],'ink',350);
+    resistor(m,.27,.29,.45,600,'rose');
+    m.label(tidy(r)+' Ω',.265,.16,.24,'rose',700,18);
+    m.stroke([[.45,.27],[.475,.27],[.475,.46]],'ink',950);
+    for(const y of [.46,.54])m.segment([.425,y],[.525,y],'violet',1150);
+    m.label(tidy(c)+' µF',.245,.46,.17,'violet',1400,18);
+    m.stroke([[.475,.54],[.475,.78],[.185,.78],[.185,.54]],'ink',1550);
+    step('Time constant','An ideal source charges an initially empty capacitor through a resistor. Multiply resistance in ohms by capacitance in farads. The time constant is '+time(tauMs)+'.');
+    m.segment([.59,.78],[.96,.78],'ink',1850,'arrow');
+    m.segment([.59,.78],[.59,.19],'ink',1950,'arrow');
+    m.label('Voltage',.63,.15,.31,'ink',2100,18);
+    m.label('5τ = '+time(5*tauMs),.705,.81,.28,'ink',2100,18);
+    const curve:Point[]=Array.from({length:101},(_,i)=>[.59+.34*i/100,.78-.50*(1-Math.exp(-i/20))]);
+    m.stroke(curve,'blue',2350,1750,4);
+    m.segment([curve[20][0],.78],curve[20],'teal',3960);
+    m.label('τ',.637,.81,.045,'teal',4100,16);
+    m.label('63.2% at τ',.698,.57,.27,'teal',4250,17);
+    step(title,'Capacitor voltage rises fastest at first. After one time constant it reaches about 63.2 percent, or '+tidy(v*(1-Math.exp(-1)))+' volts. At five time constants it reaches about 99.3 percent of source voltage.',{
+      question:'If resistance doubles and capacitance stays fixed, what happens to the time constant?',choices:['It halves','It stays fixed','It doubles'],answerIndex:2,
+      explanation:'The time constant is the product of resistance and capacitance. Increasing either slows charging.'});
+  }
+  const lesson=parseTeachingLesson({version:1,title,steps});
+  return {scene:lesson.steps.at(-1)!.scene,lesson};
+}
+
 /** Bounded offline generator: allowlisted types, decimal fields, no evaluator or remote access. */
 export function generateDiagram(kind:DiagramKind,input:readonly string[]):{scene:DrawingScene; lesson:TeachingLesson}{
   if(!DIAGRAM_KINDS.includes(kind)||!Array.isArray(input)||input.length!==DIAGRAM_FORMS[kind].fields.length)throw Error('Choose a diagram and fill its required fields.');
+  if(kind==='projectile'||kind==='charging')return experiment(kind,input);
   const m=marks();
   const explanation:{caption:string;quiz:LessonQuiz}=kind==='forces'?forces(input,m):kind==='flow'?flow(input,m):kind==='decision'?decision(input,m):
     kind==='circuit'?circuit(input,m):kind==='series'||kind==='parallel'?dualCircuit(kind,input,m):graph(kind,input,m);

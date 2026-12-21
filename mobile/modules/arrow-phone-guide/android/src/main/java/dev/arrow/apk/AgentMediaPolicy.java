@@ -26,21 +26,28 @@ final class AgentMediaPolicy {
 
     // Voice/UI may suggest an entry point, never a shutter, save or send operation.
     static boolean knownEntry(String entry) {
-        return "capture".equals(entry) || "front-camera".equals(entry) || "pick".equals(entry) || "review".equals(entry);
+        return "capture".equals(entry) || "front-camera".equals(entry) || "rear-camera".equals(entry) || "pick".equals(entry) || "review".equals(entry);
     }
 
     /** One photo, accepted only after the visible camera produces a preview and the user taps. */
-    static final class FrontCapture {
+    static final class LensCapture {
         private static final long LIVE_MS = 90_000L, SHOT_MS = 8_000L;
         private final long opened;
         private long expiry;
+        private int lensEpoch;
         private int stage; // opening, live, shutter requested, image claimed, closed
 
-        FrontCapture(long now) { opened=now; expiry=now+LIVE_MS; }
+        LensCapture(long now) { opened=now; expiry=now+LIVE_MS; }
         boolean live(long now) { return stage<4 && now>=opened && now<expiry; }
         long remaining(long now) { return Math.max(0,expiry-now); }
-        boolean previewFrame(long now) {
-            if(stage!=0 || !live(now)) return false;
+        int lensEpoch() { return lensEpoch; }
+        boolean switchLens(long now) {
+            if(stage!=1 || !live(now)) return false;
+            // Switching consumes the live frame without extending the original deadline.
+            stage=0; lensEpoch++; return true;
+        }
+        boolean previewFrame(int epoch,long now) {
+            if(epoch!=lensEpoch || stage!=0 || !live(now)) return false;
             stage=1; return true;
         }
         boolean shutter(long now) {
@@ -60,11 +67,11 @@ final class AgentMediaPolicy {
 
     // For JPEG, Camera2 uses clockwise rotation; Android Display returns the
     // opposite of OrientationEventListener's angle used in the camera docs.
-    static int frontJpegRotation(int sensorDegrees,int displayDegrees) {
-        return Math.floorMod(sensorDegrees+displayDegrees,360);
+    static int jpegRotation(boolean rear,int sensorDegrees,int displayDegrees) {
+        return Math.floorMod(sensorDegrees+(rear?-displayDegrees:displayDegrees),360);
     }
 
-    static int[] fitFrontPreview(int sourceWidth,int sourceHeight,int maxWidth,int maxHeight,
+    static int[] fitPreview(int sourceWidth,int sourceHeight,int maxWidth,int maxHeight,
         int sensorDegrees,int displayDegrees) {
         boolean swap=Math.floorMod(sensorDegrees-displayDegrees,180)!=0;
         int w=swap?sourceHeight:sourceWidth, h=swap?sourceWidth:sourceHeight;

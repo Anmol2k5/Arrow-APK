@@ -94,7 +94,7 @@ final class MediaReviewCheck {
         }
     }
 
-    /** Real Camera2 via AVD's synthetic front lens. No physical host webcam is used. */
+    /** Real Camera2 via AVD's synthetic front and rear lenses. No physical host webcam is used. */
     static void runFrontCamera(Instrumentation inst, Context app) throws Exception {
         if (!PKG.equals(app.getPackageName()) || Build.VERSION.SDK_INT<33 ||
             app.checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_DENIED)
@@ -118,10 +118,27 @@ final class MediaReviewCheck {
                 throw new AssertionError("The permission grant opened the camera without a new tap");
             lens=openFront(inst,review,launches);
             launches=null;
+            tap(inst,lens,"Switch to rear camera");
+            awaitText(inst,lens,"Rear camera is live.",false);
+            tap(inst,lens,"Switch to front camera");
+            awaitText(inst,lens,"Front camera is live.",false);
             tap(inst,lens,"Cancel camera");lens=null;
             awaitText(inst,review,"Front camera canceled;",false);
             if(createdSince(resolver,start)!=null)
-                throw new AssertionError("Cancel published an image");
+                throw new AssertionError("Lens switching or cancel published an image");
+            launches=inst.addMonitor(cls,null,false);
+            tap(inst,review,"Open rear camera");
+            lens=inst.waitForMonitorWithTimeout(launches,17000);
+            launches=null;
+            if(lens==null)throw new AssertionError("Rear camera Activity did not open");
+            awaitText(inst,lens,"Rear camera is live.",false);
+            tap(inst,lens,"Take photo");
+            awaitText(inst,review,"Review this ",false);
+            lens=null;
+            tap(inst,review,"Discard preview");
+            awaitText(inst,review,"Preview removed.",false);
+            if(createdSince(resolver,start)!=null)
+                throw new AssertionError("Unpublished rear preview left a public image");
             launches=inst.addMonitor(cls,null,false);
             lens=openFront(inst,review,launches);
             launches=null;

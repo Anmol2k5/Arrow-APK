@@ -86,9 +86,18 @@ export function phoneCommand(input: unknown, picked: PickedApp | null = null): P
 
 export const YOUTUBE_QUERY_LIMIT = 100;
 // A search is a separate destination plus reviewed data, never a free-form URI.
-export function youtubeSearch(query: unknown): PhoneCommand | null {
+function validQuery(query: unknown): query is string {
   if (typeof query !== 'string' || !query || query.length > YOUTUBE_QUERY_LIMIT || query.trim() !== query ||
-    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\ud800-\udfff]/u.test(query)) return null;
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\ud800-\udfff]/u.test(query)) return false;
+  return true;
+}
+export function chromeSearch(query: unknown): PhoneCommand | null {
+  if (!validQuery(query)) return null;
+  return { target: 'chrome-search', title: 'Chrome search', expectedPackage: 'com.android.chrome',
+    query, effect: 'Open Google Search in Chrome. Google and Chrome may save these words to your account. Use only non-private search terms.' };
+}
+export function youtubeSearch(query: unknown): PhoneCommand | null {
+  if (!validQuery(query)) return null;
   return { target: 'youtube-search', title: 'YouTube search', expectedPackage: 'com.google.android.youtube',
     query, effect: 'Open YouTube search results. YouTube may send these words to its servers or save them to your account. Arrow will not select or play a video.' };
 }
@@ -99,8 +108,31 @@ export function spokenYouTubeDraft(input: unknown): string | null {
   const text = input.trim();
   const english = /^(?:please )?search (?:youtube|you tube) for (.+)$/iu.exec(text);
   const hindi = /^(?:youtube|you tube|यूट्यूब|यू ट्यूब) (?:par|pe|पर|पे) (.+?) (?:search karo|सर्च करो|खोजो)$/iu.exec(text);
-  const query = (english?.[1] ?? hindi?.[1])?.trim();
+  const combined = /^(?:youtube|you tube|यूट्यूब|यू ट्यूब) (?:kholo aur|खोलो और) (.+?) (?:search karo|सर्च करो|खोजो)$/iu.exec(text);
+  const open = /^open youtube and search (?:for )?(.+)$/iu.exec(text);
+  const query = (english?.[1] ?? hindi?.[1] ?? combined?.[1] ?? open?.[1])?.trim();
   return youtubeSearch(query)?.query ?? null;
+}
+export function spokenChromeDraft(input: unknown): string | null {
+  if (typeof input !== 'string' || input.length > PHONE_COMMAND_LIMIT || UNSAFE.test(input)) return null;
+  const text = input.trim();
+  const english = /^(?:please )?(?:search (?:in )?chrome for|open chrome and search(?: for)?) (.+)$/iu.exec(text);
+  const hindi = /^(?:chrome|क्रोम) (?:mein|me|par|pe|में|पर|पे|kholo aur|खोलो और) (.+?) (?:search karo|सर्च करो|खोजो)$/iu.exec(text);
+  return chromeSearch((english?.[1] ?? hindi?.[1])?.trim())?.query ?? null;
+}
+
+// Keep the name as a reminder for the user. It is never a contact ID or part of EXTRA_TEXT.
+export type WhatsAppDraft = Readonly<{ contact: string; text: string }>;
+export function whatsappDraft(input: unknown): WhatsAppDraft | null {
+  if (typeof input !== 'string' || input.length > PHONE_COMMAND_LIMIT || UNSAFE.test(input)) return null;
+  const line = input.trim().normalize('NFC');
+  const match = /^(?:whatsapp|व्हाट्सएप|व्हाट्सऐप) (?:mein|me|par|में|पर) (.+?) (?:ko|को) (?:message draft karo|मैसेज ड्राफ्ट करो) (?:ki|कि) (.+)$/iu.exec(line)
+    ?? /^draft (?:a )?whatsapp message to (.+?)(?:[:,] | saying )(.+)$/iu.exec(line);
+  if (!match) return null;
+  const contact = match[1].trim(), text = match[2].trim();
+  if (!/^\p{L}[\p{L}\p{M} '-]{0,47}$/u.test(contact) || /(?:^| )(?:and|or|aur|और|या)(?: |$)/iu.test(contact)
+      || !text || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|\b(?:otp|password|passcode|cvv|pin|bearer)\b|पासवर्ड|ओटीपी|\p{N}{4,}/iu.test(text)) return null;
+  return { contact, text };
 }
 export function previewToken(raw: unknown): string | null {
   try { const token = value(raw,'token'); return typeof token === 'string' && UUID.test(token) ? token : null; } catch { return null; }

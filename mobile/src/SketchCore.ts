@@ -3,6 +3,7 @@
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
 import { BOARD_H, BOARD_W, drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 
+import { makeMark, sketchScene } from "./sketchEditor.ts";
 import { INK_PROMPT, InkStream, parseInk } from './liveInk.ts';
 
 export type SketchForm = {liveInk?:boolean; prompt:string; relay:string; token:string; provider:AssistantProvider};
@@ -176,9 +177,50 @@ function transform(mark:DrawingElement,op:Extract<SketchOperation,{kind:'resize'
   if('x1' in mark)return {...mark,x1,y1,x2,y2};
   return {...mark,x:Math.min(x1,x2),y:Math.min(y1,y2),w:Math.abs(x1-x2),h:Math.abs(y1-y2)};
 }
+/** Voice and typed commands share one preview. A location names a cell of
+ * the board, never an Android screen coordinate. Only a single shape fits
+ * this grammar, so ambiguous dictation cannot trigger multiple edits. */
+function newShape(source:DrawingScene,command:string){
+  if(!command||command.length>120||INVALID_TEXT.test(command))return null;
+  const phrase=normalize(command);
+  const match=/^(?:draw|add) (?:an? )?(.+)$/.exec(phrase)??/^(?:एक |ek )?(.+) (?:बनाओ|banao)$/.exec(phrase);
+  if(!match)return null;
+  const zones:Record<string,Point>={
+    'top left':[.2,.2],top:[.5,.2],'top right':[.8,.2],left:[.2,.5],center:[.5,.5],right:[.8,.5],
+    'bottom left':[.2,.8],bottom:[.5,.8],'bottom right':[.8,.8],
+    'ऊपर':[.5,.2],'नीचे':[.5,.8],'बीच में':[.5,.5],'बाईं ओर':[.2,.5],'दाईं ओर':[.8,.5],
+  };
+  let words=match[1],zone='center';
+  for(const name of Object.keys(zones).sort((a,b)=>b.length-a.length)){
+    const suffix=[' at the ',' in the ',' on the ',' at ',' in ',' on ',' '].find(p=>words.endsWith(p+name));
+    if(suffix){zone=name;words=words.slice(0,-(suffix+name).length);break;}
+    if(words.startsWith(name+' ')){zone=name;words=words.slice(name.length+1);break;}
+  }
+  let color:DrawingColor='blue';
+  const prefix=names.flatMap(([c,aliases])=>aliases.map(alias=>({c,alias})))
+    .filter(a=>words.startsWith(a.alias+' ')).sort((a,b)=>b.alias.length-a.alias.length)[0];
+  if(prefix){color=prefix.c;words=words.slice(prefix.alias.length+1);}
+  const shapes=[
+    ['circle','गोला','वृत्त','gola'],['square','वर्ग'],['rectangle','box','आयत'],
+    ['arrow','तीर','teer'],['line','रेखा','लाइन'],['triangle','त्रिभुज'],
+  ];
+  const i=shapes.findIndex(aliases=>aliases.includes(words));
+  if(i<0)throw Error('Try “draw a blue circle at the top left” or “लाल तीर बनाओ”.');
+  const [x,y]=zones[zone],dx=i<2?45/BOARD_W:.115,dy=45/BOARD_H;
+  const points:Point[]=i===5?[[x,y-dy],[x+dx,y+dy],[x-dx,y+dy],[x,y-dy]]:
+    i===3||i===4?[[x-dx,y],[x+dx,y]]:[[x-dx,y-dy],[x+dx,y+dy]];
+  const tool=(['ellipse','rect','rect','arrow','line','pen'] as const)[i];
+  const mark=makeMark(source,tool,points,color,4);
+  if(!mark)throw Error('No more room for shapes on this sketch.');
+  const result=parseDrawingScene({...source,elements:[...source.elements,{...mark,startMs:drawingDurationMs(source),durationMs:850}]});
+  if(!result)throw Error('This sketch is too long for another mark.');
+  return {result,nextId:mark.id,summary:'Add a '+color+' '+shapes[i][0]+' ('+zone+')?'};
+}
 export function prepareSketchEdit(scene:DrawingScene,id:string|null,command:string):SketchEditReview{
-  const source=parseDrawingScene(scene);
+  const source=sketchScene(scene);
   if(!source)throw Error('Check the drawing first.');
+  const added=newShape(source,command);
+  if(added)return Object.freeze({scene,id,...added});
   const resolved=resolveEdit(source.elements,id,command);
   if(!resolved)throw Error('Try “make the first arrow red”, “move it left”, “duplicate”, or “इसे बड़ा करो”.');
   const {mark,op}=resolved;

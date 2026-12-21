@@ -1,9 +1,10 @@
+import type {TeachingSpeed} from './teachingPlayback.ts';
 // Native owns synthesis. Matching native events, not estimated durations, drive the
 // cue and completion. The caller may run silent animation when it explicitly chooses.
 type Language = 'en-IN' | 'hi-IN';
 export type LessonSpeech = 'done'|'stopped'|'unavailable';
 export interface NativeLessonSpeech {
-  speak(text:string,locale:Language,rate:1,voice:null,id:number):Promise<boolean>;
+  speak(text:string,locale:Language,rate:TeachingSpeed,voice:null,id:number):Promise<boolean>;
   stopLessonSpeech(id:number):Promise<void>;
   addListener(event:'onVoiceProgress',callback:(event:unknown)=>void):{remove():void};
 }
@@ -35,7 +36,7 @@ export function lessonSpeechSession(native:NativeLessonSpeech|null,foreground:()
   };
   return {
     available:!!native,
-    speak(caption:string,locale:Language,onStart:()=>void,onRange?:(start:number,end:number)=>void):Promise<LessonSpeech>{
+    speak(caption:string,locale:Language,onStart:()=>void,onRange?:(start:number,end:number)=>void,rate:TeachingSpeed=1):Promise<LessonSpeech>{
       stop();
       if(disposed||!foreground()) return Promise.resolve('stopped');
       if(!native||!caption.trim()||caption!==caption.trim()||caption.length>320||!['en-IN','hi-IN'].includes(locale)) return Promise.resolve('unavailable');
@@ -45,7 +46,7 @@ export function lessonSpeechSession(native:NativeLessonSpeech|null,foreground:()
         // Native enforces exact offline/non-network voice, foreground activity, timeout
         // and activity destruction cleanup. No microphone, HTTP or recording request.
         try {
-          void native.speak(caption,locale,1,null,cue.id).then(ok=>finish(cue,
+          void native.speak(caption,locale,rate,null,cue.id).then(ok=>finish(cue,
             !foreground()?'stopped':(ok&&cue.started?'done':'unavailable')),e=>finish(cue,
               !foreground()||e?.code==='VOICE_CANCELED'?'stopped':'unavailable'));
         } catch { finish(cue,'unavailable'); }

@@ -1,7 +1,8 @@
 // Single owner for play, drawing time, caption and audio completion. All callbacks
 // carry the current epoch: Stop / Seek / replacement always wins over late speech.
 export type TeachingLanguage = 'en-IN'|'hi-IN';
-type Speech = { available:boolean; speak(text:string, lang:TeachingLanguage, onStart:()=>void, onRange?:(start:number,end:number)=>void):Promise<'done'|'stopped'|'unavailable'>; stop():void };
+export type TeachingSpeed = 0.85 | 1 | 1.2;
+type Speech = { available:boolean; speak(text:string, lang:TeachingLanguage, onStart:()=>void, onRange?:(start:number,end:number)=>void,rate?:TeachingSpeed):Promise<'done'|'stopped'|'unavailable'>; stop():void };
 export type TeachingFrame = {word?:readonly [number,number];index:number; timeMs:number; status:'ready'|'startingVoice'|'playing'|'waitingVoice'|'paused'|'finished'|'voiceError'};
 export type TeachingBeat = {caption:string; durationMs:number};
 const READY:TeachingFrame={index:0,timeMs:0,status:'ready'};
@@ -14,6 +15,7 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
   if (!beats.length || beats.length>64 || beats.some(s=>!Number.isFinite(s.durationMs)||s.durationMs<0||s.durationMs>180_000||!s.caption.trim()))
     throw Error('No playable lesson.');
   let frame={...READY},epoch=0,origin=0,startedAt=0,utteranceDone=false,voiceMode=false,lang:TeachingLanguage='en-IN',closed=false;
+  let speed:TeachingSpeed=1,stepOnly=false;
   let wordCeiling:number|null=null;
   const duration=()=>Math.max(600,beats[frame.index].durationMs);
   function update(f:Partial<TeachingFrame>) {if(!closed){frame={...frame,...f};emit({...frame});}}
@@ -29,12 +31,12 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
     if(closed)return;
     const active=frame.status==='playing'||frame.status==='waitingVoice'||frame.status==='startingVoice';
     if(!active)return;
-    const pos=frame.status==='playing'?Math.min(duration(),wordCeiling??duration(),Math.max(frame.timeMs,time()-origin)):frame.timeMs;
+    const pos=frame.status==='playing'?Math.min(duration(),wordCeiling??duration(),Math.max(frame.timeMs,(time()-origin)*speed)):frame.timeMs;
     invalidate();update({timeMs:pos,status:'paused'});
   }
   function begin(index:number, mode:boolean, offset:number) {
     invalidate();
-    const g=epoch;voiceMode=mode;startedAt=time();origin=startedAt-offset;utteranceDone=!mode;
+    const g=epoch;voiceMode=mode;startedAt=time();origin=startedAt-offset/speed;utteranceDone=!mode;
     update({index,timeMs:offset,status:mode?'startingVoice':'playing'});
     if(!mode)return;
     const reject=()=>{if(!closed&&epoch===g){invalidate();update({status:'voiceError'});}};
@@ -53,17 +55,17 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
       // advance to that word's end, but never run ahead into the next phrase.
       wordCeiling=Math.max(frame.timeMs,duration()*end/length);
       const cursor=Math.max(frame.timeMs,duration()*start/length);
-      origin=time()-cursor;update({timeMs:cursor,word:[start,end]});
-    }).then(result=>{
+      origin=time()-cursor/speed;update({timeMs:cursor,word:[start,end]});
+    },speed).then(result=>{
       if(closed||epoch!==g)return;
       if(result!=='done'||frame.status==='startingVoice'){reject();return;}
-      if(wordCeiling!==null){wordCeiling=null;origin=time()-frame.timeMs;}
+      if(wordCeiling!==null){wordCeiling=null;origin=time()-frame.timeMs/speed;}
       utteranceDone=true;if(frame.status==='waitingVoice')tick();
     },reject);}catch{reject();}
   }
-  function play(mode:boolean,language:TeachingLanguage='en-IN'){
+  function play(mode:boolean,language:TeachingLanguage='en-IN',rate:TeachingSpeed=1,onlyCurrent=false){
     if(closed||['startingVoice','waitingVoice','playing'].includes(frame.status))return;
-    lang=language;
+    lang=language;stepOnly=onlyCurrent;speed=[0.85,1,1.2].includes(rate)?rate:1;
     const index=frame.status==='finished'?0:frame.index;
     // Android TTS has no portable seek-to-word; restart this sentence and its ink
     // together when resuming narration rather than drawing the wrong explanation.
@@ -78,9 +80,10 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
       }
     }
     if(frame.status!=='playing'&&frame.status!=='waitingVoice')return;
-    const next=Math.max(frame.timeMs,Math.min(wordCeiling??duration(),duration(),Math.max(0,now-origin)));
+    const next=Math.max(frame.timeMs,Math.min(wordCeiling??duration(),duration(),Math.max(0,(now-origin)*speed)));
     if(next<duration()){if(next!==frame.timeMs)update({timeMs:next});return;}
     if(!utteranceDone){if(frame.status!=='waitingVoice')update({timeMs:duration(),status:'waitingVoice'});return;}
+    if(stepOnly){invalidate();update({status:'paused',timeMs:duration()});return;}
     if(frame.index===beats.length-1){invalidate();update({status:'finished',timeMs:duration()});return;}
     begin(frame.index+1,voiceMode,0);
   }

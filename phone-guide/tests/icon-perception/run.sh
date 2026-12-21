@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline evaluation: rasterizes independently authored system icon artwork at runtime.
-# No third-party artwork, training images or labels are packaged into the APK.
+# These test fixtures stay outside the APK. The classifier ships licensed Material exemplars.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 theme="${ADWAITA_ICON_ROOT:-/usr/share/icons/Adwaita}"
@@ -10,12 +10,15 @@ mkdir -p "$work/classes" "$work/images"
 fixtures=(
  'SEARCH actions/system-search' 'BACK actions/go-previous' 'CLOSE ui/window-close'
  'ADD actions/list-add' 'PAUSE actions/media-playback-pause' 'PLAY actions/media-playback-start'
- 'UNKNOWN actions/document-save' 'UNKNOWN actions/edit-delete' 'UNKNOWN actions/edit-copy'
- 'UNKNOWN actions/mail-send' 'UNKNOWN actions/go-home' 'MENU actions/open-menu'
+ 'SAVE actions/document-save' 'DELETE actions/edit-delete' 'UNKNOWN actions/edit-copy'
+ 'SEND actions/mail-send' 'HOME actions/go-home' 'MENU actions/open-menu'
  'MORE actions/view-more' 'MORE actions/view-more-horizontal' 'MICROPHONE devices/audio-input-microphone'
  'UNKNOWN status/microphone-disabled' 'UNKNOWN actions/list-remove' 'UNKNOWN actions/edit-find-replace'
  'UNKNOWN status/dialog-information'
- 'UNKNOWN actions/view-refresh' 'UNKNOWN ui/checkbox-checked' 'UNKNOWN ui/radio'
+ 'NEXT actions/media-skip-forward' 'PREVIOUS actions/media-skip-backward'
+ 'FULLSCREEN actions/view-fullscreen' 'EDIT actions/document-edit'
+ 'UNKNOWN actions/edit-paste' 'UNKNOWN actions/edit-cut' 'UNKNOWN actions/go-down'
+ 'REFRESH actions/view-refresh' 'UNKNOWN ui/checkbox-checked' 'UNKNOWN ui/radio'
 )
 raster() {
  local f="$1" output="$2"
@@ -37,7 +40,7 @@ for spec in "${fixtures[@]}";do
 done
 javac=(java -m jdk.compiler/com.sun.tools.javac.Main)
 if command -v javac >/dev/null; then javac=(javac);fi
-"${javac[@]}" -source 17 -target 17 -d "$work/classes" phone-guide/src/dev/arrow/phone/{IconPerception,ScreenReadRevision}.java phone-guide/tests/icon-perception/{Corpus,Guards}.java
+"${javac[@]}" -source 17 -target 17 -d "$work/classes" phone-guide/src/dev/arrow/phone/{IconPerception,IconExemplars,ScreenReadRevision}.java phone-guide/tests/icon-perception/{Corpus,Guards}.java
 java -ea -cp "$work/classes" dev.arrow.phone.Guards
 java -Djava.awt.headless=true -ea -cp "$work/classes" dev.arrow.phone.Corpus "$work"/images/*.png
 
@@ -49,4 +52,10 @@ if [[ -n "${ARROW_ICON_ANDROID_PLATFORM:-}" ]];then
  done
  echo "Independent Android SDK platform vector evaluation:"
  java -Djava.awt.headless=true -Dicon.expectedPositive=16 -ea -cp "$work/classes" dev.arrow.phone.Corpus "$work"/sdk-images/*.png
+fi
+
+if [[ -n "${ARROW_ICON_PACKAGE:-}" ]];then
+ python3 phone-guide/tests/icon-perception/build_exemplars.py "$ARROW_ICON_PACKAGE" "$work/sharp"
+ echo "Material sharp style evaluation (related to reference artwork):"
+ java -Djava.awt.headless=true -Dicon.requireCoverage=true -ea -cp "$work/classes" dev.arrow.phone.Corpus "$work"/sharp/*.png
 fi

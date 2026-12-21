@@ -1,5 +1,7 @@
 # Arrow Android Phone Agent acceptance
 
+For the later Overlay edition with opt-in Auto search and scroll, see [current session modes](phone-agent.md). The evidence below records the earlier reviewed-only implementation.
+
 The expansion starts from the published `f233652ac9fe0f014265a57d31bfaf331a22c573`
 (tree `e8e5fc1d65b13f7ff10d74a5546563e534bf13a2`), not `55510ba`. The earlier
 checkpoint is its parent; the difference is 80 files. The exact baseline was

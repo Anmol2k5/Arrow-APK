@@ -27,7 +27,7 @@ public final class AgentMediaActivity extends Activity {
     private final Runnable expire = () -> clear("Review expired. Take or choose a new photo.");
     private TextView status;
     private ImageView image;
-    private Button camera, front, pick, save, share, discard;
+    private Button camera, front, rear, pick, save, share, discard;
     private int sequence=PERMISSION, pending;
     private boolean internalCameraPending;
     private final Runnable emergencyStop=()->{
@@ -82,10 +82,11 @@ public final class AgentMediaActivity extends Activity {
         title.setText("Camera & photos");title.setTextSize(24);title.setTypeface(Typeface.DEFAULT_BOLD);
         panel.addView(title);
         TextView detail=new TextView(this);
-        detail.setText("Use Android’s camera, Arrow’s front-camera preview, or choose one image. Review a JPEG copy up to 2048 pixels per side. Arrow removes original metadata. The external camera app may keep its own copy.");
+        detail.setText("Use Android’s camera, Arrow’s front or rear camera, or choose one image. Review a JPEG copy up to 2048 pixels per side. Arrow removes original metadata. The external camera app may keep its own copy.");
         panel.addView(detail);
         camera=button(panel,"Open camera",()->choose("capture"));
         front=button(panel,"Open front camera",()->choose("front-camera"));
+        rear=button(panel,"Open rear camera",()->choose("rear-camera"));
         pick=button(panel,"Choose one photo",()->choose("pick"));
         status=new TextView(this); status.setTextSize(16);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -101,6 +102,7 @@ public final class AgentMediaActivity extends Activity {
         String entry=getIntent().getStringExtra("photo-entry");
         String hint="capture".equals(entry)?"To take a photo, tap Open camera, then use the camera shutter.":
             "front-camera".equals(entry)?"To use the front lens, tap Open front camera, then Take photo. Nothing is saved until review.":
+            "rear-camera".equals(entry)?"To use the rear lens, tap Open rear camera, then Take photo. Nothing is saved until review.":
             "pick".equals(entry)?"To select a photo, tap Choose one photo. Nothing will be shared automatically.":
             "Nothing selected.";
         clear(state==null?hint:"Review cleared. Please select again.");
@@ -112,6 +114,7 @@ public final class AgentMediaActivity extends Activity {
         for(Button b:new Button[]{save,share,discard}) b.setVisibility(has?View.VISIBLE:View.GONE);
         camera.setEnabled(!busy && !has);
         front.setEnabled(!busy && !has);
+        rear.setEnabled(!busy && !has);
         pick.setEnabled(!busy && !has);
         save.setEnabled(!busy && !saved);
         share.setEnabled(!busy);
@@ -136,9 +139,10 @@ public final class AgentMediaActivity extends Activity {
     }
     private void choose(String source){
         if(reviewed!=null || sequence>=65000) return;
-        boolean frontCamera="front-camera".equals(source);
-        boolean capture=frontCamera || "capture".equals(source);
-        if(capture && (frontCamera || cameraDeclared()) && checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+        boolean rearCamera="rear-camera".equals(source);
+        boolean builtInCamera=rearCamera || "front-camera".equals(source);
+        boolean capture=builtInCamera || "capture".equals(source);
+        if(capture && (builtInCamera || cameraDeclared()) && checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.CAMERA},PERMISSION);
             return;
         }
@@ -147,18 +151,19 @@ public final class AgentMediaActivity extends Activity {
             Intent intent;
             if(capture){
                 output=AgentMediaProvider.create(this,null);
-                if(frontCamera) intent=new Intent(this,ArrowFrontCameraActivity.class).putExtra("photo-output",output);
+                if(builtInCamera) intent=new Intent(this,ArrowFrontCameraActivity.class).putExtra("photo-output",output)
+                    .putExtra("rear-lens",rearCamera);
                 else intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                     .putExtra(MediaStore.EXTRA_OUTPUT,output)
                     .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                if(!frontCamera)intent.setClipData(ClipData.newRawUri("Camera output",output));
+                if(!builtInCamera)intent.setClipData(ClipData.newRawUri("Camera output",output));
             }else{
                 intent=Build.VERSION.SDK_INT>=33 ? new Intent(MediaStore.ACTION_PICK_IMAGES) :
                     new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("image/*");
             }
             if(!gate.begin(code,SystemClock.elapsedRealtime()))throw new IllegalStateException();
-            pending=code;internalCameraPending=frontCamera;
+            pending=code;internalCameraPending=builtInCamera;
             startActivityForResult(intent,code);
         }catch(Exception failed){
             gate.receive(code,SystemClock.elapsedRealtime());

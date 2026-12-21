@@ -5,7 +5,7 @@ import { DrawingBoard, DrawingDescription } from './DrawingBoard';
 import { drawingDurationMs } from './drawingScene';
 import { createTeachingNarrator } from './teachingNarration';
 import { demoTeachingLesson, type TeachingLesson } from './teachingLesson';
-import { createTeachingPlayback, teachingDrawingTime, type TeachingFrame, type TeachingLanguage } from './teachingPlayback';
+import { createTeachingPlayback, teachingDrawingTime, type TeachingFrame, type TeachingSpeed, type TeachingLanguage } from './teachingPlayback';
 import { TeachingRequestPanel } from './TeachingRequestPanel';
 import { TeachingInkOverlay } from './TeachingInkOverlay';
 import { TeachButton } from './TeachingControls';
@@ -22,6 +22,7 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
 }){
   const {colors:c}=useArrowTheme(),[lesson,setLesson]=useState<TeachingLesson>(()=>initial??demoTeachingLesson());
   const [source,setSource]=useState<LessonOrigin>(initial?'ai':'demo'),[language,setLanguage]=useState<TeachingLanguage>(locale);
+  const [speed,setSpeed]=useState<TeachingSpeed>(1);
   const [frame,setFrame]=useState<TeachingFrame>(initialFrame),[reduce,setReduce]=useState(false);
   const [ink,setInk]=useState(false),[lines,setLines]=useState<Record<number,readonly InkLine[]>>({});
   const [answers,setAnswers]=useState<Record<number,number>>({});
@@ -118,10 +119,17 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
         </View>
       </Pressable>
       <View style={row}>{run?<TeachButton label="Pause lesson" primary onPress={()=>clock.current?.pause()}/>:<>
-        <TeachButton label="Play silently" primary onPress={()=>{if(foreground()){setInk(false);clock.current?.play(false,language);}}}/>
-        <TeachButton label="Play with narration" onPress={()=>{if(foreground()){setInk(false);clock.current?.play(true,language);}}}/>
-      </>}<TeachButton label="Replay this step" onPress={()=>{select(i);if(foreground())clock.current?.play(false,language);}}/>
+        <TeachButton label="Play silently" primary onPress={()=>{if(foreground()){setInk(false);clock.current?.play(false,language,speed);}}}/>
+        <TeachButton label="Play with narration" onPress={()=>{if(foreground()){setInk(false);clock.current?.play(true,language,speed);}}}/>
+      </>}<TeachButton label="Replay this step" onPress={()=>{select(i);if(foreground())clock.current?.play(false,language,speed,true);}}/>
         <TeachButton label="Show completed drawing" disabled={beatDone&&!run} onPress={()=>select(i,duration)}/></View>
+      <View style={row}>
+        <TeachButton label="Replay step with narration" onPress={()=>{select(i);if(foreground())clock.current?.play(true,language,speed,true);}}/>
+        <TeachButton label="Replay entire lesson" onPress={()=>{select(0);if(foreground())clock.current?.play(false,language,speed);}}/>
+      </View>
+      <Text style={body}>Drawing and narration speed</Text>
+      <View style={row}>{([0.85,1,1.2] as const).map(rate=><TeachButton key={rate} selected={speed===rate} disabled={run}
+        label={rate+'×'} onPress={()=>{if(foreground()&&!run)setSpeed(rate);}}/>)}</View>
       <Text style={body}>Voice selection also sets the language for new AI lessons; it does not translate an existing caption. Narrated playback uses an installed offline voice. After a pause, narration restarts the selected sentence and drawing together.</Text>
       <View style={row}>{(['en-IN','hi-IN'] as const).map(l=><TeachButton key={l} label={l==='hi-IN'?'Hindi voice':'English voice'} selected={l===language} disabled={run} onPress={()=>{if(foreground())setLanguage(l);}}/>)}</View>
       <Text accessibilityRole="header" style={{...text,fontWeight:'700'}}>Lesson steps</Text>

@@ -1,15 +1,34 @@
 package dev.arrow.apk;
 
-/** Short-lived, single-use handoff only. Never stores speech; a wake is not an action grant. */
+/** In-memory listening grant and one-use handoff. Neither one authorizes a command. */
 final class WakeHandoff {
+  static final long OFFER_MS=15_000, RETURN_MS=180_000;
+  static final class Window {
+    private final long start;
+    final boolean continuous;
+    Window(long now,boolean continuous){this.start=now;this.continuous=continuous;}
+    long remaining(long now){
+      if(start<0||now<start)return 0;
+      return continuous?Long.MAX_VALUE:Math.max(0,30*60_000L-(now-start));
+    }
+    boolean valid(long now){return remaining(now)>0;}
+  }
+
   private long detectedAt=-1, consumedAt=-1;
   synchronized void detected(long now){detectedAt=now;consumedAt=-1;}
   synchronized boolean take(long now,boolean unlocked){
     if(!unlocked){clear();return false;}
-    if(!within(now,detectedAt,15_000)){if(detectedAt>=0)clear();return false;}
+    if(!within(now,detectedAt,OFFER_MS)){if(detectedAt>=0)clear();return false;}
     detectedAt=-1;consumedAt=now;return true;
   }
-  synchronized boolean returnAllowed(long now){return within(now,consumedAt,180_000);}
+  /** Only an unanswered offer in the same continuous session can return to passive KWS. */
+  synchronized boolean reclaimUnused(Window window,long now){
+    if(window==null||!window.continuous||!window.valid(now)||detectedAt<0||
+        now<detectedAt||now-detectedAt<OFFER_MS)return false;
+    clear();
+    return true;
+  }
+  synchronized boolean returnAllowed(long now){return within(now,consumedAt,RETURN_MS);}
   synchronized void clear(){detectedAt=consumedAt=-1;}
   private static boolean within(long now,long start,long duration){return start>=0&&now>=start&&now-start<duration;}
 }

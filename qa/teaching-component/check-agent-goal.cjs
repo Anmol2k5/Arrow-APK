@@ -65,6 +65,13 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    assert.equal(launches.length,2);assert.equal(launches[1][2],'assist');
    await press('Close and clear agent plan');await press('Open Phone Agent');await press('Choose app for agent');
    assert.match(text(ui.root),/Guide only: Arrow points out the region/);
+   await press('Auto search and scroll');
+   await press('Add scroll forward');
+   await press('Review agent plan');
+   assert.match(text(ui.root),/Allow automatic scrolling/);
+   assert.equal(launches.length,2);
+   await press('Allow this plan and start Auto');
+   assert.equal(launches[2][2],'automatic');
    console.log('PASS Production Phone Agent panel: app picker → exact provider request → editable steps → separate reviewed native launch (simulated provider and native boundary).');
  }finally{await R.act(async()=>ui.unmount());}
 })().catch(e=>{console.error(e);process.exitCode=1;});

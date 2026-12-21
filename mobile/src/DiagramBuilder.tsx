@@ -15,7 +15,8 @@ export function DiagramBuilder({onInsert,buttonLabel='Insert drawing',active=tru
   return <View style={{gap:8}}>
     <Text accessibilityRole="header" style={{color:c.text,fontWeight:'700'}}>Build a diagram offline</Text>
     <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{DIAGRAM_KINDS.map(k=><TeachButton key={k} label={DIAGRAM_FORMS[k].title} selected={k===kind} disabled={!active} onPress={()=>select(k)} />)}</View>
-    {['linear','quadratic','sine','cosine','exponential'].includes(kind)?<Text style={{color:c.muted}}>Graphs use x from −5 to 5. Coefficients are −20 to 20. Trig frequency is 0 to 3; exponential base is 0.25 to 4.</Text>:null}
+    {['linear','quadratic','cubic','sine','cosine','exponential'].includes(kind)?<Text style={{color:c.muted}}>Graphs use x from −5 to 5. Coefficients are −20 to 20. Trig frequency is 0 to 3; exponential base is 0.25 to 4.</Text>:null}
+    {kind==='projectile'&&<Text style={{color:c.muted}}>Level ground, constant gravity, no air resistance. Height and distance use separate scales.</Text>}
     {form.fields.map((f,i)=><View key={f.label} style={{gap:5}}>
       <Text style={{color:c.text}}>{f.label}</Text>
       <TextInput accessibilityLabel={f.label} editable={active} value={values[i]} onChangeText={x=>{
@@ -27,7 +28,7 @@ export function DiagramBuilder({onInsert,buttonLabel='Insert drawing',active=tru
     {!!error&&<Text accessibilityLiveRegion="polite" style={{color:c.error}}>{error}</Text>}
     {result&&<>
       <View style={{aspectRatio:16/9}}><DrawingBoard scene={result.scene} timeMs={drawingDurationMs(result.scene)}/></View>
-      <Text style={{color:c.text}}>{result.lesson.steps[0].caption}</Text>
+      <Text style={{color:c.text}}>{result.lesson.steps.at(-1)!.caption}</Text>
       <TeachButton label={buttonLabel} primary disabled={!active} onPress={()=>{if(active)onInsert(result.scene,result.lesson);}}/>
     </>}
   </View>;

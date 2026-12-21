@@ -103,3 +103,31 @@ test('only the chosen named slot is renamed, survives reopen, and changed names 
  assert.deepEqual(await two.load(id),{version:1,name:'New name',origin:'ai',locale:'hi-IN',savedAt:6,lesson:l});
  assert.equal((await two.load(other)).name,'Other');
 });
+
+test('cubic samples honor all four coefficients and bound inputs',()=>{
+ const curve=sample('cubic',['1','-2','-3','4']);
+ const zero=curve[60][1],one=curve[72][1],minusOne=curve[48][1];
+ near(one,.51);near((.51-minusOne)/(.51-zero),1);
+ assert.throws(()=>sample('cubic',['1','2','3','30']));
+});
+test('projectile flight draws a continuous arc, with peak and range from constant gravity',()=>{
+ const {scene,lesson}=generateDiagram('projectile',['20','45']);
+ assert.equal(lesson.steps.length,3);assert.deepEqual(lesson.steps.at(-1).scene,scene);
+ const [up,down]=scene.elements.filter(e=>e.kind==='stroke').map(e=>e.points);
+ assert.deepEqual(up.at(-1),down[0]);near(up[0][1],down.at(-1)[1]);
+ near(up.at(-1)[1],.33);near(up.at(-1)[0],.5075);
+ assert.ok(scene.elements.some(e=>e.text==='Peak 10.19 m'));
+ assert.ok(scene.elements.some(e=>e.text==='Range 40.77 m'));
+ for(const angle of ['5','85'])assert.ok(generateDiagram('projectile',['100',angle]).lesson.steps[2].quiz);
+ assert.throws(()=>generateDiagram('projectile',['20','90']));
+});
+test('RC circuit computes time constant and capacitor voltage for each intro and graph',()=>{
+ const {scene,lesson}=generateDiagram('charging',['6','1000','100']);
+ assert.equal(lesson.steps.length,2);
+ assert.ok(lesson.steps[0].scene.elements.some(e=>e.text==='τ = RC = 100 ms'));
+ const curve=scene.elements.find(e=>e.kind==='stroke'&&e.points.length===101).points;
+ near(curve[0][1],.78);near(curve[20][1],.78-.5*(1-Math.exp(-1)));
+ near(curve.at(-1)[1],.78-.5*(1-Math.exp(-5)));
+ assert.ok(lesson.steps[1].caption.includes('3.793 volts'));
+ assert.throws(()=>generateDiagram('charging',['6','1000','0']));
+});

@@ -22,7 +22,9 @@ test('placeholder references, unclear words, chained sensitive acts and stale se
   }
   assert.deepEqual(appendVoiceDraft([row],'then scroll up',50,50+VOICE_DRAFT_MS),{kind:'expired'});
   assert.deepEqual(appendVoiceDraft([row],'then scroll up',50,1),{kind:'expired'});
-  assert.deepEqual(appendVoiceDraft([row],'Arrow ruk ja',50,51),{kind:'stop'});
+  for(const phrase of ['Arrow ruk ja','bas karo','हे Arrow बंद कर दो','एरो स्टॉप'])
+    assert.deepEqual(appendVoiceDraft([row],phrase,50,51),{kind:'stop'});
+  assert.deepEqual(appendVoiceDraft([row],'phir search mein 1 2 3 4 likho',50,51),{kind:'unsupported'});
   assert.deepEqual(appendVoiceDraft(Array(6).fill(row),'then scroll up',50,51),{kind:'unsupported'});
 });
 test('front camera voice route is a reviewed media entry, never a capture instruction',()=>{

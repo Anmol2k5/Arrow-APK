@@ -25,6 +25,25 @@ internal object AgentVisualPerception {
         "more","more options","overflow","और विकल्प" -> IconPerception.Glyph.MORE
         "check mark","checkmark","टिक" -> IconPerception.Glyph.CHECK
         "microphone","mic","माइक्रोफ़ोन","माइक" -> IconPerception.Glyph.MICROPHONE
+        "home","होम" -> IconPerception.Glyph.HOME
+        "camera","कैमरा" -> IconPerception.Glyph.CAMERA
+        "shutter","camera shutter","aperture","शटर" -> IconPerception.Glyph.SHUTTER
+        "switch camera","flip camera","कैमरा बदलें" -> IconPerception.Glyph.SWITCH_CAMERA
+        "skip next","next","अगला" -> IconPerception.Glyph.NEXT
+        "skip previous","previous","पिछला" -> IconPerception.Glyph.PREVIOUS
+        "settings","सेटिंग्स" -> IconPerception.Glyph.SETTINGS
+        "attachment","attach","paperclip","अटैचमेंट" -> IconPerception.Glyph.ATTACHMENT
+        "gallery","photos","गैलरी" -> IconPerception.Glyph.GALLERY
+        "share","शेयर" -> IconPerception.Glyph.SHARE
+        "send","भेजें" -> IconPerception.Glyph.SEND
+        "delete","trash","हटाएं" -> IconPerception.Glyph.DELETE
+        "edit","pencil","संपादित करें" -> IconPerception.Glyph.EDIT
+        "save","सेव" -> IconPerception.Glyph.SAVE
+        "download","डाउनलोड" -> IconPerception.Glyph.DOWNLOAD
+        "refresh","reload","रीफ़्रेश" -> IconPerception.Glyph.REFRESH
+        "tab","टैब" -> IconPerception.Glyph.TAB
+        "fullscreen","full screen","expand","फुल स्क्रीन" -> IconPerception.Glyph.FULLSCREEN
+        "exit fullscreen","exit full screen","collapse" -> IconPerception.Glyph.EXIT_FULLSCREEN
         else -> null
     }
 
@@ -63,7 +82,7 @@ internal object AgentVisualPerception {
             if(match!=null)return null
             val row=arrayOf("upper","middle","lower")[(y*2+h)*3/(2*bmp.height)]
             val col=arrayOf("left","center","right")[(x*2+w)*3/(2*bmp.width)]
-            match="Possible "+want.name.lowercase(Locale.ROOT)+" icon in the "+row+" "+col+" of this window. Check manually; no tap was sent."
+            match="Possible "+want.name.lowercase(Locale.ROOT).replace('_',' ')+" icon in the "+row+" "+col+" of this window. Check manually; no tap was sent."
         }
         return match
     }

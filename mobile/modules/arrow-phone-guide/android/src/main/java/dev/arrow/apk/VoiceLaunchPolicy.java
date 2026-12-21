@@ -27,7 +27,14 @@ public final class VoiceLaunchPolicy {
         || "5aad2bee6db95d17e05a08d7d1e64c10a1511879154483916b6ae6c7fd9cb0c6".equals(sha);
   }
   private static boolean space(int c) {return Character.isWhitespace(c)||Character.isSpaceChar(c);}
+  static final String CHROME="com.android.chrome";
+  static String chromeURL(String query) {
+    return "https://www.google.com/search?q="+encodedSearch(query);
+  }
   static String youtubeURL(String query) {
+    return "https://www.youtube.com/results?search_query="+encodedSearch(query);
+  }
+  private static String encodedSearch(String query) {
     if(query==null||query.isEmpty()||query.length()>100||space(query.codePointAt(0))||space(query.codePointBefore(query.length())))
       throw new IllegalArgumentException("Invalid search.");
     for(int i=0;i<query.length();) {
@@ -36,7 +43,7 @@ public final class VoiceLaunchPolicy {
           type==Character.PARAGRAPH_SEPARATOR||type==Character.SURROGATE)throw new IllegalArgumentException("Invalid search.");
       i+=Character.charCount(cp);
     }
-    try {return "https://www.youtube.com/results?search_query="+URLEncoder.encode(query,"UTF-8").replace("+","%20");}
+    try {return URLEncoder.encode(query,"UTF-8").replace("+","%20");}
     catch(UnsupportedEncodingException impossible) {throw new IllegalStateException(impossible);}
   }
   static final String PICKED="picked:", INFO="app-info:";

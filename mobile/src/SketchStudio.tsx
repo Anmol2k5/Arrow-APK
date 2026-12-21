@@ -209,10 +209,11 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
         <TeachButton label={voice?'Hide voice edit':'Edit sketch by voice'} disabled={busy||playing} onPress={()=>setVoice(!voice)}/>
       </View>}
       {!scene.elements.length&&<View style={row}><TeachButton label="Generate an animated sketch" disabled={busy} onPress={()=>setMode('generate')}/>
-        <TeachButton label="Build a graph or diagram" disabled={busy} onPress={()=>setMode('diagrams')}/></View>}
-      {voice&&!!scene.elements.length&&<><Text style={body}>Name a mark or select one below.</Text><View style={row}>
+        <TeachButton label="Build a graph or diagram" disabled={busy} onPress={()=>setMode('diagrams')}/>
+        <TeachButton label={voice?'Hide voice edit':'Draw by voice'} disabled={busy} onPress={()=>setVoice(!voice)}/></View>}
+      {voice&&<>{!!scene.elements.length&&<><Text style={body}>Name a mark or select one below.</Text><View style={row}>
         {scene.elements.map((e,i)=><TeachButton key={e.id} label={e.kind==='label'?e.text:`Mark ${i+1}: ${e.kind}`}
-          selected={selected===e.id} onPress={()=>setSelected(e.id)}/>)}</View>
+          selected={selected===e.id} onPress={()=>setSelected(e.id)}/>)}</View></>}
         <SketchVoiceEditPanel active={active&&focus.current&&!playing&&!busy} scene={scene} selectedId={selected&&scene.elements.some(m=>m.id===selected)?selected:null}
           onApply={(v,nextId)=>{if(current()){setState(h=>h.scene===scene?editSketch(h,v):h);setSelected(nextId);}}}/></>}
       <Text accessibilityRole="header" style={header}>Save or export</Text>

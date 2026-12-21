@@ -50,6 +50,7 @@ object CatalogCheck {
             check(recovered.time>=first.time && recovered.pkg==first.pkg){"Did not recover the original fixture window"}
             val plan=AgentPlan(listOf(AgentStep("tap","Browse books",""),
                 AgentStep("type","Search","Moon"),AgentStep("forward","","")))
+            val automation=AgentAutomation(pkg,plan)
             while(!plan.done){
                 val step=checkNotNull(plan.current)
                 var ready:AgentScreenPolicy.Page?=null
@@ -75,6 +76,12 @@ object CatalogCheck {
                         }
                     }
                     check(observed==AgentReadWait.Result.FOUND && plan.index==0){"Read-only result evidence unavailable"}
+                }
+                if(plan.index==0){
+                    check(AgentAutomation(pkg,plan).candidate(before,0)==null){"Unreviewed navigation tap"}
+                }else{
+                    val proposed=checkNotNull(automation.candidate(before,0)){"Auto did not resolve "+step.verb}
+                    check(proposed.step==step && proposed.index==index && plan.select(before,proposed,0))
                 }
                 val ticket=plan.review(SystemClock.elapsedRealtime())
                 check(AgentScreen.perform(source,before,index,step){plan.consume(ticket,SystemClock.elapsedRealtime())}){

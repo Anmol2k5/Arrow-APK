@@ -9,6 +9,18 @@ class WakeInvariants{
   h.detected(100);ok(!h.take(15_100,true));h.detected(100);ok(!h.take(101,false));ok(!h.take(102,true));
   h.detected(100);ok(h.take(151,true));ok(!h.take(152,true));ok(h.returnAllowed(180_150));ok(!h.returnAllowed(180_151));h.clear();ok(!h.returnAllowed(200));
   h.detected(0);h.clear();ok(!h.take(1,true));h.detected(40);ok(h.take(40,true));h.detected(42);ok(!h.returnAllowed(42));ok(h.take(42,true));
+  WakeHandoff.Window timed=new WakeHandoff.Window(40,false),continuous=new WakeHandoff.Window(40,true);
+  ok(timed.remaining(40)==1800000&&timed.remaining(1800039)==1&&!timed.valid(1800040));
+  ok(!timed.valid(39)&&!continuous.valid(39)&&continuous.valid(86_400_000L));
+  h.detected(50);ok(!h.reclaimUnused(timed,15050));ok(!h.reclaimUnused(continuous,15049));
+  ok(h.reclaimUnused(continuous,15050));ok(!h.reclaimUnused(continuous,15051));
+  ok(!h.take(52,true));ok(!h.returnAllowed(15052));
+  h.detected(100);ok(h.take(110,true));ok(!h.reclaimUnused(continuous,15100));ok(h.returnAllowed(15100));
+  h.detected(100);h.clear();ok(!h.reclaimUnused(continuous,15100));
+  h.detected(100);ok(!h.take(101,false));ok(!h.reclaimUnused(continuous,15100));
+  h.detected(100);ok(!h.take(15100,true));ok(!h.take(101,true));
+  // Returning from ASR near the cutoff cannot extend the listening interval.
+  h.detected(1800000);ok(h.take(1800010,true));ok(h.returnAllowed(1800040)&&!timed.valid(1800040));
   for(byte[] bytes:new byte[][]{new byte[0],new byte[30000],new byte[]{0x41,0x57,0x4b,0x31,0,0,0,11}})bad(bytes);
   WakeAcoustic.Model m=new WakeAcoustic.Model();ok(!m.enroll(new short[16000],16000));ok(!m.matches(new short[0],0,1));
   WakeAcoustic.Segmenter stream=new WakeAcoustic.Segmenter();int[] r={0};short[] silence=new short[160],tone=new short[160];Arrays.fill(tone,(short)800);
@@ -17,6 +29,6 @@ class WakeInvariants{
   for(int i=0;i<40;i++)stream.feed(tone,(a,n)->r[0]++);stream.reset();for(int i=0;i<20;i++)stream.feed(silence,(a,n)->r[0]++);ok(r[0]==0); // cancelled
   for(int i=0;i<40;i++)stream.feed(tone,(a,n)->r[0]++);for(int i=0;i<20;i++)stream.feed(silence,(a,n)->r[0]++);ok(r[0]==1);
   ok(WakeAcoustic.Model.threshold(-2)==WakeAcoustic.Model.threshold(0));ok(WakeAcoustic.Model.threshold(20)==WakeAcoustic.Model.threshold(2));
-  System.out.println("Wake privacy, one-use tickets, cancellation, stale/locked handoffs, silence, max audio, model format: passed");
+  System.out.println("Timed and continuous wake grants, idle reclaims, privacy, one-use tickets, cancellation, stale/locked handoffs, silence, max audio, model format: passed");
  }
 }

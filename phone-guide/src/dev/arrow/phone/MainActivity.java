@@ -668,7 +668,7 @@ public final class MainActivity extends Activity {
     if(!resumed||!hasWindowFocus()){ocrStatus.setText("");return;}
     ocrStatus.setText(result.glyph==IconPerception.Glyph.UNKNOWN
       ?"No reliable icon match. Try a tighter box with a small plain border, or check manually."
-      :"Possible "+result.glyph.name().toLowerCase(java.util.Locale.ROOT)+" symbol ("+result.similarity+"% shape overlap). Read-only hint, not a verified action.");
+      :"Possible "+result.glyph.name().toLowerCase(java.util.Locale.ROOT).replace('_',' ')+" symbol ("+result.similarity+"% shape overlap). Read-only hint, not a verified action.");
    });
   });
  }

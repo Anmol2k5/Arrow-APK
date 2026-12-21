@@ -1,10 +1,10 @@
-import { appSearchDraft, phoneCommand, spokenYouTubeDraft } from './phoneCommandCore.ts';
+import { appSearchDraft, phoneCommand, spokenYouTubeDraft, spokenChromeDraft, whatsappDraft } from './phoneCommandCore.ts';
 import { agentStep, type AgentStep } from './phoneAgentPlan.ts';
 
 export type VoiceIntent =
   | {kind:'launcher'; draft:string}
   | {kind:'agent'; steps:readonly AgentStep[]}
-  | {kind:'media'; entry:'capture'|'pick'|'review'|'front-camera'}
+  | {kind:'media'; entry:'capture'|'pick'|'review'|'front-camera'|'rear-camera'}
   | {kind:'unsupported'};
 const scroll=(forward:boolean):VoiceIntent=>({kind:'agent',steps:[
   {verb:forward?'forward':'backward',label:'',text:''},
@@ -14,6 +14,8 @@ const localOnly=/(?:^(?:please\s+)?(?:open|launch|start|type|tap|click|scroll|sw
 export function phoneIntent(raw:string):VoiceIntent|null {
   const value=raw.trim().normalize('NFC').replace(/[.!?।]+$/u,'').trim();
   if(!value || value.length>700 || /[\p{Cc}\p{Cf}]/u.test(value))return {kind:'unsupported'};
+  if(/^(?:open (?:the )?(?:rear|back) camera|(?:rear|back) camera kholo|(?:बैक|रियर) कैमरा खोलो|(?:rear|back) camera se meri photo lo)$/iu.test(value))return {kind:'media',entry:'rear-camera'};
+  if(/^(?:front camera se meri photo lo|फ्रंट कैमरा से मेरी फोटो लो|take a selfie)$/iu.test(value))return {kind:'media',entry:'front-camera'};
   if(/^(?:open (?:the )?(?:front|selfie) camera|front camera kholo|selfie camera kholo|फ्रंट कैमरा खोलो|सेल्फी कैमरा खोलो)$/iu.test(value))return {kind:'media',entry:'front-camera'};
   if(/^(?:take (?:a|my) (?:photo|picture)|meri photo lo|मेरी फोटो लो)$/iu.test(value))return {kind:'media',entry:'capture'};
   if(/^(?:choose (?:a|one) photo|pick (?:a|one) photo|photo chuno|फोटो चुनो)$/iu.test(value))return {kind:'media',entry:'pick'};
@@ -26,6 +28,7 @@ export function phoneIntent(raw:string):VoiceIntent|null {
     const row=agentStep({verb:'type',label:'Search',text:words[1]??words[2]});
     return row?{kind:'agent',steps:[row]}:{kind:'unsupported'};
   }
-  if(phoneCommand(value)||appSearchDraft(value)||spokenYouTubeDraft(value)!==null)return {kind:'launcher',draft:value};
+  if(phoneCommand(value)||appSearchDraft(value)||spokenYouTubeDraft(value)!==null||spokenChromeDraft(value)!==null||whatsappDraft(value))return {kind:'launcher',draft:value};
+  if(/^(?:whatsapp|व्हाट्सएप|व्हाट्सऐप|chrome|क्रोम|search (?:in )?chrome|search youtube)(?: |$)/iu.test(value))return {kind:'unsupported'};
   return localOnly.test(value)?{kind:'unsupported'}:null;
 }

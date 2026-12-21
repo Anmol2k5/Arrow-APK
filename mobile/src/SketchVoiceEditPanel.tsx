@@ -41,7 +41,8 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   if(!active)return null;
   const currentReview=isCurrentSketchEdit(review,scene,selectedId,fg.ready)?review:null;
   return <View style={{gap:8}}>
-    <Text accessibilityRole="header" style={{fontWeight:'700',color:c.text}}>Edit by name or selection</Text>
+    <Text accessibilityRole="header" style={{fontWeight:'700',color:c.text}}>Draw or edit by voice</Text>
+    <Text style={{color:c.muted}}>Try “draw a blue circle at the top left” or “लाल तीर बनाओ”. You can also draw a line, triangle, square or rectangle. Review one shape at a time.</Text>
     <Text style={{color:c.muted}}>{selected?'Selected '+selected.kind+' · '+selected.id+'. ':''}Try “make the first arrow red”, “duplicate the blue circle”, “rotate right” or “इसे बड़ा करो”. After applying, “it” refers to the edited mark. Edits stay on this phone.</Text>
       {!currentReview?<AssistantVoice key={snapshot.revision} active={fg.ready} reply="" dictationOnly onTranscript={edit}/>:null}
       <TextInput accessibilityLabel="Sketch edit command" value={draft} onChangeText={edit} maxLength={120}

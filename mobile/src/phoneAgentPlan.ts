@@ -8,7 +8,7 @@ export type AgentStep = Readonly<{
   label: string;
   text: string;
 }>;
-export type AgentMode = 'guide' | 'assist';
+export type AgentMode = 'guide' | 'assist' | 'automatic';
 export type AgentReview = Readonly<{
   app: PickedApp;
   mode: AgentMode;
@@ -45,7 +45,7 @@ export function describeStep(step:AgentStep): string {
 
 export function reviewAgentPlan(rawApp:unknown, rows:unknown, now:number, mode:unknown='assist'): AgentReview|null {
   const app = pickedApp(rawApp);
-  if ((mode!=='assist' && mode!=='guide') || !app || unsafe.test(app.label) || !Array.isArray(rows) || rows.length > AGENT_STEPS || !Number.isFinite(now) || now < 0) return null;
+  if ((mode!=='assist' && mode!=='guide' && mode!=='automatic') || !app || unsafe.test(app.label) || !Array.isArray(rows) || (mode==="automatic" && !rows.length) || rows.length > AGENT_STEPS || !Number.isFinite(now) || now < 0) return null;
   const steps:AgentStep[] = [];
   for (const row of rows) {
     const step = agentStep(row);
