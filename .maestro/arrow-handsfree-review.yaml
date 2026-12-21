@@ -23,7 +23,11 @@ tags: [android, offline, consent]
     timeout: 15000
 - assertNotVisible: "Stop hands-free"
 - tapOn: "Time limit: 3 min · change"
+- assertVisible: "Time limit: 10 min · change"
+- tapOn: "Time limit: 10 min · change"
 - assertVisible: "Time limit: 1 min · change"
+- tapOn: "Time limit: 1 min · change"
+- assertVisible: "Time limit: 3 min · change"
 - tapOn: "Silence hint: 1.6 s · change"
 - assertVisible: "Silence hint: 2.6 s · change"
 - assertVisible: "Start hands-free phone commands"

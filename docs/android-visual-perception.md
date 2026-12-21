@@ -31,7 +31,8 @@ The first two offline commands need a JDK, Adwaita icon theme and an SVG rasteri
 
 | Controlled local corpus | Correct / known variants | Incorrect labels | Unknowns correctly rejected | Host classifier-only p50 / p95 |
 | --- | ---: | ---: | ---: | ---: |
-| Adwaita controls | 86 / 114 | 0 | 60 / 60 | 0.107 / 0.311 ms |
-| Android API 35 platform vectors | 42 / 48 | 0 | 42 / 42 | 0.226 / 1.118 ms |
+| Adwaita controls | 86 / 114 | 0 | 60 / 60 | 0.093 / 0.461 ms |
+| Android API 35 platform vectors | 60 / 72 | 0 | 30 / 30 | 0.205 / 0.420 ms |
+| Material sharp | 143 / 174 | 0 | 72 / 72 | 0.154 / 0.478 ms |
 
 The remaining known samples abstained. Repeated raster variants of one vector are not independent screens. The Material sharp evaluation includes all 19 new classes and play. It requires at least one positive match per class. Some sharp vectors share geometry with the reference styles. Android vectors also use Material designs. Development outcomes influenced tuning. The Adwaita variants of delete, refresh, save and send all abstained. These measurements exclude decode/render and Android capture latency. They do **not** measure arbitrarily styled apps, emulator screenshots, camera quality, general icon recognition, hardware latency, or population error. Check selected crops and real Phone Agent guidance on a physical phone before relying on them.
