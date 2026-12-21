@@ -29,3 +29,14 @@ test('guide vs assist is bound to the launch review; unrecognized mode cannot be
   assert.equal(reviewAgentPlan(app,[],0,'auto'),null);
   assert.equal(reviewAgentPlan(app,[],0,null),null);
 });
+
+test('only an issued, fresh review can launch and the same approval cannot replay',()=>{
+ const review=reviewAgentPlan(app,[tap],100);
+ const copied={...review};
+ assert.equal(agentLaunch(copied,copied,101),null);
+ assert.equal(agentLaunch(review,null,101),null);
+ assert.ok(agentLaunch(review,review,102));
+ assert.equal(agentLaunch(review,review,103),null);
+ const second=reviewAgentPlan(app,[tap],104);
+ assert.ok(agentLaunch(second,second,105));
+});

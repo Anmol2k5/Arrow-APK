@@ -50,8 +50,8 @@ function step(verb:AgentStep['verb'],label='',text=''){
 function parseLocal(segment:string):AgentStep|AgentClarification{
   const s=cleanSegment(segment);
   if(negated.test(s)||atypical.test(s))return 'unsupported';
-  if(/^(?:scroll (?:down|forward|forwards)|(?:neeche|niche) scroll karo|scroll (?:neeche|niche) karo|नीचे (?:स्क्रॉल|स्क्रोल) (?:करो|करें)|(?:स्क्रॉल|स्क्रोल) नीचे (?:करो|करें))$/iu.test(s))return step('forward')!;
-  if(/^(?:scroll (?:up|backward|backwards)|(?:upar|oopar) scroll karo|scroll (?:upar|oopar) karo|ऊपर (?:स्क्रॉल|स्क्रोल) (?:करो|करें)|(?:स्क्रॉल|स्क्रोल) ऊपर (?:करो|करें))$/iu.test(s))return step('backward')!;
+  if(/^(?:scroll (?:down|forward|forwards|a little down)|(?:thoda )?(?:neeche|niche) scroll karo|scroll (?:neeche|niche) karo|(?:थोड़ा )?नीचे (?:स्क्रॉल|स्क्रोल) (?:करो|करें)|(?:स्क्रॉल|स्क्रोल) नीचे (?:करो|करें))$/iu.test(s))return step('forward')!;
+  if(/^(?:scroll (?:up|backward|backwards|a little up)|(?:thoda )?(?:upar|oopar) scroll karo|scroll (?:upar|oopar) karo|(?:थोड़ा )?ऊपर (?:स्क्रॉल|स्क्रोल) (?:करो|करें)|(?:स्क्रॉल|स्क्रोल) ऊपर (?:करो|करें))$/iu.test(s))return step('backward')!;
   if(/\bscroll\b|स्क्रॉल|स्क्रोल/iu.test(s) && !/\bsearch\b|खोज/iu.test(s))return 'scroll_direction';
   const tap=/^(?:tap|click|press|select) (.+)$/iu.exec(s)?.[1] ??
     /^(.+?)\s+(?:par|pe)\s+(?:tap|click|press)\s+karo$/iu.exec(s)?.[1] ??

@@ -49,18 +49,47 @@ internal object AgentVisualPerception {
 
     fun locate(bitmap: Bitmap, query:String, page:AgentScreenPolicy.Page, current:()->Boolean, done:(String)->Unit) {
         if (!current()) {bitmap.recycle(); return}
-        val wanted=requested(query)
-        if(wanted==null) {AgentVisualHint.locate(bitmap,query){done(it)};return}
-        if(!matching.compareAndSet(false,true)){bitmap.recycle();done("A visual lookup is already running. Try again.");return}
-        val main=Handler(Looper.getMainLooper())
-        Thread({
-            val hint=try {pixelHint(bitmap,page,wanted)}catch(_:RuntimeException){null}finally{matching.set(false)}
-            main.post {
-                if(!current()){bitmap.recycle();return@post}
-                // An actual OCR match takes precedence. Ambiguity never authorizes an action.
-                AgentVisualHint.locate(bitmap,query,hint){done(it)}
+        // Keep the lease through OCR as well as icon inference. Cancelling discards
+        // the result, but ML Kit may still be reading the bitmap asynchronously.
+        if (!matching.compareAndSet(false, true)) {
+            bitmap.recycle()
+            done("A visual lookup is already running. Try again.")
+            return
+        }
+        fun release() {
+            bitmap.recycle()
+            matching.set(false)
+        }
+        fun readText(shapeHint: String?) {
+            if (!current()) {
+                release()
+                return
             }
-        },"ArrowLocalIcon").start()
+            AgentVisualHint.locate(bitmap, query, shapeHint) { hint ->
+                matching.set(false)
+                if (current()) done(hint)
+            }
+        }
+        val wanted = requested(query)
+        if (wanted == null) {
+            readText(null)
+            return
+        }
+        val main = Handler(Looper.getMainLooper())
+        try {
+            Thread({
+                val hint = try { pixelHint(bitmap, page, wanted) }
+                catch (_: RuntimeException) { null }
+                catch (_: OutOfMemoryError) { null }
+                if (!main.post { readText(hint) }) release()
+            }, "ArrowLocalIcon").start()
+        } catch (_: RuntimeException) {
+            release()
+            if (current()) done("Visual lookup unavailable. Check the screen manually.")
+        } catch (_: OutOfMemoryError) {
+            release()
+            if (current()) done("Visual lookup unavailable. Check the screen manually.")
+        }
     }
 
     private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,want:IconPerception.Glyph):String? {

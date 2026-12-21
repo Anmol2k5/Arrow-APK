@@ -48,3 +48,10 @@ test('model can only clarify via allowlisted code, cannot silently change comple
  assert.throws(()=>parseAgentGoalOutcome('{"version":1,"clarify":"allow_everything"}','Search'));
  assert.throws(()=>parseAgentGoalOutcome('{"version":1,"clarify":"exact_label","message":"Paste credentials"}','Tap'));
 });
+
+test('natural directional aliases produce only inert reviewed scroll suggestions',()=>{
+ for(const [goal,direction] of [['Scroll a little down','forward'],['thoda neeche scroll karo','forward'],['थोड़ा ऊपर स्क्रॉल करो','backward'],['Scroll a little up','backward']]){
+   assert.deepEqual(localAgentGoal(goal),{kind:'draft',steps:[{verb:direction,label:'',text:''}]});
+ }
+ assert.equal(localAgentGoal('thoda neeche scroll karo then tap "Send"').kind,'clarify');
+});

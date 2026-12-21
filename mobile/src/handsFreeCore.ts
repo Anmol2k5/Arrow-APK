@@ -11,7 +11,7 @@ export const VOICE_WINDOWS=[
   {ms:60000,turns:6},
 ] as const;
 const wake=/^(?:hey|हे|हाय)[ ,]+(?:arrow|aero|एरो|ऐरो)(?=$|[\s,.!?।])/iu;
-const stop=/^(?:(?:arrow|aero|एरो|ऐरो)[ ,]+)?(?:please )?(?:stop|stop listening|end conversation|cancel|ruk(?: jao?|o)|bas|suno mat|band (?:karo|kar do)|bas karo|बस(?: करो)?|रुको|रुक जा(?:ओ)?|बंद (?:करो|कर दो)|स्टॉप|स्टॉप लिसनिंग)[.!?।]*$/iu;
+const stop=/^(?:(?:arrow|aero|एरो|ऐरो)[ ,]+)?(?:please )?(?:stop|stop everything|stop listening|end conversation|cancel|ruk(?: jao?|o)|bas|suno mat|band (?:karo|kar do)|bas karo|बस(?: करो)?|रुको|रुक जा(?:ओ)?|बंद (?:करो|कर दो)|स्टॉप|स्टॉप लिसनिंग)[.!?।]*$/iu;
 const privateContent=/[\p{Cc}\p{Cf}]|\b(?:o[ .-]*t[ .-]*p|passcode|password|cvv|bearer|pin|api key|one[- ]time (?:password|code))\b|पासवर्ड|ओ[ .-]*टी[ .-]*पी|\p{N}(?:[ -]*\p{N}){3}|sk-|gh[pousr]_|github_pat_|[^\s@]+@[^\s@]+\.[^\s@]+/iu;
 export function privateVoiceText(value:string,token:string){return (!!token&&value.includes(token)) || privateContent.test(value);}
 

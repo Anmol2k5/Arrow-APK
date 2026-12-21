@@ -111,3 +111,12 @@ test('interrupt before first chunk does not end the session or consume a stale r
   }});
   assert.deepEqual(s.spoken,['new answer']);
 });
+
+test('exact stop everything ends the session but ordinary questions still pass', async()=>{
+  assert.equal(heard('Stop everything!', 'follow', 'key').kind, 'stop');
+  assert.equal(heard('Hey Arrow, stop everything.', 'wake', 'key').kind, 'stop');
+  assert.equal(heard('Explain how to stop everything', 'follow', 'key').kind, 'ask');
+  const s=session('Hey Arrow','Stop everything!');
+  assert.equal(await converse(s.api),'Voice session stopped.');
+  assert.deepEqual(s.sent,[]);
+});

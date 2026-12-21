@@ -52,11 +52,17 @@ export function reviewAgentPlan(rawApp:unknown, rows:unknown, now:number, mode:u
     if (!step) return null;
     steps.push(step);
   }
-  return Object.freeze({app:Object.freeze(app),mode,steps:Object.freeze(steps),started:now});
+  const review = Object.freeze({app:Object.freeze(app),mode,steps:Object.freeze(steps),started:now});
+  issuedReview.add(review);
+  return review;
 }
+
+const issuedReview = new WeakSet<AgentReview>();
+const consumedReview = new WeakSet<AgentReview>();
 
 export function agentLaunch(review:AgentReview, current:AgentReview|null, now:number) {
   const elapsed = now - review.started;
-  if (review !== current || !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= AGENT_REVIEW_MS) return null;
+  if (review !== current || !issuedReview.has(review) || consumedReview.has(review) || !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= AGENT_REVIEW_MS) return null;
+  consumedReview.add(review);
   return {id:review.app.id,mode:review.mode,stepsJson:JSON.stringify(review.steps)};
 }

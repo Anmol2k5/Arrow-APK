@@ -29,10 +29,12 @@ public final class AgentVisualHint {
                             hint="Text found in the "+row+" "+col+" of the window. Check it yourself. No tap was sent.";
                         }
                     }
+                } catch (RuntimeException | OutOfMemoryError ignored) {
+                    // A failed OCR parse never exposes diagnostics or leaves pixels retained.
                 } finally {bitmap.recycle();}
                 callback.accept(hint);
             });
-        } catch(RuntimeException unavailable) {
+        } catch(RuntimeException | OutOfMemoryError unavailable) {
             bitmap.recycle();
             callback.accept(localShapeHint==null?"Visual lookup unavailable. Check the screen manually.":localShapeHint);
         }

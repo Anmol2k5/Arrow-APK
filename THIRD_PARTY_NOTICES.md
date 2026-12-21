@@ -79,3 +79,8 @@ SOFTWARE.
   at test time. Those icon assets are not shipped in Arrow. The acoustic suite
   generates test-only synthetic speech with the runner's FFmpeg/Flite build;
   test audio is not stored or distributed by the app.
+
+## Android assistant continuation
+
+See [the design-only reference audit](docs/reference-integration.md). No new
+third-party source or assets were bundled in this continuation.
