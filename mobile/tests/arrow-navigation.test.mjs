@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initialNavigation, nextNavigation, phoneInteractionActive, phoneTabs } from '../src/arrowNavigation.ts';
 
-test('all five phone tabs have i/o ownership only while visible and the assistant is closed', () => {
-  assert.deepEqual(phoneTabs, ['home', 'chat', 'skills', 'activity', 'settings']);
-  for (const tab of phoneTabs) {
+test('four tabs and secondary screens have i/o ownership only while visible and the assistant is closed', () => {
+  assert.deepEqual(phoneTabs, ['home', 'api', 'skills', 'settings']);
+  const screens = [...phoneTabs, 'chat', 'activity'];
+  for (const tab of screens) {
     const state = nextNavigation(initialNavigation, { type: 'tab', tab });
-    for (const candidate of phoneTabs) assert.equal(phoneInteractionActive(state, candidate), candidate === tab);
+    for (const candidate of screens) assert.equal(phoneInteractionActive(state, candidate), candidate === tab);
     assert.equal(phoneInteractionActive(nextNavigation(state, { type: 'toggle-quick' }), tab), false);
   }
 });

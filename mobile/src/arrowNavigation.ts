@@ -1,6 +1,6 @@
 /** Navigation only; no permission, recording, networking or side effects. */
-export const phoneTabs = ['home', 'chat', 'skills', 'activity', 'settings'] as const;
-export type PhoneTab = typeof phoneTabs[number];
+export const phoneTabs = ['home', 'api', 'skills', 'settings'] as const;
+export type PhoneTab = typeof phoneTabs[number] | 'chat' | 'activity';
 export type Scope = 'phone' | 'pc';
 export type NavigationState = Readonly<{ scope: Scope; tab: PhoneTab; quick: boolean }>;
 export type NavigationEvent =

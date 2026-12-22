@@ -1,6 +1,13 @@
 # Arrow Mobile
 
-**This Phone** opens standalone Ask by default. Configure the [Arrow HTTPS
+**Home** opens with Start chat, Screen guide (when supported) and Quick tools.
+Find Activity in Settings. For personal text chat, enter an OpenAI API key in
+**API key**. Arrow holds it in memory for the session. Sending a message sends
+recent chat directly to OpenAI (GPT-4.1 mini) and may incur API charges.
+Remove the key before switching to relay chat. Changing the key clears open
+chat and drafts. Never enter a provider key in a relay field.
+
+Alternatively configure the [Arrow HTTPS
 relay](../vision-relay/README.md) with its relay access token (not a provider
 key). Nothing is sent during setup. Send explicitly to get a streamed reply
 with recent chat context. Stop cancels the current request. Chat and its relay

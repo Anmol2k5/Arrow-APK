@@ -14,10 +14,13 @@ From the repository root run:
 ```sh
 npm ci --prefix mobile
 npm ci --prefix cloudflare
+cd cloudflare
+npx wrangler login --browser=false
+cd ..
 node cloudflare/connect.mjs
 ```
 
-Approve the Cloudflare browser login for the account that owns vansh10180410.
+Skip login if already signed into the account that owns vansh10180410.
 The command generates a key once in the home directory under arrow-signing,
 copies the public certificate to mobile/update-cert, prepares a signed Android
 release and deploys it publicly. Add --dry-run to skip login and deployment.

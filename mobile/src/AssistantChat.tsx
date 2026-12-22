@@ -1,3 +1,4 @@
+import { personalChat } from './personalChat';
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import {
@@ -94,8 +95,9 @@ function boundedConversation(entries: ChatEntry[]): AssistantMessage[] {
   return newestFirst.reverse();
 }
 
-export function AssistantChat({ active, attachmentScope = false, externalDraft, hideSkillShelf, onReveal, onExternalDraftConsumed }: {
+export function AssistantChat({ personalKey, active, attachmentScope = false, externalDraft, hideSkillShelf, onReveal, onExternalDraftConsumed }: {
   active: boolean;
+  personalKey?: string;
   attachmentScope?: boolean;
   externalDraft?: { id: number; text: string };
   hideSkillShelf?: boolean;
@@ -242,7 +244,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
   }
 
   async function sendConversation(input: ChatEntry[]) {
-    if (!active || !relay || editingSettings || operation.current || !mounted.current || AppState.currentState !== 'active') return;
+    if (!active || (!relay && !personalKey) || editingSettings || operation.current || !mounted.current || AppState.currentState !== 'active') return;
     const messages = boundedConversation(input);
     if (messages[messages.length - 1]?.role !== 'user') return;
     voice.current?.stop();
@@ -262,8 +264,10 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
     setError('');
     setEntries([...input.slice(-47), { id: reply, role: 'assistant', content: '', state: 'streaming' }]);
     try {
-      const content = await streamAssistantChat({
-        endpoint: relay.endpoint, token: relay.token, provider: relay.provider, messages, signal: controller.signal,
+      const content = personalKey
+        ? await personalChat(personalKey, messages, controller.signal)
+        : await streamAssistantChat({
+        endpoint: relay!.endpoint, token: relay!.token, provider: relay!.provider, messages, signal: controller.signal,
         onDelta: (delta) => {
           if (operation.current !== request || !mounted.current || controller.signal.aborted) return;
           setEntries((items) => items.map((entry) => entry.id === reply
@@ -281,7 +285,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
       setEntries((items) => items.map((entry) => entry.id === reply ? { ...entry, state: 'failed' } : entry));
       setNotice('');
       void recordAssistantLocalActivity('chat', 'failed');
-      setError(failure instanceof AssistantProviderUnavailableError
+      setError(personalKey ? "Couldn’t get a reply. Check your OpenAI key, API billing and connection." : failure instanceof AssistantProviderUnavailableError
         ? failure.message
         : 'Arrow couldn’t finish the reply. Check the relay connection and access token, then try again.');
     } finally {
@@ -295,7 +299,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
 
   function sendDraft() {
     const question = draft.trim();
-    if (!question || !active || !relay || editingSettings || operation.current || AppState.currentState !== 'active') return;
+    if (!question || !active || (!relay && !personalKey) || editingSettings || operation.current || AppState.currentState !== 'active') return;
     const editIndex = editingEntry === null ? -1 : entries.findIndex((entry) => entry.id === editingEntry);
     const preceding = editIndex >= 0 ? entries.slice(0, editIndex) : entries;
     void sendConversation([...preceding, { id: ++sequence.current, role: 'user', content: question, state: 'complete' }]);
@@ -316,7 +320,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
 
   function askToClear() {
     voice.current?.stop();
-    Alert.alert('Clear conversation?', 'This clears the open chat without deleting saved snapshots. It can’t recall requests already sent to your relay.', [
+    Alert.alert('Clear conversation?', 'This clears the open chat without deleting saved snapshots. It can’t recall requests already sent.', [
       { text: 'Keep conversation', style: 'cancel' },
       { text: 'Clear', style: 'destructive', onPress: clearChat },
     ]);
@@ -362,7 +366,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
   function loadArchived(row: ArchiveRow): boolean {
     const before = composerState.current;
     if (!before.active || before.editingSettings || before.working || operation.current || AppState.currentState !== 'active') return false;
-    const destination = before.relay
+    const destination = personalKey ? "Sending a message can include this history in requests to OpenAI." : before.relay
       ? `A later Send can include these messages in context for ${ASSISTANT_PROVIDER_LABELS[before.relay.provider]} via ${before.relay.endpoint}.`
       : 'There is no configured relay. Configuring one clears the open chat; you can choose to load the snapshot again afterward.';
     Alert.alert('Load saved messages?', `This replaces your open conversation and unsent draft. Nothing is sent now. ${destination}`, [
@@ -386,11 +390,12 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
   return (
     <View style={styles.section}>
       <Text accessibilityRole="header" style={styles.heading}>Ask Arrow</Text>
-      <Text style={styles.body}>Chat on this phone in English, Hindi or Hinglish. No PC pairing needed.</Text>
+      {personalKey && <Text style={styles.body}>OpenAI · GPT-4.1 mini</Text>}
       {onReveal&&!editingSettings&&<View style={styles.row}>
         <Action title="Go to message" onPress={()=>{if(active&&messageSection.current)onReveal(messageSection.current);}}/>
         <Action title="Go to phone tasks" onPress={()=>{if(active&&taskSection.current)onReveal(taskSection.current);}}/>
       </View>}
+      {!personalKey && <>
       <View style={styles.panel}>
         <Text style={styles.label}>{relay ? 'Configured relay' : 'Set up a trusted relay'}</Text>
         <Text style={styles.body}>{relay
@@ -436,6 +441,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
         )}
       </View>
       <DirectTextModel active={active && !editingSettings && !working} />
+      </>}
       <View style={styles.panel}>
         <View style={styles.row}>
           {entries.length > 0 && <>
@@ -486,7 +492,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
           relay={relay} history={entries} draft={draft} onDraft={useSkillDraft} />
         <View ref={messageSection} collapsable={false}>
           <TextInput ref={composer} testID="arrow-chat-composer" accessibilityLabel="Message for Arrow" editable={!editingSettings} multiline maxLength={4_000}
-            placeholder={relay ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
+            placeholder={relay || personalKey ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
             style={[styles.input, styles.composer]} value={draft} onChangeText={(text) => { setDraft(text); setLoadedSkill(false); }} />
         </View>
         <AssistantVoice active={active && !editingSettings && !working} sessionAllowed={active && !editingSettings}
@@ -502,17 +508,17 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
         <View style={styles.row}>
           {working ? <Action title="Stop reply" onPress={() => stop()} /> : <>
             <Action title={editingEntry === null ? 'Send message' : 'Send edit'} primary
-              disabled={!draft.trim() || !relay || editingSettings} onPress={sendDraft} />
+              disabled={!draft.trim() || (!relay && !personalKey) || editingSettings} onPress={sendDraft} />
             {editingEntry !== null ? <Action title="Cancel edit" onPress={() => { setEditingEntry(null); setDraft(''); setLoadedSkill(false); }} />
-              : entries.length > 0 && <Action title="Regenerate last reply" disabled={!relay || editingSettings} onPress={regenerate} />}
+              : entries.length > 0 && <Action title="Regenerate last reply" disabled={(!relay && !personalKey) || editingSettings} onPress={regenerate} />}
           </>}
         </View>
         {!!notice && <Text accessibilityLiveRegion="polite" style={styles.body}>{notice}</Text>}
       </View>
       {!!error && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
       <ConversationArchive active={active && !editingSettings} canSave={!editingSettings && !working && entries.some((entry) => entry.state === 'complete')}
-        canLoad={!editingSettings && !working} snapshot={() => prepareArchiveMessages(entries, relay?.token)}
-        hasActiveCredential={(text) => !!relay?.token && text.includes(relay.token)} onLoad={loadArchived} />
+        canLoad={!editingSettings && !working} snapshot={() => prepareArchiveMessages(entries, personalKey ?? relay?.token)}
+        hasActiveCredential={(text) => personalKey ? text.includes(personalKey) : !!relay?.token && text.includes(relay.token)} onLoad={loadArchived} />
       {!hideSkillShelf && <PromptSkills active={active} canLoad={!editingSettings && !working} onLoadDraft={useSkillDraft} />}
       <View ref={taskSection} collapsable={false}>
         <TaskPlanner active={active && !editingSettings} relay={relay} />

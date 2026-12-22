@@ -35,7 +35,7 @@ if (!existsSync(certificate)) {
 }
 if (!existsSync(key)) throw Error('Restore the original arrow-signing folder from backup.');
 console.log('Keep a private backup of', signing);
-if (!dry) run(wrangler, 'login');
+// Wrangler reuses its cached session. Login separately with --browser=false if needed.
 process.chdir(mobile);
 if (!existsSync('android')) run(expo, 'prebuild', '--platform', 'android', '--no-install');
 process.chdir('../cloudflare');

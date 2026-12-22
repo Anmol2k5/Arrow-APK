@@ -1,3 +1,4 @@
+import { keyFormat } from './personalChat';
 import * as Updates from 'expo-updates';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
@@ -108,6 +109,10 @@ function AppUpdates() {
           : isUpdatePending ? 'Update downloaded. Restart now or reopen Arrow later. Save unfinished work first.'
           : message || (isUpdateAvailable ? 'Tap to download the latest compatible update.' : 'Check for fixes and new features.')}
       </Text>
+      {Updates.isEnabled && <Text selectable style={styles.body}>
+        {Updates.isEmbeddedLaunch ? 'Installed APK' : 'Update ' + Updates.updateId?.slice(0, 8)}
+        {' · Runtime '}{Updates.runtimeVersion?.slice(0, 8)}
+      </Text>}
       {Updates.isEnabled && <Button title={title} disabled={working} onPress={() => {
         if (isUpdatePending) {
           void Updates.reloadAsync().catch(() => Alert.alert('Update ready', 'Close Arrow completely and reopen it to finish.'));
@@ -565,8 +570,8 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
   );
 }
 
-const tabs: Record<PhoneTab, string> = { home: 'Home', chat: 'Chat', skills: 'Skills', activity: 'Activity', settings: 'Settings' };
-const tabHints: Record<PhoneTab, string> = { home: '⌂', chat: '···', skills: '✦', activity: '≡', settings: '⚙' };
+const tabs: Record<PhoneTab, string> = { home: 'Home', api: 'API key', chat: 'Chat', skills: 'Tools', activity: 'Activity', settings: 'Settings' };
+const tabHints: Record<PhoneTab, string> = { home: '⌂', api: '◇', chat: '···', skills: '✦', activity: '≡', settings: '⚙' };
 
 function Brand({ right }: { right?: ReactNode }) {
   const { styles } = useStyles();
@@ -601,11 +606,44 @@ function HomeGreeting({ active }: { active: boolean }) {
   return <Text accessibilityRole="header" style={styles.heroTitle}>{greeting}</Text>;
 }
 
+function KeyPanel({ connected, change, chat }: {
+  connected: boolean; change: (value: string) => void; chat: () => void;
+}) {
+  const { styles, color } = useStyles();
+  const [value, setValue] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  return <View style={styles.panel}>
+    <Text accessibilityRole="header" style={styles.title}>OpenAI</Text>
+    <Text style={styles.body}>GPT-4.1 mini · Text chat</Text>
+    <Text style={styles.body}>Sending a message shares recent chat with OpenAI. API usage may cost money. Your key stays in memory until you remove it or the app restarts.</Text>
+    {connected ? <>
+      <Text style={styles.label}>Key set for this session</Text>
+      <Button title="Open chat" onPress={chat} />
+      <Button title="Remove key" secondary onPress={() => change('')} />
+    </> : <>
+      <TextInput accessibilityLabel="OpenAI API key" value={value} secureTextEntry
+        style={styles.input} placeholder="sk-…" placeholderTextColor={color.muted}
+        autoComplete="off" importantForAutofill="no" autoCapitalize="none" autoCorrect={false}
+        onChangeText={v => { setValue(v); setInvalid(false); }} />
+      {invalid && <Text accessibilityLiveRegion="polite" style={styles.error}>Enter an OpenAI API key beginning with sk-.</Text>}
+      <Button title="Use key for this session" disabled={!value.trim()} onPress={() => {
+        if (!keyFormat.test(value.trim())) return setInvalid(true);
+        change(value.trim());
+      }} />
+      <Button secondary title="Use a relay instead" onPress={chat} />
+    </>}
+    <Text style={styles.body}>Changing connections clears open chat, drafts and relay settings.</Text>
+  </View>;
+}
+
 function ArrowHome() {
   const { styles, dark, choice, setChoice, saveFailed } = useStyles();
   const [nav, dispatch] = useReducer(nextNavigation, initialNavigation);
   const [pairingLink, setPairingLink] = useState('');
   const onPhone = nav.scope === 'phone';
+  const [personalKey, setPersonalKey] = useState('');
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const selectedTab = nav.tab === 'chat' ? 'home' : nav.tab === 'activity' ? 'settings' : nav.tab;
   const [advanced, setAdvanced] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [externalDraft, setExternalDraft] = useState<{ id: number; text: string }>();
@@ -648,6 +686,7 @@ function ArrowHome() {
       if(destination==='Ask')go('chat');
       if(destination==='Control'||destination==='Draw'||destination==='Explain'){
         go(destination==='Control'?'home':'skills');
+        if (destination === 'Control') setWorkspaceOpen(true);
         locating.current=destination;
         setShortcut(destination);
       }
@@ -661,6 +700,7 @@ function ArrowHome() {
   },[]);
 
   function go(tab: PhoneTab) {
+    setWorkspaceOpen(false);
     locating.current=undefined;
     setShortcut(undefined);
     Keyboard.dismiss();
@@ -751,18 +791,13 @@ function ArrowHome() {
     <SafeAreaView style={styles.safe}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       {!(compactActive && keyboardVisible) && <View style={styles.chrome}>
-        <Brand right={<Text style={styles.shellBadge}>PERSONAL ASSISTANT</Text>} />
-        <View accessibilityRole="tablist" accessibilityLabel="Device" style={styles.modeBar}>
-          {(['phone', 'pc'] as const).map((scope) => (
-            <Pressable key={scope} testID={`arrow-scope-${scope}`} accessibilityRole="tab" accessibilityState={{ selected: nav.scope === scope }}
-              onPress={() => { Keyboard.dismiss(); dispatch({ type: 'scope', scope }); }}
-              style={[styles.modeTab, nav.scope === scope && styles.selectedModeTab]}>
-              <Text style={styles.modeText}>{scope === 'phone' ? 'This Phone' : 'Connected PC'}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <Brand right={<Pressable accessibilityRole="button" style={styles.deviceSwitch}
+          testID={onPhone ? 'arrow-scope-pc' : 'arrow-scope-phone'}
+          onPress={() => { Keyboard.dismiss(); dispatch({ type: 'scope', scope: onPhone ? 'pc' : 'phone' }); }}>
+          <Text style={styles.deviceText}>{onPhone ? 'Connect PC' : 'This Phone'}</Text>
+        </Pressable>} />
       </View>}
-      <View style={[styles.safe, !onPhone && styles.hiddenMode]}>
+      <View testID={onPhone ? "arrow-scope-phone" : undefined} style={[styles.safe, !onPhone && styles.hiddenMode]}>
       <FloatingArrowStage visible={canUseFloating} expanded={compactActive} keyboardVisible={keyboardVisible}
         showGuide={phoneGuideAvailable} onToggle={() => { if (canUseFloating) dispatch({ type: 'toggle-quick' }); }}
         onMinimize={() => dispatch({ type: 'close-quick' })}
@@ -785,36 +820,52 @@ function ArrowHome() {
               setFocusTasks(false);
             }
           }}>
+          {nav.tab === 'api' && onPhone && <KeyPanel connected={!!personalKey} chat={() => go('chat')}
+            change={value => Alert.alert(value ? 'Use this key?' : 'Remove this key?',
+              'This clears the current chat, drafts and relay settings.', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Continue', onPress: () => {
+                  setExternalDraft(undefined);
+                  setPersonalKey(value);
+                  go(value ? 'chat' : 'home');
+                } },
+              ])} />}
           {nav.tab === 'home' && <>
             <View style={styles.hero}>
-              <Text style={styles.heroKicker}>ARROW • THIS PHONE</Text>
-              <HomeGreeting active={activePhoneTab('home')} />
-              <Text style={styles.heroDescription}>Ask a question, understand a screenshot, or open a local tool. No PC pairing required.</Text>
-              <View style={styles.flowRow}>
-                <Button title="Start a chat" onPress={() => go('chat')} />
-                {phoneGuideAvailable && <Button title="Ask about a screen" secondary onPress={openGuide} />}
+              <View accessible={false} importantForAccessibility="no-hide-descendants" style={styles.orbit}>
+                <View style={styles.core}><Text style={styles.star}>✦</Text></View>
               </View>
+              <HomeGreeting active={activePhoneTab('home')} />
+              <Pressable accessibilityRole="button" testID="arrow-tab-chat" onPress={() => go('chat')}
+                style={({ pressed }) => [styles.start, pressed && styles.pressed]}>
+                <Text style={styles.startText}>Start chat</Text>
+                <Text style={styles.startText}>↗</Text>
+              </Pressable>
             </View>
+            <View style={styles.shortcuts}>
+              {phoneGuideAvailable && <Pressable accessibilityRole="button" onPress={openGuide} style={styles.shortcut}>
+                <Text style={styles.shortcutIcon}>◎</Text><Text style={styles.label}>Screen guide</Text>
+              </Pressable>}
+              <Pressable accessibilityRole="button" accessibilityState={{ expanded: workspaceOpen }}
+                onPress={() => setWorkspaceOpen(!workspaceOpen)} style={styles.shortcut}>
+                <Text style={styles.shortcutIcon}>{workspaceOpen ? '−' : '+'}</Text>
+                <Text style={styles.label}>Quick tools</Text>
+              </Pressable>
+            </View>
+            {workspaceOpen &&
             <HomeWorkspace control={shortcut==='Control'} locate={y=>locate('Control',y)} active={activePhoneTab('home')} onDraft={(text) => {
               setExternalDraft({ id: ++draftSequence.current, text }); go('chat');
-            }} onChat={() => go('chat')} onSkills={() => go('skills')} onTasks={openTaskPlan} />
-            <View style={styles.panel}>
-              <Text accessibilityRole="header" style={styles.label}>More on this phone</Text>
-              <View style={styles.flowRow}>
-                <Button title="Browse skills" secondary onPress={() => go('skills')} />
-                <Button title="View activity" secondary onPress={() => go('activity')} />
-              </View>
-            </View>
+            }} onChat={() => go('chat')} onSkills={() => go('skills')} onTasks={openTaskPlan} />}
           </>}
           <View style={nav.tab === 'chat' ? styles.chatSection : styles.hiddenMode}
             accessibilityElementsHidden={!activePhoneTab('chat')}
             importantForAccessibility={activePhoneTab('chat') ? 'auto' : 'no-hide-descendants'}>
-            <AssistantChat active={activePhoneTab('chat')} hideSkillShelf onReveal={revealChatSection}
+            <AssistantChat key={personalKey ? 'personal' : 'relay'} personalKey={personalKey} active={activePhoneTab('chat')} hideSkillShelf onReveal={revealChatSection}
               attachmentScope={onPhone && nav.tab === 'chat' && !nav.quick}
               externalDraft={externalDraft} onExternalDraftConsumed={() => setExternalDraft(undefined)} />
           </View>
           {nav.tab === 'skills' && <>
-            <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
+            <Text accessibilityRole="header" style={styles.title}>Tools</Text>
             <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard requested={shortcut==='Explain'} active={activePhoneTab('skills')} /></View>
             <OfflineCalculator active={activePhoneTab('skills')} />
             <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={activePhoneTab('skills')} /></View>
@@ -836,8 +887,9 @@ function ArrowHome() {
             <AssistantLocalData active={activePhoneTab('activity')} section="activity" defaultOpen />
           </>}
           {nav.tab === 'settings' && <>
-            <Heading eyebrow="YOUR CONTROLS" title="Settings" description="Choose how Arrow looks and review consent, privacy, and device diagnostics." />
+            <Text accessibilityRole="header" style={styles.title}>Settings</Text>
             <AppUpdates />
+            <Button title="Activity" secondary onPress={() => go('activity')} />
             <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Appearance</Text>
               <View accessibilityRole="radiogroup" style={styles.flowRow}>{themeChoices.map((next) => (
@@ -860,7 +912,7 @@ function ArrowHome() {
               <Text accessibilityRole="header" style={styles.label}>Connections and permissions</Text>
               <Text style={styles.body}>Phone Chat and Phone Guide use separate relay settings. PC pairing is independent from access on this phone.</Text>
               <View style={styles.flowRow}>
-                <Button title="Chat provider settings" secondary onPress={() => go('chat')} />
+                <Button title="Chat connection" secondary onPress={() => go('api')} />
                 <Button title="Open Android app settings" secondary onPress={() => { void Linking.openSettings().catch(() => Alert.alert('Settings', 'Could not open app settings.')); }} />
               </View>
             </View>
@@ -895,8 +947,8 @@ function ArrowHome() {
       {onPhone && !keyboardVisible && <View style={styles.footer}>
         <View accessibilityRole="tablist" accessibilityLabel="Phone navigation" style={styles.tabs}>
           {phoneTabs.map((tab) => <Pressable key={tab} testID={`arrow-tab-${tab}`} accessibilityRole="tab" accessibilityLabel={tabs[tab]}
-            accessibilityState={{ selected: nav.tab === tab }} onPress={() => go(tab)}
-            style={[styles.tab, nav.tab === tab && styles.tabSelected]}>
+            accessibilityState={{ selected: selectedTab === tab }} onPress={() => go(tab)}
+            style={[styles.tab, selectedTab === tab && styles.tabSelected]}>
             <Text accessible={false} importantForAccessibility="no" style={styles.tabIcon}>{tabHints[tab]}</Text>
             <Text style={styles.tabLabel}>{tabs[tab]}</Text>
           </Pressable>)}
@@ -915,8 +967,6 @@ const makeStyles = (color: ReturnType<typeof useArrowTheme>['colors']) => StyleS
   hiddenMode: { display: 'none' },
   chrome: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 18, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.border },
   headerRight: { marginLeft: 'auto', flexShrink: 1, alignItems: 'flex-end' },
-  shellBadge: { color: color.muted, fontSize: 10, letterSpacing: 1.7, fontWeight: '800', textAlign: 'right' },
-  modeBar: { flexDirection: 'row', gap: 8, paddingBottom: 10 },
   modeTab: { flex: 1, minHeight: 48, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 9, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: color.border },
   selectedModeTab: { backgroundColor: color.soft, borderColor: color.accent },
   modeText: { color: color.navy, fontSize: 15, fontWeight: '700', textAlign: 'center' },
@@ -928,17 +978,26 @@ const makeStyles = (color: ReturnType<typeof useArrowTheme>['colors']) => StyleS
   chatSection: { gap: 12 },
   pageHeading: { gap: 7 },
   eyebrow: { color: color.accent, fontSize: 12, letterSpacing: 1.7, fontWeight: '800' },
-  hero: { padding: 22, gap: 12, borderRadius: 28, backgroundColor: color.hero },
-  heroKicker: { color: color.glow, fontSize: 12, letterSpacing: 1.8, fontWeight: '800' },
-  heroTitle: { color: color.heroText, fontSize: 35, fontWeight: '800', letterSpacing: -1.2 },
-  heroDescription: { color: color.onHeroMuted, fontSize: 16, lineHeight: 24 },
+  deviceSwitch: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 24, backgroundColor: color.soft },
+  deviceText: { color: color.navy, fontSize: 14, fontWeight: '600' },
+  hero: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 26, paddingVertical: 42, gap: 30, borderRadius: 32, backgroundColor: color.hero },
+  orbit: { width: 96, height: 96, alignItems: 'center', justifyContent: 'center', borderRadius: 48, borderWidth: 1, borderColor: '#B9AAFF55' },
+  core: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center', backgroundColor: '#B9AAFF22' },
+  star: { color: color.glow, fontSize: 46, lineHeight: 56 },
+  start: { backgroundColor: color.heroText, alignSelf: 'stretch', minHeight: 58, borderRadius: 29, paddingHorizontal: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  startText: { fontWeight: '700', fontSize: 18, color: color.hero },
+  shortcuts: { flexDirection: 'row', gap: 12, flexWrap: 'wrap' },
+  shortcut: { flexGrow: 1, flexBasis: 126, padding: 18, gap: 10, backgroundColor: color.paper, borderRadius: 22, borderColor: color.border, borderWidth: 1 },
+  shortcutIcon: { color: color.accent, fontSize: 25 },
+
+  heroTitle: { textAlign: 'center', color: color.heroText, fontSize: 32, fontWeight: '600', letterSpacing: -1.2 },
   flowRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   themeOption: { minWidth: 84 },
   footer: { width: '100%', maxWidth: 680, alignSelf: 'center', paddingHorizontal: 10, paddingBottom: 3, gap: 5 },
   tabs: { flexDirection: 'row', flexWrap: 'wrap', gap: 2, justifyContent: 'center', backgroundColor: color.paper, padding: 4, borderRadius: 15, borderWidth: 1, borderColor: color.border },
   tab: { flexGrow: 1, flexBasis: '18%', minWidth: 54, minHeight: 50, gap: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 4, paddingHorizontal: 3, borderRadius: 10 },
   tabSelected: { backgroundColor: color.soft },
-  tabIcon: { color: color.accent, fontWeight: '800', fontSize: 14, lineHeight: 16 },
+  tabIcon: { color: color.accent, fontWeight: '800', fontSize: 20, lineHeight: 24 },
   tabLabel: { color: color.navy, fontWeight: '700', fontSize: 12, textAlign: 'center' },
   panel: { gap: 14, borderRadius: 24, backgroundColor: color.paper, borderWidth: 1, borderColor: color.border, padding: 20 },
   title: { color: color.text, fontSize: 28, fontWeight: '800', letterSpacing: -0.9 },
