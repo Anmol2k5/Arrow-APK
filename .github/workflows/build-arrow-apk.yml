@@ -36,6 +36,8 @@ jobs:
     env:
       CI: 'true'
       EXPO_NO_TELEMETRY: '1'
+      ARROW_EAS_PROJECT_ID: ${{ github.ref == 'refs/heads/vansh-dev' && matrix.profile == 'base' && vars.ARROW_EAS_PROJECT_ID || '' }}
+      ARROW_EAS_OWNER: ${{ vars.ARROW_EAS_OWNER }}
       ARROW_APK_PROFILE: ${{ matrix.profile }}
       ARROW_ENABLE_ASSISTANT_OVERLAY: ${{ matrix.profile == 'overlay' && '1' || '0' }}
     steps:

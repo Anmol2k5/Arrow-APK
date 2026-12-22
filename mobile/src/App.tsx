@@ -1,3 +1,4 @@
+import * as Updates from 'expo-updates';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { type ComponentRef, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from 'react';
@@ -54,6 +55,66 @@ function Button({ title, onPress, secondary, disabled }: {
     >
       <Text style={[styles.buttonText, secondary && styles.secondaryText]}>{title}</Text>
     </Pressable>
+  );
+}
+
+function AppUpdates() {
+  const { styles } = useStyles();
+  const { isUpdatePending, isUpdateAvailable, isChecking, isDownloading, downloadProgress } = Updates.useUpdates();
+  const [message, setMessage] = useState('');
+  const busy = useRef(false);
+
+  async function check() {
+    if (busy.current) return;
+    busy.current = true;
+    setMessage('');
+    try {
+      const result = await Updates.checkForUpdateAsync();
+      if (!result.isAvailable && !result.isRollBackToEmbedded) setMessage('You’re up to date for this version of Arrow.');
+    } catch {
+      setMessage('Couldn’t check for updates. Check your connection and try again.');
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  useEffect(() => {
+    if (Updates.isEnabled && !isUpdatePending && !isUpdateAvailable && !isChecking && !isDownloading) void check();
+  }, []);
+
+  async function download() {
+    if (busy.current) return;
+    busy.current = true;
+    setMessage('');
+    try {
+      const result = await Updates.fetchUpdateAsync();
+      if (!result.isNew && !result.isRollBackToEmbedded) setMessage('No newer update was downloaded.');
+    } catch {
+      setMessage('Download failed. You can keep using Arrow and try again.');
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  const working = isChecking || isDownloading;
+  const title = isDownloading ? 'Downloading… ' + Math.round((downloadProgress ?? 0) * 100) + '%'
+    : isChecking ? 'Checking…' : isUpdatePending ? 'Restart Arrow'
+    : isUpdateAvailable ? 'Update available' : 'Check for updates';
+  return (
+    <View style={styles.panel}>
+      <Text accessibilityRole="header" style={styles.label}>App updates</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.body}>
+        {!Updates.isEnabled ? 'In-app updates aren’t enabled in this build.'
+          : isUpdatePending ? 'Update downloaded. Restart now or reopen Arrow later. Save unfinished work first.'
+          : message || (isUpdateAvailable ? 'Tap to download the latest compatible update.' : 'Check for fixes and new features.')}
+      </Text>
+      {Updates.isEnabled && <Button title={title} disabled={working} onPress={() => {
+        if (isUpdatePending) {
+          void Updates.reloadAsync().catch(() => Alert.alert('Update ready', 'Close Arrow completely and reopen it to finish.'));
+        } else if (isUpdateAvailable) void download();
+        else void check();
+      }} />}
+    </View>
   );
 }
 
@@ -776,6 +837,7 @@ function ArrowHome() {
           </>}
           {nav.tab === 'settings' && <>
             <Heading eyebrow="YOUR CONTROLS" title="Settings" description="Choose how Arrow looks and review consent, privacy, and device diagnostics." />
+            <AppUpdates />
             <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Appearance</Text>
               <View accessibilityRole="radiogroup" style={styles.flowRow}>{themeChoices.map((next) => (

@@ -59,3 +59,50 @@ npm run typecheck
 npm test
 npx expo export --platform all
 ```
+
+## In-app updates for vansh-dev
+
+Open **This Phone → Settings → App updates** in the combined base Android APK.
+Opening Settings checks the Expo update service. Tap **Update available** to
+download, then **Restart Arrow** when ready. Save work first because restarting
+clears in-memory sessions. A completed download also applies on the next cold
+start. The transfer can include a patch, a full JavaScript bundle and changed
+assets. It does not replace Android native code.
+
+### One-time setup
+
+1. Create or select the team's project on expo.dev (slug `arrow-mobile`).
+   In GitHub repository settings, add Actions **variables** named
+   `ARROW_EAS_PROJECT_ID` (public project UUID) and `ARROW_EAS_OWNER` (account
+   or organization name). Set the same environment variables in the shell
+   used for publishing. Keep Expo credentials out of Git.
+2. From `mobile/` on `vansh-dev`, run `npm ci`, then sign in with
+   `npx eas-cli login`. Verify the project with `npx eas-cli project:info`.
+   Use `npx eas-cli channel:create vansh-dev` once for a new channel. Verify
+   with `npx eas-cli channel:view vansh-dev` that it maps to the
+   `vansh-dev` EAS branch. Git branches and EAS branches are separate.
+3. Run **Build Arrow AI ARM64 test APK** on GitHub Actions with branch
+   `vansh-dev` and both optional profiles unchecked. Install the base APK
+   once. Android requires matching signing keys for an in-place upgrade.
+   Keep the original signing key and back up data before any uninstall.
+   Builds without the project UUID, Nano and overlay CI builds, and the
+   separate Guide-only APK do not receive this channel.
+
+### Publish a compatible change
+
+From a clean, reviewed `vansh-dev` checkout with the same Expo variables
+and base build settings, run in `mobile/`:
+
+```sh
+npm ci
+npm run typecheck && npm test
+npx eas-cli update --branch vansh-dev --platform android --message "Describe the change"
+```
+
+A push alone does not publish an update. Publishing makes the change available
+to everyone on this channel with a matching native fingerprint. Verify with a
+visible text change on a test phone, then check that reopening Settings after
+restart no longer offers the same update. If the update does not appear, compare
+the runtime fingerprints and channel mapping in Expo. Native modules, permissions,
+Android code and SDK upgrades generally require another APK with a higher
+Android version code. Do not force fingerprints to match.
