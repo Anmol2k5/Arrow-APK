@@ -20,7 +20,7 @@ final class WakeBuddy implements AutoCloseable {
     private final LinearLayout bar;
     private SpeechRecognizer speech;
     private Runnable resume;
-    private boolean closed;
+    private boolean closed,firstTurn=true;
     private long serial;
     private WakeCommand.Target previous;
     boolean followUp;
@@ -29,7 +29,9 @@ final class WakeBuddy implements AutoCloseable {
         if(!enabled&&previous!=null)done("Follow-up off");
     }
     private int dp(int value){return Math.round(value*service.getResources().getDisplayMetrics().density);}
-    WakeBuddy(WakeService owner){
+    private final boolean verifySearch;
+    WakeBuddy(WakeService owner, boolean verifySearch){
+        this.verifySearch=verifySearch;
         service=owner;
         wm=owner.getSystemService(WindowManager.class);
         chip=new TextView(owner);
@@ -69,6 +71,7 @@ final class WakeBuddy implements AutoCloseable {
             && WakeService.allowed(service) && ArrowShortcutOverlayService.allowed(service);
     }
     private void release(){
+        chip.setAlpha(1f);
         SpeechRecognizer old=speech;speech=null;
         if(old!=null)try{old.destroy();}catch(RuntimeException ignored){}
         WakeMic.releaseExternal(this);
@@ -86,14 +89,18 @@ final class WakeBuddy implements AutoCloseable {
         previous=null;
         resume=next;
         chip.setText("Getting ready… · Cancel");
-        // Allow Android to tear down the previous recording client before starting ASR.
-        ui.postDelayed(()->recognize(next,false),300);
+        // Start as soon as the new window is attached. Later turns have to
+        // wait for Android to tear down the wake recorder first.
+        if(firstTurn){
+            firstTurn=false;
+            chip.post(()->{if(!closed&&resume==next)recognize(next,false);});
+        }else ui.postDelayed(()->recognize(next,false),300);
     }
     private void recognize(Runnable next,boolean topic){recognize(next,topic,false);}
     private void recognize(Runnable next,boolean topic,boolean retried){
         if(closed)return;
         resume=next;
-        if(!permitted()){done("Unlock to talk");return;}
+        if(!permitted()){done(WakeService.locked(service)?"Unlock to talk":"Check mic and overlay access");return;}
         if(!WakeMic.claimExternal(this)){done("Mic busy");return;}
         final long ticket=++serial;
         chip.setText("↗  Getting ready…  ·  Cancel");
@@ -102,18 +109,40 @@ final class WakeBuddy implements AutoCloseable {
             speech=SpeechRecognizer.createOnDeviceSpeechRecognizer(service);
             speech.setRecognitionListener(new RecognitionListener(){
                 private boolean current(){return ticket==serial&&!closed&&speech!=null;}
-                private boolean ready;
+                private boolean ready,ended;
+                {
+                    ui.postDelayed(()->{
+                        if(current()&&!ready&&!ended)done("Mic not ready · Tap to retry");
+                    },4000);
+                }
                 private void prompt(){
-                    if(!current()||ready)return;
+                    if(!current()||ready||ended)return;
                     ready=true;
+                    chip.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     chip.setText(topic?"●  Say YouTube topic  ·  Cancel":previous!=null?"●  Next command  ·  Cancel":"●  Speak now  ·  Cancel");
                 }
                 public void onReadyForSpeech(Bundle b){prompt();}
                 public void onBeginningOfSpeech(){prompt();}
-                public void onRmsChanged(float level){}
+                public void onRmsChanged(float level){
+                    if(current()&&ready&&!ended&&Float.isFinite(level))
+                        chip.setAlpha(.78f+.22f*Math.max(0f,Math.min(1f,level/10f)));
+                }
                 public void onBufferReceived(byte[] data){}
-                public void onEndOfSpeech(){}
-                public void onPartialResults(Bundle b){}
+                public void onEndOfSpeech(){
+                    if(!current())return;
+                    ended=true;
+                    chip.setAlpha(1f);
+                    chip.setText("Processing… · Cancel");
+                }
+                public void onPartialResults(Bundle b){
+                    if(!current()||ended||b==null)return;
+                    ArrayList<String> words=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if(words==null||words.isEmpty()||words.get(0)==null)return;
+                    prompt();
+                    // Only display a safe local preview. Never dispatch partial speech.
+                    WakeCommand preview=WakeCommand.resolve(words.get(0),previous,topic);
+                    chip.setText(preview==null?"Listening… · Cancel":preview.preview()+"… · Cancel");
+                }
                 public void onEvent(int event,Bundle b){}
                 public void onError(int code){
                     if(!current())return;
@@ -139,7 +168,7 @@ final class WakeBuddy implements AutoCloseable {
                     if(command==null||!permitted()){done("Try “Open YouTube”");return;}
                     ui.removeCallbacksAndMessages(null);release();
                     long start=SystemClock.elapsedRealtime();
-                    chip.setText(command.preview()+"\nTap to cancel · 3s");
+                    countdown(command,ticket,3);
                     ui.postDelayed(()->{
                         if(ticket!=serial||closed)return;
                         if(!permitted()||SystemClock.elapsedRealtime()-start>4500){done("Cancelled");return;}
@@ -153,6 +182,7 @@ final class WakeBuddy implements AutoCloseable {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE,locale)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1));
         }catch(RuntimeException e){done("Speech unavailable");}
     }
@@ -161,17 +191,39 @@ final class WakeBuddy implements AutoCloseable {
             Intent action=VoiceLaunchController.buddyIntent(service,command);
             if(action==null||!permitted()){done("Cannot open "+command.target.label);return;}
             service.startActivity(action.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            if(!followUp||previous!=null||command.target==WakeCommand.Target.CAMERA){
-                done("Request sent");return;
-            }
-            previous=command.target;
-            chip.setText("Next command soon · Cancel");
             long sent=SystemClock.elapsedRealtime();
-            ui.postDelayed(()->{
-                if(!followUp||!permitted()||SystemClock.elapsedRealtime()-sent>3500){done("Request sent");return;}
-                recognize(resume,false);
-            },1300);
+            if(verifySearch&&!command.query.isEmpty()){
+                chip.setText("Checking YouTube…");
+                long ticket=serial;
+                ui.postDelayed(()->checkSearch(command,sent,ticket,0),1050);
+            }else afterLaunch(command,command.query.isEmpty()?"Open request sent":"Search sent · unverified");
         }catch(RuntimeException blocked){done("Unable to open "+command.target.label);}
+    }
+    private void countdown(WakeCommand command,long ticket,int seconds){
+        if(ticket!=serial||closed)return;
+        chip.setText(command.preview()+"\nTap to cancel · "+seconds+"s");
+        if(seconds>1)ui.postDelayed(()->countdown(command,ticket,seconds-1),1000);
+    }
+    private void checkSearch(WakeCommand command,long sent,long ticket,int attempt){
+        if(ticket!=serial||closed)return;
+        if(!permitted()||SystemClock.elapsedRealtime()-sent>4500){done("Search sent · unverified");return;}
+        if(PhoneAgentService.checkBuddySearch(command.query)){
+            afterLaunch(command,"YouTube results found");
+        }else if(attempt<2){
+            ui.postDelayed(()->checkSearch(command,sent,ticket,attempt+1),850);
+        }else afterLaunch(command,"Search sent · unverified");
+    }
+    private void afterLaunch(WakeCommand command,String result){
+        if(!followUp||previous!=null||command.target==WakeCommand.Target.CAMERA){
+            done(result);return;
+        }
+        previous=command.target;
+        chip.setText(result+"\nNext command soon · Cancel");
+        long sent=SystemClock.elapsedRealtime();
+        ui.postDelayed(()->{
+            if(!followUp||!permitted()||SystemClock.elapsedRealtime()-sent>3500){done(result);return;}
+            recognize(resume,false);
+        },1300);
     }
     @Override public void close(){
         if(closed)return;

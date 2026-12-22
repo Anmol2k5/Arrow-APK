@@ -4,11 +4,11 @@ const React=require('react'),R=require('react-test-renderer');globalThis.IS_REAC
 for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText,file);
 const rn={Platform:{OS:'android'},AppState:{currentState:'active'},StyleSheet:{create:x=>x},View:'View',Text:'Text',Pressable:'Pressable'};
 let starts=0,stops=0,tools=0,setup=0;
-let status={supported:true,speech:true,running:false,state:'off'};
+let status={supported:true,canVerify:true,speech:true,running:false,state:'off'};
 const guide={
   async setBuddyFollowUp(enabled){status.followUp=enabled;return true;},
   async buddyStatus(){return {...status};},
-  async startBuddy(){starts++;status.running=true;status.state='listening';return 'started';},
+  async startBuddy(verify,follow){starts++;assert.equal(verify,starts===2);assert.equal(follow,starts===2);status.running=true;status.state='command';return 'started';},
   async stopWake(){stops++;status.running=false;status.state='off';},
   async openAssistantWakeSettings(){setup++;}
 };
@@ -40,9 +40,15 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    await R.act(async()=>follow().props.onPress());
    assert.equal(follow().props.accessibilityState.checked,false);
    await press('Stop');assert.equal(stops,1);
+   await press('Listen for one follow-up · Off');
+   await press('Check YouTube results locally · Off');
+   await press('Start');assert.equal(starts,2);
+   await press('Stop');
+   await press('Start');assert.equal(starts,3);
+   await press('Stop');
    await R.act(async()=>ui.unmount());
    status.speech=false;await render();await press('Set up wake word');
-   assert.equal(setup,1);assert.equal(starts,1);
+   assert.equal(setup,1);assert.equal(starts,3);
    console.log('PASS Buddy Home controls with simulated Android bridge, including unavailable offline speech.');
  }finally{if(ui)await R.act(async()=>ui.unmount());}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -42,10 +42,10 @@ public final class WakeService extends Service {
    return true;
  }
  static boolean buddyActive(){return live!=null && live.buddy!=null;}
- static synchronized boolean startBuddy(Activity a){
+ static synchronized boolean startBuddy(Activity a,boolean verify,boolean followUp){
    if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
        ||a.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false)||live!=null)return false;
-   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true));
+   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp));
  }
  public static String state(){return status;}
  static String durationLabel(){
@@ -150,8 +150,13 @@ public final class WakeService extends Service {
        public void stop(){finish("off");}
        public void pause(){WakeService.this.pause();}
      },false);
-     if(window.buddy)buddy=new WakeBuddy(this);
-     beginListening();
+     if(window.buddy){
+       buddy=new WakeBuddy(this,window.verifySearch);
+       buddy.setFollowUp(window.followUp);
+       // A visible Start is already an explicit request to speak. Reserve
+       // AudioRecord for idle wake detection only after this turn ends.
+       startCommand(++generation);
+     }else beginListening();
    }catch(Exception e){finish("error");}return START_NOT_STICKY;
  }
  private void beginListening(){beginListening(0);}

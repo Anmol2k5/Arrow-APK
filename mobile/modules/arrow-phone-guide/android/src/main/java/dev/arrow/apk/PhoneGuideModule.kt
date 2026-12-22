@@ -209,15 +209,16 @@ class PhoneGuideModule : Module() {
       val c=checkNotNull(appContext.reactContext)
       val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
       mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),
+        "canVerify" to (supported && PhoneAgentService.canCheckYouTube()),
         "speech" to (supported && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c)))
     }.runOnQueue(Queues.MAIN)
-    AsyncFunction("startBuddy") {
+    AsyncFunction("startBuddy") { verifySearch:Boolean, followUp:Boolean ->
       val a=requireLaunchActivity()
       check(Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(a))
       if(!WakeService.allowed(a) || !WakeModelStore.exists(a) || !ArrowShortcutOverlayService.allowed(a)){
-        a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true))
+        a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true).putExtra("verifySearch",verifySearch).putExtra("followUp",followUp))
         "setup"
-      }else if(WakeService.startBuddy(a)) "started" else "blocked"
+      }else if(WakeService.startBuddy(a,verifySearch,followUp)) "started" else "blocked"
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("assistantWakeStatus") {
       val context = checkNotNull(appContext.reactContext)

@@ -9,6 +9,10 @@ class WakeInvariants{
       WakeHandoff.retryDelay(0,500)!=-1||WakeHandoff.retryDelay(2,Long.MAX_VALUE)!=-1)
      throw new AssertionError("Wake retries must respect the original window and cap");
   ok(new WakeHandoff.Window(0,true,true).buddy);
+  ok(!new WakeHandoff.Window(0,true,true).verifySearch);
+  ok(!new WakeHandoff.Window(0,true,true).followUp);
+  ok(new WakeHandoff.Window(0,true,true,true,false).verifySearch);
+  ok(!new WakeHandoff.Window(0,true,false,true,true).followUp);
   ok(!new WakeHandoff.Window(0,true).buddy);
   ok(!new WakeHandoff.Window(0,false,true).buddy);
   ok(WakeHandoff.canTap("listening",true,true,true));

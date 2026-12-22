@@ -17,10 +17,15 @@ final class WakeHandoff {
   }
   static final class Window {
     private final long start;
-    final boolean continuous,buddy;
+    final boolean continuous,buddy,verifySearch,followUp;
     Window(long now,boolean continuous){this(now,continuous,false);}
     Window(long now,boolean continuous,boolean buddy){
+      this(now,continuous,buddy,false,false);
+    }
+    Window(long now,boolean continuous,boolean buddy,boolean verifySearch,boolean followUp){
       this.start=now;this.continuous=continuous;this.buddy=buddy&&continuous;
+      this.verifySearch=this.buddy&&verifySearch;
+      this.followUp=this.buddy&&followUp;
     }
     long remaining(long now){
       if(start<0||now<start)return 0;

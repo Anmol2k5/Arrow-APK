@@ -9,6 +9,12 @@ public final class VoiceLaunchPolicyTest {
     assert "songs".equals(WakeCommand.parse("YouTube pe songs search karo"));
     assert "गाने".equals(WakeCommand.parse("यूट्यूब पर गाने सर्च करो"));
     for(String unsafe:new String[]{"open YouTube and search","search YouTube for","open WhatsApp","YouTube search OTP 12345","youtube search https://example.com","search YouTube for password"})assert WakeCommand.parse(unsafe)==null:unsafe;
+    assert WakeCommand.resolve("Hey Arrow, open YouTube",null,false).target==WakeCommand.Target.YOUTUBE;
+    assert WakeCommand.resolve("Ab Hindi lo-fi",WakeCommand.Target.YOUTUBE,false).query.equals("Hindi lo-fi");
+    assert WakeCommand.resolve("अब गाने सर्च करो",WakeCommand.Target.YOUTUBE,false).query.equals("गाने");
+    assert WakeCommand.resolve("Ab Hindi lo-fi",null,false)==null;
+    assert WakeCommand.resolve("ab cancel",WakeCommand.Target.YOUTUBE,false)==null;
+    assert WakeCommand.resolve("now password",WakeCommand.Target.YOUTUBE,false)==null;
     assert WakeCommand.resolve("Open camera",null,false).target==WakeCommand.Target.CAMERA;
     assert WakeCommand.resolve("WhatsApp kholo",null,false).target==WakeCommand.Target.WHATSAPP;
     assert WakeCommand.resolve("कैमरा खोलो",null,false).target==WakeCommand.Target.CAMERA;

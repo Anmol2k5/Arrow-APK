@@ -3,13 +3,14 @@ import {AppState,Platform,Pressable,StyleSheet,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={supported:boolean;speech:boolean;running:boolean;state:string;message?:string;followUp?:boolean};
-type Bridge={setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy():Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
+type Status={supported:boolean;speech:boolean;running:boolean;state:string;message?:string;followUp?:boolean;canVerify?:boolean};
+type Bridge={setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
 export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>void;tools:boolean;toggle:()=>void}){
   const {colors:c}=useArrowTheme();
   const [info,setInfo]=useState<Status>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [verify,setVerify]=useState(false),[nextTurn,setNextTurn]=useState(false);
   const epoch=useRef(0),lock=useRef(false);
   async function refresh(){
     if(!bridge?.buddyStatus||AppState.currentState!=='active')return;
@@ -42,18 +43,22 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
     try{
       if(running||other)await bridge.stopWake();
       else if(!info.speech)await bridge.openAssistantWakeSettings();
-      else if(await bridge.startBuddy()==='blocked')setError('Check microphone access and turn off Bluetooth-only mode in voice settings.');
+      else {
+        const result=await bridge.startBuddy(!!info.canVerify&&verify,nextTurn);
+        if(result==='blocked')setError('Check microphone access and turn off Bluetooth-only mode in voice settings.');
+        else {setVerify(false);setNextTurn(false);}
+      }
       await refresh();
     }catch{setError('Could not start Buddy. Check permissions and try again.');}
     finally{lock.current=false;setBusy(false);}
   }
-  const title=info?.state==='command'?'Listening for a command':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running?'Arrow is on':other?'Wake word is on':supported?'Hey Arrow':'How can I help?';
+  const title=info?.state==='command'?'Arrow is on':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running?'Arrow is on':other?'Wake word is on':supported?'Hey Arrow':'How can I help?';
   const caption=error||(info?.state==='error'?'Mic interrupted. Check permissions and try again.':
-    info?.state==='command'?'Follow the prompt on Buddy. Tap it to cancel.':running?info.message||'Tap Buddy or say “Hey Arrow”. Wait for “Speak now”, then say “Open YouTube”.':
+    info?.state==='command'?'Tap Buddy to cancel this command.':running?info.message||'Tap Buddy or say “Hey Arrow”.':
     other?'Stop the current listener to start Buddy.':
     !supported?'Ask a question or explore phone tools.':
     !info.speech?'Offline speech is unavailable. You can still set up wake alerts.':
-    'Listen until stopped, even after a swipe away. Say “Open Camera”, “WhatsApp kholo” or “Search YouTube for music”.');
+    'When Buddy says “Speak now”, say “Open YouTube”. Listening stays on until Stop.');
   return <View style={s.center}>
     <View accessible={false} style={[s.halo,{backgroundColor:c.soft}]}>
       <View style={[s.face,{backgroundColor:running?c.success:c.accent}]}>
@@ -68,6 +73,17 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
         {running||other?'Stop':!supported?'Start a chat':info.speech?'Start':'Set up wake word'}
       </Text>
     </Pressable>
+    {supported&&info?.speech&&!running&&!other&&!starting&&<>
+      <Pressable accessibilityRole="switch" accessibilityState={{checked:nextTurn}} disabled={busy}
+        onPress={()=>setNextTurn(!nextTurn)} style={s.link}>
+        <Text style={{color:c.accent}}>Listen for one follow-up · {nextTurn?'On':'Off'}</Text>
+      </Pressable>
+      {info.canVerify&&<Pressable accessibilityRole="switch" accessibilityState={{checked:verify}} disabled={busy}
+        onPress={()=>setVerify(!verify)} style={s.link}>
+        <Text style={[s.hint,{color:c.accent}]}>Check YouTube results locally · {verify?'On':'Off'}</Text>
+        {verify&&<Text style={[s.hint,{color:c.muted}]}>Phone Agent reads visible YouTube controls after each search until Stop.</Text>}
+      </Pressable>}
+    </>}
     {running&&<Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.followUp}}
       disabled={busy} onPress={()=>void toggleFollowUp()} style={s.link}>
       <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Follow-up on · listen once after launch':'Listen for one more command after launch'}</Text>

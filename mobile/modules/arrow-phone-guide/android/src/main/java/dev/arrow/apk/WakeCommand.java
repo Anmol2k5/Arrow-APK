@@ -44,13 +44,18 @@ final class WakeCommand {
            text.codePoints().anyMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT))return null;
         String v=text.trim().replaceAll(" +"," ").replaceFirst("[.।!?]$","").trim();
         if(!topic){
+            v=v.replaceFirst("(?iu)^(?:hey arrow|हे एरो)[, ]+","");
             for(Target target:Target.values())for(String name:target.names){
                 if(v.equalsIgnoreCase("open "+name)||v.equalsIgnoreCase("launch "+name)||
                     v.equalsIgnoreCase(name+" kholo")||v.equalsIgnoreCase(name+" खोलो")||
                     v.equalsIgnoreCase("ओपन "+name))return new WakeCommand(target,"");
             }
             if(previous==Target.YOUTUBE&&parse(v)==null){
-                if(pattern(SEARCH+"(?: for)? .+").matcher(v).matches())v="YouTube "+v;
+                if(pattern("(?:ab|अब|now) .+").matcher(v).matches()){
+                    String replacement=v.substring(v.indexOf(' ')+1).replaceFirst("(?iu) (?:search karo|सर्च करो)$","");
+                    if(cancelled(replacement))return null;
+                    v="Search YouTube for "+replacement;
+                }else if(pattern(SEARCH+"(?: for)? .+").matcher(v).matches())v="YouTube "+v;
                 else if(pattern(".+ "+SEARCH+"(?: karo| करो)").matcher(v).matches())v="YouTube pe "+v;
             }
         }
@@ -58,7 +63,7 @@ final class WakeCommand {
         return q==null?null:new WakeCommand(Target.YOUTUBE,q);
     }
     static boolean needsTopic(String text){
-        return text!=null&&text.length()<=100&&pattern("(?:(?:open )?"+YT+"(?: (?:and|pe|par|पर|पे))? "+SEARCH+"(?: karo| करो)?|"+SEARCH+" "+YT+")(?: for)?[.?!।]?").matcher(text.trim()).matches();
+        return text!=null&&text.length()<=100&&pattern("(?:(?:open )?"+YT+"(?: (?:and|pe|par|पर|पे))? "+SEARCH+"(?: karo| करो)?|"+SEARCH+" "+YT+")(?: for)?[.?!।]?").matcher(text.trim().replaceFirst("(?iu)^(?:hey arrow|हे एरो)[, ]+","")).matches();
     }
     static String parse(String text) {
         if(text==null || text.length()>160 || text.codePoints().anyMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT))return null;

@@ -31,10 +31,10 @@ public final class WakeSetupActivity extends Activity {
      record=button(layout,"Record",v->sample());
      overlay=button(layout,"Allow Buddy over other apps",v->ArrowShortcutOverlayService.openPermissionSettings(this));
      arm=button(layout,"Start Arrow",v->{
-       if(WakeService.startBuddy(this))instructions.setText("Starting…");
+       if(WakeService.startBuddy(this,getIntent().getBooleanExtra("verifySearch",false),getIntent().getBooleanExtra("followUp",false)))instructions.setText("Starting…");
        else instructions.setText("Check offline speech, audio input and Bluetooth-only settings.");
      });
-     text(layout,"Buddy listens until you stop it, even after swiping Arrow away. On unlocked phones, apps can open and YouTube can receive searches after a 3-second countdown.");
+     text(layout,"Start takes your first command directly. Afterwards, tap Buddy or say “Hey Arrow”. Listening continues until Stop, even after a swipe away. On unlocked phones, apps can open and YouTube can receive searches after a 3-second countdown.");
      return;
    }
    text(layout,"Enroll your own pronunciation: say “Hey Arrow” (हे ऐरो) three times. Speak the entire phrase and pause. Short audio is processed on-device, then discarded. Only encrypted acoustic features are saved on this phone. This detects a sound, not your identity.");

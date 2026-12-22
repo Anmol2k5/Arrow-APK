@@ -716,6 +716,27 @@ class PhoneAgentService : AccessibilityService() {
             pkg in shortcutApps && shortcutPrefs(c).edit().remove(pkg).commit()
 
         fun available(c:Context)=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
+        // Session opt-in only. No event filter changes, plans or raw data returned.
+        @JvmStatic fun canCheckYouTube(): Boolean {
+            val service = live ?: return false
+            return runCatching {
+                val pm = service.packageManager
+                val flags = pm.getApplicationInfo(VoiceLaunchPolicy.YOUTUBE, 0).flags
+                flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0 &&
+                    VoiceLaunchController.officialYouTube(pm)
+            }.getOrDefault(false)
+        }
+
+        @JvmStatic fun checkBuddySearch(query: String): Boolean {
+            val service = live ?: return false
+            if (Looper.myLooper() != Looper.getMainLooper() || service.plan != null ||
+                !service.allowed() || !canCheckYouTube()) return false
+            return runCatching {
+                val page = AgentScreen.scan(service, VoiceLaunchPolicy.YOUTUBE) ?: return false
+                AgentBuddyProof.matches(page, query)
+            }.getOrDefault(false)
+        }
+
         fun status(c:Context)=buildMap<String,Any>{
             val service=live
             val run=service?.plan
