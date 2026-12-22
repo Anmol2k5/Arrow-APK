@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   release:
-    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == '4a54d3c298bafc6531549a7e8a830d401c8c7039'
+    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == '81d478784831c5db6681583d6ddb83d77ad93f60'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -17,10 +17,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api repos/Anmol2k5/Arrow-APK/actions/artifacts/17534610448/zip > overlay.zip
-          echo 'b567491e684b7d62a0b8bf9e9d24980bb3354ed65be3cbe63bd1ed013244c66d  overlay.zip' | sha256sum -c -
+          gh api repos/Anmol2k5/Arrow-APK/actions/artifacts/17535933565/zip > overlay.zip
+          echo '1562ad5fb233e75f2715ad191ed3f58c3c4e69694aaaeb2d1422dc3a579fdddc  overlay.zip' | sha256sum -c -
           unzip -q overlay.zip Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt git-revision.txt signer-compatibility.log
-          test "$(head -1 git-revision.txt)" = 2b5fd2aeaeb3e88f0af391de1debe81a87e58999
+          test "$(head -1 git-revision.txt)" = 81d478784831c5db6681583d6ddb83d77ad93f60
           sha256sum -c SHA256SUMS.txt
           cat signer-compatibility.log
       - name: Attach verified files to the Arrow Buddy draft
@@ -28,9 +28,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api repos/Anmol2k5/Arrow-APK/releases/492604495 --jq '.tag_name')" = v0.1.0-preview.2b5fd2a
+          test "$(gh api repos/Anmol2k5/Arrow-APK/releases/492640969 --jq '.tag_name')" = v0.1.0-preview.81d4787
           for file in Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt; do
-            gh api -X POST "https://uploads.github.com/repos/Anmol2k5/Arrow-APK/releases/492604495/assets?name=$file" -H 'Content-Type: application/octet-stream' --input "$file" --jq '.digest' 2> upload.log || {
+            gh api -X POST "https://uploads.github.com/repos/Anmol2k5/Arrow-APK/releases/492640969/assets?name=$file" -H 'Content-Type: application/octet-stream' --input "$file" --jq '.digest' 2> upload.log || {
               echo "::error::$(head -c 300 upload.log)"
               exit 1
             }
