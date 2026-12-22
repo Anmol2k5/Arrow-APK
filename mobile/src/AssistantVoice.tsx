@@ -1,3 +1,4 @@
+import { JoyridePanel } from './JoyridePanel';
 import { useIslandActivity } from './ActivityIsland';
 import { requireOptionalNativeModule } from 'expo';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
@@ -310,6 +311,8 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
             }).finally(() => { openingLiveVoice.current = false; });
           }} />
       </View>}
+      {!dictationOnly && onStopConversation && <JoyridePanel enabled={active && !busy && sessionAllowed}
+        beforeOpen={() => { closeConversation(); onStopConversation(); }} />}
       {!dictationOnly && onStopConversation && <View style={styles.session}>
         <Text style={styles.body}>{conversationOn
           ? 'Voice conversation is on. Record each turn yourself and tap Send after review. New complete replies are read on this phone.'

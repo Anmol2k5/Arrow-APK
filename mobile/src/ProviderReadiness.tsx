@@ -1,3 +1,4 @@
+import { ChatGptPlanPanel } from './ChatGptPlanPanel';
 import React from 'react';
 import { Text, View } from 'react-native';
 
@@ -11,8 +12,9 @@ export function ProviderReadiness({ color = '#9da7b7' }: { color?: string }) {
         Cloud replies require a configured model connection. Local Gemini Nano requires a supported device.
       </Text>
       <Text style={{ color }}>
-        Arrow account sign-in is separate from model access. ChatGPT plan sign-in is not available; a relay does not connect your ChatGPT subscription.
+        Arrow account sign-in is separate from model access. A relay does not connect your ChatGPT subscription.
       </Text>
+      <ChatGptPlanPanel />
     </View>
   );
 }

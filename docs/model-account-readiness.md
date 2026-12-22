@@ -15,11 +15,11 @@ same as an OpenAI API key or an Arrow account. Documentation for open-source
 local clients does not establish Arrow's support on Android, or access for a
 particular user, workspace, region, or distribution channel.
 
-Before enabling a sign-in control, verify supported Android redirects and
-distribution eligibility with OpenAI. Use Arrow's own authorized registration,
-validate callbacks and tokens, store session material in platform-protected
-storage, and verify an eligible Responses request with a consenting test
-account. Do not copy a third-party client registration or session material.
+The personal overlay exposes an experimental sign-in control in Settings.
+Access and refresh tokens stay in memory. This panel sends single text
+questions separately from the relay. Before distribution, verify Android
+redirects, registration eligibility and a Responses request with a consenting
+test account. A listed model alone does not prove access.
 The [preview limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 exclude audio and transcription, among other capabilities. Do not advertise
 voice as included in plan access.

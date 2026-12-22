@@ -23,3 +23,24 @@ test('unknown apps, stale formats, private slots and arbitrary steps fail closed
  assert.equal(shortcutFrom([{verb:'tap',label:'Buy',text:''}]),null);
  assert.equal(previewShortcut('com.bank','search','cars'),null);
 });
+
+import {playbookPackages,navigationDraft} from '../src/phonePlaybooks.ts';
+import {draftRoute,learnedState} from '../src/learnedRouteCore.ts';
+import {readFileSync} from 'node:fs';
+test('each playbook maps to a reviewed draft and the native learning registry',()=>{
+ const src=readFileSync(new URL('../modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/AgentLearnedRoutes.kt',import.meta.url),'utf8');
+ assert.ok(playbookPackages.length>=40);
+ for(const pkg of playbookPackages){
+   assert.ok(src.includes('"'+pkg+'"'),pkg);
+   assert.ok(navigationDraft(pkg)?.length,pkg);
+   assert.ok(playbookFor(pkg).hint.length>20);
+ }
+});
+test('learned sequences preserve order and need fresh words',()=>{
+ const state={enabled:true,routes:['FQB']};
+ assert.equal(draftRoute(packageName,state,'FQB',''),null);
+ assert.deepEqual(draftRoute(packageName,state,'FQB','moon').map(x=>x.verb),['forward','type','backward']);
+ assert.equal(learnedState({enabled:true,routes:['QQ']}),null);
+ assert.equal(learnedState({enabled:false,routes:['FB']}),null);
+ assert.equal(draftRoute(packageName,state,'FF',''),null);
+});

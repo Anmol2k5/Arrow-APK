@@ -28,6 +28,8 @@ class PhoneAgentService : AccessibilityService() {
     private var generation=0
     private var count=0
     private var detours=0
+    private var routeClient:AgentRouteClient?=null
+    private val routeHistory=mutableListOf<String>()
     private var guideOnly=false
     private var automation:AgentAutomation?=null
     private var waitedAt=-1
@@ -38,10 +40,13 @@ class PhoneAgentService : AccessibilityService() {
         heading?.text=if(guideOnly)"Arrow • Guide" else "Arrow • Assist"
     }
     private var heading:TextView?=null
-    private fun mark(before:Policy.Page,index:Int,id:Int){
+    private fun mark(before:Policy.Page,index:Int,id:Int,verb:String){
         val display=panel?.display ?: return
-        val box=before.nodes[before.targets[index].index].box
-        marker.show(this,display,BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom),true) {
+        val node=before.nodes[before.targets[index].index]
+        val box=node.box
+        val horizontal=node.collection==Policy.CollectionAxis.HORIZONTAL
+        val cue=if(horizontal && verb=="forward")"left" else if(horizontal && verb=="backward")"right" else verb
+        marker.show(this,display,BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom),true,cue,before.window) {
             id==generation && plan!=null && !paused && now()<deadline && allowed() && samePage(before)
         }
     }
@@ -98,7 +103,9 @@ class PhoneAgentService : AccessibilityService() {
         if(plan==null)return
         val receipt = if(inFlight) " Result unverified; check the app before trying again." else ""
         report="$reason · $count verified actions, $navigationCount observed navigation changes.$receipt"
-        marker.clear();heading=null;assistOnly()
+        stopTutor();marker.resetMotion();marker.clear();heading=null;assistOnly()
+        if(inFlight)LearnedRoutes.invalidate(this,pkg,plan!!)
+        routeClient?.cancel();routeClient=null;routeHistory.clear()
         plan=null
         islandLease?.close();islandLease=null
         generation++
@@ -178,6 +185,7 @@ class PhoneAgentService : AccessibilityService() {
             if(inFlight){end("Stopped during verification; check the app before retrying");return}
             run.cancelReview()
             assistOnly()
+            stopTutor();marker.resetMotion()
             paused=true
             pauseButton?.text="Resume"
             page("Paused. No controls are read and no actions can run. Resume to rescan. Auto stays off.")
@@ -216,6 +224,8 @@ class PhoneAgentService : AccessibilityService() {
             run.current==null -> "Discover"
             else -> "Step "+(run.index+1)+"/"+run.steps.size
         }
+        tutorVoice?.close();tutorVoice=null
+        routeClient?.cancel()
         marker.clear()
         body.removeAllViews()
         (body.parent as ScrollView).scrollTo(0,0)
@@ -234,12 +244,80 @@ class PhoneAgentService : AccessibilityService() {
         "type" -> "Enter “"+step.text+"” in Search"
         else -> "Scroll "+step.verb
     }
+    private var tutoring=false
+    private var spokenHints=false
+    private var tutorVoice:AgentTutorVoice?=null
+    private fun stopTutor(){
+        tutoring=false
+        spokenHints=false
+        tutorVoice?.close()
+        tutorVoice=null
+    }
+
+    private fun liveHint(before:Policy.Page,proposal:AgentPlanner.Proposal){
+        val run=plan ?: return
+        if(!guideOnly || !tutoring || paused || !AgentTutor.supported(before) ||
+            !samePage(before) || !run.select(before,proposal,detours)){
+            stopTutor()
+            discover("Tutor stopped. Review the current screen. ")
+            return
+        }
+        val step=proposal.step
+        val watcher=AgentTutor(before,proposal,run.current,run.steps.getOrNull(run.index+1))
+        val hint=AgentTutor.hint(before,proposal)
+        val id=page("Live tutor · "+describe(step)+". "+hint+" Watching for your action for 25 seconds.",ArrowIslandSessions.Phase.READING_SCREEN)
+        val current={plan===run && id==generation && guideOnly && tutoring && !paused}
+        mark(before,proposal.index,id,step.verb)
+        option("Switch to Assist"){
+            stopTutor()
+            guideOnly=false
+            assistOnly()
+            discover("Assist enabled. Review each step before Arrow acts. ")
+        }
+        option("End live hints"){stopTutor();discover()}
+        if(spokenHints){
+            tutorVoice=AgentTutorVoice(main).also{voice->
+                voice.speak(this,hint,current){
+                    spokenHints=false
+                    body.addView(TextView(this).apply{text="Offline voice unavailable. Continuing visually.";setTextColor(Color.WHITE)})
+                }
+            }
+        }
+        fun tick(){
+            if(!current())return
+            guard {
+                val fresh=AgentScreen.scan(this,pkg)
+                when(val result=watcher.sample(fresh,now())){
+                    AgentTutor.Result.WAIT -> main.postDelayed({tick()},500)
+                    AgentTutor.Result.CLOSED,AgentTutor.Result.CHECK_DESTINATION -> {
+                        stopTutor()
+                        discover("Could not confirm your action. Check the destination first. ")
+                    }
+                    else -> {
+                        if(!run.consume(run.review(now()),now())){
+                            stopTutor();discover("Review needed. ");return@guard
+                        }
+                        if(result==AgentTutor.Result.NEXT_VISIBLE){
+                            navigationCount++;run.markNavigationOnlyGoal()
+                        } else count++
+                        run.observe(true,proposal.advances)
+                        detours=if(proposal.advances)0 else detours+1
+                        discover("Your step was observed. ")
+                    }
+                }
+            }
+        }
+        main.postDelayed({tick()},500)
+    }
+
     private fun discover(note:String=""){
         val run=plan ?: return
         run.cancelReview()
         updateTaskPhase("observing")
         if(run.done){
-            page("$count verified actions and $navigationCount observed navigation changes. Check the app for the final result. Tap Stop to close.")
+            stopTutor()
+            val saved=LearnedRoutes.record(this,pkg,run)
+            page("$count verified actions and $navigationCount observed navigation changes. Check the app for the final result. Tap Stop to close." + if(saved)" Learned the verified sequence without storing your words." else "")
             val shape = run.verifiedShortcutShape()
             val app = pkg
             if(shape != null && app in shortcutApps) option("Save verified search pattern only"){
@@ -256,6 +334,7 @@ class PhoneAgentService : AccessibilityService() {
         if(run.budgetExhausted){page("Session action limit reached. Stop and review a shorter task.");return}
         val p=AgentScreen.scan(this,pkg)
         if(p==null){
+            stopTutor()
             assistOnly()
             page("Screen unavailable or protected. Navigate manually or stop.")
         } else {
@@ -271,6 +350,12 @@ class PhoneAgentService : AccessibilityService() {
             } else {
                 val decision=run.evaluate(p,detours)
                 val suggestion=decision.suggestion
+                if(tutoring){
+                    if(guideOnly && suggestion!=null && !run.alreadyMet(p)){
+                        liveHint(p,suggestion);return
+                    }
+                    stopTutor()
+                }
                 val auto=automation
                 if(auto!=null && suggestion!=null && auto.candidate(p,detours)==suggestion){
                     if(run.select(p,suggestion,detours)){
@@ -296,6 +381,10 @@ class PhoneAgentService : AccessibilityService() {
                 }else if(suggestion!=null){
                     val reason=if(suggestion.advances)"" else "To reach "+describe(step)+", first try this on the current screen. "
                     page(note+reason+describe(suggestion.step))
+                    if(guideOnly && AgentTutor.supported(p)){
+                        option("Start live tutor"){tutoring=true;spokenHints=false;liveHint(p,suggestion)}
+                        option("Tutor with offline spoken hints"){tutoring=true;spokenHints=true;liveHint(p,suggestion)}
+                    }
                     option(if(suggestion.advances)"Review step" else "Review suggested navigation"){
                         if(run.select(p,suggestion,detours))review(p,suggestion.index,suggestion.step,suggestion.advances)
                         else discover("Proposal no longer available. ")
@@ -303,6 +392,13 @@ class PhoneAgentService : AccessibilityService() {
                 }else{
                     page(note+decision.notice+" Goal: "+describe(step))
                     updateTaskPhase("recovering")
+                }
+                val client=routeClient
+                if(client!=null && client.remaining>0 && !guideOnly &&
+                    (decision.block==AgentPlan.Block.NEEDS_NAVIGATION || suggestion?.advances==false)){
+                    AgentRoute.build(p,step,detours,routeHistory)?.let { route ->
+                        option("Preview AI navigation"){requestRoute(client,route,p,run)}
+                    }
                 }
                 if(suggestion?.advances!=true && !run.alreadyMet(p))
                     option("Wait up to 8s for the control"){waitForControl(p,step)}
@@ -312,6 +408,33 @@ class PhoneAgentService : AccessibilityService() {
             }
         }
         option("Rescan"){discover()}
+    }
+
+    private fun requestRoute(client:AgentRouteClient,route:AgentRoute,before:Policy.Page,run:AgentPlan){
+        val revision=windowRevision
+        fun valid()=plan===run && !paused && !guideOnly && client===routeClient &&
+            revision==windowRevision && samePage(before)
+        val preview=page("Send this navigation request to "+client.provider+" via "+client.endpoint+"?\n"+route.prompt)
+        option("Send once"){
+            if(!valid()){discover("Screen changed. ");return@option}
+            val pending=page("Planning one navigation step. No tap has been sent.")
+            option("Cancel request"){discover()}
+            main.postDelayed({if(generation==pending)guard{discover("Planner timeout. ")}},12000)
+            client.ask(route){choice->
+                if(generation!=pending)return@ask
+                guard {
+                    if(!valid() || choice==null){discover("No current suggestion. ");return@guard}
+                    page("Suggested detour: "+describe(choice.step)+". Check the app before proceeding.")
+                    option("Review AI suggestion"){
+                        if(!valid())discover("Target changed. ")
+                        else review(before,choice.index,choice.step,false,aiDetour=true)
+                    }
+                    option("Dismiss suggestion"){discover()}
+                }
+            }
+        }
+        option("Cancel"){discover()}
+        main.postDelayed({if(generation==preview)guard{discover("Request expired. ")}},12000)
     }
 
     private fun waitForControl(before:Policy.Page,step:AgentStep){
@@ -422,7 +545,7 @@ class PhoneAgentService : AccessibilityService() {
         val instruction=if(step.verb=="tap" && !step.label.equals(target.label,ignoreCase=true))
             describe(step)+" (the control is labelled “"+target.label+"”)" else describe(step)
         val id=page("On the app's "+region+", "+instruction+". Do it yourself, then check the result. Arrow will not act.")
-        mark(before,index,id)
+        mark(before,index,id,step.verb)
         // Render a position-only map inside Arrow's existing panel. It contains no
         // screen pixels or labels, never receives a touch and does not cover the target.
         body.addView(object:View(this){
@@ -460,7 +583,7 @@ class PhoneAgentService : AccessibilityService() {
         option("Cancel guidance"){discover()}
         main.postDelayed({if(id==generation)guard {discover("Guide expired. ")}},12000)
     }
-    private fun review(before:Policy.Page,index:Int,step:AgentStep,advance:Boolean=true,auto:AgentAutomation?=null){
+    private fun review(before:Policy.Page,index:Int,step:AgentStep,advance:Boolean=true,auto:AgentAutomation?=null,aiDetour:Boolean=false){
         val run=plan ?: return
         if(paused)return
         if(guideOnly){guide(before,index,step,advance);return}
@@ -472,7 +595,7 @@ class PhoneAgentService : AccessibilityService() {
             describe(step)+" (the control is labelled “"+target.label+"”)" else describe(step)
         val id=page(if(auto==null)instruction+"? Check the app behind this panel. Approval expires in 12 seconds."
             else "Auto in 2 seconds · "+instruction+". Pause or switch to Assist to cancel.")
-        mark(before,index,id)
+        mark(before,index,id,step.verb)
         fun execute(){
             if(generation!=id || paused || run!==plan || inFlight)return
             if(auto!=null && (auto!==automation || originalWindowRevision!=windowRevision ||
@@ -485,7 +608,7 @@ class PhoneAgentService : AccessibilityService() {
             if(originalWindowRevision!=windowRevision){discover("Window changed during review. ");return}
             if(!run.consume(ticket,now())){discover("Expired. ");return}
             val verification=page("Checking the result…",ArrowIslandSessions.Phase.EXECUTING)
-            val proof=AgentActionProof(before,index,step,now(),!advance && step.verb=="tap",run.current)
+            val proof=AgentActionProof(before,index,step,now(),!advance && !aiDetour && step.verb=="tap",run.current)
             val accepted=AgentScreen.perform({AgentScreen.focused(this,pkg)},before,index,step,{AgentScreen.windowContext(this,pkg)}){
                 val current=now()
                 val valid=!guideOnly && !paused && current<deadline && current-at in 0L until 12000L &&
@@ -493,7 +616,10 @@ class PhoneAgentService : AccessibilityService() {
                     plan===run && panel?.isShown==true &&
                     before.resolveLabel(step.verb,step.label)==index
                 // Native rejected/errored after reaching this point may already have run.
-                if(valid)inFlight=true
+                if(valid){
+                    inFlight=true
+                    if(aiDetour){routeHistory.add(step.label);run.markNavigationOnlyGoal()}
+                }
                 valid
             }
             if(!accepted && !inFlight){
@@ -527,6 +653,7 @@ class PhoneAgentService : AccessibilityService() {
                     inFlight=false
                     if(observedOnly && advance)run.markNavigationOnlyGoal()
                     run.observe(true,advance)
+                    if(advance)routeHistory.clear()
                     detours=if(advance)0 else detours+1
                     if(observedOnly)navigationCount++ else count++
                     discover(if(observedOnly)"Stable navigation change observed; check the destination. "
@@ -539,8 +666,7 @@ class PhoneAgentService : AccessibilityService() {
     companion object {
         private var live:PhoneAgentService?=null
         private var report=""
-        private val shortcutApps=setOf("com.google.android.youtube","com.android.chrome",
-            "com.google.android.apps.maps","com.spotify.music","com.google.android.apps.photos")
+        private val shortcutApps=LearnedRoutes.apps
         private fun shortcutPrefs(c:Context)=c.getSharedPreferences("arrow_verified_shapes",Context.MODE_PRIVATE)
         private fun appVersion(c:Context,pkg:String)=runCatching {
             c.packageManager.getPackageInfo(pkg,0).longVersionCode
@@ -568,7 +694,7 @@ class PhoneAgentService : AccessibilityService() {
             }
         }
         fun stop(){live?.end("Stopped")}
-        fun begin(activity:Activity,intent:Intent,json:String,mode:String="assist"):Boolean {
+        internal fun begin(activity:Activity,intent:Intent,json:String,mode:String="assist",planner:AgentRouteClient?=null):Boolean {
             if(mode!="assist" && mode!="guide" && mode!="automatic")return false
             val service=live ?: return false
             val pkg=intent.component?.packageName ?: return false
@@ -589,6 +715,9 @@ class PhoneAgentService : AccessibilityService() {
                 })
                 require(mode!="automatic" || plan.steps.isNotEmpty())
                 service.automation=if(mode=="automatic")AgentAutomation(pkg,plan) else null
+                LearnedRoutes.bind(activity,pkg,plan)
+                service.routeClient=planner
+                service.routeHistory.clear()
                 service.plan=plan
                 service.pkg=pkg
                 service.count=0

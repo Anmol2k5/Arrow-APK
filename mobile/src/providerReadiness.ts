@@ -5,7 +5,7 @@ const ROUTES: Record<InferenceRoute, readonly InferenceCapability[]> = {
   relay: ['text', 'streaming'],
   direct: ['text'],
   nano: ['text', 'local'],
-  'chatgpt-plan': [],
+  'chatgpt-plan': ['text'],
 };
 
 export function integratedCapabilities(route: InferenceRoute): readonly InferenceCapability[] {

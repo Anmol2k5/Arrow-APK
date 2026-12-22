@@ -1,5 +1,7 @@
+import {assistantChatEndpoint, ASSISTANT_PROVIDERS, type AssistantProvider} from './assistantTransport';
+import { LearnedRoutes } from './LearnedRoutes';
 import * as SecureStore from 'expo-secure-store';
-import {playbookFor, previewShortcut, readShortcut, shortcutFrom, type Shortcut} from './phonePlaybooks';
+import {navigationDraft, playbookFor, previewShortcut, readShortcut, shortcutFrom, type Shortcut} from './phonePlaybooks';
 import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -17,6 +19,7 @@ type Guide = {
   openSystemShortcutPermission():Promise<boolean>;
   openAgentSettings():Promise<void>;
   pickLaunchApp():Promise<unknown>;
+  startPlannedAgent?(id:string,steps:string,endpoint:string,token:string,provider:string):Promise<boolean>;
   startAgentMode(id:string,stepsJson:string,mode:AgentMode):Promise<boolean>;
   stopAgent():Promise<void>;
   verifiedAgentShortcut?(pkg:string):Promise<unknown>;
@@ -75,6 +78,13 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
       if(alive.current&&epoch===storageEpoch.current)setShortcutBusy(false);
     }
   }
+  function loadNavigation(){
+    if(!app||steps.length||value.trim()||shortcutQuery.trim()||!foreground()||locked.current||current.current)return;
+    const next=navigationDraft(app.packageName);
+    if(!next)return;
+    cancelReview();setMode('guide');setReviewedStarter(true);setSteps(next);
+    setNote('Guide draft ready. Check the labels in your app. You can switch to Assist for individually approved taps.');
+  }
   function loadStarter(shape:Shortcut){
     if(!app||steps.length||value.trim()||!foreground()||locked.current||current.current)return;
     const next=previewShortcut(app.packageName,shape,shortcutQuery);
@@ -82,7 +92,9 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
     cancelReview();setMode('assist');setReviewedStarter(true);setSteps(next);setShortcutQuery('');
     setNote('Draft only. Review the steps, then approve applicable actions one at a time.');
   }
-  function cancelReview(){current.current=null;setReview(null);}
+  const [useAI,setAI]=useState(false),[host,setHost]=useState(''),[key,setKey]=useState('');
+  const [provider,setProvider]=useState<AssistantProvider>('openai');
+  function cancelReview(){setKey('');setAI(false);current.current=null;setReview(null);}
   function reset(){
     cancelReview();setMode('guide');setApp(null);setSteps([]);setVerb('tap');setValue('');setNote('');
   }
@@ -156,7 +168,9 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
       }else if(action==='access')await guide.openAgentSettings();
       else if(action==='stop')await guide.stopAgent();
       else if(launch){
-        if(!await guide.startAgentMode(launch.id,launch.stepsJson,launch.mode))throw Error();
+        if(useAI && launch.mode==='assist'){
+          if(!await guide.startPlannedAgent?.(launch.id,launch.stepsJson,assistantChatEndpoint(host),key.trim(),provider))throw Error();
+        }else if(!await guide.startAgentMode(launch.id,launch.stepsJson,launch.mode))throw Error();
       }
     }catch{
       if(alive.current&&id===version.current)setNote(action==='stop'
@@ -215,7 +229,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
           {app&&<>
             {!review&&<View style={s.group}>
               <Text style={title}>Control mode</Text>
-              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review and approve one action at a time.'}</Text>
+              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app. Tap Start live tutor on a planned step for automatic checks and optional spoken hints. Switching to Assist requires a separate review.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review and approve one action at a time.'}</Text>
               <View style={s.row}>
                 {button('Guide only',()=>setMode('guide'),mode==='guide')}
                 {!reviewedStarter&&button('Auto search and scroll',()=>setMode('automatic'),mode==='automatic')}
@@ -229,25 +243,43 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
             {review?<View style={s.group}>
               <Text style={title}>{steps.length?'Review this plan':'Review discovery'}</Text>
               <Text style={body}>Open the app above and inspect its visible controls locally. {review.mode==='guide'?'Guide only: Arrow will not tap, scroll or enter text.':review.mode==='automatic'?'Allow automatic scrolling, including up to three scrolls to find a target per step, opening Search and entering the reviewed words. Other taps require approval. Up to 3 minutes in this app.':'Assist: each action needs a separate approval.'} Search words can reach the app’s servers immediately.</Text>
+              {review.mode==='assist' && review.steps.length>0 && !!guide?.startPlannedAgent && <>
+                {button(useAI?'Disable AI navigation':'Enable AI navigation for this plan',()=>{setKey('');setAI(!useAI);})}
+                {useAI && <>
+                  <Text style={body}>When a target is missing, preview the navigation labels before sending them to your relay. Each suggestion needs your approval. No screenshots or search words go to the planner.</Text>
+                  <TextInput style={[s.input,{color:c.text}]} value={host} onChangeText={setHost} autoCapitalize="none" placeholderTextColor={c.muted} placeholder="HTTPS relay URL" accessibilityLabel="Navigation relay URL"/>
+                  <TextInput style={[s.input,{color:c.text}]} value={key} onChangeText={setKey} secureTextEntry autoCorrect={false} autoCapitalize="none" importantForAutofill="no" placeholderTextColor={c.muted} placeholder="Relay token" accessibilityLabel="Navigation relay token" maxLength={128}/>
+                  {button('Planner model provider · '+provider,()=>setProvider(ASSISTANT_PROVIDERS[(ASSISTANT_PROVIDERS.indexOf(provider)+1)%ASSISTANT_PROVIDERS.length]!))}
+                </>}
+              </>}
               {button(review.mode==='automatic'?'Allow this plan and start Auto':'Open app and inspect controls',()=>void run('start',review),true)}
               {button('Back to editing',cancelReview)}
             </View>:<>
               {!steps.length&&mode==='automatic'&&<Text style={body}>Add a step or draft a goal to enable Auto.</Text>}
               {!steps.length&&mode!=='automatic'&&<Text style={body}>Start with no steps to discover available controls and scroll. Or plan up to {AGENT_STEPS} steps using the exact labels in the app.</Text>}
               {!!playbook&&<View style={s.group}>
-                <Text style={title}>{playbook.name} search playbook</Text>
+                <Text style={title}>{playbook.name} playbook</Text>
                 <Text style={body}>{playbook.hint}</Text>
                 {!steps.length&&<>
-                  <TextInput accessibilityLabel="New playbook search words" placeholder="Enter new search words"
+                  <Text style={body}>Check the English labels before using this route. Labels vary by app version and language.</Text>
+                  {button('Draft route · '+playbook.route.join(' → '),loadNavigation,false,!!value.trim()||!!shortcutQuery.trim())}
+                  <Text style={body}>Or search by {playbook.subject}. Avoid private details. Arrow can enter words in an empty Search field. You may need to submit the search yourself.</Text>
+                  <TextInput accessibilityLabel="New playbook search words" placeholder={'Enter '+playbook.subject}
                     value={shortcutQuery} onChangeText={setShortcutQuery} maxLength={AGENT_INPUT_LIMIT} autoCorrect={false}
                     importantForAutofill="no" autoComplete="off" placeholderTextColor={c.muted} style={[s.input,{color:c.text,borderColor:c.border}]}/>
-                  {button('Draft playbook search',()=>loadStarter('search'),false,!shortcutQuery.trim())}
-                  {!!verifiedPattern&&button('Draft verified shortcut',()=>loadStarter(verifiedPattern),false,!shortcutQuery.trim()||shortcutBusy)}
-                  {!verifiedPattern&&!!shortcut&&button('Draft saved shortcut',()=>loadStarter(shortcut),false,!shortcutQuery.trim()||shortcutBusy)}
+                  {button('Draft playbook search',()=>loadStarter('search'),false,!!value.trim()||!shortcutQuery.trim())}
+                  {button('Draft search and scroll',()=>loadStarter('search-scroll'),false,!!value.trim()||!shortcutQuery.trim())}
+                  {!!verifiedPattern&&button('Draft verified shortcut',()=>loadStarter(verifiedPattern),false,!!value.trim()||!shortcutQuery.trim()||shortcutBusy)}
+                  {!verifiedPattern&&!!shortcut&&button('Draft saved shortcut',()=>loadStarter(shortcut),false,!!value.trim()||!shortcutQuery.trim()||shortcutBusy)}
                 </>}
                 {!!shortcutFrom(steps)&&button('Save step pattern only',()=>void storeStarter(shortcutFrom(steps)),false,shortcutBusy)}
                 {(!!shortcut||!!verifiedPattern)&&button('Forget saved shortcut',()=>void storeStarter(null),false,shortcutBusy)}
               </View>}
+              {!!playbook&&!busy&&<LearnedRoutes key={app.id} pkg={app.packageName} canDraft={!steps.length&&!value.trim()} onDraft={draft=>{
+                if(!foreground()||locked.current||current.current||latestApp.current!==app)return;
+                cancelReview();setMode('assist');setReviewedStarter(true);setSteps(draft);setShortcutQuery('');
+                setNote('Review this learned sequence. Each action requires fresh approval.');
+              }}/>}
               {!steps.length&&!value.trim()&&!busy&&<PhoneAgentGoalComposer key={app.id} onDraft={draft=>{
                 if(foreground()&&!locked.current&&!current.current){setSteps(draft);setNote('Draft only. Review or remove steps before opening the chosen app.');}
               }}/>}

@@ -32,6 +32,7 @@ class PhoneGuideModule : Module() {
     val timeout: Runnable
   )
 
+  private val joyride = JoyrideHandoff()
   private val voiceLaunch = VoiceLaunchController()
   private val launchHandler = Handler(Looper.getMainLooper())
   private fun onMain(work: () -> Unit) {
@@ -163,6 +164,21 @@ class PhoneGuideModule : Module() {
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("agentStatus") {
       PhoneAgentService.status(checkNotNull(appContext.reactContext))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reviewJoyride") { joyride.review(requireLaunchActivity()) }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openJoyride") { ticket:String ->
+      joyride.open(requireLaunchActivity(),ticket)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("learnedRoutes") { pkg:String ->
+      LearnedRoutes.settings(requireLaunchActivity(),pkg)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("changeLearnedRoutes") { pkg:String, operation:String ->
+      LearnedRoutes.change(requireLaunchActivity(),pkg,operation)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startPlannedAgent") { id:String, steps:String, endpoint:String, token:String, provider:String ->
+      val activity=requireLaunchActivity()
+      val planner=AgentRouteClient(endpoint,token,provider)
+      PhoneAgentService.begin(activity,voiceLaunch.takeAgentTarget(activity,id),steps,"assist",planner)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("verifiedAgentShortcut") { pkg:String ->
       PhoneAgentService.verifiedShortcut(requireLaunchActivity(),pkg)

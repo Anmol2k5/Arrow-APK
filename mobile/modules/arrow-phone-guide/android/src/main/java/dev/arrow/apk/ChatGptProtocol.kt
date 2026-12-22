@@ -1,0 +1,151 @@
+package dev.arrow.apk
+
+// Adapted from Freedive 5eb6c77 ProviderLogin, BrowserSignIn and ChatGptResponses.
+// Copyright (c) 2026 Larry Wang, MIT. See assets/licenses/Freedive-MIT.txt.
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.math.BigInteger
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.security.KeyFactory
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.spec.RSAPublicKeySpec
+import java.util.Base64
+
+/** Public client. The browser and the issuer alone handle passwords and consent. */
+internal object ChatGptProtocol {
+    const val issuer = "https://auth.openai.com"
+    const val resource = "https://api.openai.com/v1"
+    const val token = "$issuer/api/accounts/oauth/token"
+    const val plan = "chatgpt.tokens.use.direct"
+    const val dynamic = "dynamic_agent_client"
+    private val clientId = Regex("[A-Za-z0-9_-]{1,256}")
+    private fun encode(value:ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
+    fun random() = encode(ByteArray(32).also { SecureRandom().nextBytes(it) })
+    fun digest(value:String) = encode(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
+    fun form(vararg fields:Pair<String,String>) = fields.joinToString("&") { (k,v) ->
+        "$k=" + URLEncoder.encode(v, "UTF-8")
+    }
+    fun authorize(host:String, redirect:String, previous:String?, state:String, nonce:String, verifier:String):String =
+        "$issuer/api/accounts/authorize?" + form(
+            "response_type" to "code", "redirect_uri" to redirect, "state" to state, "nonce" to nonce,
+            "scope" to "openid profile email offline_access resource.invoke $plan",
+            "client_id" to (previous ?: dynamic), "resource" to resource, "ext_agent_host_id" to host,
+            "code_challenge" to digest(verifier), "code_challenge_method" to "S256"
+        ) + if (previous == null) "&agent_name_hint=Arrow" else ""
+
+    class Code(val value:String,val client:String)
+    fun callback(line:String, state:String, previous:String?): Code? {
+        require(line.length<=8192 && line.startsWith("GET /auth/callback?") && line.endsWith(" HTTP/1.1"))
+        val raw=line.substringAfter('?').removeSuffix(" HTTP/1.1")
+        require(raw.all { it in '!'..'~' && it!='#' })
+        val query=mutableMapOf<String,String>()
+        for (part in raw.split('&')) {
+            val key=URLDecoder.decode(part.substringBefore('='),"UTF-8")
+            val value=URLDecoder.decode(part.substringAfter('=',""),"UTF-8")
+            require(query.put(key,value)==null)
+        }
+        require(query["state"]==state && (query["iss"]?:issuer)==issuer)
+        if ("error" in query) return null
+        val code=requireNotNull(query["code"])
+        require(code.length in 1..4096 && code.all { it in '!'..'~' })
+        val client=requireNotNull(query["client_id"] ?: previous)
+        require(clientId.matches(client) && client!=dynamic && (previous==null || client==previous))
+        return Code(code,client)
+    }
+    fun identity(jwt:String, keys:JSONObject, client:String, nonce:String):String {
+        val parts=jwt.split('.')
+        require(parts.size==3 && jwt.length<=32768)
+        fun decode(value:String)=Base64.getUrlDecoder().decode(value)
+        val header=JSONObject(decode(parts[0]).decodeToString(throwOnInvalidSequence=true))
+        require(header.get("alg")=="RS256" && !header.has("crit"))
+        val kid=header.get("kid") as String
+        val jwks=keys.getJSONArray("keys")
+        val key=(0 until jwks.length()).map { jwks.getJSONObject(it) }.single { it.optString("kid")==kid }
+        require(key.get("kty")=="RSA" && key.optString("use","sig")=="sig" && key.optString("alg","RS256")=="RS256")
+        val spec=RSAPublicKeySpec(BigInteger(1,decode(key.getString("n"))),BigInteger(1,decode(key.getString("e"))))
+        val verifier=Signature.getInstance("SHA256withRSA")
+        verifier.initVerify(KeyFactory.getInstance("RSA").generatePublic(spec))
+        verifier.update((parts[0]+"."+parts[1]).toByteArray())
+        require(verifier.verify(decode(parts[2])))
+        val claims=JSONObject(decode(parts[1]).decodeToString(throwOnInvalidSequence=true))
+        require(claims.get("iss")==issuer && claims.get("nonce")==nonce)
+        val aud=claims.get("aud")
+        if(aud is JSONArray){
+            require((0 until aud.length()).any{aud.get(it)==client})
+            if(aud.length()>1)require(claims.get("azp")==client)
+        }else require(aud==client)
+        require(!claims.has("azp") || claims.get("azp")==client)
+        val now=System.currentTimeMillis()/1000
+        require(claims.getLong("exp")>now && claims.optLong("nbf")<=now && claims.getLong("iat")<=now+60)
+        val sub=claims.get("sub") as String
+        require(sub.isNotBlank())
+        return digest(sub)
+    }
+    class Session(val client:String, reply:JSONObject, oldRefresh:String=""){
+        val access=reply.get("access_token") as String
+        val refresh=if(reply.has("refresh_token"))reply.get("refresh_token") as String else oldRefresh
+        val expires=System.currentTimeMillis()/1000+reply.getLong("expires_in")
+        init {
+            require(plan in reply.getString("scope").split(' ') && reply.getString("token_type").equals("Bearer",true))
+            require(reply.getLong("expires_in") in 1..86400 && access.length in 1..16384 &&
+                access.all{it in '!'..'~'} && refresh.length<=16384)
+        }
+    }
+    fun catalog(json:JSONObject):List<String>{
+        val models=json.getJSONArray("models")
+        require(models.length()<=4096)
+        return (0 until models.length()).mapNotNull {
+            val model=models.getJSONObject(it)
+            if(model.optString("visibility")!="list")null else model.optString("slug")
+                .takeIf { slug->slug.matches(Regex("[A-Za-z0-9_.-]{1,128}")) }
+        }.distinct().take(40).also{require(it.isNotEmpty())}
+    }
+    fun question(model:String,prompt:String):String{
+        require(prompt.isNotBlank() && prompt.length<=4000)
+        return JSONObject().put("model",model).put("store",false).put("stream",true)
+            .put("instructions","Answer this standalone question in the user's language. Return text only.")
+            .put("input",JSONArray().put(JSONObject().put("role","user").put("content",prompt))).toString()
+    }
+    /** Only return completed assistant text. Tool requests, partial output and errors never become answers. */
+    fun answer(input:InputStream):String{
+        val line=ByteArrayOutputStream()
+        var total=0
+        val chunk=ByteArray(8192)
+        while(true){
+            val count=input.read(chunk)
+            if(count<0)error("Incomplete response")
+            total+=count
+            require(total<=4*1024*1024)
+            for(i in 0 until count){
+                if(chunk[i].toInt()!=10){
+                    require(line.size()<512*1024)
+                    line.write(chunk[i].toInt())
+                    continue
+                }
+                val text=line.toByteArray().decodeToString(throwOnInvalidSequence=true).trimEnd()
+                line.reset()
+                if(!text.startsWith("data:"))continue
+                val event=JSONObject(text.substringAfter(':').trim())
+                when(event.getString("type")){
+                    "response.failed","response.incomplete","error","response.refusal.done"->error("No answer")
+                    "response.completed"->{
+                        val reply=event.getJSONObject("response")
+                        require(reply.getString("status")=="completed" && reply.isNull("error") && reply.isNull("incomplete_details"))
+                        val output=reply.getJSONArray("output")
+                        val message=(0 until output.length()).map{output.getJSONObject(it)}.single{it.getString("type")!="reasoning"}
+                        require(message.getString("type")=="message" && message.getString("role")=="assistant" &&
+                            message.getString("status")=="completed")
+                        val parts=message.getJSONArray("content")
+                        require(parts.length()==1 && parts.getJSONObject(0).getString("type")=="output_text")
+                        return (parts.getJSONObject(0).get("text") as String).also{require(it.isNotBlank() && it.length<=32000)}
+                    }
+                }
+            }
+        }
+    }
+}

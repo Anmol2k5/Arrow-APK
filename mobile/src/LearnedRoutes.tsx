@@ -1,0 +1,79 @@
+import { useEffect, useRef, useState } from 'react';
+import { AppState, Text, TextInput, View } from 'react-native';
+import { requireOptionalNativeModule } from 'expo';
+import { useArrowTheme } from './arrowTheme';
+import { TeachButton } from './TeachingControls';
+import { AGENT_INPUT_LIMIT, type AgentStep } from './phoneAgentPlan';
+import { draftRoute, learnedState, routeTitle, type LearningState } from './learnedRouteCore';
+
+type Bridge={
+  learnedRoutes?(pkg:string):Promise<unknown>;
+  changeLearnedRoutes?(pkg:string,op:string):Promise<boolean>;
+};
+const native=requireOptionalNativeModule<Bridge>('ArrowPhoneGuide');
+
+export function LearnedRoutes({pkg,canDraft,onDraft}:{pkg:string;canDraft:boolean;onDraft:(steps:readonly AgentStep[])=>void}){
+  const {colors:c}=useArrowTheme();
+  const [state,setState]=useState<LearningState|null>(null);
+  const [query,setQuery]=useState(''),[note,setNote]=useState('');
+  const [busy,setBusy]=useState(false),[clear,setClear]=useState(false);
+  const revision=useRef(0),pending=useRef(false),focused=useRef(true);
+  async function update(op?:string,shape?:string){
+    if(!native?.learnedRoutes||!native.changeLearnedRoutes||pending.current||!focused.current||AppState.currentState!=='active')return;
+    const id=++revision.current;
+    pending.current=true;setBusy(true);setClear(false);setNote('');
+    try{
+      if(op&&!await native.changeLearnedRoutes(pkg,op))throw Error();
+      if(revision.current!==id)return;
+      // Recheck version, expiry, and deletion immediately before creating the draft.
+      const fresh=learnedState(await native.learnedRoutes(pkg));
+      if(revision.current!==id||!focused.current||AppState.currentState!=='active')return;
+      if(!fresh)throw Error();
+      setState(fresh);
+      if(op)setQuery('');
+      if(shape){
+        if(!fresh.routes.includes(shape)){setNote('This shortcut is no longer available.');return;}
+        const steps=draftRoute(pkg,fresh,shape,query);
+        if(!steps){setNote('Enter fresh, non-sensitive search words without numbers or links.');return;}
+        setQuery('');onDraft(steps);
+      }
+    }catch{
+      if(id===revision.current){setState(null);setNote('Could not access local shortcuts.');}
+    }finally{
+      if(id===revision.current){pending.current=false;setBusy(false);}
+    }
+  }
+  useEffect(()=>{
+    if(!native?.learnedRoutes||!native.changeLearnedRoutes)return;
+    function hide(){focused.current=false;++revision.current;pending.current=false;setBusy(false);setState(null);setClear(false);setQuery('');}
+    function show(){focused.current=true;void update();}
+    const blur=AppState.addEventListener('blur',hide);
+    const focus=AppState.addEventListener('focus',show);
+    const changed=AppState.addEventListener('change',v=>v==='active'?show():hide());
+    show();
+    return ()=>{focused.current=false;++revision.current;blur.remove();focus.remove();changed.remove();};
+  },[pkg]);
+  if(!state&&!note)return null;
+  return <View style={{gap:8}}>
+    <Text style={{fontWeight:'700',color:c.text}}>Learned shortcuts</Text>
+    <Text style={{color:c.muted}}>Learn up to four verified sequences of 2–6 scrolls and at most one Search entry in this app. Only the pattern stays on this phone for 30 days. Search words and taps are excluded. Each use needs a new review.</Text>
+    {state&&!state.enabled&&<TeachButton label="Learn verified sequences in this app" disabled={busy} onPress={()=>void update('enable')}/>}
+    {state?.enabled&&<>
+      {!state.routes.length&&<Text style={{color:c.muted}}>Learning on. Complete a search and a scroll to save your first shortcut.</Text>}
+      {canDraft&&state.routes.some(s=>s.includes('Q'))&&<TextInput accessibilityLabel="Fresh shortcut search words"
+        placeholder="New search words" importantForAutofill="no" autoComplete="off" editable={!busy}
+        value={query} onChangeText={setQuery} maxLength={AGENT_INPUT_LIMIT} autoCorrect={false}
+        style={{borderWidth:1,borderColor:c.border,padding:12,borderRadius:12,color:c.text}} placeholderTextColor={c.muted}/>}
+      {state.routes.map((shape,i)=><View key={shape} style={{gap:4}}>
+        <Text style={{color:c.text}}>{i+1}. {routeTitle(shape)}</Text>
+        {canDraft&&<TeachButton label={'Draft shortcut '+(i+1)} onPress={()=>void update(undefined,shape)} disabled={busy||(shape.includes('Q')&&!query.trim())}/>}
+        <TeachButton label={'Forget shortcut '+(i+1)} onPress={()=>void update('delete:'+shape)} disabled={busy}/>
+      </View>)}
+      <TeachButton label="Disable and forget learned shortcuts for this app" disabled={busy} onPress={()=>void update('disable')}/>
+    </>}
+    {clear?<><TeachButton label="Confirm disable and clear learning in every app" disabled={busy} onPress={()=>void update('clearAll')}/>
+      <TeachButton label="Cancel clearing" onPress={()=>setClear(false)}/></>:
+      <TeachButton label="Manage clearing across apps" disabled={busy} onPress={()=>setClear(true)}/>}
+    {!!note&&<Text accessibilityLiveRegion="polite" style={{color:c.error}}>{note}</Text>}
+  </View>;
+}

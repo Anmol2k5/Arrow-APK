@@ -13,6 +13,6 @@ test('configuration and model listings are not inference verification', () => {
   assert.equal(providerReadiness('relay', {route:'relay',kind:'configuration-saved'}), 'not-verified');
   assert.equal(providerReadiness('relay', {route:'direct',kind:'completed-reply'}), 'not-verified');
   assert.equal(providerReadiness('relay', {route:'relay',kind:'completed-reply'}), 'reply-verified');
-  assert.equal(providerReadiness('chatgpt-plan', {route:'chatgpt-plan',kind:'completed-reply'}), 'not-integrated');
+  assert.equal(providerReadiness('chatgpt-plan', {route:'chatgpt-plan',kind:'completed-reply'}), 'reply-verified');
   assert.deepEqual(integratedCapabilities('__proto__'), []);
 });

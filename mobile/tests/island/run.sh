@@ -9,3 +9,7 @@ if command -v javac >/dev/null; then compiler=(javac); fi
   "$root/mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/ArrowIslandSessions.java" \
   "$root/mobile/tests/island/IslandSessionTest.java"
 java -ea -cp "$classes" dev.arrow.apk.IslandSessionTest
+"${compiler[@]}" -source 17 -target 17 -d "$classes" \
+  "$root/mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/JoyrideGate.java" \
+  "$root/mobile/tests/island/JoyrideGateTest.java"
+java -ea -cp "$classes" dev.arrow.apk.JoyrideGateTest

@@ -5,7 +5,8 @@
   "android": {
     "modules": [
       "dev.arrow.apk.PhoneGuideModule",
-      "dev.arrow.apk.LocalAssistantVoice"
+      "dev.arrow.apk.LocalAssistantVoice",
+      "dev.arrow.apk.ChatGptPlanModule"
     ]
   }
 }

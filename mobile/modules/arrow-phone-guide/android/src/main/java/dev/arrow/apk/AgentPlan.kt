@@ -29,6 +29,17 @@ internal class AgentPlan(val steps:List<AgentStep>) {
   val done get() = steps.isNotEmpty() && index==steps.size
   // Only verified goal steps can yield an inert parameterized shortcut.
   private var observedOnlyGoal = false
+  private var learningEligible=true
+  private var learned=false
+
+  // No labels or typed text leave this class. Reopening a search box is
+  // resolved by the planner against the new screen on every run.
+  fun learnedShape():String? = VerifiedRoute.shape(steps)
+  fun consumeVerifiedRoute():String? {
+    if (!done || learned || !learningEligible || observedOnlyGoal) return null
+    learned=true
+    return learnedShape()
+  }
   fun verifiedShortcutShape(): String? {
     if (!done || observedOnlyGoal || steps.size !in 1..2 ||
         steps.first().verb != "type" || steps.first().label != "Search") return null
@@ -86,6 +97,7 @@ internal class AgentPlan(val steps:List<AgentStep>) {
        before.pkg!=after.pkg || before.window!=after.window || before.frame!=after.frame ||
        before.nodes!=after.nodes || after.time-before.time !in 1L..12_000L)return false
     cancelReview()
+    learningEligible=false // prefilled fields do not prove a fresh action
     index++
     return true
   }
@@ -117,6 +129,7 @@ internal class AgentPlan(val steps:List<AgentStep>) {
   fun observe(verified:Boolean,advance:Boolean=true) {
     check(verifying)
     verifying=false
+    if(!verified) learningEligible=false
     if(!verified && issued!=null && advance)uncertainStep=index
     issued=null
     if(verified && advance && current!=null)index++
@@ -212,4 +225,36 @@ internal object AgentShortcutProof {
     if (created<=0 || created>now || now-created>=MAX_AGE_MS) return null
     return when(parts[2]) { "search" -> "v1:search"; "search-scroll" -> "v1:search-scroll"; else -> null }
   }
+}
+
+
+/** Only parameterless scrolling and one fresh, empty Search slot can be learned. */
+internal object VerifiedRoute {
+    private const val lifetime=30L*24*60*60*1000
+    private const val capacity=4
+    fun valid(shape:String)=shape.length in 2..6 && shape.all { it in "QFB" } && shape.count{it=='Q'}<=1
+    fun shape(steps:List<AgentStep>):String? {
+        val result=StringBuilder()
+        for(step in steps) result.append(when(step.verb){
+            "forward" -> 'F'
+            "backward" -> 'B'
+            "type" -> if(step.label=="Search" && AgentScreenPolicy.permittedQuery(step.text)) 'Q' else return null
+            else -> return null
+        })
+        return result.toString().takeIf(::valid)
+    }
+    data class Entry(val shape:String,val created:Long)
+    fun read(rows:List<String>,now:Long):List<Entry> {
+        if(rows.size>capacity)return emptyList()
+        return rows.mapNotNull { row ->
+            val shape=row.substringBefore(':')
+            val created=row.substringAfter(':',"").toLongOrNull()
+            if(!valid(shape) || created==null || created<=0 || created>now || now-created>=lifetime)null
+            else Entry(shape,created)
+        }.distinctBy{it.shape}
+    }
+    fun remember(routes:List<Entry>,shape:String,now:Long):List<Entry> {
+        require(valid(shape) && now>0)
+        return (listOf(Entry(shape,now))+routes.filter{it.shape!=shape}).take(capacity)
+    }
 }
