@@ -14,6 +14,13 @@ final class WakeHandoff {
     boolean valid(long now){return remaining(now)>0;}
   }
 
+  // Backoff applies only to a dead AudioRecord, within the same user-started window.
+  static long retryDelay(int attempt,long remaining){
+    if(attempt<0 || attempt>=2)return -1;
+    long delay=attempt==0?500:2000;
+    return remaining>delay?delay:-1;
+  }
+
   private long detectedAt=-1, consumedAt=-1;
   synchronized void detected(long now){detectedAt=now;consumedAt=-1;}
   synchronized boolean take(long now,boolean unlocked){

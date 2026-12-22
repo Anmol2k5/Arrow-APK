@@ -10,6 +10,14 @@ import java.util.Locale
 internal class AgentRoute private constructor(
     val choices:List<AgentPlanner.Proposal>, val prompt:String
 ) {
+    // A continuation is scoped to one verified transition and the original window.
+    fun canContinue(before:Policy.Page,after:Policy.Page,history:List<String>,detours:Int):Boolean =
+        detours in 1..2 && history.size==detours && before.pkg==after.pkg &&
+        before.window==after.window && before.frame==after.frame && before.nodes!=after.nodes &&
+        after.time-before.time in 1L..12000L && choices.none { next ->
+            history.any { it.equals(next.step.label,true) }
+        }
+
     fun resolve(answer:String):AgentPlanner.Proposal? {
         val id=Regex("""\s*\{\s*"choice"\s*:\s*([0-9]|1[0-2])\s*}\s*""")
             .matchEntire(answer)?.groupValues?.get(1)?.toIntOrNull() ?: return null

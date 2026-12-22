@@ -44,3 +44,14 @@ test('learned sequences preserve order and need fresh words',()=>{
  assert.equal(learnedState({enabled:false,routes:['FB']}),null);
  assert.equal(draftRoute(packageName,state,'FF',''),null);
 });
+
+import {browseDraft} from '../src/phonePlaybooks.ts';
+test('each mapped app can review its own navigation followed by a fresh scroll',()=>{
+ for(const pkg of playbookPackages){
+   const draft=browseDraft(pkg);
+   assert.deepEqual(draft.slice(0,-1).map(s=>s.label),playbookFor(pkg).route);
+   assert.equal(draft.at(-1).verb,'forward');
+   assert.ok(reviewAgentPlan({...app,packageName:pkg},draft,100,'guide'),pkg);
+ }
+ assert.equal(browseDraft('com.unknown'),null);
+});

@@ -12,6 +12,9 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
  const buttons=()=>ui.root.findAllByType('Pressable');const getButton=label=>{const b=buttons().find(b=>allText(b)===label);assert(b,'no button '+label);return b;};
  async function tap(label){await R.act(async()=>getButton(label).props.onPress());}
  await tap('Open teaching whiteboard');let canvas=()=>ui.root.findByType('SceneCanvas');assert.equal(canvas().props.cursorMs,0);
+ await tap('Edit diagram objects');
+ await tap('rose');await tap('Undo');await tap('Redo');await tap('Time objects to narration phrases');
+ await tap('Apply to copy');await tap('Show completed drawing');assert(canvas().props.cursorMs>0);
  await tap('Play silently');await R.act(async()=>new Promise(r=>setTimeout(r,100)));await tap('Pause lesson');assert(canvas().props.cursorMs>0);
  await tap('3. Draw the resultant');await tap('Show completed drawing');assert(canvas().props.cursorMs>2000);
  await tap('Read drawing');assert(allText(ui.root).includes('Sum'));await tap('Hide drawing text');

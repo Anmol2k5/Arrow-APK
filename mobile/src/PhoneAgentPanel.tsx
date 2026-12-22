@@ -1,7 +1,7 @@
 import {assistantChatEndpoint, ASSISTANT_PROVIDERS, type AssistantProvider} from './assistantTransport';
 import { LearnedRoutes } from './LearnedRoutes';
 import * as SecureStore from 'expo-secure-store';
-import {navigationDraft, playbookFor, previewShortcut, readShortcut, shortcutFrom, type Shortcut} from './phonePlaybooks';
+import {browseDraft,navigationDraft, playbookFor, previewShortcut, readShortcut, shortcutFrom, type Shortcut} from './phonePlaybooks';
 import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -78,9 +78,9 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
       if(alive.current&&epoch===storageEpoch.current)setShortcutBusy(false);
     }
   }
-  function loadNavigation(){
+  function loadNavigation(browse=false){
     if(!app||steps.length||value.trim()||shortcutQuery.trim()||!foreground()||locked.current||current.current)return;
-    const next=navigationDraft(app.packageName);
+    const next=browse?browseDraft(app.packageName):navigationDraft(app.packageName);
     if(!next)return;
     cancelReview();setMode('guide');setReviewedStarter(true);setSteps(next);
     setNote('Guide draft ready. Check the labels in your app. You can switch to Assist for individually approved taps.');
@@ -246,7 +246,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
               {review.mode==='assist' && review.steps.length>0 && !!guide?.startPlannedAgent && <>
                 {button(useAI?'Disable AI navigation':'Enable AI navigation for this plan',()=>{setKey('');setAI(!useAI);})}
                 {useAI && <>
-                  <Text style={body}>When a target is missing, preview the navigation labels before sending them to your relay. Each suggestion needs your approval. No screenshots or search words go to the planner.</Text>
+                  <Text style={body}>When a target is missing, preview the navigation labels before sending them to your relay. You can approve a tap and one follow-up request for new navigation labels if still stuck. Each tap needs approval. No screenshots or search words go to the planner.</Text>
                   <TextInput style={[s.input,{color:c.text}]} value={host} onChangeText={setHost} autoCapitalize="none" placeholderTextColor={c.muted} placeholder="HTTPS relay URL" accessibilityLabel="Navigation relay URL"/>
                   <TextInput style={[s.input,{color:c.text}]} value={key} onChangeText={setKey} secureTextEntry autoCorrect={false} autoCapitalize="none" importantForAutofill="no" placeholderTextColor={c.muted} placeholder="Relay token" accessibilityLabel="Navigation relay token" maxLength={128}/>
                   {button('Planner model provider · '+provider,()=>setProvider(ASSISTANT_PROVIDERS[(ASSISTANT_PROVIDERS.indexOf(provider)+1)%ASSISTANT_PROVIDERS.length]!))}
@@ -262,7 +262,8 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
                 <Text style={body}>{playbook.hint}</Text>
                 {!steps.length&&<>
                   <Text style={body}>Check the English labels before using this route. Labels vary by app version and language.</Text>
-                  {button('Draft route · '+playbook.route.join(' → '),loadNavigation,false,!!value.trim()||!!shortcutQuery.trim())}
+                  {button('Draft route · '+playbook.route.join(' → '),()=>loadNavigation(),false,!!value.trim()||!!shortcutQuery.trim())}
+                  {button('Browse '+playbook.route.join(' → ')+' then scroll',()=>loadNavigation(true),false,!!value.trim()||!!shortcutQuery.trim())}
                   <Text style={body}>Or search by {playbook.subject}. Avoid private details. Arrow can enter words in an empty Search field. You may need to submit the search yourself.</Text>
                   <TextInput accessibilityLabel="New playbook search words" placeholder={'Enter '+playbook.subject}
                     value={shortcutQuery} onChangeText={setShortcutQuery} maxLength={AGENT_INPUT_LIMIT} autoCorrect={false}
@@ -277,8 +278,8 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
               </View>}
               {!!playbook&&!busy&&<LearnedRoutes key={app.id} pkg={app.packageName} canDraft={!steps.length&&!value.trim()} onDraft={draft=>{
                 if(!foreground()||locked.current||current.current||latestApp.current!==app)return;
-                cancelReview();setMode('assist');setReviewedStarter(true);setSteps(draft);setShortcutQuery('');
-                setNote('Review this learned sequence. Each action requires fresh approval.');
+                cancelReview();setMode('assist');setReviewedStarter(false);setSteps(draft);setShortcutQuery('');
+                setNote('Review the new words and steps. Choose Auto search and scroll to replay with fresh checks, or approve each action in Assist.');
               }}/>}
               {!steps.length&&!value.trim()&&!busy&&<PhoneAgentGoalComposer key={app.id} onDraft={draft=>{
                 if(foreground()&&!locked.current&&!current.current){setSteps(draft);setNote('Draft only. Review or remove steps before opening the chosen app.');}

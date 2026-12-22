@@ -131,3 +131,12 @@ test('RC circuit computes time constant and capacitor voltage for each intro and
  assert.ok(lesson.steps[1].caption.includes('3.793 volts'));
  assert.throws(()=>generateDiagram('charging',['6','1000','0']));
 });
+test('tangent line follows the derivative and passes through the selected point',()=>{
+ for(const x of [-2,-1.25,0,1.5,2]){
+   const scene=generateDiagram('tangent',[String(x)]).scene;
+   const line=scene.elements.find(e=>e.kind==='line'&&e.color==='teal');
+   assert.ok(Math.abs((line.y1-line.y2)/.11-2*x)<1e-9);
+   assert.ok(Math.abs((line.y1+line.y2)/2-(.71-.055*x*x))<1e-9);
+ }
+ assert.throws(()=>generateDiagram('tangent',['2.1']));
+});

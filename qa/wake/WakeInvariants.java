@@ -5,6 +5,9 @@ class WakeInvariants{
  static void ok(boolean b){if(!b)throw new AssertionError();}
  static void bad(byte[] b)throws Exception{try{WakeAcoustic.Model.read(b);throw new AssertionError("invalid model accepted");}catch(IOException expected){}}
  public static void main(String[] args)throws Exception{
+   if(WakeHandoff.retryDelay(0,501)!=500||WakeHandoff.retryDelay(1,3000)!=2000||
+      WakeHandoff.retryDelay(0,500)!=-1||WakeHandoff.retryDelay(2,Long.MAX_VALUE)!=-1)
+     throw new AssertionError("Wake retries must respect the original window and cap");
   WakeHandoff h=new WakeHandoff();ok(!h.take(0,true));h.detected(100);ok(!h.take(99,true));ok(!h.take(101,true));
   h.detected(100);ok(!h.take(15_100,true));h.detected(100);ok(!h.take(101,false));ok(!h.take(102,true));
   h.detected(100);ok(h.take(151,true));ok(!h.take(152,true));ok(h.returnAllowed(180_150));ok(!h.returnAllowed(180_151));h.clear();ok(!h.returnAllowed(200));

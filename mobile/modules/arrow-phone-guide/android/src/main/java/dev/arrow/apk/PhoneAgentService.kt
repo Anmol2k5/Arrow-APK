@@ -41,8 +41,10 @@ class PhoneAgentService : AccessibilityService() {
     }
     private var heading:TextView?=null
     private fun mark(before:Policy.Page,index:Int,id:Int,verb:String){
+        markNode(before,before.nodes[before.targets[index].index],id,verb)
+    }
+    private fun markNode(before:Policy.Page,node:Policy.Node,id:Int,verb:String){
         val display=panel?.display ?: return
-        val node=before.nodes[before.targets[index].index]
         val box=node.box
         val horizontal=node.collection==Policy.CollectionAxis.HORIZONTAL
         val cue=if(horizontal && verb=="forward")"left" else if(horizontal && verb=="backward")"right" else verb
@@ -310,7 +312,7 @@ class PhoneAgentService : AccessibilityService() {
         main.postDelayed({tick()},500)
     }
 
-    private fun discover(note:String=""){
+    private fun discover(note:String="",replanFrom:Policy.Page?=null){
         val run=plan ?: return
         run.cancelReview()
         updateTaskPhase("observing")
@@ -357,6 +359,24 @@ class PhoneAgentService : AccessibilityService() {
                     stopTutor()
                 }
                 val auto=automation
+                if(auto!=null && auto.canReuse(p)){
+                    val revision=windowRevision
+                    val token=page("Already entered. Checking the same search field again without typing.")
+                    option("Switch to Assist"){assistOnly();discover()}
+                    main.postDelayed({guard {
+                        if(token!=generation || plan!==run || paused || automation!==auto)return@guard
+                        val fresh=AgentScreen.scan(this,pkg)
+                        if(revision==windowRevision && fresh!=null && auto.canReuse(fresh) && run.verifyExisting(p,fresh)){
+                            detours=0
+                            routeHistory.clear()
+                            discover("Existing entry verified without typing. ")
+                        }else{
+                            assistOnly()
+                            discover("Search changed. Auto stopped. ")
+                        }
+                    }},600)
+                    return
+                }
                 if(auto!=null && suggestion!=null && auto.candidate(p,detours)==suggestion){
                     if(run.select(p,suggestion,detours)){
                         review(p,suggestion.index,suggestion.step,suggestion.advances,auto)
@@ -390,13 +410,23 @@ class PhoneAgentService : AccessibilityService() {
                         else discover("Proposal no longer available. ")
                     }
                 }else{
-                    page(note+decision.notice+" Goal: "+describe(step))
+                    val icon=if(decision.block==AgentPlan.Block.NEEDS_NAVIGATION)AgentPlanner.searchIcon(p,step) else null
+                    if(icon==null)page(note+decision.notice+" Goal: "+describe(step))
+                    else {
+                        val hint=page("Possible Search icon from the app’s control ID. Check it yourself, then rescan. Arrow will not tap it.")
+                        markNode(p,icon,hint,"tap")
+                    }
                     updateTaskPhase("recovering")
                 }
                 val client=routeClient
                 if(client!=null && client.remaining>0 && !guideOnly &&
                     (decision.block==AgentPlan.Block.NEEDS_NAVIGATION || suggestion?.advances==false)){
                     AgentRoute.build(p,step,detours,routeHistory)?.let { route ->
+                        if(replanFrom!=null && decision.block==AgentPlan.Block.NEEDS_NAVIGATION &&
+                            route.canContinue(replanFrom,p,routeHistory,detours)){
+                            requestRoute(client,route,p,run,true)
+                            return
+                        }
                         option("Preview AI navigation"){requestRoute(client,route,p,run)}
                     }
                 }
@@ -410,14 +440,13 @@ class PhoneAgentService : AccessibilityService() {
         option("Rescan"){discover()}
     }
 
-    private fun requestRoute(client:AgentRouteClient,route:AgentRoute,before:Policy.Page,run:AgentPlan){
+    private fun requestRoute(client:AgentRouteClient,route:AgentRoute,before:Policy.Page,run:AgentPlan,followUp:Boolean=false){
         val revision=windowRevision
         fun valid()=plan===run && !paused && !guideOnly && client===routeClient &&
             revision==windowRevision && samePage(before)
-        val preview=page("Send this navigation request to "+client.provider+" via "+client.endpoint+"?\n"+route.prompt)
-        option("Send once"){
-            if(!valid()){discover("Screen changed. ");return@option}
-            val pending=page("Planning one navigation step. No tap has been sent.")
+        fun send(){
+            if(!valid()){discover("Screen changed. ");return}
+            val pending=page("Planning step ${detours+1} of up to 3. No tap has been sent.")
             option("Cancel request"){discover()}
             main.postDelayed({if(generation==pending)guard{discover("Planner timeout. ")}},12000)
             client.ask(route){choice->
@@ -433,6 +462,9 @@ class PhoneAgentService : AccessibilityService() {
                 }
             }
         }
+        if(followUp){send();return}
+        val preview=page("Send this navigation request to "+client.provider+" via "+client.endpoint+"?\n"+route.prompt)
+        option("Send once"){send()}
         option("Cancel"){discover()}
         main.postDelayed({if(generation==preview)guard{discover("Request expired. ")}},12000)
     }
@@ -596,7 +628,7 @@ class PhoneAgentService : AccessibilityService() {
         val id=page(if(auto==null)instruction+"? Check the app behind this panel. Approval expires in 12 seconds."
             else "Auto in 2 seconds · "+instruction+". Pause or switch to Assist to cancel.")
         mark(before,index,id,step.verb)
-        fun execute(){
+        fun execute(replan:Boolean=false){
             if(generation!=id || paused || run!==plan || inFlight)return
             if(auto!=null && (auto!==automation || originalWindowRevision!=windowRevision ||
                 now()-at !in 2000L..4000L || !samePage(before) ||
@@ -629,7 +661,7 @@ class PhoneAgentService : AccessibilityService() {
                 option("Rescan"){discover()}
             }else if(!accepted){
                 end("Android did not acknowledge this action")
-            }else verify(proof,run,verification,advance)
+            }else verify(proof,run,verification,advance,if(replan && aiDetour)before else null)
         }
         if(auto!=null){
             option("Switch to Assist"){assistOnly();discover("Auto off. ")}
@@ -637,16 +669,19 @@ class PhoneAgentService : AccessibilityService() {
             return
         }
         option("Approve once"){execute()}
+        if(aiDetour && detours<2 && (routeClient?.remaining?:0)>0){
+            option("Approve + send next screen’s allowed navigation labels once to the same relay if still stuck"){execute(true)}
+        }
         option("Cancel"){discover()}
         main.postDelayed({if(id==generation)guard {discover("Approval expired. ")}},12000)
     }
-    private fun verify(proof:AgentActionProof,run:AgentPlan,verification:Int,advance:Boolean){
+    private fun verify(proof:AgentActionProof,run:AgentPlan,verification:Int,advance:Boolean,replanFrom:Policy.Page?=null){
         if(plan===run && !paused && generation==verification && inFlight)updateTaskPhase("verifying")
         main.postDelayed({guard {
             if(plan!==run || paused || generation!=verification || !inFlight)return@guard
             val after=AgentScreen.scan(this,pkg)
             when(val result=proof.sample(after,now())){
-                AgentActionProof.Result.WAIT -> verify(proof,run,verification,advance)
+                AgentActionProof.Result.WAIT -> verify(proof,run,verification,advance,replanFrom)
                 AgentActionProof.Result.UNRESOLVED -> end("Could not verify the result")
                 AgentActionProof.Result.VERIFIED, AgentActionProof.Result.NAVIGATION_CHANGE -> {
                     val observedOnly=result==AgentActionProof.Result.NAVIGATION_CHANGE
@@ -657,7 +692,7 @@ class PhoneAgentService : AccessibilityService() {
                     detours=if(advance)0 else detours+1
                     if(observedOnly)navigationCount++ else count++
                     discover(if(observedOnly)"Stable navigation change observed; check the destination. "
-                        else "Screen result verified. ")
+                        else "Screen result verified. ",replanFrom)
                 }
             }
         }},500)

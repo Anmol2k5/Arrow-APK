@@ -41,7 +41,7 @@ internal class AgentPlan(val steps:List<AgentStep>) {
     return learnedShape()
   }
   fun verifiedShortcutShape(): String? {
-    if (!done || observedOnlyGoal || steps.size !in 1..2 ||
+    if (!done || !learningEligible || observedOnlyGoal || steps.size !in 1..2 ||
         steps.first().verb != "type" || steps.first().label != "Search") return null
     return if (steps.size == 1) "search"
       else if (steps[1].verb == "forward") "search-scroll" else null
@@ -138,11 +138,34 @@ internal class AgentPlan(val steps:List<AgentStep>) {
 
 /** A missing goal may need navigation first. Never substitute a different final action. */
 internal object AgentPlanner {
-    private val searchLabels=setOf("search","open search","खोजें","खोज")
+    private val searchLabels=setOf("search","open search","खोजें","खोज","सर्च")
+    // Only navigation controls. Never infer submission from a query or a resource ID.
+    private fun searchButtons(pkg:String)=searchLabels + when(pkg){
+        "com.google.android.youtube" -> setOf("search youtube","search videos")
+        "com.google.android.apps.youtube.music" -> setOf("search music","search youtube music")
+        "com.spotify.music" -> setOf("search music","search spotify")
+        "com.google.android.apps.photos" -> setOf("search photos")
+        "com.google.android.apps.maps" -> setOf("search here","search google maps")
+        "com.google.android.gm" -> setOf("search in mail")
+        "com.google.android.keep" -> setOf("search your notes")
+        "com.google.android.apps.docs" -> setOf("search in drive")
+        "org.wikipedia" -> setOf("search wikipedia")
+        else -> emptySet()
+    }
+    fun searchIcon(page:AgentScreenPolicy.Page,goal:AgentStep):AgentScreenPolicy.Node? {
+        if(goal.verb!="type" || !AgentScreenPolicy.allowedPackage(page.pkg) ||
+           page.context.multiWindow || page.context.keyboardVisible ||
+           page.nodes.any{it.edit || it.kind==AgentScreenPolicy.Role.DIALOG ||
+               it.kind==AgentScreenPolicy.Role.WEB_CONTENT || it.labels.any{l->l.lowercase(java.util.Locale.ROOT) in searchButtons(page.pkg)}})return null
+        val icon=page.nodes.singleOrNull{it.id in setOf("action_search","search_button","menu_search","search_icon","open_search")} ?: return null
+        return icon.takeIf{ it.kind==AgentScreenPolicy.Role.BUTTON && it.enabled && it.tap &&
+            !it.selected && !it.unsafe && it.labels.isEmpty() && it.checked==null &&
+            page.nodes.none{child->child.path.startsWith(it.path+"/")} }
+    }
     fun openedSearch(before:AgentScreenPolicy.Page,after:AgentScreenPolicy.Page,index:Int,goal:AgentStep?):Boolean =
         goal?.verb=="type" && before.pkg==after.pkg && before.window==after.window &&
         before.frame==after.frame && after.time-before.time in 1L..12_000L &&
-        before.targets.getOrNull(index)?.label?.lowercase(java.util.Locale.ROOT) in searchLabels &&
+        before.targets.getOrNull(index)?.label?.lowercase(java.util.Locale.ROOT) in searchButtons(before.pkg) &&
         before.nodes.none{it.edit} && AgentScreenPolicy.authorized(before,before,index,"tap","") &&
         propose(goal,after,1)?.advances==true
 
@@ -171,8 +194,10 @@ internal object AgentPlanner {
         if(detours>=3)return null
         if(goal.verb=="type"){
             if(detours>0 || page.nodes.any{it.edit})return null
-            val options=listOf("Search","Open search","खोजें","खोज").mapNotNull{match(AgentStep("tap",it,""),false)}
-            return options.singleOrNull()
+            val names=searchButtons(page.pkg)
+            val target=page.targets.singleOrNull { "tap" in it.verbs &&
+                it.label.lowercase(java.util.Locale.ROOT) in names } ?: return null
+            return match(AgentStep("tap",target.label,""),false)
         }
         if(goal.verb!="tap" || page.findText(goal.label))return null
         // If a single list is already at its end, offer backward navigation
@@ -189,12 +214,19 @@ internal class AgentAutomation(private val app:String,private val plan:AgentPlan
     private var frame:AgentScreenPolicy.Box?=null
     private var active=true
     fun stop(){active=false}
-    fun candidate(page:AgentScreenPolicy.Page,detours:Int):AgentPlanner.Proposal? {
+    private fun matchesWindow(page:AgentScreenPolicy.Page):Boolean {
         if(!active || page.pkg!=app || page.context.multiWindow || page.nodes.any {
             it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT
-        })return null
+        })return false
         if(window==null){window=page.window;frame=page.frame}
-        if(window!=page.window || frame!=page.frame)return null
+        return window==page.window && frame==page.frame
+    }
+    fun canReuse(page:AgentScreenPolicy.Page):Boolean =
+        matchesWindow(page) && plan.alreadyMet(page) &&
+        plan.evaluate(page,0).block==AgentPlan.Block.CONFLICTING_ENTRY &&
+        page.nodes.single{it.edit}.let{it.enabled && it.kind==AgentScreenPolicy.Role.SEARCH_FIELD}
+    fun candidate(page:AgentScreenPolicy.Page,detours:Int):AgentPlanner.Proposal? {
+        if(!matchesWindow(page))return null
         val goal=plan.current ?: return null
         val proposal=plan.evaluate(page,detours).suggestion ?: return null
         val target=page.targets.getOrNull(proposal.index) ?: return null

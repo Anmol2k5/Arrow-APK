@@ -116,11 +116,12 @@ public final class WakeService extends Service {
      beginListening();
    }catch(Exception e){finish("error");}return START_NOT_STICKY;
  }
- private void beginListening(){
+ private void beginListening(){beginListening(0);}
+ private void beginListening(int retry){
    final long epoch=++generation;
-   new Thread(()->listen(epoch),"ArrowWakeLocal").start();
+   new Thread(()->listen(epoch,retry),"ArrowWakeLocal").start();
  }
- private void listen(long epoch){
+ private void listen(long epoch,int retry){
    try{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);}catch(SecurityException ignored){}
    WakeAcoustic.Segmenter segments=new WakeAcoustic.Segmenter();short[] block=new short[WakeAcoustic.HOP];boolean detected=false;
    try{
@@ -141,6 +142,19 @@ public final class WakeService extends Service {
        segments.feed(block,matcher);
        if(hit[0]){detected=true;break;}
      }
+   }catch(WakeMic.LostRecorder lost){
+     main.post(()->{
+       if(epoch!=generation || live!=this)return;
+       long delay=WakeHandoff.retryDelay(retry,window.remaining(SystemClock.elapsedRealtime()));
+       if(delay<0 || !allowed(this)){finish("error");return;}
+       postState(epoch,"interrupted");
+       main.postDelayed(()->{
+         if(epoch!=generation || live!=this)return;
+         if(!window.valid(SystemClock.elapsedRealtime()) || !allowed(this)){finish("off");return;}
+         beginListening(retry+1);
+       },delay);
+     });
+     return;
    }catch(RuntimeException error){main.post(()->{if(generation==epoch)finish("error");});}
    finally{Arrays.fill(block,(short)0);segments.reset();synchronized(io){if(epoch==generation&&mic!=null){mic.close();mic=null;}}}
    if(!detected){main.post(()->{if(epoch==generation)finish("off");});return;}

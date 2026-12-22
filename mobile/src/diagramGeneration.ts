@@ -1,7 +1,7 @@
 import { parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 import { parseTeachingLesson, type LessonQuiz, type TeachingLesson } from './teachingLesson.ts';
 
-export const DIAGRAM_KINDS = ['linear', 'quadratic', 'cubic', 'projectile', 'charging', 'sine', 'cosine', 'exponential', 'forces', 'flow', 'decision', 'circuit', 'series', 'parallel'] as const;
+export const DIAGRAM_KINDS = ['tangent', 'linear', 'quadratic', 'cubic', 'projectile', 'charging', 'sine', 'cosine', 'exponential', 'forces', 'flow', 'decision', 'circuit', 'series', 'parallel'] as const;
 export type DiagramKind = typeof DIAGRAM_KINDS[number];
 type GraphKind = 'linear'|'quadratic'|'cubic'|'sine'|'cosine'|'exponential';
 type CircuitKind = 'circuit'|'series'|'parallel';
@@ -10,6 +10,7 @@ const resistors = [{label:'Battery (V, 0.1–12)',initial:'6',numeric:true},
   {label:'Resistor R2 (Ω, 100–100000)',initial:'2000',numeric:true}] as const;
 type Form = {title:string; fields:readonly {label:string; initial:string; numeric?:boolean}[]};
 export const DIAGRAM_FORMS: Record<DiagramKind, Form> = {
+  tangent:{title:'Tangent to y = x²',fields:[{label:'Contact point x (−2 to 2)',initial:'1',numeric:true}]},
   linear: {title:'Line', fields:[{label:'Slope m',initial:'1',numeric:true},{label:'Intercept b',initial:'0',numeric:true}]},
   quadratic: {title:'Parabola', fields:[{label:'Quadratic coefficient a',initial:'1',numeric:true},{label:'Linear coefficient b',initial:'0',numeric:true},{label:'Intercept c',initial:'0',numeric:true}]},
   cubic: {title:'Cubic',fields:['Cubic coefficient a','Quadratic coefficient b','Linear coefficient c','Intercept d'].map((label,i)=>({label,initial:['1','0','-3','0'][i],numeric:true}))},
@@ -93,6 +94,27 @@ function graph(kind:GraphKind,input:readonly string[],m:Marks) {
     quiz:{question:'What is the value of y at x = 0?',choices:[tidy(f(0)),tidy(f(0)+1),tidy(f(0)-1)],answerIndex:0,explanation:'Substitute zero for x in the formula. This gives the vertical-axis intercept.'},
   };
 }
+function tangent(input:readonly string[],m:Marks){
+  const a=decimal(input[0],-2,2),slope=2*a;
+  const point=(x:number,y:number):Point=>[.5+.13*x,.71-.055*y];
+  m.segment(point(-3,0),point(3,0),'ink',0,'arrow');
+  m.segment(point(0,-3),point(0,9),'ink',250,'arrow');
+  m.label('x',.90,.68,.05,'ink',500);
+  m.label('y',.49,.13,.05,'ink',500);
+  m.label('y = x²',.06,.04,.24,'blue',650);
+  m.stroke(Array.from({length:97},(_,i)=>{const x=i/16-3;return point(x,x*x);}), 'blue',800,1400);
+  const [x,y]=point(a,a*a);
+  m.rect(x-.008,y-.014,.016,.028,'rose',2200);
+  m.label('x = '+tidy(a),.35,.04,.28,'rose',2400);
+  const line=(dx:number)=>point(a+dx,a*a+slope*dx);
+  m.segment(line(-1),line(1),'teal',2900,'line',1000);
+  m.label('Slope ≈ '+tidy(slope),.65,.04,.34,'teal',3900);
+  return {caption:'Follow the blue parabola y equals x squared. The marked point has x coordinate '+tidy(a)+
+    '. The green tangent follows the local direction of the curve. Its slope is twice x, approximately '+tidy(slope)+'.',
+    quiz:{question:'Which expression gives the tangent slope at x?',choices:['2x','x squared','2'],answerIndex:0,
+      explanation:'For a change h, the average slope is 2x + h. As h approaches zero this approaches 2x.'}};
+}
+
 function forces(input:readonly string[],m:Marks){
   const mass=decimal(input[0],0.1,50),a=decimal(input[1],0,10),weight=mass*9.81,net=mass*a;
   m.segment([0.16,0.57],[0.85,0.57],'ink',0);
@@ -291,7 +313,7 @@ export function generateDiagram(kind:DiagramKind,input:readonly string[]):{scene
   if(!DIAGRAM_KINDS.includes(kind)||!Array.isArray(input)||input.length!==DIAGRAM_FORMS[kind].fields.length)throw Error('Choose a diagram and fill its required fields.');
   if(kind==='projectile'||kind==='charging')return experiment(kind,input);
   const m=marks();
-  const explanation:{caption:string;quiz:LessonQuiz}=kind==='forces'?forces(input,m):kind==='flow'?flow(input,m):kind==='decision'?decision(input,m):
+  const explanation:{caption:string;quiz:LessonQuiz}=kind==='tangent'?tangent(input,m):kind==='forces'?forces(input,m):kind==='flow'?flow(input,m):kind==='decision'?decision(input,m):
     kind==='circuit'?circuit(input,m):kind==='series'||kind==='parallel'?dualCircuit(kind,input,m):graph(kind,input,m);
   const title=DIAGRAM_FORMS[kind].title,scene=parseDrawingScene({version:1,title,elements:m.elements});
   if(!scene)throw Error('This diagram could not be drawn with those inputs.');

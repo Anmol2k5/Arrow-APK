@@ -1,4 +1,4 @@
-import {agentStep, type AgentStep} from './phoneAgentPlan.ts';
+import {AGENT_STEPS,agentStep, type AgentStep} from './phoneAgentPlan.ts';
 
 // Authored for Arrow. Labels are navigation suggestions for the current version
 // and locale to re-resolve, never coordinates or a grant to execute.
@@ -107,4 +107,13 @@ export function previewShortcut(packageName:string, shape:Shortcut, value:string
   if(!step)return null;
   const scroll=agentStep({verb:'forward',label:'',text:''})!;
   return Object.freeze(shape==='search'?[step]:[step,scroll]);
+}
+
+// Browse the app's own destination before scrolling its visible list.
+// Always starts as a guide, with fresh checks for each transition.
+export function browseDraft(pkg:string):readonly AgentStep[]|null {
+  const route=navigationDraft(pkg);
+  const scroll=agentStep({verb:'forward',label:'',text:''});
+  if(!route || !scroll || route.length>=AGENT_STEPS)return null;
+  return Object.freeze([...route,scroll]);
 }

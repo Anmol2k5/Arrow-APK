@@ -4,7 +4,8 @@ import { useArrowTheme } from './arrowTheme';
 import { DrawingBoard, DrawingDescription } from './DrawingBoard';
 import { drawingDurationMs } from './drawingScene';
 import { createTeachingNarrator } from './teachingNarration';
-import { demoTeachingLesson, editTeachingCaption, type TeachingLesson } from './teachingLesson';
+import { SceneEditor } from "./SceneEditor";
+import { parseTeachingLesson, demoTeachingLesson, editTeachingCaption, type TeachingLesson } from './teachingLesson';
 import { createTeachingPlayback, teachingDrawingTime, type TeachingFrame, type TeachingSpeed, type TeachingLanguage } from './teachingPlayback';
 import { TeachingRequestPanel } from './TeachingRequestPanel';
 import { TeachingInkOverlay } from './TeachingInkOverlay';
@@ -22,6 +23,7 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
 }){
   const {colors:c}=useArrowTheme(),[lesson,setLesson]=useState<TeachingLesson>(()=>initial??demoTeachingLesson());
   const [source,setSource]=useState<LessonOrigin>(initial?'ai':'demo'),[language,setLanguage]=useState<TeachingLanguage>(locale);
+  const [editing,setEditing]=useState(false);
   const [captionDraft,setCaptionDraft]=useState<string|null>(null),[captionError,setCaptionError]=useState('');
   const [speed,setSpeed]=useState<TeachingSpeed>(1);
   const [frame,setFrame]=useState<TeachingFrame>(initialFrame),[reduce,setReduce]=useState(false);
@@ -95,7 +97,13 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
     frame.status==='finished'?'Lesson complete. Choose a step to revisit.':
     frame.status==='playing'?'Playing':frame.status==='paused'?'Paused':'Ready';
   return <View style={{gap:12}}>
-    {captionDraft!==null?<View style={{gap:8}}>
+    {editing?<SceneEditor original={step.scene} caption={step.caption} cancel={()=>setEditing(false)} save={scene=>{
+      if(!foreground())return false;
+      try{
+        const edited=parseTeachingLesson({...lesson,steps:lesson.steps.map((s,j)=>j===i?{...s,scene}:s)});
+        remember();switchTo(edited,source,i);setLines(lines);setEditing(false);return true;
+      }catch{return false;}
+    }}/>:captionDraft!==null?<View style={{gap:8}}>
       <Text accessibilityRole="header" style={text}>Edit step {i+1} narration</Text>
       <Text style={body}>This edits a local copy of the lesson. It changes both the caption and the words read aloud; it does not replace any saved lesson. Save the copy from Saved lessons.</Text>
       <TextInput accessibilityLabel="Step narration text" value={captionDraft} maxLength={320} onChangeText={v=>{setCaptionDraft(v);setCaptionError('');}}
@@ -164,6 +172,7 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
         {typeof choice==='number'&&<Text accessibilityLiveRegion="polite" style={body}>{choice===quiz.answerIndex?'Correct. ':'Not quite. '}{quiz.explanation}</Text>}
       </View>}
       <View style={row}><TeachButton label="Edit step narration" onPress={()=>{if(foreground()){clock.current?.pause();setInk(false);setCaptionDraft(step.caption);}}}/>
+        <TeachButton label="Edit diagram objects" onPress={()=>{if(foreground()){clock.current?.pause();setInk(false);setEditing(true);}}}/>
         <TeachButton label="Ask about this step"  onPress={()=>request('followup')}/>
         <TeachButton label="Create an AI lesson" onPress={()=>request('new')}/>
         <TeachButton label="Build offline diagram" onPress={()=>openLocalPanel('diagrams')}/>

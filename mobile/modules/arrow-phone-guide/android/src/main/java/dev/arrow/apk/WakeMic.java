@@ -44,8 +44,12 @@ final class WakeMic implements AutoCloseable {
   }
   private static boolean bluetooth(AudioDeviceInfo d){return d!=null&&(d.getType()==AudioDeviceInfo.TYPE_BLUETOOTH_SCO||d.getType()==AudioDeviceInfo.TYPE_BLE_HEADSET);}
   private WakeMic(AudioRecord record,AcousticEchoCanceler echo,boolean bt){audio=record;aec=echo;bluetoothOnly=bt;}
+  static final class LostRecorder extends RuntimeException {}
   boolean block(short[] dst){
-    int p=0;while(p<dst.length&&!closed.get()){int n=audio.read(dst,p,dst.length-p,AudioRecord.READ_BLOCKING);if(n<=0)return false;p+=n;}
+    int p=0;while(p<dst.length&&!closed.get()){int n=audio.read(dst,p,dst.length-p,AudioRecord.READ_BLOCKING);
+      if(n==AudioRecord.ERROR_DEAD_OBJECT&&!closed.get())throw new LostRecorder();
+      if(n<=0)return false;
+      p+=n;}
     return !closed.get()&&p==dst.length&&(!bluetoothOnly||bluetooth(audio.getRoutedDevice()));
   }
   boolean silenced(){
