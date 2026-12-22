@@ -8,6 +8,7 @@ import android.os.*;
 import android.speech.*;
 import android.view.*;
 import android.widget.TextView;
+import android.widget.LinearLayout;
 import java.util.*;
 
 /** One visible session owned by the foreground microphone service. All callbacks on main. */
@@ -16,6 +17,7 @@ final class WakeBuddy implements AutoCloseable {
     private final WindowManager wm;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final TextView chip;
+    private final LinearLayout bar;
     private SpeechRecognizer speech;
     private Runnable resume;
     private boolean closed;
@@ -26,21 +28,35 @@ final class WakeBuddy implements AutoCloseable {
         wm=owner.getSystemService(WindowManager.class);
         chip=new TextView(owner);
         chip.setTextSize(15);chip.setTextColor(0xffffffff);
-        chip.setGravity(Gravity.CENTER);chip.setMinHeight(dp(48));chip.setMaxWidth(dp(270));
+        chip.setGravity(Gravity.CENTER);chip.setMinHeight(dp(48));chip.setMaxWidth(dp(216));
         chip.setPadding(dp(16),dp(7),dp(16),dp(7));
         GradientDrawable bg=new GradientDrawable();
         bg.setColor(0xff211a3d);bg.setCornerRadius(dp(26));bg.setStroke(dp(1),0xff9385ed);
-        chip.setBackground(bg);chip.setFilterTouchesWhenObscured(true);
-        chip.setOnClickListener(v->{if(resume!=null)done("Cancelled");else WakeService.stop(owner);});
+        bar=new LinearLayout(owner);
+        bar.setBackground(bg);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setFilterTouchesWhenObscured(true);
+        chip.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        bar.addView(chip);
+        TextView stop=new TextView(owner);
+        stop.setText("Stop");stop.setTextSize(15);stop.setTextColor(0xffffc3bf);
+        stop.setMinHeight(dp(48));stop.setMinWidth(dp(60));stop.setGravity(Gravity.CENTER);
+        stop.setPadding(dp(8),0,dp(16),0);
+        stop.setContentDescription("Stop Arrow Buddy");
+        stop.setOnClickListener(v->WakeService.stop(owner));
+        bar.addView(stop);
+        chip.setOnClickListener(v->{if(resume!=null)done("Cancelled");else if(!closed)owner.tapToSpeak();});
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(-2,-2,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT);
         lp.gravity=Gravity.TOP|Gravity.END;lp.y=dp(68);lp.x=dp(12);
         idle("Starting");
-        wm.addView(chip,lp);
+        wm.addView(bar,lp);
     }
-    void idle(String label){if(!closed && resume==null)chip.setText("↗  "+label+"   ·   Stop");}
+    void idle(String label){
+        if(!closed && resume==null)chip.setText("Hey Arrow".equals(label)?"Hey Arrow · Tap to speak":label);
+    }
     private boolean permitted(){
         return !closed && chip.isShown() && chip.isAttachedToWindow() && !WakeService.locked(service)
             && service.getSystemService(PowerManager.class).isInteractive()
@@ -55,31 +71,50 @@ final class WakeBuddy implements AutoCloseable {
         if(closed||resume==null)return;
         serial++;ui.removeCallbacksAndMessages(null);release();
         Runnable next=resume;resume=null;
+        service.reportBuddy(message);
         idle(message);
-        ui.postDelayed(next,1400);
+        ui.postDelayed(next,650);
     }
-    void listen(Runnable next){recognize(next,false);}
-    private void recognize(Runnable next,boolean topic){
+    void listen(Runnable next){
+        resume=next;
+        chip.setText("Getting ready… · Cancel");
+        // Allow Android to tear down the previous recording client before starting ASR.
+        ui.postDelayed(()->recognize(next,false),300);
+    }
+    private void recognize(Runnable next,boolean topic){recognize(next,topic,false);}
+    private void recognize(Runnable next,boolean topic,boolean retried){
         if(closed)return;
         resume=next;
         if(!permitted()){done("Unlock to talk");return;}
         if(!WakeMic.claimExternal(this)){done("Mic busy");return;}
         final long ticket=++serial;
         chip.setText("↗  Getting ready…  ·  Cancel");
-        ui.postDelayed(()->done("Try again"),12000);
+        ui.postDelayed(()->done("Speech timed out"),12000);
         try{
             speech=SpeechRecognizer.createOnDeviceSpeechRecognizer(service);
             speech.setRecognitionListener(new RecognitionListener(){
                 private boolean current(){return ticket==serial&&!closed&&speech!=null;}
-                public void onReadyForSpeech(Bundle b){if(current())chip.setText(topic?"●  Say YouTube topic  ·  Cancel":"●  Speak now  ·  Cancel");}
-                public void onBeginningOfSpeech(){}
+                private boolean ready;
+                private void prompt(){
+                    if(!current()||ready)return;
+                    ready=true;
+                    chip.setText(topic?"●  Say YouTube topic  ·  Cancel":"●  Speak now  ·  Cancel");
+                }
+                public void onReadyForSpeech(Bundle b){prompt();}
+                public void onBeginningOfSpeech(){prompt();}
                 public void onRmsChanged(float level){}
                 public void onBufferReceived(byte[] data){}
                 public void onEndOfSpeech(){}
                 public void onPartialResults(Bundle b){}
                 public void onEvent(int event,Bundle b){}
                 public void onError(int code){
-                    if(current())done(code==12||code==13?"Install offline speech":"Try again");
+                    if(!current())return;
+                    if(!ready&&!retried&&code==SpeechRecognizer.ERROR_RECOGNIZER_BUSY){
+                        ui.removeCallbacksAndMessages(null);
+                        release();
+                        chip.setText("Retrying mic… · Cancel");
+                        ui.postDelayed(()->recognize(next,topic,true),750);
+                    }else done(WakeHandoff.speechError(code));
                 }
                 public void onResults(Bundle data){
                     if(!current())return;
@@ -127,6 +162,6 @@ final class WakeBuddy implements AutoCloseable {
     @Override public void close(){
         if(closed)return;
         closed=true;serial++;resume=null;ui.removeCallbacksAndMessages(null);release();
-        try{wm.removeViewImmediate(chip);}catch(RuntimeException ignored){}
+        try{wm.removeViewImmediate(bar);}catch(RuntimeException ignored){}
     }
 }

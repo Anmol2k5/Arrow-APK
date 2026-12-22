@@ -3,6 +3,18 @@ package dev.arrow.apk;
 /** In-memory listening grant and one-use handoff. Neither one authorizes a command. */
 final class WakeHandoff {
   static final long OFFER_MS=15_000, RETURN_MS=180_000;
+  static String speechError(int code){
+    switch(code){
+      case 3: case 8:return "Mic busy · close other voice apps";
+      case 6: case 7:return "No speech heard";
+      case 9:return "Allow microphone access";
+      case 12: case 13:return "Install offline speech for your language";
+      default:return "Speech unavailable ("+code+")";
+    }
+  }
+  static boolean canTap(String status,boolean visible,boolean unlocked,boolean granted){
+    return "listening".equals(status)&&visible&&unlocked&&granted;
+  }
   static final class Window {
     private final long start;
     final boolean continuous,buddy;

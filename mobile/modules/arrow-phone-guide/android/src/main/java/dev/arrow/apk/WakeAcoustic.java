@@ -109,7 +109,9 @@ public final class WakeAcoustic {
   }
   /** Voice activity segmentation. Strict duration cap rejects continuous speech, never scans unlimited room audio. */
   public static final class Segmenter {
-    private final short[] audio=new short[MAX_SAMPLES],lead=new short[HOP*4]; private int len,silent,head;private boolean speaking,discard;private float noise=75;
+    // Wait through a short inter-word pause without changing the model's trailing context.
+    private static final int END_BLOCKS=32, TAIL_BLOCKS=16;
+    private final short[] audio=new short[MAX_SAMPLES+(END_BLOCKS-TAIL_BLOCKS)*HOP],lead=new short[HOP*4]; private int len,silent,head;private boolean speaking,discard;private float noise=75;
     public void reset(){Arrays.fill(audio,(short)0);Arrays.fill(lead,(short)0);len=silent=head=0;speaking=discard=false;noise=75;}
     public interface Segment {void receive(short[] x,int n);}
     public void feed(short[] block,Segment fn){
@@ -120,7 +122,11 @@ public final class WakeAcoustic {
       if(speaking){
         if(len<=audio.length-HOP&&!discard){System.arraycopy(block,0,audio,len,HOP);len+=HOP;}else{discard=true;}
         silent=speech?0:silent+1;
-        if(silent>=16){if(!discard&&len>=4000)fn.receive(audio,len);Arrays.fill(audio,(short)0);speaking=discard=false;len=silent=0;}
+        if(silent>=END_BLOCKS){
+          int used=len-(END_BLOCKS-TAIL_BLOCKS)*HOP;
+          if(!discard&&used>=4000&&used<=MAX_SAMPLES)fn.receive(audio,used);
+          Arrays.fill(audio,(short)0);speaking=discard=false;len=silent=0;
+        }
       }
       for(short s:block){lead[head]=s;head=(head+1)%lead.length;}
     }

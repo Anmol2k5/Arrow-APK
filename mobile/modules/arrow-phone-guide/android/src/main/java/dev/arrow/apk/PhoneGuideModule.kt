@@ -205,7 +205,7 @@ class PhoneGuideModule : Module() {
     AsyncFunction("buddyStatus") {
       val c=checkNotNull(appContext.reactContext)
       val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
-      mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),
+      mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),
         "speech" to (supported && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c)))
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("startBuddy") {

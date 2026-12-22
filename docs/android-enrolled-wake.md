@@ -33,3 +33,9 @@ This separate path needs the Overlay build on Android 13+, on-device speech reco
 4. Test with a locked screen, denied permissions, missing YouTube, a missing speech model and a revoked microphone. Check that Stop cancels a pending action and that no listener restarts after force-stop or reboot. A request already dispatched cannot be recalled.
 
 A wake match is not speaker authentication. Keep the phone away from unwanted audio sources. Android and vendor battery policies may stop the process, restrict the overlay or block an activity launch. The service does not try to bypass these limits. In the absence of on-device recognition Home offers the original wake alerts.
+
+## Buddy 9
+
+After Start, tap **Tap to speak** on the floating control or use the enrolled wake phrase. Wait for **Speak now** before giving the YouTube command. Tap the command side during recognition or the countdown to cancel this turn. The separate **Stop** button ends the session. Each new command needs a tap or wake phrase. No open-ended conversation recording is enabled.
+
+If the tap works but the wake phrase does not, check enrollment and sensitivity in Settings. For speech errors, check the last message on Home. It contains a status only, never the transcript. The wake microphone is released before offline speech recognition starts. A busy recognizer can retry once before speech starts.

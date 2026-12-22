@@ -3,7 +3,7 @@ import {AppState,Platform,Pressable,StyleSheet,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={supported:boolean;speech:boolean;running:boolean;state:string};
+type Status={supported:boolean;speech:boolean;running:boolean;state:string;message?:string};
 type Bridge={buddyStatus():Promise<Status>;startBuddy():Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
@@ -40,7 +40,7 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
   }
   const title=info?.state==='command'?'Listening for a command':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running?'Arrow is on':other?'Wake word is on':supported?'Hey Arrow':'How can I help?';
   const caption=error||(info?.state==='error'?'Mic interrupted. Check permissions and try again.':
-    info?.state==='command'?'Follow the prompt on Buddy. Tap it to cancel.':running?'Say “Hey Arrow”. Wait for “Speak now”, then say “Search YouTube for music”.':
+    info?.state==='command'?'Follow the prompt on Buddy. Tap it to cancel.':running?info.message||'Tap Buddy or say “Hey Arrow”. Wait for “Speak now”, then say “Open YouTube”.':
     other?'Stop the current listener to start Buddy.':
     !supported?'Ask a question or explore phone tools.':
     !info.speech?'Offline speech is unavailable. You can still set up wake alerts.':

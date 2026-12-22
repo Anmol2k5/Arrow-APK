@@ -13,6 +13,28 @@ public final class WakeService extends Service {
  private final Object io=new Object();private WakeMic mic;private ArrowIslandSessions.Lease island;
  private volatile WakeHandoff.Window window;private WakeAcoustic.Model model;private int sensitivity,lastStart;
  private WakeBuddy buddy;
+ private String lastMessage="";
+ static String buddyMessage(){return live==null?"":live.lastMessage;}
+ void reportBuddy(String message){lastMessage=message;}
+ void tapToSpeak(){
+   if(buddy==null||!WakeHandoff.canTap(status,live==this,!locked(this),allowed(this)&&ArrowShortcutOverlayService.allowed(this)))return;
+   // Invalidate any queued wake match and release AudioRecord before ASR claims it.
+   long epoch=++generation;
+   synchronized(io){if(mic!=null){mic.close();mic=null;}}
+   startCommand(epoch);
+ }
+ private void startCommand(long epoch){
+   if(epoch!=generation||buddy==null||live!=this)return;
+   lastMessage="";
+   status="command";
+   updateNotice("Arrow Buddy · voice command");
+   if(epoch!=generation||buddy==null)return;
+   buddy.listen(()->{
+     if(epoch!=generation||live!=this||buddy==null)return;
+     if(!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
+     status="starting";beginListening();
+   });
+ }
  static boolean buddyActive(){return live!=null && live.buddy!=null;}
  static synchronized boolean startBuddy(Activity a){
    if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
@@ -171,17 +193,7 @@ public final class WakeService extends Service {
    main.post(()->{
      if(epoch!=generation)return;
      if(!window.valid(SystemClock.elapsedRealtime())||!allowed(this)){finish("off");return;}
-     if(buddy!=null){
-       status="command";
-       updateNotice("Arrow Buddy · voice command");
-       if(epoch!=generation||buddy==null)return;
-       buddy.listen(()->{
-         if(epoch!=generation||live!=this||buddy==null)return;
-         if(!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
-         status="starting";beginListening();
-       });
-       return;
-     }
+     if(buddy!=null){startCommand(epoch);return;}
      Runnable callback;
      synchronized(WakeService.class){status="detected";handoff.detected(SystemClock.elapsedRealtime());callback=listener;}
      if(island!=null)island.update(ArrowIslandSessions.Phase.PAUSED);
@@ -192,7 +204,13 @@ public final class WakeService extends Service {
      if(callback!=null&&!locked(this))try{callback.run();}catch(RuntimeException e){finish("error");}
    });
  }
- private void postState(long epoch,String next){main.post(()->{if(epoch!=generation)return;status=next;if(buddy!=null)buddy.idle("listening".equals(next)?"Hey Arrow":"Mic paused");if(island!=null)island.update("listening".equals(next)?ArrowIslandSessions.Phase.WAKE_ENABLED:ArrowIslandSessions.Phase.PAUSED);updateNotice("listening".equals(next)?"Listening locally for Hey Arrow":"Microphone interrupted by Android");});}
+ private void postState(long epoch,String next){main.post(()->{if(epoch!=generation)return;status=next;if(buddy!=null){
+         boolean ready="listening".equals(next);
+         if(ready&&!lastMessage.isEmpty()){
+           buddy.idle(lastMessage+" · Tap to speak");
+           main.postDelayed(()->{if(epoch==generation&&buddy!=null&&"listening".equals(status))buddy.idle("Hey Arrow");},4500);
+         }else buddy.idle(ready?"Hey Arrow":"Mic paused");
+       }if(island!=null)island.update("listening".equals(next)?ArrowIslandSessions.Phase.WAKE_ENABLED:ArrowIslandSessions.Phase.PAUSED);updateNotice("listening".equals(next)?"Listening locally for Hey Arrow":"Microphone interrupted by Android");});}
  private void closeMic(){generation++;if(buddy!=null){buddy.close();buddy=null;}synchronized(io){if(mic!=null){mic.close();mic=null;}}}
  private void pause(){finish("paused");}
  private void finish(String next){revoke();closeMic();status=next;main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}live=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(lastStart);}
