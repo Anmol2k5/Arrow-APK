@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   release:
-    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == '2b5fd2aeaeb3e88f0af391de1debe81a87e58999'
+    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == '4a54d3c298bafc6531549a7e8a830d401c8c7039'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -23,19 +23,15 @@ jobs:
           test "$(head -1 git-revision.txt)" = 2b5fd2aeaeb3e88f0af391de1debe81a87e58999
           sha256sum -c SHA256SUMS.txt
           cat signer-compatibility.log
-      - name: Publish direct APK download
+      - name: Attach verified files to the Arrow Buddy draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cat > notes.md <<'NOTES'
-          Download **Arrow-AI-Complete-ARM64-Overlay.apk** under Assets on an ARM64 Android phone. Open the APK to install. The source archives are for developers.
-
-          **Home → Start** on Android 13+ with offline speech. Enroll “Hey Arrow” three times and grant notifications, microphone and display over other apps. Buddy keeps listening across apps and task removal where Android permits. Tap Stop to end the session.
-
-          On an unlocked phone say “Hey Arrow”, wait for “Speak now”, then “Open YouTube and search for piano lessons”. Tap the countdown to cancel. YouTube receives your search. This preview only handles YouTube launches and searches through Buddy. The phone tools are still under Home → Phone tools.
-
-          Personal test build 0.1.0 (version code 8) from 2b5fd2a. Uses a development signing key. Verify the checksum before installing. Physical device and upgrade testing remain pending. Enable only the optional permissions you intend to use.
-          NOTES
-          cat signer-compatibility.log SHA256SUMS.txt >> notes.md
-          gh release create v0.1.0-preview.2b5fd2a Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt             --repo Anmol2k5/Arrow-APK --target 2b5fd2aeaeb3e88f0af391de1debe81a87e58999             --title 'Arrow 0.1.0 · Arrow Buddy Preview for Android ARM64' --prerelease --notes-file notes.md
+          test "$(gh api repos/Anmol2k5/Arrow-APK/releases/492604495 --jq '.tag_name')" = v0.1.0-preview.2b5fd2a
+          for file in Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt; do
+            gh api -X POST "https://uploads.github.com/repos/Anmol2k5/Arrow-APK/releases/492604495/assets?name=$file" -H 'Content-Type: application/octet-stream' --input "$file" --jq '.digest' 2> upload.log || {
+              echo "::error::$(head -c 300 upload.log)"
+              exit 1
+            }
+          done
