@@ -45,6 +45,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Configure signed vansh-dev updates when the certificate is present
+        if: github.ref == 'refs/heads/vansh-dev' && matrix.profile == 'base'
+        run: |
+          if [[ -f mobile/update-cert/certificate.pem && -z "$ARROW_WORKERS_SUBDOMAIN" ]]; then
+            echo 'ARROW_WORKERS_SUBDOMAIN=vansh10180410' >> "$GITHUB_ENV"
+          fi
       - name: Identify source and establish JDK 17
         run: |
           REPORT_DIR="$RUNNER_TEMP/arrow-ci-report"

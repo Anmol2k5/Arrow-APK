@@ -6,7 +6,33 @@ public. Never bundle credentials. The app checks the manifest signature with the
 certificate embedded in the base APK. This delivers a full JavaScript bundle and
 assets, with a 25 MiB limit per file. Native changes need a new signed APK.
 
-## Set up once
+## Quick setup for vansh10180410.workers.dev
+
+Use a fresh checkout of vansh-dev on the release owner's computer with Node 24.
+From the repository root run:
+
+```sh
+npm ci --prefix mobile
+npm ci --prefix cloudflare
+node cloudflare/connect.mjs
+```
+
+Approve the Cloudflare browser login for the account that owns vansh10180410.
+The command generates a key once in the home directory under arrow-signing,
+copies the public certificate to mobile/update-cert, prepares a signed Android
+release and deploys it publicly. Add --dry-run to skip login and deployment.
+Back up the entire arrow-signing folder privately. Never upload that folder.
+Commit and push only mobile/update-cert/certificate.pem to vansh-dev.
+The base test APK workflow uses vansh10180410 when that certificate is present
+and no repository override is set. Dispatch Build Arrow AI ARM64 test APK
+on vansh-dev with both optional profiles off. Install this APK once.
+
+For later compatible releases, run node cloudflare/connect.mjs on the same
+machine from a reviewed vansh-dev checkout. Re-run npm ci for changed lockfiles.
+A fresh clone on the same machine can reuse the private key. A new machine
+needs the backed-up key. Do not rotate it for a normal update.
+
+## Manual setup for a different account
 
 1. Sign up at https://dash.cloudflare.com/sign-up and verify your email. Under
    Workers & Pages, register a workers.dev subdomain. For example, if it is

@@ -8,7 +8,9 @@ process.chdir(fileURLToPath(new URL('.', import.meta.url)));
 const host = process.env.ARROW_WORKERS_SUBDOMAIN;
 if (!host || !process.env.ARROW_UPDATE_KEY) throw Error('Set ARROW_WORKERS_SUBDOMAIN and ARROW_UPDATE_KEY (absolute private key path)');
 const mobile = resolve('../mobile');
-const run = (tool, ...args) => execFileSync(join(mobile, 'node_modules/.bin', tool), args, {
+const run = (tool, ...args) => execFileSync(process.execPath, [
+  join(mobile, 'node_modules', tool, tool === 'expo' ? 'bin/cli' : 'bin/cli.js'), ...args,
+], {
   cwd: mobile, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
 });
 const { runtimeVersion } = JSON.parse(run('expo-updates', 'runtimeversion:resolve', '--platform', 'android'));
