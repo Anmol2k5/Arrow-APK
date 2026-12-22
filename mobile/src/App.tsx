@@ -1,3 +1,4 @@
+import { PhoneCommands } from './PhoneCommands';
 import { keyFormat } from './personalChat';
 import * as Updates from 'expo-updates';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -636,6 +637,9 @@ function KeyPanel({ connected, change, chat }: {
   </View>;
 }
 
+const tools = ['Phone commands', 'Whiteboard', 'Sketch studio', 'Calculator', 'Local model', 'Prompts'] as const;
+type Tool = typeof tools[number];
+
 function ArrowHome() {
   const { styles, dark, choice, setChoice, saveFailed } = useStyles();
   const [nav, dispatch] = useReducer(nextNavigation, initialNavigation);
@@ -660,6 +664,7 @@ function ArrowHome() {
     if (onPhone) phoneScroll.current?.scrollTo({ y: 0, animated: false });
   }, [onPhone, nav.tab]);
 
+  const [tool, setTool] = useState<Tool>();
   const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'>();
   const locating = useRef<typeof shortcut>(undefined);
   const offsets = useRef<Partial<Record<'Draw'|'Explain'|'Control',number>>>({});
@@ -687,6 +692,7 @@ function ArrowHome() {
       if(destination==='Control'||destination==='Draw'||destination==='Explain'){
         go(destination==='Control'?'home':'skills');
         if (destination === 'Control') setWorkspaceOpen(true);
+        else setTool(destination === 'Draw' ? 'Sketch studio' : 'Whiteboard');
         locating.current=destination;
         setShortcut(destination);
       }
@@ -700,6 +706,7 @@ function ArrowHome() {
   },[]);
 
   function go(tab: PhoneTab) {
+    setTool(undefined);
     setWorkspaceOpen(false);
     locating.current=undefined;
     setShortcut(undefined);
@@ -775,9 +782,13 @@ function ArrowHome() {
 
   useEffect(() => {
     if (keyboardVisible || nextNavigation(nav, { type: 'back' }) === nav) return;
-    const listener = BackHandler.addEventListener('hardwareBackPress', () => { dispatch({ type: 'back' }); return true; });
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (tool && phoneInteractionActive(nav, 'skills')) setTool(undefined);
+      else dispatch({ type: 'back' });
+      return true;
+    });
     return () => listener.remove();
-  }, [nav, keyboardVisible]);
+  }, [nav, keyboardVisible, tool]);
 
   const openGuide = () => {
     dispatch({ type: 'close-quick' });
@@ -865,22 +876,41 @@ function ArrowHome() {
               externalDraft={externalDraft} onExternalDraftConsumed={() => setExternalDraft(undefined)} />
           </View>
           {nav.tab === 'skills' && <>
-            <Text accessibilityRole="header" style={styles.title}>Tools</Text>
-            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard requested={shortcut==='Explain'} active={activePhoneTab('skills')} /></View>
-            <OfflineCalculator active={activePhoneTab('skills')} />
-            <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={activePhoneTab('skills')} /></View>
-            <NanoLocalText active={activePhoneTab('skills')} />
-            {phoneGuideAvailable && <View style={styles.panel}>
-              <Text accessibilityRole="header" style={styles.label}>Phone Guide and saved workflows</Text>
-              <Text style={styles.body}>Use a selected screenshot for step-by-step guidance, or re-open a saved manual recipe.</Text>
-              <Button title="Open Phone Guide" secondary onPress={openGuide} />
+            {!tool ? <>
+              <Text accessibilityRole="header" style={styles.title}>Tools</Text>
+              <Pressable accessibilityRole="button" style={styles.cursorCard} onPress={() => {
+                void Linking.openURL('arrowcursor://setup').catch(() =>
+                  Alert.alert('Voice cursor', 'Install the Arrow Voice Cursor companion on Android 13 or later, then open it to enable voice control.'));
+              }}>
+                <Text style={styles.cursorIcon}>↖</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cursorTitle}>Voice cursor</Text>
+                  <Text style={styles.cursorHint}>Move, tap and scroll across apps</Text>
+                </View>
+              </Pressable>
+              <View style={styles.shortcuts}>
+                {tools.map(name => <Pressable key={name} accessibilityRole="button" style={styles.shortcut}
+                  onPress={() => { setTool(name); phoneScroll.current?.scrollTo({ y: 0, animated: false }); }}>
+                  <Text style={styles.label}>{name}</Text>
+                </Pressable>)}
+              </View>
+              {phoneGuideAvailable && <Button title="Open Phone Guide" secondary onPress={openGuide} />}
+            </> : <Button title="‹  All tools" secondary onPress={() => setTool(undefined)} />}
+            {tool === 'Phone commands' && <PhoneCommands requested active={activePhoneTab('skills')} />}
+            {tool === 'Whiteboard' && <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}>
+              <TeachingWhiteboard requested active={activePhoneTab('skills')} />
             </View>}
-            <PromptSkills active={activePhoneTab('skills')} canLoad
+            {tool === 'Sketch studio' && <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}>
+              <SketchStudio requested active={activePhoneTab('skills')} />
+            </View>}
+            {tool === 'Calculator' && <OfflineCalculator active={activePhoneTab('skills')} />}
+            {tool === 'Local model' && <NanoLocalText active={activePhoneTab('skills')} />}
+            {tool === 'Prompts' && <PromptSkills active={activePhoneTab('skills')} canLoad
               onLoadDraft={(value) => {
                 if (!activePhoneTab('skills') || AppState.currentState !== 'active') return;
                 setExternalDraft({ id: ++draftSequence.current, text: value });
                 go('chat');
-              }} />
+              }} />}
           </>}
           {nav.tab === 'activity' && <>
             <Heading eyebrow="ON THIS DEVICE" title="Activity" description="An optional, redacted list of recent Arrow activity. No raw screenshot or transcript history." />
@@ -986,6 +1016,10 @@ const makeStyles = (color: ReturnType<typeof useArrowTheme>['colors']) => StyleS
   star: { color: color.glow, fontSize: 46, lineHeight: 56 },
   start: { backgroundColor: color.heroText, alignSelf: 'stretch', minHeight: 58, borderRadius: 29, paddingHorizontal: 24, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   startText: { fontWeight: '700', fontSize: 18, color: color.hero },
+  cursorCard: { flexDirection: 'row', alignItems: 'center', gap: 18, borderRadius: 24, backgroundColor: color.hero, padding: 24 },
+  cursorIcon: { fontSize: 38, color: color.glow },
+  cursorTitle: { fontSize: 22, color: color.heroText, fontWeight: '700' },
+  cursorHint: { fontSize: 14, marginTop: 5, color: color.onHeroMuted },
   shortcuts: { flexDirection: 'row', gap: 12, flexWrap: 'wrap' },
   shortcut: { flexGrow: 1, flexBasis: 126, padding: 18, gap: 10, backgroundColor: color.paper, borderRadius: 22, borderColor: color.border, borderWidth: 1 },
   shortcutIcon: { color: color.accent, fontSize: 25 },

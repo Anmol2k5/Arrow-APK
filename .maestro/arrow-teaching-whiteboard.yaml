@@ -12,10 +12,10 @@ tags: [android, offline]
 - tapOn:
     id: ".*arrow-tab-skills"
 - scrollUntilVisible:
-    element: "Open teaching whiteboard"
+    element: "Whiteboard"
     direction: DOWN
     timeout: 30000
-- tapOn: "Open teaching whiteboard"
+- tapOn: "Whiteboard"
 - scrollUntilVisible:
     element: "Play silently"
     centerElement: true

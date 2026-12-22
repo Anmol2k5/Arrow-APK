@@ -1,0 +1,4 @@
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged" android:description="@string/description" android:accessibilityFeedbackType="feedbackGeneric"
+    android:canPerformGestures="true" android:canRetrieveWindowContent="false"
+    android:canTakeScreenshot="false" />
