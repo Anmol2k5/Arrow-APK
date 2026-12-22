@@ -13,7 +13,7 @@ if [[ -z "${ARROW_KOTLINC:-}" ]]; then
 fi
 native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
 "$ARROW_KOTLINC" -jvm-target 17 -include-runtime -d "$work/verification.jar" \
-  "$native"/{AgentPlan,AgentScreenPolicy,AgentActionProof}.kt \
+  "$native"/{AgentPlan,AgentScreenPolicy,AgentBuddyProof,AgentActionProof}.kt \
   mobile/tests/{AgentPlanTest,AgentScreenPolicyTest,AgentActionProofTest}.kt
 for test in AgentPlanTest AgentScreenPolicyTest AgentActionProofTest; do
   java -ea -cp "$work/verification.jar" "dev.arrow.apk.${test}Kt"
