@@ -10,6 +10,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 /** Injected only into the disposable emulator build. No service permission is changed. */
 object CatalogCheck {
     @JvmStatic fun run(context:Context, ui:UiAutomation) {
+        val buddyCheck = java.util.concurrent.FutureTask<Unit> { checkBuddy(context) }
+        android.os.Handler(android.os.Looper.getMainLooper()).post(buddyCheck)
+        buddyCheck.get(10, java.util.concurrent.TimeUnit.SECONDS)
         val pkg="dev.arrow.catalog"
         val info=ui.serviceInfo
         val previous=info.flags
@@ -149,4 +152,50 @@ object CatalogCheck {
         error("Could not activate known fixture control: "+label)
     }
 
+
+    // Render real Android views in memory. This never requests a microphone
+    // or overlay grant and never reads any pixels from other applications.
+    private fun checkBuddy(context: Context) {
+        val display=context.getSystemService(android.hardware.display.DisplayManager::class.java)!!
+            .getDisplay(android.view.Display.DEFAULT_DISPLAY)!!
+        val overlay=context.createWindowContext(display,
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
+        val face=WakeFace(overlay)
+        face.layout(0,0,104,104)
+        val image=android.graphics.Bitmap.createBitmap(104,104,android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas=android.graphics.Canvas(image)
+        val pixels=IntArray(104*104)
+        val frames=listOf(WakeFace.Phase.IDLE,WakeFace.Phase.LISTENING,
+            WakeFace.Phase.THINKING,WakeFace.Phase.COUNTDOWN,WakeFace.Phase.PAUSED).map {
+            image.eraseColor(0)
+            face.phase(it)
+            face.amplitude(8f)
+            face.draw(canvas)
+            image.getPixels(pixels,0,104,0,0,104,104)
+            check(pixels.count { pixel -> pixel!=0 } > 1000)
+            pixels.contentHashCode()
+        }
+        check(frames.distinct().size==frames.size)
+        image.recycle()
+        val dock=WakeDock(overlay.getSystemService(android.view.WindowManager::class.java)!!,
+            android.view.WindowManager.LayoutParams(),android.widget.LinearLayout(overlay),
+            face,android.widget.TextView(overlay),android.widget.TextView(overlay))
+        var taps=0
+        face.setOnClickListener { taps++ }
+        val now=SystemClock.uptimeMillis()
+        fun touch(action:Int,x:Float){
+            val e=android.view.MotionEvent.obtain(now,now,action,x,24f,0)
+            try { face.dispatchTouchEvent(e) } finally { e.recycle() }
+        }
+        touch(android.view.MotionEvent.ACTION_DOWN,20f)
+        touch(android.view.MotionEvent.ACTION_MOVE,500f)
+        touch(android.view.MotionEvent.ACTION_UP,20f)
+        touch(android.view.MotionEvent.ACTION_DOWN,20f)
+        touch(android.view.MotionEvent.ACTION_CANCEL,20f)
+        check(taps==0)
+        touch(android.view.MotionEvent.ACTION_DOWN,20f)
+        touch(android.view.MotionEvent.ACTION_UP,20f)
+        check(taps==1)
+        dock.close()
+    }
 }

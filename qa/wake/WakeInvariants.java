@@ -8,6 +8,15 @@ class WakeInvariants{
    if(WakeHandoff.retryDelay(0,501)!=500||WakeHandoff.retryDelay(1,3000)!=2000||
       WakeHandoff.retryDelay(0,500)!=-1||WakeHandoff.retryDelay(2,Long.MAX_VALUE)!=-1)
      throw new AssertionError("Wake retries must respect the original window and cap");
+  ok(!WakeDockMath.drag(3,4,5));
+  ok(WakeDockMath.drag(-4,4,5));
+  ok(!WakeDockMath.right(29,60,true));
+  ok(WakeDockMath.right(30,60,false));
+  ok(WakeDockMath.right(0,0,true));
+  for(int room:new int[]{0,1,100,1800})for(int x:new int[]{-999,0,1,400,2400}){
+    int clipped=WakeDockMath.bound(x,room);
+    ok(clipped>=0 && clipped<=room && WakeDockMath.bound(clipped,room)==clipped);
+  }
   ok(new WakeHandoff.Window(0,true,true).buddy);
   ok(!new WakeHandoff.Window(0,true,true).verifySearch);
   ok(!new WakeHandoff.Window(0,true,true).followUp);

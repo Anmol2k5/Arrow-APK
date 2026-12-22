@@ -54,7 +54,7 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
   }
   const title=info?.state==='command'?'Arrow is on':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running?'Arrow is on':other?'Wake word is on':supported?'Hey Arrow':'How can I help?';
   const caption=error||(info?.state==='error'?'Mic interrupted. Check permissions and try again.':
-    info?.state==='command'?'Tap Buddy to cancel this command.':running?info.message||'Tap Buddy or say “Hey Arrow”.':
+    info?.state==='command'?'Tap Buddy to cancel this command.':running?info.message||'Tap Buddy or say “Hey Arrow”. Drag the face to move it.':
     other?'Stop the current listener to start Buddy.':
     !supported?'Ask a question or explore phone tools.':
     !info.speech?'Offline speech is unavailable. You can still set up wake alerts.':
