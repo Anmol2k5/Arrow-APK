@@ -9,6 +9,21 @@ public final class VoiceLaunchPolicyTest {
     assert "songs".equals(WakeCommand.parse("YouTube pe songs search karo"));
     assert "गाने".equals(WakeCommand.parse("यूट्यूब पर गाने सर्च करो"));
     for(String unsafe:new String[]{"open YouTube and search","search YouTube for","open WhatsApp","YouTube search OTP 12345","youtube search https://example.com","search YouTube for password"})assert WakeCommand.parse(unsafe)==null:unsafe;
+    assert WakeCommand.resolve("Open camera",null,false).target==WakeCommand.Target.CAMERA;
+    assert WakeCommand.resolve("WhatsApp kholo",null,false).target==WakeCommand.Target.WHATSAPP;
+    assert WakeCommand.resolve("कैमरा खोलो",null,false).target==WakeCommand.Target.CAMERA;
+    assert WakeCommand.resolve("Open Bluetooth settings",null,false).target==WakeCommand.Target.BLUETOOTH;
+    assert WakeCommand.resolve("search for Arijit Singh",WakeCommand.Target.YOUTUBE,false).query.equals("Arijit Singh");
+    assert WakeCommand.resolve("Search for songs",WakeCommand.Target.SETTINGS,false)==null;
+    assert WakeCommand.resolve("open settings and delete",null,false)==null;
+    assert WakeCommand.resolve("send whatsapp message",null,false)==null;
+    assert WakeCommand.resolve("cancel",WakeCommand.Target.YOUTUBE,true)==null;
+    assert WakeCommand.resolve("Open camera",WakeCommand.Target.YOUTUBE,true).target==WakeCommand.Target.YOUTUBE;
+    for(WakeCommand.Target t:WakeCommand.Target.values())for(String alias:t.names)
+      assert WakeCommand.resolve("Open "+alias,null,false).target==t;
+    assert WakeCommand.resolve("Search YouTube for music",WakeCommand.Target.YOUTUBE,false).query.equals("music");
+    assert WakeCommand.resolve("YouTube kholo aur music search karo",null,false).query.equals("music");
+    assert WakeCommand.resolve("गाने सर्च करो",WakeCommand.Target.YOUTUBE,false).query.equals("गाने");
     Object front=new Object(), rotated=new Object();
     VoiceLaunchPolicy.Tickets<String> t=new VoiceLaunchPolicy.Tickets<>();
     String id=t.issue("camera",front,100);

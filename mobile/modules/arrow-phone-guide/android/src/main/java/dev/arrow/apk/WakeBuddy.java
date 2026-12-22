@@ -3,7 +3,7 @@ package dev.arrow.apk;
 import android.content.*;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
-import android.net.Uri;
+
 import android.os.*;
 import android.speech.*;
 import android.view.*;
@@ -22,6 +22,12 @@ final class WakeBuddy implements AutoCloseable {
     private Runnable resume;
     private boolean closed;
     private long serial;
+    private WakeCommand.Target previous;
+    boolean followUp;
+    void setFollowUp(boolean enabled){
+        followUp=enabled;
+        if(!enabled&&previous!=null)done("Follow-up off");
+    }
     private int dp(int value){return Math.round(value*service.getResources().getDisplayMetrics().density);}
     WakeBuddy(WakeService owner){
         service=owner;
@@ -71,11 +77,13 @@ final class WakeBuddy implements AutoCloseable {
         if(closed||resume==null)return;
         serial++;ui.removeCallbacksAndMessages(null);release();
         Runnable next=resume;resume=null;
+        previous=null;
         service.reportBuddy(message);
         idle(message);
         ui.postDelayed(next,650);
     }
     void listen(Runnable next){
+        previous=null;
         resume=next;
         chip.setText("Getting ready… · Cancel");
         // Allow Android to tear down the previous recording client before starting ASR.
@@ -98,7 +106,7 @@ final class WakeBuddy implements AutoCloseable {
                 private void prompt(){
                     if(!current()||ready)return;
                     ready=true;
-                    chip.setText(topic?"●  Say YouTube topic  ·  Cancel":"●  Speak now  ·  Cancel");
+                    chip.setText(topic?"●  Say YouTube topic  ·  Cancel":previous!=null?"●  Next command  ·  Cancel":"●  Speak now  ·  Cancel");
                 }
                 public void onReadyForSpeech(Bundle b){prompt();}
                 public void onBeginningOfSpeech(){prompt();}
@@ -126,15 +134,16 @@ final class WakeBuddy implements AutoCloseable {
                         ui.postDelayed(()->recognize(next,true),600);
                         return;
                     }
-                    String query=wordsHeard==null?null:WakeCommand.parse(topic?"Search YouTube for "+wordsHeard:wordsHeard);
-                    if(query==null||!permitted()){done("Try “Open YouTube”");return;}
+                    if(WakeCommand.cancelled(wordsHeard)){done("Cancelled");return;}
+                    WakeCommand command=WakeCommand.resolve(wordsHeard,previous,topic);
+                    if(command==null||!permitted()){done("Try “Open YouTube”");return;}
                     ui.removeCallbacksAndMessages(null);release();
                     long start=SystemClock.elapsedRealtime();
-                    chip.setText((query.isEmpty()?"Open YouTube":"YouTube · "+query)+"\nTap to cancel · 3s");
+                    chip.setText(command.preview()+"\nTap to cancel · 3s");
                     ui.postDelayed(()->{
                         if(ticket!=serial||closed)return;
                         if(!permitted()||SystemClock.elapsedRealtime()-start>4500){done("Cancelled");return;}
-                        launch(query);
+                        launch(command);
                     },3000);
                 }
             });
@@ -147,17 +156,22 @@ final class WakeBuddy implements AutoCloseable {
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1));
         }catch(RuntimeException e){done("Speech unavailable");}
     }
-    private void launch(String query){
+    private void launch(WakeCommand command){
         try{
-            String pkg=VoiceLaunchPolicy.YOUTUBE;
-            if(!VoiceLaunchController.officialYouTube(service.getPackageManager())){done("Check YouTube app");return;}
-            Intent action=query.isEmpty()?service.getPackageManager().getLaunchIntentForPackage(pkg):
-                new Intent(Intent.ACTION_VIEW,Uri.parse(VoiceLaunchPolicy.youtubeURL(query)))
-                    .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg);
-            if(action==null||!permitted()){done("Unable to open");return;}
+            Intent action=VoiceLaunchController.buddyIntent(service,command);
+            if(action==null||!permitted()){done("Cannot open "+command.target.label);return;}
             service.startActivity(action.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            done("Request sent");
-        }catch(RuntimeException blocked){done("Unable to open");}
+            if(!followUp||previous!=null||command.target==WakeCommand.Target.CAMERA){
+                done("Request sent");return;
+            }
+            previous=command.target;
+            chip.setText("Next command soon · Cancel");
+            long sent=SystemClock.elapsedRealtime();
+            ui.postDelayed(()->{
+                if(!followUp||!permitted()||SystemClock.elapsedRealtime()-sent>3500){done("Request sent");return;}
+                recognize(resume,false);
+            },1300);
+        }catch(RuntimeException blocked){done("Unable to open "+command.target.label);}
     }
     @Override public void close(){
         if(closed)return;

@@ -35,6 +35,12 @@ public final class WakeService extends Service {
      status="starting";beginListening();
    });
  }
+ static boolean followUpEnabled(){return buddyActive() && live.buddy.followUp;}
+ static boolean setFollowUp(Activity activity,boolean enabled){
+   if(!visible(activity)||locked(activity)||!buddyActive()||!allowed(activity))return false;
+   live.buddy.setFollowUp(enabled);
+   return true;
+ }
  static boolean buddyActive(){return live!=null && live.buddy!=null;}
  static synchronized boolean startBuddy(Activity a){
    if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)

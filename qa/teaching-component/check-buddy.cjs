@@ -6,6 +6,7 @@ const rn={Platform:{OS:'android'},AppState:{currentState:'active'},StyleSheet:{c
 let starts=0,stops=0,tools=0,setup=0;
 let status={supported:true,speech:true,running:false,state:'off'};
 const guide={
+  async setBuddyFollowUp(enabled){status.followUp=enabled;return true;},
   async buddyStatus(){return {...status};},
   async startBuddy(){starts++;status.running=true;status.state='listening';return 'started';},
   async stopWake(){stops++;status.running=false;status.state='off';},
@@ -25,13 +26,19 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
  let ui;
  const render=async()=>R.act(async()=>{ui=R.create(React.createElement(C,{active:true,toggle:()=>tools++}));});
  const press=async label=>R.act(async()=>{
-   const b=ui.root.findAllByType('Pressable').find(b=>b.findByType('Text').children.join('')===label);
+   const b=ui.root.findAllByType('Pressable').find(b=>b.findAllByType('Text').some(t=>t.children.join('')===label));
    assert(b&&!b.props.disabled,label);b.props.onPress();
  });
  try{
    await render();assert.equal(starts,0);
    await press('Phone tools');assert.equal(tools,1);
    await press('Start');assert.equal(starts,1);
+   const follow=()=>ui.root.findByProps({accessibilityRole:'switch'});
+   assert.equal(follow().props.accessibilityState.checked,false);
+   await R.act(async()=>follow().props.onPress());
+   assert.equal(follow().props.accessibilityState.checked,true);
+   await R.act(async()=>follow().props.onPress());
+   assert.equal(follow().props.accessibilityState.checked,false);
    await press('Stop');assert.equal(stops,1);
    await R.act(async()=>ui.unmount());
    status.speech=false;await render();await press('Set up wake word');

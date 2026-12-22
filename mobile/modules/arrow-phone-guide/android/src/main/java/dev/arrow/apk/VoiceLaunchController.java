@@ -78,12 +78,12 @@ public final class VoiceLaunchController {
     boolean same(Plan p) {return intent.filterEquals(p.intent)&&subjectPackage.equals(p.subjectPackage)
         &&label.equals(p.label)&&stamp.equals(p.stamp)&&java.util.Objects.equals(query,p.query);}
   }
-  private static boolean eligible(Activity a,ActivityInfo i,boolean system) {
+  private static boolean eligible(android.content.Context a,ActivityInfo i,boolean system) {
     return i!=null && i.exported && i.enabled && i.applicationInfo.enabled &&
         (!system || (i.applicationInfo.flags & (ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0)
         && (i.permission==null||i.permission.isEmpty()||a.checkSelfPermission(i.permission)==PackageManager.PERMISSION_GRANTED);
   }
-  private static List<Choice> list(Activity a,Intent intent,int flags,boolean system) {
+  private static List<Choice> list(android.content.Context a,Intent intent,int flags,boolean system) {
     Map<ComponentName,Choice> out=new LinkedHashMap<>();PackageManager pm=a.getPackageManager();
     for(ResolveInfo r:pm.queryIntentActivities(intent,flags)) {
       if(Thread.currentThread().isInterrupted()) break;
@@ -97,7 +97,7 @@ public final class VoiceLaunchController {
     }
     return new ArrayList<>(out.values());
   }
-  private static Choice resolveSystem(Activity a,Intent intent) {
+  private static Choice resolveSystem(android.content.Context a,Intent intent) {
     List<Choice> eligible=list(a,intent,SYSTEM_DEFAULT,true);
     if(eligible.size()==1)return eligible.get(0);
     ResolveInfo resolved=a.getPackageManager().resolveActivity(intent,PackageManager.MATCH_DEFAULT_ONLY);
@@ -109,6 +109,33 @@ public final class VoiceLaunchController {
     try {android.content.pm.PackageInfo i=a.getPackageManager().getPackageInfo(pkg,0);
       return pkg+":"+i.firstInstallTime+":"+i.lastUpdateTime+":"+i.applicationInfo.uid;
     } catch(PackageManager.NameNotFoundException e) {throw unavailable();}
+  }
+  // Resolve against fixed packages or exported system destinations only.
+  static Intent buddyIntent(android.content.Context owner,WakeCommand command){
+    PackageManager pm=owner.getPackageManager();
+    String pkg=command.target.pkg;
+    Intent action;
+    switch(command.target){
+      case CAMERA: action=new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);break;
+      case SETTINGS: action=new Intent(Settings.ACTION_SETTINGS);break;
+      case WIFI: action=new Intent(Settings.ACTION_WIFI_SETTINGS);break;
+      case BLUETOOTH: action=new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);break;
+      case DISPLAY: action=new Intent(Settings.ACTION_DISPLAY_SETTINGS);break;
+      case BATTERY: action=new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS);break;
+      case CALCULATOR:
+        for(String name:new String[]{"com.google.android.calculator","com.android.calculator2"}){
+          Intent open=pm.getLaunchIntentForPackage(name);
+          if(open!=null)return open;
+        }
+        return null;
+      case YOUTUBE:
+        if(!officialYouTube(pm))return null;
+        if(!command.query.isEmpty())return new Intent(Intent.ACTION_VIEW,Uri.parse(VoiceLaunchPolicy.youtubeURL(command.query)))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg);
+        return pm.getLaunchIntentForPackage(pkg);
+      default:return pkg==null?null:pm.getLaunchIntentForPackage(pkg);
+    }
+    return action.setComponent(resolveSystem(owner,action).component);
   }
   static boolean officialYouTube(PackageManager pm) {
     try {

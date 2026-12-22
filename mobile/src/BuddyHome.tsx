@@ -3,8 +3,8 @@ import {AppState,Platform,Pressable,StyleSheet,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={supported:boolean;speech:boolean;running:boolean;state:string;message?:string};
-type Bridge={buddyStatus():Promise<Status>;startBuddy():Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
+type Status={supported:boolean;speech:boolean;running:boolean;state:string;message?:string;followUp?:boolean};
+type Bridge={setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy():Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
 export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>void;tools:boolean;toggle:()=>void}){
@@ -26,6 +26,15 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
   const supported=info?.supported, running=info?.running;
   const other=info&&!running&&['listening','interrupted','detected'].includes(info.state);
   const starting=info?.state==='starting';
+  async function toggleFollowUp(){
+    if(!active||!running||!bridge||lock.current||AppState.currentState!=='active')return;
+    lock.current=true;setBusy(true);setError('');
+    try{
+      if(!await bridge.setBuddyFollowUp(!info?.followUp))throw Error();
+      await refresh();
+    }catch{setError('Could not change follow-up listening. Check Buddy and try again.');}
+    finally{lock.current=false;setBusy(false);}
+  }
   async function press(){
     if(!active||lock.current||AppState.currentState!=='active')return;
     if(!bridge||!supported){chat();return;}
@@ -44,7 +53,7 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
     other?'Stop the current listener to start Buddy.':
     !supported?'Ask a question or explore phone tools.':
     !info.speech?'Offline speech is unavailable. You can still set up wake alerts.':
-    'Listen until stopped, even after a swipe away. Voice commands can open YouTube and send searches.');
+    'Listen until stopped, even after a swipe away. Say “Open Camera”, “WhatsApp kholo” or “Search YouTube for music”.');
   return <View style={s.center}>
     <View accessible={false} style={[s.halo,{backgroundColor:c.soft}]}>
       <View style={[s.face,{backgroundColor:running?c.success:c.accent}]}>
@@ -59,6 +68,11 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
         {running||other?'Stop':!supported?'Start a chat':info.speech?'Start':'Set up wake word'}
       </Text>
     </Pressable>
+    {running&&<Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.followUp}}
+      disabled={busy} onPress={()=>void toggleFollowUp()} style={s.link}>
+      <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Follow-up on · listen once after launch':'Listen for one more command after launch'}</Text>
+      <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>{info.followUp?'Turn off':'Turn on for this session'}</Text>
+    </Pressable>}
     <View style={s.actions}>
       {!!supported&&<Pressable accessibilityRole="button" style={s.link} onPress={chat}><Text style={{color:c.accent,fontWeight:'600'}}>Chat</Text></Pressable>}
       <Pressable accessibilityRole="button" accessibilityState={{expanded:tools}} style={s.link} onPress={toggle}>

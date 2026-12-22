@@ -39,3 +39,11 @@ A wake match is not speaker authentication. Keep the phone away from unwanted au
 After Start, tap **Tap to speak** on the floating control or use the enrolled wake phrase. Wait for **Speak now** before giving the YouTube command. Tap the command side during recognition or the countdown to cancel this turn. The separate **Stop** button ends the session. Each new command needs a tap or wake phrase. No open-ended conversation recording is enabled.
 
 If the tap works but the wake phrase does not, check enrollment and sensitivity in Settings. For speech errors, check the last message on Home. It contains a status only, never the transcript. The wake microphone is released before offline speech recognition starts. A busy recognizer can retry once before speech starts.
+
+### Voice actions and follow-up
+
+Home offers **Listen for one more command after launch** while Buddy is running. This setting is off by default and only applies to this session. After a launch request, wait for **Next command**. For example, say “Open YouTube” then “Search for music”. The current app is not inspected. YouTube search context comes only from the preceding YouTube request. A camera launch skips the extra listening turn. Tap Cancel to end the turn or Stop to end the whole session.
+
+Supported destinations include Camera, Settings, Bluetooth settings, Wi-Fi settings, Display settings, Battery settings, Calculator, Google Maps, WhatsApp, Instagram, Spotify, Chrome, Gmail, Telegram, Google Photos and YouTube. Device-specific defaults and installed packages matter. Opening an app does not send a message, capture a photo, change settings or verify results.
+
+Design reference — [OpenClicky](https://github.com/prasanthsasikumar/openclicky/tree/2dd60559e62feaff245c99a6d0e2cefe12777c7f/macos/OpenClicky/OpenClicky), particularly StandardHandsFree and LocalVoiceTurn. Arrow uses an independent Android implementation, processes only final speech results, releases speech input during actions and restricts destinations to a local list.
