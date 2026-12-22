@@ -1,0 +1,37 @@
+name: Publish verified Arrow preview
+on:
+  push:
+    branches: [codex/arrow-complete]
+    paths: [.github/workflows/publish-arrow-preview.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == 'df50466a42d6f0a005824c94ba20ec2a4262fce4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check pinned archive, commit and APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Anmol2k5/Arrow-APK/actions/artifacts/17524444485/zip > overlay.zip
+          echo '4befae2d5e493abc47488319ec4bd996277db027f5a34942d06ebedd41f80b3c  overlay.zip' | sha256sum -c -
+          unzip -q overlay.zip Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt git-revision.txt signer-compatibility.log
+          test "$(head -1 git-revision.txt)" = df50466a42d6f0a005824c94ba20ec2a4262fce4
+          sha256sum -c SHA256SUMS.txt
+          cat signer-compatibility.log
+      - name: Publish direct APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          Download **Arrow-AI-Complete-ARM64-Overlay.apk** under Assets on an ARM64 Android phone. Open the APK to install. The source archives are for developers.
+
+          Personal test build 0.1.0 (version code 7) from df50466. Uses a development signing key. Verify the checksum before installing. Physical device and upgrade testing remain pending. Enable only the optional permissions you intend to use.
+          NOTES
+          cat signer-compatibility.log SHA256SUMS.txt >> notes.md
+          gh release create v0.1.0-preview.df50466 Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt             --repo Anmol2k5/Arrow-APK --target df50466a42d6f0a005824c94ba20ec2a4262fce4             --title 'Arrow 0.1.0 · Android ARM64 Overlay Preview' --prerelease --notes-file notes.md
