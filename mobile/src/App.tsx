@@ -25,8 +25,9 @@ import { ActivityIsland } from './ActivityIsland';
 import { AssistantControls, subscribeToAssistantStop, usePhoneAgentAvailable } from './AssistantControls';
 import { SystemShortcutOverlay, takeShortcutDestination } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
-import { AssistantLocalData, loadAssistantLocalPreferences, recordAssistantLocalActivity } from './AssistantLocalData';
+import { AssistantLocalData, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
+import { BuddyHome } from './BuddyHome';
 import { HomeWorkspace } from './HomeWorkspace';
 import { launcherDestination } from './homeWorkspaceCore';
 import { FloatingArrowStage } from './FloatingArrow';
@@ -529,21 +530,6 @@ function Heading({ eyebrow, title, description }: { eyebrow: string; title: stri
   </View>;
 }
 
-function HomeGreeting({ active }: { active: boolean }) {
-  const { styles } = useStyles();
-  const [greeting, setGreeting] = useState('What are we working on?');
-  useEffect(() => {
-    let current = true;
-    if (active) void loadAssistantLocalPreferences().then(({ language }) => {
-      if (!current) return;
-      setGreeting(language === 'hindi' ? 'आज किस काम में मदद करूँ?' :
-        language === 'hinglish' ? 'Aaj kis kaam mein help chahiye?' : 'What are we working on?');
-    });
-    return () => { current = false; };
-  }, [active]);
-  return <Text accessibilityRole="header" style={styles.heroTitle}>{greeting}</Text>;
-}
-
 function ArrowHome() {
   const { styles, color, dark, choice, setChoice, saveFailed } = useStyles();
   const [nav, dispatch] = useReducer(nextNavigation, initialNavigation);
@@ -560,6 +546,7 @@ function ArrowHome() {
   const canUseFloating = onPhone && foreground && floatingEnabled;
   const compactActive = nav.quick && canUseFloating;
   const activePhoneTab = (tab: PhoneTab) => foreground && phoneInteractionActive(nav, tab);
+  const [tools,setTools]=useState(false);
   const phoneAgentReady = usePhoneAgentAvailable(activePhoneTab('home'));
 
   useEffect(() => {
@@ -567,6 +554,7 @@ function ArrowHome() {
   }, [onPhone, nav.tab]);
 
   const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'|'Agent'>();
+  const showTools=tools||shortcut==="Control"||shortcut==="Agent";
   const locating = useRef<typeof shortcut>(undefined);
   const offsets = useRef<Partial<Record<'Draw'|'Explain'|'Control'|'Agent',number>>>({});
   function locate(tool:'Draw'|'Explain'|'Control'|'Agent', y:number) {
@@ -702,7 +690,7 @@ function ArrowHome() {
       <StatusBar style={dark ? 'light' : 'dark'} />
       {!(compactActive && keyboardVisible) && <View style={styles.chrome}>
         <ActivityIsland active={activePhoneTab('chat')}>
-          <Brand right={<Text style={styles.shellBadge}>PERSONAL ASSISTANT</Text>} />
+          <Brand />
         </ActivityIsland>
         <View accessibilityRole="tablist" accessibilityLabel="Device" style={styles.modeBar}>
           {(['phone', 'pc'] as const).map((scope) => (
@@ -738,26 +726,17 @@ function ArrowHome() {
             }
           }}>
           {nav.tab === 'home' && <>
-            <View style={styles.hero}>
-              <Text style={styles.heroKicker}>ARROW • THIS PHONE</Text>
-              <HomeGreeting active={activePhoneTab('home')} />
-              <Text style={styles.heroDescription}>Ask a question, understand a screenshot, or open a local tool. No PC pairing required.</Text>
-              <View style={styles.flowRow}>
-                <Button title="Start a chat" onPress={() => go('chat')} />
-                {phoneAgentReady && <Button title="Go to Phone Agent" secondary onPress={openPhoneAgent} />}
-                {phoneGuideAvailable && <Button title="Ask about a screen" secondary onPress={openGuide} />}
-              </View>
+            <BuddyHome active={activePhoneTab('home')} chat={()=>go('chat')} tools={showTools}
+              toggle={()=>{setTools(!showTools);setShortcut(undefined);locating.current=undefined;}} />
+            {showTools&&<>
+            <View style={styles.flowRow}>
+              {phoneAgentReady && <Button title="Go to Phone Agent" secondary onPress={openPhoneAgent} />}
+              {phoneGuideAvailable && <Button title="Ask about a screen" secondary onPress={openGuide} />}
             </View>
             <HomeWorkspace control={shortcut==='Control'} locate={y=>locate('Control',y)} agent={shortcut==='Agent'} locateAgent={y=>locate('Agent',y)} active={activePhoneTab('home')} onDraft={(text) => {
               setExternalDraft({ id: ++draftSequence.current, text }); go('chat');
             }} onChat={() => go('chat')} onSkills={() => go('skills')} onTasks={openTaskPlan} />
-            <View style={styles.panel}>
-              <Text accessibilityRole="header" style={styles.label}>More on this phone</Text>
-              <View style={styles.flowRow}>
-                <Button title="Browse skills" secondary onPress={() => go('skills')} />
-                <Button title="View activity" secondary onPress={() => go('activity')} />
-              </View>
-            </View>
+            </>}
           </>}
           <View style={nav.tab === 'chat' ? styles.chatSection : styles.hiddenMode}
             accessibilityElementsHidden={!activePhoneTab('chat')}

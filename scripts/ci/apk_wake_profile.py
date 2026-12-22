@@ -25,9 +25,9 @@ def validate_wake_manifest(profile: str, root: ET.Element, permissions: set[str]
     entry, = setup
     if any(n.get(NS + 'exported') != 'false' or n.findall('intent-filter') for n in (service, entry)):
         raise ValueError('Wake word components must be private and filter-free')
-    if (service.get(NS + 'stopWithTask') != 'true'
+    if (service.get(NS + 'stopWithTask') != 'false'
             or service.get(NS + 'foregroundServiceType') not in ('microphone', '128', '0x80', '0x00000080')):
-        raise ValueError('Wake word service must be microphone-only and stop with task')
+        raise ValueError('Wake word service must be microphone-only and handle task removal explicitly')
     if any(a.get(NS + 'name') == 'android.intent.action.BOOT_COMPLETED'
            for a in root.findall('./application/receiver/intent-filter/action')):
         raise ValueError('Wake word may only start from user interaction, not boot')

@@ -2,6 +2,13 @@ package dev.arrow.apk;
 
 public final class VoiceLaunchPolicyTest {
   public static void main(String[] args) {
+    assert WakeCommand.needsTopic("Open YouTube and search");
+    assert !WakeCommand.needsTopic("YouTube search cats");
+    assert "".equals(WakeCommand.parse("open YouTube"));
+    assert "lofi beats".equals(WakeCommand.parse("Open YouTube and search for lofi beats."));
+    assert "songs".equals(WakeCommand.parse("YouTube pe songs search karo"));
+    assert "गाने".equals(WakeCommand.parse("यूट्यूब पर गाने सर्च करो"));
+    for(String unsafe:new String[]{"open YouTube and search","search YouTube for","open WhatsApp","YouTube search OTP 12345","youtube search https://example.com","search YouTube for password"})assert WakeCommand.parse(unsafe)==null:unsafe;
     Object front=new Object(), rotated=new Object();
     VoiceLaunchPolicy.Tickets<String> t=new VoiceLaunchPolicy.Tickets<>();
     String id=t.issue("camera",front,100);

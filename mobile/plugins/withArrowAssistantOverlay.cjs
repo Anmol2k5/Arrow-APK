@@ -41,7 +41,7 @@ function applyOverlayPolicy(manifest, enabled) {
     app.activity.push({ $: { 'android:name': WAKE_SETUP, 'android:exported': 'false' } });
     app.service.push({ $: {
       'android:name': WAKE, 'android:exported': 'false', 'android:foregroundServiceType': 'microphone',
-      'android:stopWithTask': 'true',
+      'android:stopWithTask': 'false',
     } });
     // Android binds this separately from the read-only Bluetooth inspector.
     // Registering the service does not enable it or start a control session.

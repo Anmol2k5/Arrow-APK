@@ -1,0 +1,41 @@
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),Module=require('node:module');
+const root=path.resolve(__dirname,'../..'), ts=require(root+'/mobile/node_modules/typescript');
+const React=require('react'),R=require('react-test-renderer');globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText,file);
+const rn={Platform:{OS:'android'},AppState:{currentState:'active'},StyleSheet:{create:x=>x},View:'View',Text:'Text',Pressable:'Pressable'};
+let starts=0,stops=0,tools=0,setup=0;
+let status={supported:true,speech:true,running:false,state:'off'};
+const guide={
+  async buddyStatus(){return {...status};},
+  async startBuddy(){starts++;status.running=true;status.state='listening';return 'started';},
+  async stopWake(){stops++;status.running=false;status.state='off';},
+  async openAssistantWakeSettings(){setup++;}
+};
+const load=Module._load;
+Module._load=function(r,...args){
+  if(r==='react')return React;
+  if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
+  if(r==='react-native')return rn;
+  if(r==='expo')return {requireOptionalNativeModule:()=>guide};
+  if(r==='./arrowTheme')return {useArrowTheme:()=>({colors:{}})};
+  return load.call(this,r,...args);
+};
+const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
+(async()=>{
+ let ui;
+ const render=async()=>R.act(async()=>{ui=R.create(React.createElement(C,{active:true,toggle:()=>tools++}));});
+ const press=async label=>R.act(async()=>{
+   const b=ui.root.findAllByType('Pressable').find(b=>b.findByType('Text').children.join('')===label);
+   assert(b&&!b.props.disabled,label);b.props.onPress();
+ });
+ try{
+   await render();assert.equal(starts,0);
+   await press('Phone tools');assert.equal(tools,1);
+   await press('Start');assert.equal(starts,1);
+   await press('Stop');assert.equal(stops,1);
+   await R.act(async()=>ui.unmount());
+   status.speech=false;await render();await press('Set up wake word');
+   assert.equal(setup,1);assert.equal(starts,1);
+   console.log('PASS Buddy Home controls with simulated Android bridge, including unavailable offline speech.');
+ }finally{if(ui)await R.act(async()=>ui.unmount());}
+})().catch(e=>{console.error(e);process.exitCode=1;});

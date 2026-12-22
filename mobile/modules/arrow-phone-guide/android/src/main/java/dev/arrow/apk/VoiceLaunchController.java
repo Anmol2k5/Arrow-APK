@@ -110,7 +110,7 @@ public final class VoiceLaunchController {
       return pkg+":"+i.firstInstallTime+":"+i.lastUpdateTime+":"+i.applicationInfo.uid;
     } catch(PackageManager.NameNotFoundException e) {throw unavailable();}
   }
-  private static boolean officialYouTube(PackageManager pm) {
+  static boolean officialYouTube(PackageManager pm) {
     try {
       android.content.pm.Signature[] signers;
       if(Build.VERSION.SDK_INT>=28) {

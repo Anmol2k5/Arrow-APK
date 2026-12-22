@@ -12,6 +12,13 @@ public final class WakeService extends Service {
  private final Handler main=new Handler(Looper.getMainLooper());private volatile long generation;
  private final Object io=new Object();private WakeMic mic;private ArrowIslandSessions.Lease island;
  private volatile WakeHandoff.Window window;private WakeAcoustic.Model model;private int sensitivity,lastStart;
+ private WakeBuddy buddy;
+ static boolean buddyActive(){return live!=null && live.buddy!=null;}
+ static synchronized boolean startBuddy(Activity a){
+   if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
+       ||a.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false)||live!=null)return false;
+   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true));
+ }
  public static String state(){return status;}
  static String durationLabel(){
    WakeService current=live; if(current==null)return "";
@@ -36,7 +43,7 @@ public final class WakeService extends Service {
    return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),continuous));
  }
  private static boolean requestStart(Activity a,WakeHandoff.Window request){
-   if(!visible(a)||locked(a)||!allowed(a)||WakeMic.isBusy()||!WakeModelStore.exists(a)||"listening".equals(status)||"starting".equals(status)||"interrupted".equals(status))return false;
+   if(!visible(a)||locked(a)||!allowed(a)||WakeMic.isBusy()||!WakeModelStore.exists(a)||"listening".equals(status)||"starting".equals(status)||"interrupted".equals(status)||"command".equals(status))return false;
    try{
      a.getPackageManager().getServiceInfo(new ComponentName(a,WakeService.class),0);
      revoke();pending=request;owner=new WeakReference<>(a);leaseTicket=SystemClock.elapsedRealtime()+3000;status="starting";
@@ -60,12 +67,14 @@ public final class WakeService extends Service {
  public static boolean prepareForegroundMic(Context c,Object owner){
    if(c==null||owner==null||Looper.myLooper()!=Looper.getMainLooper())return false;
    String before=status;
+   if("command".equals(before))return false;
    if("listening".equals(before)||"starting".equals(before)||"interrupted".equals(before))stop(c);
    return WakeMic.claimExternal(owner);
  }
  public static boolean prepareForegroundMic(Context c){
    if(c==null||Looper.myLooper()!=Looper.getMainLooper())return false;
-   String before=status;if("listening".equals(before)||"starting".equals(before)||"interrupted".equals(before))stop(c);
+   String before=status;if("command".equals(before))return false;
+   if("listening".equals(before)||"starting".equals(before)||"interrupted".equals(before))stop(c);
    return !WakeMic.isBusy();
  }
  public static void releaseForegroundMic(Object owner){WakeMic.releaseExternal(owner);}
@@ -113,6 +122,7 @@ public final class WakeService extends Service {
        public void stop(){finish("off");}
        public void pause(){WakeService.this.pause();}
      },false);
+     if(window.buddy)buddy=new WakeBuddy(this);
      beginListening();
    }catch(Exception e){finish("error");}return START_NOT_STICKY;
  }
@@ -133,7 +143,7 @@ public final class WakeService extends Service {
      while(epoch==generation&&window.valid(SystemClock.elapsedRealtime())){
        if(!r.block(block)){if(epoch==generation)throw new IllegalStateException();break;}
        long now=SystemClock.elapsedRealtime();if(now-lastCheck>=250){lastCheck=now;
-         if(!allowed(this))throw new SecurityException();
+         if(!allowed(this)||(window.buddy&&!ArrowShortcutOverlayService.allowed(this)))throw new SecurityException();
          boolean silent=r.silenced();
          if(!silent){final int bands=(int)Math.max(0,Math.min(4,Math.round(Math.log10(1+WakeAcoustic.rms(block,0,block.length)/85.)*2.4)));main.post(()->{if(epoch==generation&&island!=null)island.meter(bands);});}
          if(silent!=interrupted){interrupted=silent;segments.reset();postState(epoch,silent?"interrupted":"listening");}
@@ -161,6 +171,17 @@ public final class WakeService extends Service {
    main.post(()->{
      if(epoch!=generation)return;
      if(!window.valid(SystemClock.elapsedRealtime())||!allowed(this)){finish("off");return;}
+     if(buddy!=null){
+       status="command";
+       updateNotice("Arrow Buddy · voice command");
+       if(epoch!=generation||buddy==null)return;
+       buddy.listen(()->{
+         if(epoch!=generation||live!=this||buddy==null)return;
+         if(!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
+         status="starting";beginListening();
+       });
+       return;
+     }
      Runnable callback;
      synchronized(WakeService.class){status="detected";handoff.detected(SystemClock.elapsedRealtime());callback=listener;}
      if(island!=null)island.update(ArrowIslandSessions.Phase.PAUSED);
@@ -171,12 +192,12 @@ public final class WakeService extends Service {
      if(callback!=null&&!locked(this))try{callback.run();}catch(RuntimeException e){finish("error");}
    });
  }
- private void postState(long epoch,String next){main.post(()->{if(epoch!=generation)return;status=next;if(island!=null)island.update("listening".equals(next)?ArrowIslandSessions.Phase.WAKE_ENABLED:ArrowIslandSessions.Phase.PAUSED);updateNotice("listening".equals(next)?"Listening locally for Hey Arrow":"Microphone interrupted by Android");});}
- private void closeMic(){generation++;synchronized(io){if(mic!=null){mic.close();mic=null;}}}
+ private void postState(long epoch,String next){main.post(()->{if(epoch!=generation)return;status=next;if(buddy!=null)buddy.idle("listening".equals(next)?"Hey Arrow":"Mic paused");if(island!=null)island.update("listening".equals(next)?ArrowIslandSessions.Phase.WAKE_ENABLED:ArrowIslandSessions.Phase.PAUSED);updateNotice("listening".equals(next)?"Listening locally for Hey Arrow":"Microphone interrupted by Android");});}
+ private void closeMic(){generation++;if(buddy!=null){buddy.close();buddy=null;}synchronized(io){if(mic!=null){mic.close();mic=null;}}}
  private void pause(){finish("paused");}
  private void finish(String next){revoke();closeMic();status=next;main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}live=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(lastStart);}
  @Override public void onDestroy(){closeMic();if(live==this)live=null;if(!"error".equals(status)&&!"paused".equals(status))status="off";revoke();main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}super.onDestroy();}
- @Override public void onTaskRemoved(Intent root){finish("off");super.onTaskRemoved(root);}
+ @Override public void onTaskRemoved(Intent root){if(window==null||!window.buddy)finish("off");super.onTaskRemoved(root);}
  private void updateNotice(String s){try{getSystemService(NotificationManager.class).notify(NOTICE,notification(s));}catch(RuntimeException e){finish("error");}}
  private Notification notification(String line){
    Intent content="detected".equals(status)?getPackageManager().getLaunchIntentForPackage(getPackageName()):null;

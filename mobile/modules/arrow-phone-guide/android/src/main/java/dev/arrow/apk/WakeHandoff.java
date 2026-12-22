@@ -5,8 +5,11 @@ final class WakeHandoff {
   static final long OFFER_MS=15_000, RETURN_MS=180_000;
   static final class Window {
     private final long start;
-    final boolean continuous;
-    Window(long now,boolean continuous){this.start=now;this.continuous=continuous;}
+    final boolean continuous,buddy;
+    Window(long now,boolean continuous){this(now,continuous,false);}
+    Window(long now,boolean continuous,boolean buddy){
+      this.start=now;this.continuous=continuous;this.buddy=buddy&&continuous;
+    }
     long remaining(long now){
       if(start<0||now<start)return 0;
       return continuous?Long.MAX_VALUE:Math.max(0,30*60_000L-(now-start));

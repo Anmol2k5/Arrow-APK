@@ -5,6 +5,7 @@ import android.widget.*;import java.util.Arrays;
 
 /** Enrollment + arming surface. No network, tracking, invisible launch or persisted opt-in. */
 public final class WakeSetupActivity extends Activity {
+ private Button grant,overlay;private boolean buddy,asked;
  private TextView state,instructions;private Button record,arm;private CheckBox continuous;private WakeAcoustic.Model draft;
  private final Handler main=new Handler(Looper.getMainLooper());private final Object io=new Object();
  private volatile long generation;private WakeMic mic;private boolean recording,foreground;
@@ -13,6 +14,29 @@ public final class WakeSetupActivity extends Activity {
    LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);int p=(int)(20*getResources().getDisplayMetrics().density);layout.setPadding(p,p,p,p);
    ScrollView scroll=new ScrollView(this);scroll.setFilterTouchesWhenObscured(true);scroll.addView(layout);setContentView(scroll);setTitle("Hey Arrow · Local wake word");
    TextView title=text(layout,"Hey Arrow");title.setTextSize(24);
+   buddy=getIntent().getBooleanExtra("buddy",false);
+   if(buddy){
+     text(layout,"Say “Hey Arrow” three times, one recording at a time. Only encrypted sound features stay on this phone.");
+     state=text(layout,"");instructions=text(layout,"");
+     grant=button(layout,"Allow mic and notifications",v->{
+       if(asked){
+         try{startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+           android.net.Uri.fromParts("package",getPackageName(),null)));}
+         catch(RuntimeException e){instructions.setText("Open Android Settings → Apps → Arrow to allow microphone and notifications.");}
+       }else{
+         asked=true;
+         requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS},6430);
+       }
+     });
+     record=button(layout,"Record",v->sample());
+     overlay=button(layout,"Allow Buddy over other apps",v->ArrowShortcutOverlayService.openPermissionSettings(this));
+     arm=button(layout,"Start Arrow",v->{
+       if(WakeService.startBuddy(this))instructions.setText("Starting…");
+       else instructions.setText("Check offline speech, audio input and Bluetooth-only settings.");
+     });
+     text(layout,"Buddy listens until you stop it, even after swiping Arrow away. On unlocked phones, YouTube opens or receives your search after a 3-second countdown.");
+     return;
+   }
    text(layout,"Enroll your own pronunciation: say “Hey Arrow” (हे ऐरो) three times. Speak the entire phrase and pause. Short audio is processed on-device, then discarded. Only encrypted acoustic features are saved on this phone. This detects a sound, not your identity.");
    state=text(layout,"");instructions=text(layout,"Tap Finish / Back whenever you want to leave. Enrollment never runs outside this screen.");
    button(layout,"Allow microphone and notification",v->{if(Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO,Manifest.permission.POST_NOTIFICATIONS},6430);});
@@ -43,8 +67,20 @@ public final class WakeSetupActivity extends Activity {
  }
  private TextView text(LinearLayout l,String s){TextView t=new TextView(this);t.setText(s);t.setPadding(0,8,0,8);l.addView(t);return t;}
  private Button button(LinearLayout l,String s,android.view.View.OnClickListener click){Button b=new Button(this);b.setAllCaps(false);b.setText(s);b.setOnClickListener(click);l.addView(b,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));return b;}
- private void render(){if(state==null)return;String st=WakeService.state();boolean active="listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"detected".equals(st);
+ private void render(){if(state==null)return;String st=WakeService.state();boolean active="listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"command".equals(st)||"detected".equals(st);
    boolean has=WakeModelStore.exists(this),allowed=WakeService.allowed(this);int n=draft==null?0:draft.count();
+   if(buddy){
+     if(WakeService.buddyActive()){finish();return;}
+     boolean ready=ArrowShortcutOverlayService.allowed(this);
+     state.setText(!allowed?"1 / 3   Microphone and notifications":!has?"2 / 3   Learn your voice":!ready?"3 / 3   Show Arrow Buddy":"Ready");
+     if(asked)grant.setText("Open Arrow permissions");
+     grant.setVisibility(!allowed?0:8);
+     overlay.setVisibility(allowed&&has&&!ready?0:8);
+     record.setVisibility(allowed&&!has?0:8);record.setEnabled(!recording&&!active);
+     record.setText(recording?"Recording…":"Record example "+(n+1)+" of 3");
+     arm.setVisibility(allowed&&has&&ready?0:8);arm.setEnabled(!recording&&!active);
+     return;
+   }
    state.setText("Wake status: "+st+WakeService.durationLabel()+" · "+(has?"saved enrollment":"not enrolled")+" · "+(allowed?"mic and notifications allowed":"permission or notification needed"));
    record.setText(recording?"Recording…":n>0?"Record example "+(n+1)+" of 3":has?"Replace enrollment: record first example":"Record first example");
    continuous.setVisibility(active?android.view.View.GONE:android.view.View.VISIBLE);
@@ -54,7 +90,7 @@ public final class WakeSetupActivity extends Activity {
  }
  private void sample(){
    if(!WakeService.visible(this)||!WakeService.allowed(this)||recording)return;String st=WakeService.state();
-   if("listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"detected".equals(st)){instructions.setText("Stop wake listening before recording examples.");return;}
+   if("listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"command".equals(st)||"detected".equals(st)){instructions.setText("Stop wake listening before recording examples.");return;}
    if(draft==null)draft=new WakeAcoustic.Model();final long epoch=++generation;final WakeAcoustic.Model local=draft;recording=true;instructions.setText("Say “Hey Arrow” now, then pause.");render();
    new Thread(()->{
      boolean ok=false,saved=false;short[] result=new short[WakeAcoustic.MAX_SAMPLES],block=new short[WakeAcoustic.HOP];int pos=0;
@@ -65,7 +101,7 @@ public final class WakeSetupActivity extends Activity {
      }catch(Exception ignored){}
      finally{Arrays.fill(result,(short)0);Arrays.fill(block,(short)0);synchronized(io){if(epoch==generation&&mic!=null){mic.close();mic=null;}}}
      final boolean accepted=ok,stored=saved;main.post(()->{if(epoch!=generation)return;recording=false;
-       if(stored){draft=null;instructions.setText("Three examples saved. Tap Start when you want wake listening.");}
+       if(stored){draft=null;instructions.setText(buddy?"Voice examples saved.":"Three examples saved. Tap Start when you want wake listening.");}
        else if(accepted&&local.count()<3)instructions.setText("Example "+local.count()+" accepted. Tap Record for the next one.");
        else {if(local.count()>=3)draft=null;instructions.setText("Example not saved. Use a quiet room and say the same short phrase clearly.");}render();});
    },"ArrowWakeEnrollment").start();

@@ -12,6 +12,11 @@ tags: [android, offline]
 - tapOn:
     id: ".*arrow-tab-home"
 - scrollUntilVisible:
+    element: "Phone tools"
+    direction: DOWN
+    timeout: 15000
+- tapOn: "Phone tools"
+- scrollUntilVisible:
     element: "Open phone commands"
     direction: DOWN
     timeout: 30000

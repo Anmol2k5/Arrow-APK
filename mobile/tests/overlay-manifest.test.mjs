@@ -62,7 +62,7 @@ test('wake service and activity are private, filter-free, and Overlay-only', () 
   const m = plugin.applyOverlayPolicy(fixture(), true);
   assert.deepEqual(m.application[0].service.find(s => s.$['android:name'] === WAKE), { $: {
     'android:name': WAKE, 'android:exported': 'false', 'android:foregroundServiceType': 'microphone',
-    'android:stopWithTask': 'true',
+    'android:stopWithTask': 'false',
   } });
   assert.deepEqual(m.application[0].activity, [{ $: { 'android:name': SETUP, 'android:exported': 'false' } }]);
   plugin.applyOverlayPolicy(m, false);

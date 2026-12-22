@@ -14,6 +14,11 @@ tags:
 - tapOn:
     id: ".*arrow-tab-home"
 - scrollUntilVisible:
+    element: "Phone tools"
+    direction: DOWN
+    timeout: 15000
+- tapOn: "Phone tools"
+- scrollUntilVisible:
     element: "Question draft on Home"
     centerElement: true
     direction: DOWN

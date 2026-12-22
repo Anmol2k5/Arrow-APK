@@ -13,7 +13,7 @@ class WakeManifestTests(unittest.TestCase):
         app = ET.SubElement(root, 'application')
         service = ET.SubElement(app, 'service', {
             NS + 'name': WAKE_SERVICE, NS + 'exported': 'false',
-            NS + 'stopWithTask': 'true', NS + 'foregroundServiceType': 'microphone',
+            NS + 'stopWithTask': 'false', NS + 'foregroundServiceType': 'microphone',
         })
         entry = ET.SubElement(app, 'activity', {NS + 'name': WAKE_SETUP, NS + 'exported': 'false'})
         return root, app, service, entry

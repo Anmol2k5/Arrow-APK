@@ -22,3 +22,14 @@ Alternatives considered: [sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/kws/
 - On a phone, enable continuous mode and ignore one wake alert. After 15 seconds, check the notification for local listening and say the phrase again. Repeat with Stop during the alert and verify the listener stays off. Reopen setup and check that the default duration is selected.
 - Verify on phones: permission rejection/revocation, green mic indicator, stop from each UI, headset disconnect, interruptions, repeated real Hindi/English speakers and non-wake TV/music, normal versus noisy rooms, lock-screen privacy, OEM screen-off behavior, end-to-end latency and battery. No physical accuracy, latency, idle wattage or production readiness claimed.
 - [Android microphone FGS restrictions](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone) and [input sharing rules](https://developer.android.com/media/platform/sharing-audio-input) still apply.
+
+## Home → Start (Buddy preview, version code 8)
+
+This separate path needs the Overlay build on Android 13+, on-device speech recognition with the device's English or Hindi model, a microphone, enabled notifications and permission to draw over other apps. Bluetooth-only enrollment must be off for Buddy. Other wake sessions keep their existing foreground handoff and end on task removal.
+
+1. Start from Home. Grant mic and notifications, record three examples, allow the overlay and select Start Arrow. Later starts reuse these settings. The microphone notification and floating Stop button should appear. Stop releases the microphone.
+2. With the phone unlocked, return Home or swipe Arrow from Recents. Say “Hey Arrow”, pause for “Speak now”, then say “Open YouTube and search for piano lessons”. You can also say “Open YouTube and search” and wait for the topic prompt. Tap the chip during the three-second countdown to cancel. Say “YouTube pe music search karo” for a second test.
+3. Only the signed YouTube app receives a launch request or a fixed search URL. The search goes to YouTube and can enter account history. Arrow does not read or verify results. No accessibility control, screen capture or AI account is required.
+4. Test with a locked screen, denied permissions, missing YouTube, a missing speech model and a revoked microphone. Check that Stop cancels a pending action and that no listener restarts after force-stop or reboot. A request already dispatched cannot be recalled.
+
+A wake match is not speaker authentication. Keep the phone away from unwanted audio sources. Android and vendor battery policies may stop the process, restrict the overlay or block an activity launch. The service does not try to bypass these limits. In the absence of on-device recognition Home offers the original wake alerts.

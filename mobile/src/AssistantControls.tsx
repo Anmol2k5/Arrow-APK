@@ -23,6 +23,7 @@ const labels: Readonly<Record<string, string>> = {
   off: 'Wake word is off.',
   listening: 'Listening locally for Hey Arrow.',
   starting: 'Starting the local microphone.',
+  command: 'Buddy is handling a voice command. Tap Buddy to cancel.',
   interrupted: 'Android interrupted the microphone. Wake detection is temporarily unavailable.',
   paused: 'Wake listening is paused.',
   detected: 'Wake phrase detected. Open Chat to continue.',

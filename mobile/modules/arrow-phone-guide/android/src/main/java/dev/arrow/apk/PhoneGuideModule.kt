@@ -202,6 +202,20 @@ class PhoneGuideModule : Module() {
     AsyncFunction("stopAgent") {
       PhoneAgentService.stop()
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("buddyStatus") {
+      val c=checkNotNull(appContext.reactContext)
+      val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
+      mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),
+        "speech" to (supported && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c)))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startBuddy") {
+      val a=requireLaunchActivity()
+      check(Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(a))
+      if(!WakeService.allowed(a) || !WakeModelStore.exists(a) || !ArrowShortcutOverlayService.allowed(a)){
+        a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true))
+        "setup"
+      }else if(WakeService.startBuddy(a)) "started" else "blocked"
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("assistantWakeStatus") {
       val context = checkNotNull(appContext.reactContext)
       val available = Build.VERSION.SDK_INT >= 33 && ArrowShortcutOverlayService.available(context)
