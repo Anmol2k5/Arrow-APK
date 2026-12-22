@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   release:
-    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == 'df50466a42d6f0a005824c94ba20ec2a4262fce4'
+    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == '2b5fd2aeaeb3e88f0af391de1debe81a87e58999'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -17,10 +17,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api repos/Anmol2k5/Arrow-APK/actions/artifacts/17524444485/zip > overlay.zip
-          echo '4befae2d5e493abc47488319ec4bd996277db027f5a34942d06ebedd41f80b3c  overlay.zip' | sha256sum -c -
+          gh api repos/Anmol2k5/Arrow-APK/actions/artifacts/17534610448/zip > overlay.zip
+          echo 'b567491e684b7d62a0b8bf9e9d24980bb3354ed65be3cbe63bd1ed013244c66d  overlay.zip' | sha256sum -c -
           unzip -q overlay.zip Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt git-revision.txt signer-compatibility.log
-          test "$(head -1 git-revision.txt)" = df50466a42d6f0a005824c94ba20ec2a4262fce4
+          test "$(head -1 git-revision.txt)" = 2b5fd2aeaeb3e88f0af391de1debe81a87e58999
           sha256sum -c SHA256SUMS.txt
           cat signer-compatibility.log
       - name: Publish direct APK download
@@ -31,7 +31,11 @@ jobs:
           cat > notes.md <<'NOTES'
           Download **Arrow-AI-Complete-ARM64-Overlay.apk** under Assets on an ARM64 Android phone. Open the APK to install. The source archives are for developers.
 
-          Personal test build 0.1.0 (version code 7) from df50466. Uses a development signing key. Verify the checksum before installing. Physical device and upgrade testing remain pending. Enable only the optional permissions you intend to use.
+          **Home → Start** on Android 13+ with offline speech. Enroll “Hey Arrow” three times and grant notifications, microphone and display over other apps. Buddy keeps listening across apps and task removal where Android permits. Tap Stop to end the session.
+
+          On an unlocked phone say “Hey Arrow”, wait for “Speak now”, then “Open YouTube and search for piano lessons”. Tap the countdown to cancel. YouTube receives your search. This preview only handles YouTube launches and searches through Buddy. The phone tools are still under Home → Phone tools.
+
+          Personal test build 0.1.0 (version code 8) from 2b5fd2a. Uses a development signing key. Verify the checksum before installing. Physical device and upgrade testing remain pending. Enable only the optional permissions you intend to use.
           NOTES
           cat signer-compatibility.log SHA256SUMS.txt >> notes.md
-          gh release create v0.1.0-preview.df50466 Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt             --repo Anmol2k5/Arrow-APK --target df50466a42d6f0a005824c94ba20ec2a4262fce4             --title 'Arrow 0.1.0 · Android ARM64 Overlay Preview' --prerelease --notes-file notes.md
+          gh release create v0.1.0-preview.2b5fd2a Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt             --repo Anmol2k5/Arrow-APK --target 2b5fd2aeaeb3e88f0af391de1debe81a87e58999             --title 'Arrow 0.1.0 · Arrow Buddy Preview for Android ARM64' --prerelease --notes-file notes.md
