@@ -62,6 +62,10 @@ npx expo export --platform all
 
 ## In-app updates for vansh-dev
 
+For Cloudflare hosting without an Expo account, follow the [signed Worker setup](../cloudflare/README.md). Cloudflare takes priority when its subdomain is configured.
+
+### Alternative Expo hosting
+
 Open **This Phone → Settings → App updates** in the combined base Android APK.
 Opening Settings checks the Expo update service. Tap **Update available** to
 download, then **Restart Arrow** when ready. Save work first because restarting

@@ -4,6 +4,7 @@ import configure from '../app.config.ts';
 import app from '../app.json' with { type: 'json' };
 
 const config = app.expo;
+delete process.env.ARROW_WORKERS_SUBDOMAIN;
 
 test('unlinked APK stays offline for app updates', () => {
   delete process.env.ARROW_EAS_PROJECT_ID;
@@ -26,4 +27,14 @@ test('updates use only the linked Expo project, the dev channel and matching run
 test('rejects a URL supplied in place of the Expo project UUID', () => {
   process.env.ARROW_EAS_PROJECT_ID = 'https://example.org';
   assert.throws(() => configure({ config }), /UUID/);
+});
+
+test('Cloudflare takes priority and requires a pinned signing certificate', () => {
+  process.env.ARROW_WORKERS_SUBDOMAIN = 'arrow-test';
+  const { updates } = configure({ config });
+  assert.equal(updates.url, 'https://arrow-updates.arrow-test.workers.dev/manifest');
+  assert.equal(updates.codeSigningCertificate, './update-cert/certificate.pem');
+  assert.equal(updates.checkAutomatically, 'NEVER');
+  process.env.ARROW_WORKERS_SUBDOMAIN = 'example.org/path';
+  assert.throws(() => configure({ config }), /account label/);
 });

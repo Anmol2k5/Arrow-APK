@@ -36,6 +36,7 @@ jobs:
     env:
       CI: 'true'
       EXPO_NO_TELEMETRY: '1'
+      ARROW_WORKERS_SUBDOMAIN: ${{ github.ref == 'refs/heads/vansh-dev' && matrix.profile == 'base' && vars.ARROW_WORKERS_SUBDOMAIN || '' }}
       ARROW_EAS_PROJECT_ID: ${{ github.ref == 'refs/heads/vansh-dev' && matrix.profile == 'base' && vars.ARROW_EAS_PROJECT_ID || '' }}
       ARROW_EAS_OWNER: ${{ vars.ARROW_EAS_OWNER }}
       ARROW_APK_PROFILE: ${{ matrix.profile }}
