@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {AppState,Platform,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
+import {PhoneAgentPanel} from './PhoneAgentPanel';
 import {HandsFree} from './HandsFree';
 import {TeachButton} from './TeachingControls';
 import {useArrowTheme} from './arrowTheme';
@@ -90,7 +91,8 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
       {Number(Platform.Version)>=33&&plan.navigation&&<>
         <TeachButton label={navigation?'Turn off AI navigation':'Use for phone navigation'} disabled={!!busy} onPress={()=>void toggleNavigation()}/>
         {navigation&&<>
-          <Text style={{color:c.muted}}>In Assist, preview each suggested route request before sending public button names to OpenAI. Review each tap.</Text>
+          <Text style={{color:c.muted}}>Choose an app, select Assist with approval and review discovery. Ask Buddy to open a tab or choose AI navigation. Approve sharing public button names before planning.</Text>
+          <PhoneAgentPanel active={active}/>
           <HandsFree active={active} relay={null} beforeStart={()=>setNote('')}/>
         </>}
       </>}

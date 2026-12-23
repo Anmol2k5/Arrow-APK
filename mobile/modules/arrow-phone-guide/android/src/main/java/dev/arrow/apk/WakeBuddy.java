@@ -513,6 +513,9 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     String phrase=WakeCommand.normalize(wordsHeard);
                     if(!topic&&BuddyPause.requested(phrase)){pauseMedia(ticket);return;}
+                    if(!topic&&PhoneAgentService.proposeNavigation(phrase)){
+                        done("Review on Phone Agent");return;
+                    }
                     boolean video=AgentChannel.playRequested(phrase);
                     if(!topic&&(video||AgentChannel.requested(phrase))){
                         offerChannel(ticket,video);return;

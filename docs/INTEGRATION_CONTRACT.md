@@ -1,6 +1,6 @@
 # Arrow phone planning v1
 
-Base commit `22027f6`. Branch `feature/agent-brain`. Kotlin package `dev.arrow.apk` in the Android phone guide module.
+Base commit `22027f6`. Integration branch `integration/brain-device` combines Brain `2473d57` and Device Engine `672c92a`. Kotlin package `dev.arrow.apk` in the Android phone guide module.
 
 ## Shipped paths in this branch
 
@@ -8,9 +8,19 @@ Base commit `22027f6`. Branch `feature/agent-brain`. Kotlin package `dev.arrow.a
 * For a local hands-free draft, choose the app and **Assist with approval**. When a supported navigation control is missing, **Preview AI navigation** offers a choice among public navigation labels. Choose **Send once** to share that preview with OpenAI. Review each tap. Explicit relay configuration takes precedence. Guide and automatic mode do not use this provider.
 * This route sends neither screenshots nor the search query. It is distinct from the broader conversation loop below. Existing Buddy shortcuts do not automatically enter that loop.
 
+## Trying selected-app AI navigation
+
+1. Use the Overlay build and enable Phone Agent accessibility and display-over-apps permissions. For spoken requests, start Buddy before opening Settings.
+2. In Arrow Settings, sign in to ChatGPT, select a model and turn on **Use for phone navigation**. Open Phone Agent there. Choose a supported non-system app. Choose **Assist with approval**, leave the step list empty and select **Review discovery**. Open the chosen app.
+3. Ask Buddy “Open Videos”, “Open Library” or “Search kholo”. Alternatively select **AI navigation** in the discovery panel. Supported destinations are Search, Library, Videos, Albums and Downloads.
+4. Confirm the public goal and OpenAI model. The adapter only sends the chosen public destination, approved navigation vocabulary and step outcomes. App package, identifiers, input contents and screenshots stay local. Each goal is independent. Up to three model decisions are allowed within 90 seconds and the remaining Assist session deadline.
+5. Review each native tap separately. A fresh observation must match the selected control and the current session. Intermediate steps require the destination control to appear. Completion requires an editable Search field or the selected destination, with independent re-observation. If the app does not expose these semantics, check it manually. Stop cancels pending work.
+
+The discovery adapter handles reviewed navigation taps in one app. System media pause and reviewed YouTube requests use separate local paths. This does not connect arbitrary phone use, messaging or calling to the model.
+
 ## Device Engine handoff
 
-Dots owns the DeviceEngine interface, observation, action policy, confirmation and proof. Implement a thin adapter to `AgentBrain.Device` when the two branches meet. Keep the executor's coroutine API. The brain is synchronous on a dedicated worker. Marshal Android service operations through the device queue and enforce timeouts there. Never wait for a network call on the UI thread.
+Dots owns the DeviceEngine interface, observation, action policy, confirmation and proof. `DeviceBrain.kt` adapts native Assist discovery to `AgentBrain.Device` on the integration branch. Keep the executor's coroutine API. The brain is synchronous on a dedicated worker. Marshal Android service operations through the device queue and enforce timeouts there. Never wait for a network call on the UI thread.
 
 1. `observe(session, goal)` returns a new Frame for the selected, permitted app. Use an opaque observation ID, local screen fingerprint, public app label and up to 32 redacted Options. Return null if out of scope. An Option key is a one-use local handle to a specific device action and arguments. Use a short public label, never raw trees, contacts, input values, IDs, urls or private content. A SEARCH option binds the exact user-approved query locally.
 2. `execute(request)` resolves the key only in that observation. Map session, action and observation to DeviceActionRequest identifiers. Revalidate scope, foreground, cancellation, safety and freshness immediately before dispatch. Never treat model output as consent. Return the exact original request and a verified outcome. Only NO_CHANGE, TARGET_NOT_FOUND and STALE_OBSERVATION permit bounded replanning. Ambiguous execution returns EXECUTED_UNVERIFIED. Confirmation stops the turn with REVIEW. Keep the actual confirmation in the engine.
@@ -33,7 +43,7 @@ COMPLETE requires goal proof. CLARIFY asks the user to disambiguate. REVIEW hand
 
 ## Validation and limits
 
-Run `bash scripts/ci/run-arrow-tests.sh /tmp/arrow-tests`. AgentBrainTest uses simulated app transitions and model responses, including reordered options, stale screens, mismatched evidence, interrupted inference and incomplete goals. It does not exercise a live account, the pending device adapter or a physical phone. No direct code import from OpenPhoneUse. The observation and numbered-choice pattern references joungminsung/OpenPhoneUse at db3a107. Existing Arrow transport and local action policy remain authoritative.
+Run `bash scripts/ci/run-arrow-tests.sh /tmp/arrow-tests`. AgentBrainTest uses simulated app transitions and model responses, including reordered options, stale screens, mismatched evidence, interrupted inference and incomplete goals. It does not exercise a live account, the live service or a physical phone. No direct code import from OpenPhoneUse. The observation and numbered-choice pattern references joungminsung/OpenPhoneUse at db3a107. Existing Arrow transport and local action policy remain authoritative.
 
 ## Follow-up searches and recovery
 

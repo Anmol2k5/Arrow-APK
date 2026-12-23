@@ -93,6 +93,8 @@ internal object PhonePlanning {
         }
     }
 
+    @Synchronized fun selectedModel() = access?.takeIf { it.valid() }?.model
+
     // Caller must obtain separate consent for sharing goals and redacted options.
     @Synchronized fun brain(device: AgentBrain.Device, approvedModel: String): AgentBrain? {
         val current = access?.takeIf { it.valid() && it.model == approvedModel } ?: return null

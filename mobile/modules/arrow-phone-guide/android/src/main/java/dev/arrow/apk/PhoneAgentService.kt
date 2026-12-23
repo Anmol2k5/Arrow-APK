@@ -19,6 +19,12 @@ import dev.arrow.apk.AgentScreenPolicy as Policy
 /** One visible local session. Screen contents never cross the JS boundary. */
 class PhoneAgentService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
+    private var navigation: AgentBrain? = null
+    private fun stopNavigation() {
+        val old = navigation
+        navigation = null
+        old?.cancel()
+    }
     private val deviceEngine by lazy { DeviceEngine(this) }
     private var engineProof:DeviceEngine.Review?=null
     private var engineProofStarted=0L
@@ -129,6 +135,7 @@ class PhoneAgentService : AccessibilityService() {
         serviceInfo=info
     }
     private fun end(reason:String){
+        stopNavigation()
         deviceEngine.stop();engineProof=null
         cancelDeviceOffer("Session stopped. Earlier actions are not undone.")
         if(plan==null)return
@@ -216,6 +223,7 @@ class PhoneAgentService : AccessibilityService() {
         }else{
             if(inFlight){end("Stopped during verification; check the app before retrying");return}
             run.cancelReview()
+            stopNavigation()
             cancelDeviceOffer("Paused before further action")
             deviceEngine.invalidateObservation()
             resultReceipt=null
@@ -463,6 +471,11 @@ class PhoneAgentService : AccessibilityService() {
     private fun discover(note:String="",replanFrom:Policy.Page?=null){
         val run=plan ?: return
         run.cancelReview()
+        if (navigation != null) {
+            page("Checking the next step…")
+            option("Cancel navigation"){stopNavigation();discover()}
+            return
+        }
         updateTaskPhase("observing")
         if(run.done){
             stopTutor()
@@ -506,6 +519,13 @@ class PhoneAgentService : AccessibilityService() {
             val step=run.current
             if(step==null){
                 page(note+p.compactSummary()+". Choose a control for review. Search entry needs a plan.")
+                if (canNavigate()) option("AI navigation") {
+                    page("Choose a destination in this app.")
+                    DeviceBrain.goals.forEach { destination ->
+                        option(destination) { previewNavigation(destination) }
+                    }
+                    option("Cancel"){discover()}
+                }
                 p.targets.forEachIndexed { index,t ->
                     for(verb in t.verbs)if(verb!="type"){
                         val command=AgentStep(verb,if(verb=="tap")t.label else "","")
@@ -949,9 +969,69 @@ class PhoneAgentService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
+    private fun canNavigate() = plan?.steps?.isEmpty()==true && arrived && !guideOnly &&
+        !paused && !inFlight && automation==null && navigation==null && pendingDeviceOffer==null &&
+        deviceEngine.active() && panel?.isShown==true && PhonePlanning.selectedModel()!=null
+
+    private fun previewNavigation(destination: String) {
+        if (!canNavigate() || destination !in DeviceBrain.goals) return
+        val model = PhonePlanning.selectedModel() ?: return
+        val id = page("Find $destination with ChatGPT ($model)? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Each tap needs approval.")
+        option("Allow this goal"){startNavigation(destination,model)}
+        option("Cancel"){discover()}
+        main.postDelayed({if (id == generation) guard { discover("Consent expired. ") }},12000)
+    }
+
+    private fun startNavigation(destination: String, model: String) {
+        if (!canNavigate()) { discover("Navigation unavailable. "); return }
+        val session = deviceEngine.session() ?: return
+        val until = minOf(deadline,now()+90_000L)
+        lateinit var brain: AgentBrain
+        fun current() = navigation === brain && brain.active() && now()<until &&
+            deviceEngine.session()==session && !paused && !guideOnly && panel?.isShown==true
+        // Only the worker waits. Observations and the native review card stay on the main thread.
+        fun <T> awaitMain(seconds: Long, submit: ((T?)->Unit)->Unit): T? {
+            val result = java.util.concurrent.CompletableFuture<T?>()
+            main.post {
+                if (result.isDone || !current()) result.complete(null)
+                else runCatching { submit { result.complete(it) } }.onFailure { result.complete(null) }
+            }
+            return try { result.get(seconds,java.util.concurrent.TimeUnit.SECONDS) }
+                finally { result.cancel(false) }
+        }
+        val adapter = DeviceBrain(session,pkg,destination,
+            read = { awaitMain(3) { answer -> answer(deviceEngineObservation()) } },
+            review = { request -> awaitMain(21) { answer ->
+                if (!offerDeviceAction(request,{ answer(it) },::current)) answer(null)
+            } })
+        brain = PhonePlanning.brain(adapter,model) ?: run { discover("Sign in again. ");return }
+        navigation = brain
+        discover()
+        fun finish(message: String) {
+            if (navigation !== brain) return
+            stopNavigation()
+            if (inFlight) { end("Navigation ended during verification");return }
+            cancelDeviceOffer("Navigation ended")
+            if (plan!=null && !paused) guard { discover(message+" ") }
+        }
+        main.postDelayed({finish("Navigation timed out.")}, until-now())
+        kotlin.concurrent.thread(name="Arrow device planner",isDaemon=true) {
+            val result = brain.turn(adapter.goal)
+            main.post {
+                finish(when (result) {
+                    AgentBrain.Result.COMPLETE -> "$destination verified."
+                    AgentBrain.Result.CANCELLED -> "Navigation cancelled."
+                    AgentBrain.Result.CLARIFY -> "No clear route. Choose a control."
+                    AgentBrain.Result.LIMIT -> "Navigation limit reached."
+                    else -> "Could not verify $destination. Check the app."
+                })
+            }
+        }
+    }
+
     /** Native Brain seam for the visible, user-selected Assist discovery session only.
      * Native review is rendered in the existing panel. No provider or JS can approve it. */
-    private fun offerDeviceAction(request:DeviceActionRequest,done:(DeviceActionResult)->Unit):Boolean {
+    private fun offerDeviceAction(request:DeviceActionRequest,done:(DeviceActionResult)->Unit,stillActive:()->Boolean={true}):Boolean {
         val run=plan ?: return false
         if(!arrived || guideOnly || automation!=null || paused || inFlight || pendingDeviceOffer!=null ||
             run.current!=null || panel?.isShown!=true || !allowed())return false
@@ -970,7 +1050,7 @@ class PhoneAgentService : AccessibilityService() {
             if(id!=generation || pendingDeviceOffer!==request)return@option
             val verification=page("Checking the reviewed action…",ArrowIslandSessions.Phase.EXECUTING)
             val started=now()
-            fun valid()=pendingDeviceOffer===request && plan===run && !paused && !guideOnly &&
+            fun valid()=stillActive() && pendingDeviceOffer===request && plan===run && !paused && !guideOnly &&
                 panel?.isShown==true && generation==verification && now()<deadline && allowed()
             val dispatched=deviceEngine.nativeReviewAccepted(review,::valid)
             deviceOfferDispatched=dispatched.executed
@@ -1009,6 +1089,14 @@ class PhoneAgentService : AccessibilityService() {
 
         fun available(c:Context)=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
         // In-process native API; no screen tree, coordinates or approval tokens exported through Expo.
+        @JvmStatic fun proposeNavigation(phrase: String): Boolean {
+            val service = live ?: return false
+            val destination = DeviceBrain.spoken(phrase) ?: return false
+            if (Looper.myLooper()!=Looper.getMainLooper() || !service.canNavigate()) return false
+            service.guard { service.previewNavigation(destination) }
+            return true
+        }
+
         internal fun deviceEngineObservation():Pair<String,DeviceObservation>? {
             val service=live ?: return null
             if(Looper.myLooper()!=Looper.getMainLooper() || !service.arrived || service.paused ||

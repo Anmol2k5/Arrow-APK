@@ -16,7 +16,7 @@ internal class AgentBrain(
     enum class Tool { OPEN, TAP, SEARCH, SUBMIT, FORWARD, BACKWARD, BACK, PLAY, PAUSE }
     // key stays local. description must be a short public label approved for this provider.
     data class Option(val key: String, val tool: Tool, val description: String)
-    data class Frame(val id: String, val app: String, val fingerprint: String, val options: List<Option>)
+    data class Frame(val id: String, val app: String, val fingerprint: String, val options: List<Option>, val destinationObserved: Boolean = false)
     data class Request(val session: String, val action: String, val observation: String, val key: String)
     enum class Outcome { VERIFIED, NO_CHANGE, STALE_OBSERVATION, TARGET_NOT_FOUND,
         CONFIRMATION_REQUIRED, BLOCKED, CANCELLED, EXECUTED_UNVERIFIED, FAILED }
@@ -45,6 +45,8 @@ internal class AgentBrain(
     private var last = now()
     private var turns = 0
     private var expiredSession = false
+
+    fun active() = !stopped && model.active()
 
     fun cancel() {
         synchronized(this) {
@@ -122,10 +124,12 @@ internal class AgentBrain(
             require(prompt.length <= 8192)
             if (expired()) return Result.LIMIT
             if (stopped || !model.active()) return Result.CANCELLED
-            val answer = model.choose(prompt)
-            if (stopped || !model.active()) return Result.CANCELLED
-            if (expired()) return Result.LIMIT
-            val choice = parse(answer, offered.size) ?: return Result.FAILED
+            val choice = if (frame.destinationObserved && proof != null) -1 else {
+                val answer = model.choose(prompt)
+                if (stopped || !model.active()) return Result.CANCELLED
+                if (expired()) return Result.LIMIT
+                parse(answer, offered.size) ?: return Result.FAILED
+            }
             if (choice == 0) return Result.CLARIFY
             if (choice == -1) {
                 val (latest, verified) = proof ?: return Result.UNVERIFIED
