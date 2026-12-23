@@ -27,7 +27,7 @@ internal data class DeviceAppReview(
 internal object DeviceAppMatch {
     private val banned = Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]")
     fun plain(s: String, max: Int) = s.length in 1..max && s == s.trim() && !banned.containsMatchIn(s)
-    private fun key(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC)
+    fun key(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ").trim()
     fun candidates(apps: List<DeviceInstalledApp>, query: String): List<DeviceInstalledApp> {
         if (query.isNotEmpty() && !plain(query, 128)) return emptyList()
@@ -47,6 +47,18 @@ internal object DeviceAppMatch {
         if (!plain(s, 32) || !Regex("""(?:[+]?[0-9]|\([0-9])[0-9 ()-]*""").matches(s)) return null
         return s.filterNot { it == ' ' || it == '(' || it == ')' || it == '-' }
             .takeIf { Regex("[+]?[0-9]{7,15}").matches(it) }
+    }
+}
+
+internal fun visibleLaunchers(context: Context, allowed: (String) -> Boolean): List<DeviceInstalledApp> {
+    val pm = context.packageManager
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return pm.queryIntentActivities(launcher, 0).mapNotNull { r ->
+        val a = r.activityInfo ?: return@mapNotNull null
+        if (!allowed(a.packageName) || !a.enabled || !a.applicationInfo.enabled || !a.exported ||
+            (!a.permission.isNullOrBlank() && context.checkSelfPermission(a.permission) != PackageManager.PERMISSION_GRANTED)) return@mapNotNull null
+        val label = r.loadLabel(pm).toString().takeIf { DeviceAppMatch.plain(it, 128) } ?: a.packageName
+        DeviceInstalledApp(a.packageName, label, ComponentName(a.packageName,a.name).flattenToString())
     }
 }
 
@@ -90,13 +102,7 @@ internal class DeviceAppTools(
     }
     /** Only allowlisted launchers are returned. Multiple matching components must be disambiguated. */
     fun discover(query: String): List<DeviceInstalledApp> = runCatching {
-        val apps = pm.queryIntentActivities(launcher, 0).mapNotNull { r ->
-            val a = r.activityInfo ?: return@mapNotNull null
-            if (!isOrdinary(a.packageName) || !a.enabled || !a.applicationInfo.enabled || !a.exported ||
-                (!a.permission.isNullOrBlank() && activity.checkSelfPermission(a.permission) != PackageManager.PERMISSION_GRANTED)) return@mapNotNull null
-            val label = r.loadLabel(pm).toString().takeIf { DeviceAppMatch.plain(it, 128) } ?: a.packageName
-            DeviceInstalledApp(a.packageName, label, ComponentName(a.packageName,a.name).flattenToString())
-        }
+        val apps = visibleLaunchers(activity, ::isOrdinary)
         DeviceAppMatch.candidates(apps, query)
     }.getOrDefault(emptyList())
 

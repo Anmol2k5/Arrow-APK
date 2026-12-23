@@ -22,11 +22,6 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
     private var active:Lease?=null
     private val dispatched=HashSet<String>()
     private val id=Regex("[A-Za-z0-9_:.\\-]{1,160}")
-    // Some high-impact packages have opaque names the shared semantic package filter
-    // cannot recognize. This is defense in depth, not an exhaustive bank directory.
-    private val excluded=setOf("com.google.android.apps.nbu.paisa.user","com.google.android.gms",
-        "com.android.vending","com.android.phone","com.squareup.cash","com.venmo","com.revolut.revolut")
-    private fun allowedPackage(name:String)=name !in excluded && AgentScreenPolicy.allowedPackage(name)
     private val targeted=setOf(DeviceActionType.TAP,DeviceActionType.LONG_PRESS,DeviceActionType.DOUBLE_TAP,
         DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD,DeviceActionType.SCROLL_LEFT,DeviceActionType.SCROLL_RIGHT,
         DeviceActionType.TYPE_TEXT,DeviceActionType.REPLACE_TEXT,DeviceActionType.CLEAR_TEXT,DeviceActionType.SUBMIT_SEARCH,
@@ -164,6 +159,11 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
     }
     @Synchronized fun finish(lease:Lease) {if(active===lease)active=null}
     companion object {
+        // Some high-impact packages have opaque names the shared semantic package filter
+        // cannot recognize. This is defense in depth, not an exhaustive bank directory.
+        private val excluded=setOf("com.google.android.apps.nbu.paisa.user","com.google.android.gms",
+            "com.android.vending","com.android.phone","com.squareup.cash","com.venmo","com.revolut.revolut")
+        fun allowedPackage(name:String)=name !in excluded && AgentScreenPolicy.allowedPackage(name)
         private const val SESSION_MS=180_000L
         private const val REVIEW_MS=12_000L
         private const val OBS_MS=5_000L

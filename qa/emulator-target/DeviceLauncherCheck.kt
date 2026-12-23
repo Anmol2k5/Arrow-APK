@@ -62,6 +62,16 @@ object DeviceLauncherCheck {
         val tools = DeviceAppTools(arrow, { setOf(fixture) }, { it == session })
         val app = tools.discover("Arrow Practice Calculator").singleOrNull()
         requireStep(app?.packageName == fixture, "DISCOVERY")
+        val spoken = "Open Arrow Practice Calculator"
+        val voiceTarget = checkNotNull(DeviceVoiceLaunch.resolve(arrow, spoken))
+        requireStep(voiceTarget.app == app, "VOICE_DISCOVERY")
+        val review = DeviceVoiceLaunch.Review(voiceTarget)
+        val intent = checkNotNull(review.consume(DeviceVoiceLaunch.resolve(arrow, spoken)))
+        requireStep(intent.component?.flattenToString() == voiceTarget.app.component &&
+            intent.action == android.content.Intent.ACTION_MAIN &&
+            intent.hasCategory(android.content.Intent.CATEGORY_LAUNCHER) && intent.data == null &&
+            intent.extras == null, "VOICE_INTENT")
+        requireStep(review.consume(voiceTarget) == null && waitUntil(2000) { foreground(ui, pkg) }, "VOICE_SINGLE_USE")
         val args = mapOf("component" to checkNotNull(app).component)
         val req = DeviceActionRequest(sessionId = session, actionId = "real-launch",
             targetPackage = fixture, type = DeviceActionType.OPEN_APP, observationId = null, arguments = args)

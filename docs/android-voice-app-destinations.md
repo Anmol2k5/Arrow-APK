@@ -37,3 +37,11 @@ Arrow builds a single HTTPS Google Search query locally. Only an eligible preins
 For an editable WhatsApp draft, try “WhatsApp mein Rahul ko message draft karo ki main late hoon” or “Draft a WhatsApp message to Rahul saying I am late”. Choose WhatsApp (`com.whatsapp`) in the Android text picker. Check the app identity and exact text before approving. The contact name stays in Arrow as a reminder. Select the intended contact and confirm sending yourself in WhatsApp. The share receiver controls how it handles text once handed over. This path requires no contacts permission and does not support WhatsApp Business or automated sending.
 
 “YouTube kholo aur electric cars search karo” prepares a reviewed YouTube search. “Back camera kholo” and “Front camera se meri photo lo” open local media review through hands-free commands. Use the visible camera controls for capture.
+
+## Buddy voice launch on the overlay build
+
+For apps outside Buddy’s existing commands, tap Buddy and say “Open Reddit” or “Notion kholo” using the app’s home-screen name. Buddy checks visible launcher entries locally. It ignores case, punctuation and spaces when comparing names. Partial names, multiple matches and restricted destinations cannot launch. No app inventory goes to the planner.
+
+Check the displayed label and package. Tap the text within 12 seconds to approve once, or tap the face to cancel. Buddy rechecks the launcher component, label, package, UID and update time before opening. The approval covers opening that app only. This turn ends after launch, so tap Buddy again to speak. With verification enabled Buddy checks the foreground package twice. Otherwise the result stays unverified.
+
+On a phone, also try cancelling while the lookup is running, letting the preview expire, and requesting an absent app. Check that each leaves the foreground app unchanged. The emulator fixture exercises resolution and intent construction separately from speech recognition and the overlay tap.

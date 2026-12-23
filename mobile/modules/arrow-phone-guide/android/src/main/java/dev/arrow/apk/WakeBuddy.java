@@ -243,7 +243,7 @@ final class WakeBuddy implements AutoCloseable {
                 accepted.run();
             };
         },650);
-        ui.postDelayed(()->done(needsAgent?"Plan expired":"Search expired"),12000);
+        ui.postDelayed(()->done(needsAgent?"Plan expired":"Review expired"),12000);
     }
     private void dispatch(BuddyRoute route,int index){
         WakeCommand step=route.step(index);
@@ -542,6 +542,13 @@ final class WakeBuddy implements AutoCloseable {
                     WakeCommand command=saved!=null?saved:conversation.resolve(wordsHeard,topic);
                     if(!permitted()){done("Cancelled");return;}
                     if(command==null && (topic || inferred==null)){
+                        if(!topic && DeviceVoiceLaunch.query(phrase)!=null){
+                            ui.removeCallbacksAndMessages(null);
+                            release();
+                            recentApp.clear();
+                            lookupApp(ticket,phrase,null);
+                            return;
+                        }
                         done("Say the app and action together");return;
                     }
                     ui.removeCallbacksAndMessages(null);release();
@@ -578,6 +585,42 @@ final class WakeBuddy implements AutoCloseable {
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1));
         }catch(RuntimeException e){done("Speech unavailable");}
+    }
+    private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review){
+        long started=SystemClock.elapsedRealtime();
+        show(WakeFace.Phase.THINKING,review==null?"Finding app…":"Checking app…");
+        Runnable timeout=()->{if(ticket==serial&&!closed)done("App lookup timed out");};
+        ui.postDelayed(timeout,4000);
+        new Thread(()->{
+            DeviceVoiceLaunch.Target target=DeviceVoiceLaunch.resolve(service,phrase);
+            ui.post(()->{
+                if(ticket!=serial||closed)return;
+                ui.removeCallbacks(timeout);
+                long now=SystemClock.elapsedRealtime();
+                if(now-started>=4000||!permitted()||!conversation.active(now)){done("Cancelled");return;}
+                if(review==null){
+                    if(target==null){done("No unique match · say the full app name");return;}
+                    DeviceInstalledApp app=target.getApp();
+                    DeviceVoiceLaunch.Review offer=new DeviceVoiceLaunch.Review(target);
+                    service.buddyPhase("Review app",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                    reviewPrompt("Tap here to open "+app.getLabel()+"\n"+app.getPackageName(),false,
+                        ()->lookupApp(ticket,phrase,offer));
+                    return;
+                }
+                try{
+                    Intent action=review.consume(target);
+                    if(action==null){done("App changed · cancelled");return;}
+                    service.buddyPhase("Opening app…",ArrowIslandSessions.Phase.EXECUTING);
+                    if(!permitted()){done("Cancelled");return;}
+                    service.startActivity(action);
+                    if(!verifySearch){done("Open request sent · unverified");return;}
+                    BuddyWindowProof proof=new BuddyWindowProof(SystemClock.elapsedRealtime());
+                    service.buddyPhase("Checking app…",ArrowIslandSessions.Phase.VERIFYING);
+                    DeviceInstalledApp app=target.getApp();
+                    ui.postDelayed(()->checkOpened(null,app.getPackageName(),app.getLabel(),ticket,proof),300);
+                }catch(RuntimeException blocked){done("Unable to open app");}
+            });
+        },"Arrow-app-lookup").start();
     }
     private void scheduleLaunch(WakeCommand command,long ticket,int expectedWindow){
         long start=SystemClock.elapsedRealtime();
@@ -617,20 +660,25 @@ final class WakeBuddy implements AutoCloseable {
                 show(WakeFace.Phase.THINKING,"Checking app…");
                 long ticket=serial;
                 BuddyWindowProof proof=new BuddyWindowProof(sent);
-                ui.postDelayed(()->checkOpened(command,pkg,ticket,proof),300);
+                ui.postDelayed(()->checkOpened(command,pkg,command.target.label,ticket,proof),300);
             }else continueAfterTurn(command,command.query.isEmpty()?"Open request sent · unverified":"Search sent · unverified");
         }catch(RuntimeException blocked){done("Unable to open "+command.target.label);}
     }
-    private void checkOpened(WakeCommand command,String pkg,long ticket,BuddyWindowProof proof){
+    private void checkOpened(WakeCommand command,String pkg,String label,long ticket,BuddyWindowProof proof){
         if(ticket!=serial||closed)return;
         if(!permitted()){done("Open request sent · unverified");return;}
         long now=SystemClock.elapsedRealtime();
-        if(proof.expired(now)){continueAfterTurn(command,"Open request sent · unverified");return;}
-        int window=PhoneAgentService.buddyForegroundWindow(pkg);
-        if(proof.sample(now,window)){
-            BuddyShortcutShelf.verified(service,command);
-            continueAfterTurn(command,command.target.label+" is open");
-        }else ui.postDelayed(()->checkOpened(command,pkg,ticket,proof),350);
+        if(!proof.expired(now)){
+            int window=PhoneAgentService.buddyForegroundWindow(pkg);
+            if(!proof.sample(now,window)){
+                ui.postDelayed(()->checkOpened(command,pkg,label,ticket,proof),350);
+                return;
+            }
+            if(command!=null)BuddyShortcutShelf.verified(service,command);
+            if(command==null)done(label+" is open");
+            else continueAfterTurn(command,label+" is open");
+        }else if(command==null)done("Open request sent · unverified");
+        else continueAfterTurn(command,"Open request sent · unverified");
     }
     private void countdown(WakeCommand command,long ticket,int seconds){
         if(ticket!=serial||closed)return;
