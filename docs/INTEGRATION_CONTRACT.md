@@ -1,0 +1,36 @@
+# Arrow phone planning v1
+
+Base commit `22027f6`. Branch `feature/agent-brain`. Kotlin package `dev.arrow.apk` in the Android phone guide module.
+
+## Shipped paths in this branch
+
+* ChatGPT settings offers **Use for phone navigation** after sign-in. The selected catalog model is bound to the current registration in memory. Closing settings, clearing the grant, signing out or turning this off revokes access. Sign in again after grant expiry.
+* For a local hands-free draft, choose the app and **Assist with approval**. When a supported navigation control is missing, **Preview AI navigation** offers a choice among public navigation labels. Choose **Send once** to share that preview with OpenAI. Review each tap. Explicit relay configuration takes precedence. Guide and automatic mode do not use this provider.
+* This route sends neither screenshots nor the search query. It is distinct from the broader conversation loop below. Existing Buddy shortcuts do not automatically enter that loop.
+
+## Device Engine handoff
+
+Dots owns the DeviceEngine interface, observation, action policy, confirmation and proof. Implement a thin adapter to `AgentBrain.Device` when the two branches meet. Keep the executor's coroutine API. The brain is synchronous on a dedicated worker. Marshal Android service operations through the device queue and enforce timeouts there. Never wait for a network call on the UI thread.
+
+1. `observe(session, goal)` returns a new Frame for the selected, permitted app. Use an opaque observation ID, local screen fingerprint, public app label and up to 32 redacted Options. Return null if out of scope. An Option key is a one-use local handle to a specific device action and arguments. Use a short public label, never raw trees, contacts, input values, IDs, urls or private content. A SEARCH option binds the exact user-approved query locally.
+2. `execute(request)` resolves the key only in that observation. Map session, action and observation to DeviceActionRequest identifiers. Revalidate scope, foreground, cancellation, safety and freshness immediately before dispatch. Never treat model output as consent. Return the exact original request and a verified outcome. Only NO_CHANGE, TARGET_NOT_FOUND and STALE_OBSERVATION permit bounded replanning. Ambiguous execution returns EXECUTED_UNVERIFIED. Confirmation stops the turn with REVIEW. Keep the actual confirmation in the engine.
+3. `goalMet(goal, latest, observation)` must independently prove the final destination against the current screen and the last receipt. Return false if stale, ambiguous or unsupported. A successful tap alone is insufficient.
+4. `cancel(session)` tombstones the session immediately, clears pending approvals and prevents new dispatch. Report already-dispatched work honestly.
+
+## Voice and Buddy handoff
+
+The voice owner supplies final transcripts and owns speech lifecycle. Use a fresh brain after explicit cloud consent for sharing goals, recent turns and public options with the chosen provider. Navigation preview permission alone is insufficient. Keep one instance across follow-ups. Do not route partial transcripts, screen text or spoken confirmations into new tasks.
+
+```kotlin
+// After separate conversational planning consent, on a worker
+val brain = PhonePlanning.brain(deviceAdapter, selectedModel) ?: return
+val result = brain.turn(finalTranscript)
+// At Stop, timeout, lock, provider change or session end
+brain.cancel()
+```
+
+COMPLETE requires goal proof. CLARIFY asks the user to disambiguate. REVIEW hands off to device confirmation. UNVERIFIED, FAILED, BLOCKED and LIMIT are never successes. BUSY rejects concurrent turns. Start a new authorized session after cancellation or expiry. History retains up to three verified goals and target descriptions in memory. Bound each session to eight turns with a 90 second idle limit. Each turn allows at most ten decisions, nine dispatches and two recoverable failures.
+
+## Validation and limits
+
+Run `bash scripts/ci/run-arrow-tests.sh /tmp/arrow-tests`. AgentBrainTest uses simulated app transitions and model responses, including reordered options, stale screens, mismatched evidence, interrupted inference and incomplete goals. It does not exercise a live account, the pending device adapter or a physical phone. No direct code import from OpenPhoneUse. The observation and numbered-choice pattern references joungminsung/OpenPhoneUse at db3a107. Existing Arrow transport and local action policy remain authoritative.

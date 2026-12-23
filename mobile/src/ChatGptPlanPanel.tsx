@@ -8,6 +8,7 @@ import {useArrowTheme} from './arrowTheme';
 type PlanBridge={
   available():Promise<boolean>;
   login(change:boolean):Promise<string[]>;
+  navigation?(model:string):Promise<boolean>;
   askConversation(model:string,history:string):Promise<string>;
   ask(model:string,question:string):Promise<string>;
   stop():Promise<void>;
@@ -22,6 +23,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
   const [models,setModels]=useState<string[]>([]),[selected,setSelected]=useState(0);
   const [note,setNote]=useState('');
   const [busy,setBusy]=useState(''),[change,setChange]=useState(false);
+  const [navigation,setNavigation]=useState(false);
   const [talk,setTalk]=useState(false);
   const revision=useRef(0),pending=useRef(false);
   useEffect(()=>{
@@ -32,7 +34,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
   if(!plan||!enabled)return null;
   const model=models[selected];
   function clear(){
-    setTalk(false);setModels([]);setSelected(0);setNote('');setChange(false);
+    setNavigation(false);setTalk(false);setModels([]);setSelected(0);setNote('');setChange(false);
   }
   async function run(op:'login'|'logout'){
     if(!plan||pending.current||AppState.currentState!=='active')return;
@@ -51,6 +53,19 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
       if(revision.current===id)setNote(op==='login'?'Sign-in or model access could not be verified. Check eligibility and return to Arrow after browser approval.':
         'Local session cleared. Check connected apps in ChatGPT to revoke access.');
     }finally{if(revision.current===id){pending.current=false;setBusy('');}}
+  }
+  async function toggleNavigation(){
+    if(!plan?.navigation||pending.current)return;
+    const id=++revision.current;
+    pending.current=true;setBusy('navigation');setNote('');
+    try{
+      const enabled=await plan.navigation(navigation?'':model);
+      if(id===revision.current)setNavigation(enabled);
+    }catch{
+      if(id===revision.current)setNote('Navigation unavailable. Sign in again.');
+    }finally{
+      if(id===revision.current){pending.current=false;setBusy('');}
+    }
   }
   function stop(){
     revision.current++;pending.current=false;setBusy('');
@@ -71,13 +86,20 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
     </>}
     {!!model&&<>
       <Text style={{color:c.muted}}>Spoken questions and recent replies go to OpenAI after voice setup.</Text>
-      <TeachButton label={'Model · '+model} disabled={!!busy||models.length<2} onPress={()=>setSelected((selected+1)%models.length)}/>
-      {Number(Platform.Version)>=33&&typeof plan.askConversation==='function'&&
+      <TeachButton label={'Model · '+model} disabled={navigation||!!busy||models.length<2} onPress={()=>setSelected((selected+1)%models.length)}/>
+      {Number(Platform.Version)>=33&&plan.navigation&&<>
+        <TeachButton label={navigation?'Turn off AI navigation':'Use for phone navigation'} disabled={!!busy} onPress={()=>void toggleNavigation()}/>
+        {navigation&&<>
+          <Text style={{color:c.muted}}>In Assist, preview each suggested route request before sending public button names to OpenAI. Review each tap.</Text>
+          <HandsFree active={active} relay={null} beforeStart={()=>setNote('')}/>
+        </>}
+      </>}
+      {!navigation&&Number(Platform.Version)>=33&&typeof plan.askConversation==='function'&&
         <TeachButton label="Talk to ChatGPT" disabled={!!busy} onPress={()=>setTalk(true)}/>}
       <TeachButton label="Sign out" disabled={!!busy} onPress={()=>void run('logout')}/>
     </>}
-    {!!busy&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{busy==='login'?'Waiting for browser sign-in…':'Signing out…'}</Text>}
-    {busy&&busy!=='logout'?<TeachButton label="Cancel request" onPress={stop}/>:null}
+    {!!busy&&busy!=='navigation'&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{busy==='login'?'Waiting for browser sign-in…':'Signing out…'}</Text>}
+    {busy==='login'?<TeachButton label="Cancel request" onPress={stop}/>:null}
     {!!note&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{note}</Text>}
     <TeachButton label="Close and clear session" disabled={!!busy} onPress={()=>{clear();setOpen(false);void plan.clear().catch(()=>{});}}/>
   </View>;

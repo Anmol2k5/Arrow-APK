@@ -28,7 +28,7 @@ class PhoneAgentService : AccessibilityService() {
     private var generation=0
     private var count=0
     private var detours=0
-    private var routeClient:AgentRouteClient?=null
+    private var routeClient:NavigationPlanner?=null
     private val routeHistory=mutableListOf<String>()
     private data class SearchReceipt(val window:Int,val frame:Policy.Box,val time:Long,val epoch:Long)
     private var resultReceipt:SearchReceipt?=null
@@ -585,7 +585,7 @@ class PhoneAgentService : AccessibilityService() {
         option("Rescan"){discover()}
     }
 
-    private fun requestRoute(client:AgentRouteClient,route:AgentRoute,before:Policy.Page,run:AgentPlan,followUp:Boolean=false){
+    private fun requestRoute(client:NavigationPlanner,route:AgentRoute,before:Policy.Page,run:AgentPlan,followUp:Boolean=false){
         val revision=windowRevision
         fun valid()=plan===run && !paused && !guideOnly && client===routeClient &&
             revision==windowRevision && samePage(before)
@@ -607,7 +607,7 @@ class PhoneAgentService : AccessibilityService() {
                 }
             }
         }
-        if(followUp){send();return}
+        if(followUp && !client.previewEveryRequest){send();return}
         val preview=page("Send this navigation request to "+client.provider+" via "+client.endpoint+"?\n"+route.prompt)
         option("Send once"){send()}
         option("Cancel"){discover()}
@@ -1021,7 +1021,7 @@ class PhoneAgentService : AccessibilityService() {
                 require(mode!="automatic" || plan.steps.isNotEmpty())
                 service.automation=if(mode=="automatic")AgentAutomation(pkg,plan) else null
                 LearnedRoutes.bind(activity,pkg,plan)
-                service.routeClient=planner
+                service.routeClient=planner ?: if(mode=="assist") PhonePlanning.navigation() else null
                 service.routeHistory.clear()
                 service.plan=plan
                 service.pkg=pkg
