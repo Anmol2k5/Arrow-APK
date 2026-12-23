@@ -1,17 +1,17 @@
 # Arrow phone planning v1
 
-Base commit `22027f6`. Integration branch `integration/brain-device` combines Brain `2473d57` and Device Engine `672c92a`. Kotlin package `dev.arrow.apk` in the Android phone guide module.
+Base commit `22027f6`. Integration branch `integration/brain-device` combines Brain `2473d57` and Device Engine `672c92a`. This continuation starts from the pushed combined checkpoint `89f5fe0`. Kotlin package `dev.arrow.apk` in the Android phone guide module.
 
 ## Shipped paths in this branch
 
-* ChatGPT settings offers **Use for phone navigation** after sign-in. The selected catalog model is bound to the current registration in memory. Closing settings, clearing the grant, signing out or turning this off revokes access. Sign in again after grant expiry.
+* ChatGPT settings offers **Use for phone navigation** after sign-in. The selected catalog model is bound to the exact current registration in memory (including when a different account chooses the same model name). Model-consent cards expire after 30 seconds, and goal-consent cards expire after 12 seconds. Closing settings, clearing the grant, signing out or turning this off revokes access. Sign in again after grant expiry.
 * For a local hands-free draft, choose the app and **Assist with approval**. When a supported navigation control is missing, **Preview AI navigation** offers a choice among public navigation labels. Choose **Send once** to share that preview with OpenAI. Review each tap. Explicit relay configuration takes precedence. Guide and automatic mode do not use this provider.
 * This route sends neither screenshots nor the search query. It is distinct from the broader conversation loop below. Existing Buddy shortcuts do not automatically enter that loop.
 
 ## Trying selected-app AI navigation
 
 1. Use the Overlay build and enable Phone Agent accessibility and display-over-apps permissions. For spoken requests, start Buddy before opening Settings.
-2. In Arrow Settings, sign in to ChatGPT, select a model and turn on **Use for phone navigation**. Open Phone Agent there. Choose a supported non-system app. Choose **Assist with approval**, leave the step list empty and select **Review discovery**. Open the chosen app.
+2. In Arrow Settings, sign in to ChatGPT, select a model and turn on **Use for phone navigation**. Open Phone Agent there. Select **Choose app for discovery**, choose one supported non-system app, select **Review selected app**, then **Start reviewed discovery**. This path is always Assist with approval and has no prefilled steps. Open the chosen app.
 3. Ask Buddy “Open Videos”, “Open Library” or “Search kholo”. Alternatively select **AI navigation** in the discovery panel. Supported destinations are Search, Library, Videos, Albums and Downloads.
 4. Confirm the public goal and OpenAI model. The adapter only sends the chosen public destination, approved navigation vocabulary and step outcomes. App package, identifiers, input contents and screenshots stay local. Each goal is independent. Up to three model decisions are allowed within 90 seconds and the remaining Assist session deadline.
 5. Review each native tap separately. A fresh observation must match the selected control and the current session. Intermediate steps require the destination control to appear. Completion requires an editable Search field or the selected destination, with independent re-observation. If the app does not expose these semantics, check it manually. Stop cancels pending work.
@@ -33,7 +33,8 @@ The voice owner supplies final transcripts and owns speech lifecycle. Use a fres
 
 ```kotlin
 // After separate conversational planning consent, on a worker
-val brain = PhonePlanning.brain(deviceAdapter, selectedModel) ?: return
+val approvedSelection = PhonePlanning.selection() ?: return // capture while displaying consent
+val brain = PhonePlanning.brain(deviceAdapter, approvedSelection) ?: return
 val result = brain.turn(finalTranscript)
 // At Stop, timeout, lock, provider change or session end
 brain.cancel()
@@ -71,3 +72,12 @@ These are targeted follow-ups, separate from the general Device Engine adapter. 
 ## Android media pause
 
 Say “Pause it”, “Pause music” or “Pause karo” on a new Buddy turn. The microphone releases focus first. A visible cancellation delay lets the player resume. If Android reports active media in normal audio mode, Arrow sends one PAUSE key press to the system media session. This is device-wide. It never sends a play/pause toggle or retries a dispatched key. Android audio becoming inactive is evidence of silence only. It cannot identify which player paused. Test with phone calls, Bluetooth, no active player, multiple players, cancellation and a delayed resume on hardware.
+
+## Continuation verification
+
+- Prior integration commit `89f5fe0` succeeded in the ARM64 manual build (run 51399645633). Real x86 instrumentation (run 51399651542) failed at the Java fixture’s reflective Kotlin `Function0` lookup. Logs also confirmed the separate emulated front-camera test passed.
+- The replacement launcher driver is compiled only into the disposable emulator target, calls production Kotlin functions through typed calls, and uses independent real foreground/approval/cancellation assertions. ARM64 verification rejects the emulator-only classes. No production test service or permissions are added.
+- The expanded catalog fixture requires two separately approved actions (Menu then Videos) and two independent matching observations per effect, rejects a duplicate control introduced after planning, and checks no dispatch before a cancelled review. Model decisions and approvals in this fixture are synthetic; Android views and clicks are real in AVD CI.
+- The planner can prove an already-open supported destination using two fresh observations without dispatching or contacting the model. Closed public Search aliases in English/Hindi are normalized locally, duplicates fail closed, and recovery only occurs on confirmed no-dispatch failures. Native UI grants bind to the exact registration and current Assist session; late callbacks and Stop cannot grant action authority.
+- Buddy manual and conversational search routes share the same contextual foreground checks. Search results require two samples, conflicting latest/sort or playback indicators cannot count as success, and pause does not toggle playback.
+- Push workflows on this integration branch build ARM64 Base, Nano and Overlay and verify fresh Base and Overlay emulators; no release publication. Live service authentication, actual third-party YouTube layouts, physical microphone/audio and handset behavior are not established by host fixtures, compilation or AVDs.

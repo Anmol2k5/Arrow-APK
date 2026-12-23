@@ -20,12 +20,13 @@ private class Rig : B.Device, B.Model {
     override fun active() = enabled
     var cancelled = 0
     var label = "Search"
+    var noOptionsAfterFirst = false
     var toolbar = listOf(B.Tool.OPEN, B.Tool.SEARCH, B.Tool.TAP, B.Tool.PLAY, B.Tool.PAUSE)
     override fun observe(session: String, goal: String): B.Frame {
         if (stopAt == "observe") brain.cancel()
         observeCount++
         return B.Frame(if (stale) "old" else "private-frame-$observeCount", "YouTube",
-            if (change) "private-$observeCount" else "same", toolbar.mapIndexed { i, tool ->
+            if (change) "private-$observeCount" else "same", (if(noOptionsAfterFirst && observeCount>1) emptyList() else toolbar).mapIndexed { i, tool ->
                 B.Option("private-key-$observeCount-$i", tool, listOf("YouTube",label,"Ronnie Gaming","Latest","Pause")[i])
             })
     }
@@ -124,6 +125,10 @@ fun main() {
     check(loop.turn("Open", 1,1) == B.Result.LIMIT && loop.actions.size == 1)
     val revoked = Rig().apply { stopAt = "revoke" }
     check(revoked.turn("Open", 1) == B.Result.CANCELLED && revoked.actions.isEmpty())
+    val finalOnly = Rig().apply { noOptionsAfterFirst=true }
+    check(finalOnly.turn("Open",1)==B.Result.COMPLETE && finalOnly.prompts.size==1 && finalOnly.actions.size==1)
+    val unresolved = Rig().apply { noOptionsAfterFirst=true; verified=false }
+    check(unresolved.turn("Open",1)==B.Result.CLARIFY && unresolved.prompts.size==1 && unresolved.actions.size==1)
     val replay = Rig().apply { stale = true }
     check(replay.turn("Open", 1, 2) == B.Result.UNVERIFIED && replay.actions.size == 1)
     val retry = Rig().apply { change = false; outcomes.add(B.Outcome.NO_CHANGE) }

@@ -20,9 +20,15 @@ import dev.arrow.apk.AgentScreenPolicy as Policy
 class PhoneAgentService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var navigation: AgentBrain? = null
+    private var navigationExchange: NavigationExchange? = null
+    private var navigationGoal: String? = null // Only the consented, public destination label.
+    private var navigationProofs = 0
     private fun stopNavigation() {
         val old = navigation
         navigation = null
+        navigationGoal = null; navigationProofs = 0
+        navigationExchange?.close()
+        navigationExchange = null
         old?.cancel()
     }
     private val deviceEngine by lazy { DeviceEngine(this) }
@@ -168,6 +174,12 @@ class PhoneAgentService : AccessibilityService() {
         guard {
             // While paused, do not request the accessibility tree, even for a focus check.
             if(paused){main.postDelayed(::watch,400);return@guard}
+            if(navigation?.active()==false) {
+                if(inFlight){end("Planner access changed during verification; check the app");return@guard}
+                stopNavigation()
+                cancelDeviceOffer("Planner access changed")
+                discover("Planner access changed; review a new goal. ")
+            }
             if(AgentScreen.focused(this,pkg)==null){
                 if(arrived || deadline-now()<170000){ end("Selected app unavailable");return@guard }
             } else if(!arrived){
@@ -244,6 +256,7 @@ class PhoneAgentService : AccessibilityService() {
         taskPhase=value
         islandLease?.update(when(value){
             "observing" -> ArrowIslandSessions.Phase.READING_SCREEN
+            "planning" -> ArrowIslandSessions.Phase.PLANNING
             "executing" -> ArrowIslandSessions.Phase.EXECUTING
             "verifying" -> ArrowIslandSessions.Phase.VERIFYING
             "recovering" -> ArrowIslandSessions.Phase.RECOVERING
@@ -258,6 +271,8 @@ class PhoneAgentService : AccessibilityService() {
             paused -> "paused"
             run.done -> "complete"
             phase==ArrowIslandSessions.Phase.READING_SCREEN -> "observing"
+            phase==ArrowIslandSessions.Phase.PLANNING -> "planning"
+            phase==ArrowIslandSessions.Phase.VERIFYING -> "verifying"
             phase==ArrowIslandSessions.Phase.EXECUTING -> "executing"
             else -> "confirming"
         })
@@ -472,7 +487,8 @@ class PhoneAgentService : AccessibilityService() {
         val run=plan ?: return
         run.cancelReview()
         if (navigation != null) {
-            page("Checking the next step…")
+            page("${navigationGoal ?: "Selected goal"} · $navigationProofs verified steps. Checking the next step. No new tap will run without approval.",
+                ArrowIslandSessions.Phase.PLANNING)
             option("Cancel navigation"){stopNavigation();discover()}
             return
         }
@@ -969,42 +985,46 @@ class PhoneAgentService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
-    private fun canNavigate() = plan?.steps?.isEmpty()==true && arrived && !guideOnly &&
-        !paused && !inFlight && automation==null && navigation==null && pendingDeviceOffer==null &&
-        deviceEngine.active() && panel?.isShown==true && PhonePlanning.selectedModel()!=null
+    // Native planner access is narrower than the scope of a manual/Guide device session.
+    private fun assistDiscoveryActive() = live===this && plan?.steps?.isEmpty()==true && arrived &&
+        !guideOnly && !paused && automation==null && now()<deadline && allowed() &&
+        panel?.isShown==true && deviceEngine.active()
+
+    private fun canNavigate() = assistDiscoveryActive() && !inFlight && navigation==null &&
+        pendingDeviceOffer==null && PhonePlanning.selectedModel()!=null
 
     private fun previewNavigation(destination: String) {
         if (!canNavigate() || destination !in DeviceBrain.goals) return
-        val model = PhonePlanning.selectedModel() ?: return
-        val id = page("Find $destination with ChatGPT ($model)? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Each tap needs approval.")
-        option("Allow this goal"){startNavigation(destination,model)}
+        val selection = PhonePlanning.selection() ?: return
+        val shown = now()
+        val id = page("Find $destination with ChatGPT (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Each tap needs approval.")
+        option("Allow this goal"){
+            if(now()-shown !in 0L until 12_000L) discover("Consent expired. ")
+            else startNavigation(destination,selection)
+        }
         option("Cancel"){discover()}
         main.postDelayed({if (id == generation) guard { discover("Consent expired. ") }},12000)
     }
 
-    private fun startNavigation(destination: String, model: String) {
+    private fun startNavigation(destination: String, selection: PhonePlanning.NavigationSelection) {
         if (!canNavigate()) { discover("Navigation unavailable. "); return }
         val session = deviceEngine.session() ?: return
         val until = minOf(deadline,now()+90_000L)
         lateinit var brain: AgentBrain
         fun current() = navigation === brain && brain.active() && now()<until &&
-            deviceEngine.session()==session && !paused && !guideOnly && panel?.isShown==true
-        // Only the worker waits. Observations and the native review card stay on the main thread.
-        fun <T> awaitMain(seconds: Long, submit: ((T?)->Unit)->Unit): T? {
-            val result = java.util.concurrent.CompletableFuture<T?>()
-            main.post {
-                if (result.isDone || !current()) result.complete(null)
-                else runCatching { submit { result.complete(it) } }.onFailure { result.complete(null) }
-            }
-            return try { result.get(seconds,java.util.concurrent.TimeUnit.SECONDS) }
-                finally { result.cancel(false) }
-        }
+            deviceEngine.session()==session && assistDiscoveryActive()
+        val exchange = NavigationExchange(::now, { Looper.myLooper()==Looper.getMainLooper() }, main::post)
         val adapter = DeviceBrain(session,pkg,destination,
-            read = { awaitMain(3) { answer -> answer(deviceEngineObservation()) } },
-            review = { request -> awaitMain(21) { answer ->
-                if (!offerDeviceAction(request,{ answer(it) },::current)) answer(null)
+            read = { exchange.await(3_000,::current) { _,answer -> answer(readDiscoveryObservation()) } },
+            review = { request -> exchange.await(21_000,::current) { waiting,answer ->
+                if (!offerDeviceAction(request, { answer(it) }, { waiting() && current() })) answer(null)
             } })
-        brain = PhonePlanning.brain(adapter,model) ?: run { discover("Sign in again. ");return }
+        brain = PhonePlanning.brain(adapter,selection) ?: run {
+            exchange.close();discover("Model or account changed. Review a new goal. ");return
+        }
+        navigationGoal = destination
+        navigationProofs = 0
+        navigationExchange = exchange
         navigation = brain
         discover()
         fun finish(message: String) {
@@ -1019,7 +1039,8 @@ class PhoneAgentService : AccessibilityService() {
             val result = brain.turn(adapter.goal)
             main.post {
                 finish(when (result) {
-                    AgentBrain.Result.COMPLETE -> "$destination verified."
+                    AgentBrain.Result.COMPLETE -> if (current()) "$destination verified."
+                        else "Goal ended or access changed. Check the current screen."
                     AgentBrain.Result.CANCELLED -> "Navigation cancelled."
                     AgentBrain.Result.CLARIFY -> "No clear route. Choose a control."
                     AgentBrain.Result.LIMIT -> "Navigation limit reached."
@@ -1029,12 +1050,19 @@ class PhoneAgentService : AccessibilityService() {
         }
     }
 
+    private fun readDiscoveryObservation(): Pair<String,DeviceObservation>? {
+        if(Looper.myLooper()!=Looper.getMainLooper() || !assistDiscoveryActive() ||
+            inFlight || pendingDeviceOffer!=null)return null
+        val session=deviceEngine.session() ?: return null
+        val snapshot=deviceEngine.observe() ?: return null
+        return session to snapshot
+    }
+
     /** Native Brain seam for the visible, user-selected Assist discovery session only.
      * Native review is rendered in the existing panel. No provider or JS can approve it. */
     private fun offerDeviceAction(request:DeviceActionRequest,done:(DeviceActionResult)->Unit,stillActive:()->Boolean={true}):Boolean {
         val run=plan ?: return false
-        if(!arrived || guideOnly || automation!=null || paused || inFlight || pendingDeviceOffer!=null ||
-            run.current!=null || panel?.isShown!=true || !allowed())return false
+        if(!assistDiscoveryActive() || inFlight || pendingDeviceOffer!=null || !stillActive())return false
         if(request.type !in setOf(DeviceActionType.TAP,DeviceActionType.TYPE_TEXT,DeviceActionType.SCROLL_FORWARD,
                 DeviceActionType.SCROLL_BACKWARD,DeviceActionType.SCROLL_LEFT,DeviceActionType.SCROLL_RIGHT,
                 DeviceActionType.PLAY_MEDIA,DeviceActionType.PAUSE_MEDIA,DeviceActionType.BACK,
@@ -1044,7 +1072,8 @@ class PhoneAgentService : AccessibilityService() {
         if(request.targetElementId!=null && element==null)return false
         val target=element?.let{it.label.ifBlank {it.role}} ?: "current app"
         val text=request.arguments["text"]?.let{" · enter “"+it+"”"}.orEmpty()
-        val id=page("Review "+request.type.name.lowercase(java.util.Locale.ROOT)+" · "+target+text+". Approve only this action.")
+        val objective=navigationGoal?.let{"Goal: $it · $navigationProofs verified steps.\n"}.orEmpty()
+        val id=page(objective+"Review "+request.type.name.lowercase(java.util.Locale.ROOT)+" · "+target+text+". Approve only this action.")
         pendingDeviceOffer=request;deviceOfferCallback=done;deviceOfferDispatched=false
         option("Approve device action once"){
             if(id!=generation || pendingDeviceOffer!==request)return@option
@@ -1056,12 +1085,25 @@ class PhoneAgentService : AccessibilityService() {
             deviceOfferDispatched=dispatched.executed
             if(dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED){finishDeviceOffer(dispatched);discover(dispatched.reason+" ");return@option}
             inFlight=true
+            updateTaskPhase("verifying")
             val poll=deviceEngine.poll(review,started)
             fun tick(){
-                if(!valid() || !inFlight){cancelDeviceOffer("Session or foreground changed");return}
+                if(pendingDeviceOffer!==request)return
+                if(!valid() || !inFlight){
+                    // Input may already have been dispatched. End this session, without retrying.
+                    end("Navigation interrupted during verification")
+                    return
+                }
                 val result=poll.sample(deviceEngine.observe(),now())
                 if(result==null)main.postDelayed({guard {tick()}},400)
-                else {inFlight=false;finishDeviceOffer(result);discover(result.reason+" ")}
+                else {
+                    inFlight=false
+                    if(result.status==DeviceStatus.VERIFIED && result.executed && result.verified) {
+                        count++
+                        if(navigation!=null) navigationProofs++
+                    }
+                    finishDeviceOffer(result);discover(result.reason+" ")
+                }
             }
             main.postDelayed({guard{tick()}},400)
         }
@@ -1097,16 +1139,16 @@ class PhoneAgentService : AccessibilityService() {
             return true
         }
 
+        // A native goal owns its observation handles and review slot for its lifetime.
+        // Another native caller must not replace an observation or present a competing card.
         internal fun deviceEngineObservation():Pair<String,DeviceObservation>? {
-            val service=live ?: return null
-            if(Looper.myLooper()!=Looper.getMainLooper() || !service.arrived || service.paused ||
-                service.inFlight || service.pendingDeviceOffer!=null || service.panel?.isShown!=true)return null
-            val session=service.deviceEngine.session() ?: return null
-            val snapshot=service.deviceEngine.observe() ?: return null
-            return session to snapshot
+            if(Looper.myLooper()!=Looper.getMainLooper())return null
+            return live?.takeIf { it.navigation==null }?.readDiscoveryObservation()
         }
-        internal fun offerDeviceEngineAction(request:DeviceActionRequest,done:(DeviceActionResult)->Unit):Boolean =
-            Looper.myLooper()==Looper.getMainLooper() && live?.offerDeviceAction(request,done)==true
+        internal fun offerDeviceEngineAction(request:DeviceActionRequest,done:(DeviceActionResult)->Unit):Boolean {
+            if(Looper.myLooper()!=Looper.getMainLooper())return false
+            return live?.takeIf { it.navigation==null }?.offerDeviceAction(request,done)==true
+        }
         internal fun deviceEngineCapabilities(c:Context):List<DeviceCapability> =
             live?.deviceEngine?.capabilities() ?: listOf(DeviceCapability("semantic_observation",false,"Enable and start a selected-app Phone Agent session"))
 

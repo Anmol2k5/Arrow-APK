@@ -28,11 +28,12 @@ type Guide = {
 const guide = Platform.OS==='android' && Number(Platform.Version)>=33
   ? requireOptionalNativeModule<Guide>('ArrowPhoneGuide') : null;
 
-export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{active:boolean;initialSteps?:readonly AgentStep[];requested?:boolean;onAppPicked?:()=>void}) {
+export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,discoveryModel}:{active:boolean;discoveryModel?:string;initialSteps?:readonly AgentStep[];requested?:boolean;onAppPicked?:()=>void}) {
   const {colors:c}=useArrowTheme();
   const [status,setStatus]=useState<(Status & {overlay:boolean; shortcut:boolean})|null>(null);
-  const [open,setOpen]=useState(initialSteps!==undefined || !!requested), [busy,setBusy]=useState(false), [note,setNote]=useState('');
+  const [open,setOpen]=useState(!!discoveryModel || initialSteps!==undefined || !!requested), [busy,setBusy]=useState(false), [note,setNote]=useState('');
   const [app,setApp]=useState<PickedApp|null>(null), [steps,setSteps]=useState<readonly AgentStep[]>([]);
+  const [lastDiscovery,setLastDiscovery]=useState<PickedApp|null>(null);
   const [verb,setVerb]=useState<'tap'|'type'>('tap'), [value,setValue]=useState('');
   const [shortcut,setShortcut]=useState<Shortcut|null>(null), [shortcutQuery,setShortcutQuery]=useState('');
   const [verifiedPattern,setVerifiedPattern]=useState<Shortcut|null>(null);
@@ -46,7 +47,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
   visible.current=active;
   const latestApp=useRef(app);
   latestApp.current=app;
-  const playbook=app ? playbookFor(app.packageName) : null;
+  const playbook=!discoveryModel && app ? playbookFor(app.packageName) : null;
   const shortcutKey=playbook&&app ? 'phone.playbook.v1.'+app.packageName : null;
   const storageEpoch=useRef(0);
   useEffect(()=>{
@@ -111,7 +112,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
       if(!next.connected||next.running||!overlay.allowed||overlay.running)cancelReview();
       setStatus({...next,overlay:overlay.allowed,shortcut:overlay.running});
       const chosen=latestApp.current;
-      if(chosen && playbookFor(chosen.packageName) && guide.verifiedAgentShortcut){
+      if(!discoveryModel && chosen && playbookFor(chosen.packageName) && guide.verifiedAgentShortcut){
         const learned=await guide.verifiedAgentShortcut(chosen.packageName).catch(()=>null);
         if(request===refreshId.current && foreground() && latestApp.current===chosen)
           setVerifiedPattern(typeof learned==='string' ? readShortcut(learned) : null);
@@ -152,7 +153,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
   async function run(action:'choose'|'access'|'overlay'|'stop'|'start',ticket?:AgentReview) {
     if(!guide||!foreground()||locked.current)return;
     const launch=ticket&&agentLaunch(ticket,current.current,performance.now());
-    if(action==='start'&&!launch)return;
+    if(action==='start'&&(!launch || (discoveryModel && (launch.mode!=='assist' || launch.stepsJson!=='[]'))))return;
     locked.current=true;setBusy(true);cancelReview();setNote('');
     const id=++version.current;
     try{
@@ -166,11 +167,12 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
       }else if(action==='overlay'){
         if(!await guide.openSystemShortcutPermission())throw Error();
       }else if(action==='access')await guide.openAgentSettings();
-      else if(action==='stop')await guide.stopAgent();
+      else if(action==='stop'){await guide.stopAgent();setLastDiscovery(null);setNote('Stop requested. Previously dispatched actions are not undone.');}
       else if(launch){
-        if(useAI && launch.mode==='assist'){
+        if(!discoveryModel && useAI && launch.mode==='assist'){
           if(!await guide.startPlannedAgent?.(launch.id,launch.stepsJson,assistantChatEndpoint(host),key.trim(),provider))throw Error();
         }else if(!await guide.startAgentMode(launch.id,launch.stepsJson,launch.mode))throw Error();
+        if(discoveryModel && alive.current && ticket) { setLastDiscovery(ticket.app);setApp(null);setNote('Discovery requested. Opening the app does not verify a navigation result.'); }
       }
     }catch{
       if(alive.current&&id===version.current)setNote(action==='stop'
@@ -190,12 +192,13 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
   }
   function prepare(){
     if(!foreground()||locked.current||current.current||value.trim())return;
-    const next=reviewAgentPlan(app,steps,performance.now(),mode);
+    const next=reviewAgentPlan(app,discoveryModel?[]:steps,performance.now(),discoveryModel?'assist':mode);
     if(!next){setNote('Choose the app again and check each step.');return;}
     current.current=next;setReview(next);setNote('');
   }
 
-  if(!status?.available||!active)return null;
+  if(!active)return null;
+  if(!status?.available) return discoveryModel ? <View><Text style={{color:c.muted}}>Selected-app discovery is unavailable until the Overlay build reports its Android service status.</Text><Pressable accessibilityRole="button" onPress={()=>void refresh()}><Text style={{color:c.text}}>Check discovery access</Text></Pressable></View> : null;
   const body={color:c.muted,lineHeight:21}, title={color:c.text,fontWeight:'700' as const,fontSize:17};
   const button=(label:string,onPress:()=>void,primary=false,disabled=false)=>
     <Pressable accessibilityRole="button" accessibilityState={{disabled:busy||disabled}} disabled={busy||disabled}
@@ -204,6 +207,32 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked}:{act
     </Pressable>;
   const ready=status.overlay&&status.connected&&!status.shortcut;
   const progress=assistantTaskStatus(status);
+  if(discoveryModel) return <View style={[s.panel,{backgroundColor:c.paper,borderColor:c.border}]}>
+    <Text accessibilityRole="header" style={title}>Selected-app discovery</Text>
+    <Text style={body}>Model: {discoveryModel}. Choose one app for a local session of up to 3 minutes. This setup never starts Auto mode.</Text>
+    {status.running?<>
+      <Text accessibilityLiveRegion="polite" style={body}>{progress?.phase || 'Phone Agent session active'}</Text>
+      {lastDiscovery&&<Text style={body}>Last app requested here: {lastDiscovery.label} ({lastDiscovery.packageName})</Text>}
+      {button('Stop Phone Agent',()=>void run('stop'),true)}
+    </>:!ready?<View style={s.group}>
+      {!status.overlay&&button('Allow display over other apps',()=>void run('overlay'))}
+      {!status.connected&&button('Open agent accessibility settings',()=>void run('access'))}
+      {status.shortcut&&<Text style={body}>Stop the floating shortcut before starting discovery.</Text>}
+      {button('Check discovery access',()=>void refresh())}
+    </View>:<>
+      {app&&<View style={s.group}><Text style={title}>{app.label}</Text><Text selectable style={body}>{app.packageName}</Text></View>}
+      {review?<View style={s.group}>
+        <Text style={body}>Open {review.app.label} and inspect its visible controls locally. This does not share screen content or approve a tap. In the overlay choose AI navigation, review what OpenAI receives for this goal, then approve or decline each proposed tap.</Text>
+        {button('Start reviewed discovery',()=>void run('start',review),true)}
+        {button('Cancel discovery review',cancelReview)}
+      </View>:<>
+        {button(app?'Choose a different app':'Choose app for discovery',()=>void run('choose'))}
+        {app&&button('Review selected app',prepare,true)}
+      </>}
+    </>}
+    {!!status.message&&<Text accessibilityLiveRegion="polite" style={body}>Device report: {status.message}</Text>}
+    {!!note&&<Text accessibilityLiveRegion="polite" style={body}>{note}</Text>}
+  </View>;
   return <View style={[s.panel,{backgroundColor:c.paper,borderColor:c.border}]}>
     <Text accessibilityRole="header" style={title}>Phone Agent</Text>
     {!open&&!status.running?<>{button('Open Phone Agent',()=>setOpen(true),true)}</>:<>

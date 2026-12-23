@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [codex/arrow-complete, feature/device-engine]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device]
 permissions:
   contents: read
 concurrency:
@@ -71,8 +71,10 @@ jobs:
           # Only the disposable x86 test candidate contains this offline fixture driver.
           cp ../qa/catalog/CatalogCheck.kt modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
           echo '-keep class dev.arrow.apk.CatalogCheck { *; }' >> android/app/proguard-rules.pro
-          # Reflection is confined to the separately signed synthetic instrumentation package.
-          printf '%s\n' '-keep class dev.arrow.apk.DeviceAppTools { *; }' '-keep class dev.arrow.apk.DeviceIntentReview { *; }' '-keep class dev.arrow.apk.DeviceActionRequest { *; }' '-keep class dev.arrow.apk.DeviceActionType { *; }' '-keep class dev.arrow.apk.DeviceActionResult { *; }' '-keep class dev.arrow.apk.DeviceStatus { *; }' '-keep class dev.arrow.apk.DeviceAppReview { *; }' '-keep class dev.arrow.apk.DeviceInstalledApp { *; }' >> android/app/proguard-rules.pro
+          # The separate Java instrumentation APK calls a single typed Kotlin test driver.
+          # No reflection across Kotlin callback interfaces, data class constructors or enum names.
+          cp ../qa/emulator-target/DeviceLauncherCheck.kt modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
+          echo '-keep class dev.arrow.apk.DeviceLauncherCheck { public static void run(android.app.Instrumentation,android.app.Activity); }' >> android/app/proguard-rules.pro
 
           cd android
           ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \

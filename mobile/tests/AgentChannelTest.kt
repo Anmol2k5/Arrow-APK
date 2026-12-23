@@ -45,7 +45,12 @@ fun main() {
     check(review.verified(page(title,videos,time=2000),2000))
     check(!review.verified(page(title,videos,time=2300,window=7),2300))
     check(!review.verified(page(title,videos,time=7100),7100))
+    check(AgentChannel.requested("ab uska channel kholo"))
     check(AgentChannel.playRequested("play his latest video"))
+    check(AgentChannel.playRequested("Now play the latest video"))
+    check(AgentChannel.playRequested("अब उसका सबसे नया वीडियो चलाओ"))
+    check(!AgentChannel.playRequested("ab uska latest video chalao aur like karo"))
+    check(!AgentChannel.requested("don't open his channel"))
     check(!AgentChannel.playRequested("play latest video and share"))
     val tab = videos.copy(selected=true)
     val sort = P.Node("r/2","Button","sort_chip",frame.copy(top=210,bottom=240),listOf("Latest"),selected=true)
@@ -84,9 +89,22 @@ fun main() {
             page(title,tab,sort,list,first,first.copy(path="r/3/1",labels=listOf("Other"))))) {
         check(AgentChannel.latest(bad)==null)
     }
+    val popular=sort.copy(path="r/22",labels=listOf("Popular"),selected=true)
+    val shorts=tab.copy(path="r/11",labels=listOf("Shorts"),selected=true)
+    check(AgentChannel.planLatest(page(title,tab,sort,popular,list,first))==null)
+    check(AgentChannel.planLatest(page(title,tab,sort,shorts,list,first))==null)
+    check(AgentChannel.planLatest(page(title,tab,sort,popular.copy(selected=false),list,first))?.video==true)
     val playing = title.copy(id="watch_title",labels=first.labels)
     val pause = videos.copy(id="play_pause_button",labels=listOf("Pause"))
     check(!play.verified(page(playing,pause.copy(labels=listOf("Play")),time=1400),1400))
+    for (bad in listOf(
+            page(playing,pause,pause.copy(path="r/22",id="play_button",labels=listOf("Play")),time=1500),
+            page(playing,pause.copy(tap=false),time=1510),
+            page(playing,pause.copy(labels=listOf("Pause","Play")),time=1520),
+            page(playing,pause.copy(id="play_button"),time=1530),
+            page(playing.copy(enabled=false),pause,time=1540))) {
+        check(!play.verified(bad,bad.time))
+    }
     check(!play.verified(page(playing,pause,time=1800),1800))
     check(play.verified(page(playing,pause,time=2350),2350))
     println("Latest video: selected Videos and Latest, first row and matching player controls passed.")

@@ -12,7 +12,12 @@ final class BuddyPause {
     BuddyPause(long released) { this.released = released; }
 
     static boolean requested(String phrase) {
-        return switch (phrase.toLowerCase(Locale.ROOT)) {
+        if (phrase==null) return false;
+        String command=phrase.toLowerCase(Locale.ROOT);
+        for (String prefix : new String[]{"now ","ab ","अब "}) {
+            if (command.startsWith(prefix)) { command=command.substring(prefix.length()); break; }
+        }
+        return switch (command) {
             case "pause", "pause it", "pause video", "pause the video", "pause music",
                  "pause playback", "pause media", "pause karo", "pause kar do",
                  "video pause karo", "गाना रोको", "वीडियो रोको", "पॉज़ करो", "पॉज करो" -> true;

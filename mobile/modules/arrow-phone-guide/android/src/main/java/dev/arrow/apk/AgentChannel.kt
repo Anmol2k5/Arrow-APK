@@ -30,7 +30,7 @@ internal class AgentChannel private constructor(
         val sent = dispatchedAt ?: return false
         next = null
         val tab = videoTab(page)
-        val onChannel = channelName(page)?.equals(name,true) == true && tab != null
+        val onChannel = channelName(page)?.equals(name,true) == true && tab != null && !page.conflictingSelection(tab,tabs)
         val same = eligible(page) && page.window == before.window && page.frame == before.frame &&
             page.context == before.context && page.nodes != before.nodes && page.time > sent &&
             now - sent in 1..5_000 && now - page.time in 0..500 &&
@@ -38,7 +38,7 @@ internal class AgentChannel private constructor(
             when(stage) {
                 Stage.CHANNEL -> onChannel
                 Stage.VIDEOS -> onChannel && tab?.selected == true
-                Stage.LATEST -> onChannel && tab?.selected == true && latestChip(page)?.active() == true
+                Stage.LATEST -> onChannel && tab?.selected == true && latestChip(page)?.let { it.active() && !page.conflictingSelection(it,sortChips) } == true
                 Stage.PLAY -> playback(page,name)
             }
         if (!same) { firstProof = null; return false }
@@ -58,16 +58,25 @@ internal class AgentChannel private constructor(
         private val channels = setOf("channel_renderer","channel_item","channel_name","channel_title","channel_avatar")
         private val titles = setOf("channel_header_title","channel_page_title","channel_header_name","channel_title")
         private val tabs = setOf("channel_tab","channel_tabs","tab_title","tab_text","tabs")
+        private val sortChips = setOf("sort_chip","chip","chip_text")
+        private val playerControls = setOf("pause_button","play_button","play_pause_button")
+        private val pauseLabels = setOf("pause","pause video","रोकें")
         private val videoTabs = setOf("videos","वीडियो")
         private val commands = setOf("open channel","open his channel","open her channel","open their channel",
             "open the channel","open this channel","open that channel","channel kholo","uska channel kholo",
             "iska channel kholo","चैनल खोलो","उसका चैनल खोलो","इसका चैनल खोलो")
-        @JvmStatic fun requested(text: String) = text.lowercase(Locale.ROOT) in commands
+        // Voice normalizes punctuation separately. Allow one conversational prefix,
+        // but never accept substrings or instructions tagged onto a reviewed command.
+        private fun followup(text:String):String {
+            val key=text.lowercase(Locale.ROOT)
+            return listOf("now ","ab ","अब ").firstOrNull(key::startsWith)?.let(key::removePrefix) ?: key
+        }
+        @JvmStatic fun requested(text: String) = followup(text) in commands
 
         private val playCommands = setOf("play latest video","play his latest video","play her latest video",
             "play their latest video","play the latest video","latest video chalao","uska latest video chalao",
-            "लेटेस्ट वीडियो चलाओ","उसका लेटेस्ट वीडियो चलाओ")
-        @JvmStatic fun playRequested(text: String) = text.lowercase(Locale.ROOT) in playCommands
+            "uska sabse naya video chalao","लेटेस्ट वीडियो चलाओ","उसका लेटेस्ट वीडियो चलाओ","उसका सबसे नया वीडियो चलाओ")
+        @JvmStatic fun playRequested(text: String) = followup(text) in playCommands
 
         private fun channelName(page: Policy.Page) = page.nodes.singleOrNull {
             !it.unsafe && it.enabled && it.id in titles
@@ -80,15 +89,21 @@ internal class AgentChannel private constructor(
 
         private fun playback(page: Policy.Page, title: String) =
             page.nodes.singleOrNull { it.id in setOf("watch_title","player_video_title") }
-                ?.let { !it.unsafe && it.labels.distinct().singleOrNull() == title } == true &&
-            page.nodes.any { node ->
-                !node.unsafe && node.enabled && node.id in setOf("pause_button","play_pause_button") &&
-                    node.labels.any { it.lowercase(Locale.ROOT) in setOf("pause","pause video","रोकें") }
-            }
+                ?.let { !it.unsafe && it.enabled && it.labels.distinct().singleOrNull() == title } == true &&
+            page.nodes.filter { it.id in playerControls }.singleOrNull()?.let { node ->
+                !node.unsafe && node.enabled && node.tap && !node.edit && node.kind == Policy.Role.BUTTON &&
+                    node.id != "play_button" && node.labels.isNotEmpty() &&
+                    node.labels.all { it.lowercase(Locale.ROOT) in pauseLabels }
+            } == true
 
         private fun Policy.Node.active() = selected || checked == true
+        // Some transitions briefly expose both old and new sort states. A "Latest"
+        // label alone cannot establish the order while another chip in its strip is active.
+        private fun Policy.Page.conflictingSelection(anchor: Policy.Node, family: Set<String>) =
+            nodes.any { it.path != anchor.path && it.id in family && it.active() &&
+                it.box.top < anchor.box.bottom && anchor.box.top < it.box.bottom }
         private fun latestChip(page: Policy.Page) = page.nodes.singleOrNull { node ->
-            !node.unsafe && node.enabled && node.id in setOf("sort_chip","chip","chip_text") &&
+            !node.unsafe && node.enabled && node.id in sortChips &&
                 node.labels.any { it.lowercase(Locale.ROOT) in setOf("latest","सबसे नए","नवीनतम") }
         }
 
@@ -104,6 +119,7 @@ internal class AgentChannel private constructor(
                 return AgentChannel(page,i,channel,stage)
             }
             if (!tab.selected) return navigation(tab,Stage.VIDEOS)
+            if (page.conflictingSelection(tab,tabs)) return null
             val sort = latestChip(page) ?: return null
             if (sort.box.top < tab.box.bottom) return null
             if (!sort.active()) return navigation(sort,Stage.LATEST)
@@ -113,8 +129,8 @@ internal class AgentChannel private constructor(
         /** Never infer upload order from geometry or a recommended video on Home. */
         fun latest(page: Policy.Page): AgentChannel? {
             if (!eligible(page) || channelName(page)==null || page.nodes.any { AgentBuddyProof.header(it.id) }) return null
-            val tab = videoTab(page)?.takeIf { it.selected } ?: return null
-            val sort = latestChip(page)?.takeIf { it.active() } ?: return null
+            val tab = videoTab(page)?.takeIf { it.selected && !page.conflictingSelection(it,tabs) } ?: return null
+            val sort = latestChip(page)?.takeIf { it.active() && !page.conflictingSelection(it,sortChips) } ?: return null
             val index = page.resolveLabel("tap","first video") ?: return null
             val target = page.targets[index]
             val node = page.nodes[target.index]

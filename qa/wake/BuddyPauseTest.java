@@ -4,9 +4,9 @@ import static dev.arrow.apk.BuddyPause.Decision.*;
 
 public class BuddyPauseTest {
     public static void main(String[] args) {
-        for (String text : new String[]{"Pause it","Hey Arrow, pause music!","pause karo","वीडियो रोको"})
+        for (String text : new String[]{"Pause it","Hey Arrow, pause music!","pause karo","वीडियो रोको","now pause it","ab pause karo","अब वीडियो रोको"})
             assert BuddyPause.requested(WakeCommand.normalize(text));
-        for (String bad : new String[]{"play","stop","pause and play","search for pause","pause YouTube","do not pause"})
+        for (String bad : new String[]{"play","stop","pause and play","search for pause","pause YouTube","do not pause","ab pause karo aur play karo","now now pause it"})
             assert !BuddyPause.requested(WakeCommand.normalize(bad));
         BuddyPause p = new BuddyPause(100);
         assert p.sample(200,true,false)==WAIT;

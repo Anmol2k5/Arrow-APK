@@ -16,6 +16,7 @@ private class Scenario : AgentBrain.Model {
     var dispatches = 0
     var mode = ""
     var scope = session
+    var proofReads = 0
     lateinit var current: DeviceObservation
 
     init { check(policy.startFromNativeUser(session,pkg)) }
@@ -42,6 +43,14 @@ private class Scenario : AgentBrain.Model {
     override fun cancel() {}
     fun review(request: DeviceActionRequest): DeviceActionResult {
         offers++
+        if (mode=="native-stale" && phase==0) {
+            phase=1
+            return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION)
+        }
+        if (mode=="ambiguous-dispatch") {
+            dispatches++
+            return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION,executed=true)
+        }
         val before = current
         val stage = policy.stage(request,before)
         check(stage.status == DeviceStatus.CONFIRMATION_REQUIRED)
@@ -61,8 +70,50 @@ private class Scenario : AgentBrain.Model {
         return if(mode=="forged")result.copy(actionId="different") else result
     }
     fun run(): AgentBrain.Result {
-        val adapter=DeviceBrain(session,pkg,"Videos",{scope to scan()},::review)
+        val adapter=DeviceBrain(session,pkg,"Videos",{
+            val page = if(phase==2 && ++proofReads==2 && mode=="repeated-final") current else scan()
+            scope to if (phase==2 && proofReads==2 && mode=="unstable-final")
+                page.copy(fingerprint="changed-after-observation") else page
+        },::review)
         return AgentBrain(adapter,this,{now}).turn(adapter.goal)
+    }
+}
+
+/** An already-open editor can coexist with its toolbar icon; two editor nodes are ambiguous. */
+private class SearchNative(val alias: String, val duplicate: Boolean = false): AgentBrain.Model {
+    private val pkg = "dev.arrow.catalog"
+    private val frame = P.Box(0,0,400,800)
+    private val buttonBox = P.Box(10,10,100,70)
+    private val editBox = P.Box(50,120,300,180)
+    var opened = false
+    var decisions = 0
+    var taps = 0
+    var clock = 100L
+    lateinit var last: DeviceObservation
+    fun observe(): DeviceObservation {
+        val icon = P.Node("r/0","Button","search_button",buttonBox,listOf(alias),tap=true)
+        val nodes = mutableListOf(icon)
+        if(duplicate) nodes.add(icon.copy(path="r/1", id="search", labels=listOf("Search")))
+        if(opened) nodes.add(P.Node("r/2","EditText","search",editBox,listOf("Search"),edit=true))
+        last = checkNotNull(DeviceScreenProjection.snapshot(P.Page(pkg,2,frame,nodes,++clock,
+            P.WindowContext(keyboard=if(opened)P.Box(0,500,400,800) else null))))
+        return last
+    }
+    override fun choose(prompt: String): String {
+        val choices = JSONObject(prompt.substringAfter("Data:\n")).getJSONArray("choices")
+        check(choices.length()==1 && choices.getJSONObject(0).getString("label")=="Search")
+        decisions++
+        return """{"choice":1}"""
+    }
+    override fun cancel() {}
+    fun run(): AgentBrain.Result {
+        val adapter = DeviceBrain("scope",pkg,"Search",{ "scope" to observe() }) { req ->
+            taps++
+            check(req.expected==DeviceExpected(keyboardVisible=true))
+            val before=last; val started=clock; opened=true
+            DeviceActionVerifier.verify(req,before,observe(),true,started,clock){ false }
+        }
+        return AgentBrain(adapter,this,{clock}).turn(adapter.goal)
     }
 }
 
@@ -79,5 +130,27 @@ fun main() {
     }
     check(DeviceBrain.spoken("Open Library")=="Library" && DeviceBrain.spoken("Videos kholo")=="Videos")
     check(DeviceBrain.spoken("open videos then share")==null && DeviceBrain.spoken("open settings")==null)
+    for (goal in listOf("सर्च खोलो","खोज टैब खोलो","Open Search field"))
+        check(DeviceBrain.spoken(goal)=="Search")
+    check(DeviceBrain.spoken("ओपन मेसेज भेजो")==null && DeviceBrain.spoken("open search and share")==null)
+    val present=Scenario().apply{ phase=2 }
+    check(present.run()==AgentBrain.Result.COMPLETE && present.prompts==0 && present.offers==0)
+    for (mode in listOf("repeated-final","unstable-final")) {
+        val unstable=Scenario().also { it.mode=mode }
+        check(unstable.run()==AgentBrain.Result.UNVERIFIED && unstable.dispatches==2)
+    }
+    val deniedBeforeDispatch=Scenario().apply {mode="native-stale"}
+    check(deniedBeforeDispatch.run()==AgentBrain.Result.COMPLETE)
+    check(deniedBeforeDispatch.prompts==2 && deniedBeforeDispatch.offers==2 && deniedBeforeDispatch.dispatches==1)
+    val uncertain=Scenario().apply {mode="ambiguous-dispatch"}
+    check(uncertain.run()==AgentBrain.Result.UNVERIFIED && uncertain.dispatches==1 && uncertain.prompts==1)
+    for (name in listOf("Search button","Search bar","खोजें","सर्च")) {
+        val search=SearchNative(name)
+        check(search.run()==AgentBrain.Result.COMPLETE) { "Alias not proven: $name" }
+        check(search.taps==1 && search.decisions==1)
+        check(search.run()==AgentBrain.Result.COMPLETE && search.taps==1 && search.decisions==1)
+    }
+    val duplicate=SearchNative("Search button",duplicate=true)
+    check(duplicate.run()==AgentBrain.Result.CLARIFY && duplicate.taps==0 && duplicate.decisions==0)
     println("Brain and Device Engine passed two native reviews, stale replan, session switch, cancellation and proof mismatch.")
 }

@@ -29,6 +29,9 @@ internal class AgentBrain(
         fun execute(request: Request): Receipt
         // Recheck the full goal locally against current state, including any changes during inference.
         fun goalMet(goal: String, latest: Receipt, observation: String): Boolean
+        // Opt in only when a no-op goal can be proved by a second independent local observation.
+        // This path is never a model assertion and does not claim an action was dispatched.
+        fun alreadyAtGoal(goal: String, observation: String): Boolean = false
         fun cancel(session: String)
     }
     interface Model {
@@ -88,6 +91,13 @@ internal class AgentBrain(
         var failures = 0
         var proof: Pair<Receipt,String>? = null
         fun expired() = now()-start !in 0L..90_000L
+        fun complete(evidence: String): Result = synchronized(this) {
+            if (stopped || !model.active()) return@synchronized Result.CANCELLED
+            if (expired()) return@synchronized Result.LIMIT
+            history.add(goal to evidence)
+            if (history.size > 3) history.removeAt(0)
+            Result.COMPLETE
+        }
         repeat(10) { step ->
             if (stopped || !model.active()) return Result.CANCELLED
             if (expired()) return Result.LIMIT
@@ -106,7 +116,17 @@ internal class AgentBrain(
                 option.description.trim().lowercase().replace(Regex("\\s+"), " "))
             val counts = offered.groupingBy(::signature).eachCount()
             val options = offered.indices.filter { counts[signature(offered[it])] == 1 && signature(offered[it]) !in seen }
-            if (options.isEmpty() && proof == null) {
+            if (step == 0 && frame.destinationObserved) {
+                if (!device.alreadyAtGoal(goal, frame.id) || expired()) return Result.UNVERIFIED
+                return complete("Already at requested destination")
+            }
+            if (options.isEmpty()) {
+                // No selectable action: local evidence can settle an already dispatched step.
+                // Asking a remote model to guess from an empty list cannot improve this decision.
+                val lastAction = proof
+                if (lastAction != null && device.goalMet(goal,lastAction.first,frame.id))
+                    return complete(lastAction.second)
+                if (frame.destinationObserved) return Result.UNVERIFIED
                 return if (counts.values.any { it > 1 } || offered.isEmpty()) Result.CLARIFY else Result.LIMIT
             }
             val input = JSONObject()
@@ -134,12 +154,7 @@ internal class AgentBrain(
             if (choice == -1) {
                 val (latest, verified) = proof ?: return Result.UNVERIFIED
                 if (!device.goalMet(goal, latest, frame.id) || expired()) return Result.UNVERIFIED
-                synchronized(this) {
-                    if (stopped || !model.active()) return Result.CANCELLED
-                    history.add(goal to verified)
-                    if (history.size > 3) history.removeAt(0)
-                }
-                return Result.COMPLETE
+                return complete(verified)
             }
             if (step == 9) return Result.LIMIT
             if (choice-1 !in options) return Result.LIMIT
@@ -147,6 +162,7 @@ internal class AgentBrain(
             seen.add(signature(option))
             val request = Request(session, UUID.randomUUID().toString(), frame.id, option.key)
             if (stopped || !model.active()) return Result.CANCELLED
+            if (expired()) return Result.LIMIT
             val receipt = device.execute(request)
             if (stopped || !model.active()) return Result.CANCELLED
             if (receipt.request != request) return Result.UNVERIFIED

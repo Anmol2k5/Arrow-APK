@@ -51,7 +51,11 @@ internal open class PlanningHttp {
  * the user approves the exact prompt. Never expose the grant to JS or the accessibility service.
  */
 internal object PhonePlanning {
+    /** No credentials or routing data. A fresh registration gets a fresh identity even if the
+     * account and display model happen to have the same name. Never serialize to JS or disk. */
+    class NavigationSelection internal constructor(val model: String)
     private class Access(grant: P.Session, val model: String) {
+        val selection = NavigationSelection(model)
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
         fun valid() = (grant?.expires ?: 0L) > System.currentTimeMillis()/1000 + 30
@@ -93,11 +97,12 @@ internal object PhonePlanning {
         }
     }
 
-    @Synchronized fun selectedModel() = access?.takeIf { it.valid() }?.model
+    @Synchronized fun selection() = access?.takeIf { it.valid() }?.selection
+    @Synchronized fun selectedModel() = selection()?.model
 
     // Caller must obtain separate consent for sharing goals and redacted options.
-    @Synchronized fun brain(device: AgentBrain.Device, approvedModel: String): AgentBrain? {
-        val current = access?.takeIf { it.valid() && it.model == approvedModel } ?: return null
+    @Synchronized fun brain(device: AgentBrain.Device, approvedSelection: NavigationSelection): AgentBrain? {
+        val current = access?.takeIf { it.valid() && it.selection === approvedSelection } ?: return null
         return AgentBrain(device, ChoiceModel(current))
     }
 

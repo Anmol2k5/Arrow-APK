@@ -28,8 +28,7 @@ object CatalogCheck {
             AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         ui.serviceInfo=info
         try {
-            context.startActivity(Intent().setClassName(pkg,"$pkg.LibraryActivity")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            checkBrainRoute(context,ui,pkg)
             val source:()->AccessibilityNodeInfo?={
                 ui.rootInActiveWindow?.takeIf { it.packageName?.toString()==pkg }
             }
@@ -194,6 +193,125 @@ object CatalogCheck {
         } finally {
             info.flags=previous
             ui.serviceInfo=info
+        }
+    }
+
+    /** Real separate Android activity, projection, policy, action dispatch, two samples of the
+     * resulting UI, and repeated final observations. Model and native user decisions are fixtures.
+     * No backend account, platform accessibility grant, or physical speech is simulated as passed. */
+    private fun checkBrainRoute(context:Context,ui:UiAutomation,pkg:String) {
+        context.startActivity(Intent().setClassName(pkg,"$pkg.LibraryActivity")
+            .putExtra("brain_fixture",true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val source:()->AccessibilityNodeInfo?={ui.rootInActiveWindow?.takeIf {it.packageName?.toString()==pkg}}
+        fun uniqueMenu()=awaitPage(source,pkg){p->p.targets.count{it.label=="Menu"}==1}
+        fun duplicates()=awaitPage(source,pkg){p->p.nodes.count{n->"Menu" in n.labels}==2}
+        uniqueMenu()
+        // Case 1 changes a real view while the model is thinking. Case 2 stops AT native review.
+        // Case 3 requires two distinct approvals and after-state proofs on the ordinary menu.
+        for(mode in listOf("changed","stop","complete")){
+            val session="catalog-route-$mode"
+            val gate=DeviceActionPolicy(SystemClock::elapsedRealtime)
+            check(gate.startFromNativeUser(session,pkg))
+            var prompts=0
+            var reviews=0
+            var dispatches=0
+            val proofs=mutableListOf<String>()
+            lateinit var page:AgentScreenPolicy.Page
+            lateinit var current:DeviceObservation
+            lateinit var brain:AgentBrain
+            fun read():Pair<String,DeviceObservation>? {
+                if(!gate.isActive(session))return null
+                page=AgentScreen.scan(source,pkg) ?: return null
+                current=DeviceScreenProjection.snapshot(page) ?: return null
+                return session to current
+            }
+            val adapter=DeviceBrain(session,pkg,"Videos",::read) review@{req->
+                reviews++
+                val before=current
+                val beforePage=page
+                val node=before.elements.single{it.id==req.targetElementId}
+                check(node.label==if(reviews==1)"Menu" else "Videos")
+                check(req.targetPackage==pkg && req.type==DeviceActionType.TAP)
+                val targetIndex=beforePage.targets.indexOfFirst {t->
+                    t.label==node.label && DeviceScreenProjection.elementIdForIndex(before,t.index)==node.id
+                }
+                check(targetIndex>=0)
+                val ticket=checkNotNull(gate.stage(req,before).ticket){"Fixture failed to stage reviewed route"}
+                val refreshed=checkNotNull(DeviceScreenProjection.snapshot(checkNotNull(AgentScreen.scan(source,pkg))))
+                if(mode=="stop"){
+                    gate.stop();brain.cancel()
+                    check(!gate.approveFromNativeUser(ticket,req,refreshed) && gate.consume(ticket,req,refreshed)==null)
+                    return@review DeviceActionResult(session,req.actionId,DeviceStatus.CANCELLED)
+                }
+                check(gate.approveFromNativeUser(ticket,req,refreshed))
+                val lease=checkNotNull(gate.consume(ticket,req,refreshed))
+                val start=SystemClock.elapsedRealtime()
+                try {
+                    val sent=DeviceActionExecutor.checked(req,before,SystemClock::elapsedRealtime,{gate.isCurrent(lease)}) { _,accept->
+                        accept(DeviceActionExecutor.NativeOperation(send={
+                            AgentScreen.perform(source,beforePage,targetIndex,AgentStep("tap",node.label,"")){
+                                if(!gate.isCurrent(lease)) false else {dispatches++;true}
+                            }
+                        }))
+                    }
+                    check(sent.executed && !sent.verified && sent.status==DeviceStatus.EXECUTED_UNVERIFIED)
+                    val verifier=DeviceActionVerifier.Poll(req,before,true,start,{!gate.isCurrent(lease)})
+                    var result:DeviceActionResult?=null
+                    repeat(8){
+                        if(result==null){
+                            SystemClock.sleep(300)
+                            val after=AgentScreen.scan(source,pkg)?.let{DeviceScreenProjection.snapshot(it)}
+                            result=verifier.sample(after,SystemClock.elapsedRealtime())
+                        }
+                    }
+                    val proof=checkNotNull(result){"Device Engine did not finish verification"}
+                    check(proof.verified && proof.status==DeviceStatus.VERIFIED &&
+                        "confirmed_on_second_sample" in proof.evidence){"No two-sample proof for ${node.label}: ${proof.status}"}
+                    check(gate.consume(ticket,req,refreshed)==null){"Native approval was reusable"}
+                    proofs+=node.label
+                    proof
+                } finally {gate.finish(lease)}
+            }
+            val model=object:AgentBrain.Model{
+                override fun choose(prompt:String):String {
+                    prompts++
+                    val options=org.json.JSONObject(prompt.substringAfter("Data:\n")).getJSONArray("choices")
+                    check(options.length()==1 && pkg !in prompt && "Switch layout" !in prompt)
+                    val choice=options.getJSONObject(0)
+                    check(choice.getString("label")==if(prompts==1)"Menu" else "Videos")
+                    if(mode=="changed" && prompts==1){
+                        clickFixtureControl(source,"Switch layout")
+                        check(duplicates().targets.none {it.label=="Menu"})
+                    }
+                    return """{"choice":${choice.getInt("choice")}}"""
+                }
+                override fun cancel(){}
+            }
+            try {
+                brain=AgentBrain(adapter,model)
+                val outcome=brain.turn(adapter.goal)
+                when(mode){
+                    "changed" -> {
+                        check(outcome!=AgentBrain.Result.COMPLETE && reviews==0 && dispatches==0 && proofs.isEmpty())
+                        check(duplicates().targets.none{it.label=="Menu"} && !contains(source(),"Wrong fixture destination"))
+                        clickFixtureControl(source,"Switch layout")
+                        uniqueMenu()
+                    }
+                    "stop" -> {
+                        check(outcome==AgentBrain.Result.CANCELLED && prompts==1 && reviews==1 && dispatches==0)
+                        uniqueMenu()
+                    }
+                    else -> {
+                        check(outcome==AgentBrain.Result.COMPLETE && prompts==2 && reviews==2 && dispatches==2 &&
+                            proofs==listOf("Menu","Videos")){"Reviewed two-step route failed: $outcome"}
+                        val finalPage=awaitPage(source,pkg){it.nodes.singleOrNull{n->"Videos" in n.labels}?.selected==true}
+                        check(finalPage.targets.none{it.label=="Menu"})
+                        // Continue into the original catalog battery via a real offline test control.
+                        clickFixtureControl(source,"Open sample catalog")
+                    }
+                }
+            } finally {gate.stop()}
         }
     }
 

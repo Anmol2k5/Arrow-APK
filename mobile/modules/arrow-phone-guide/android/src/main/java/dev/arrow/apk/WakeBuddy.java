@@ -374,7 +374,7 @@ final class WakeBuddy implements AutoCloseable {
                     if(next==null)done("Check YouTube");else reviewChannelStep(next,ticket);
                 }
                 case CHANNEL -> done("Channel opened · "+review.getName());
-                case PLAY -> done("Playback verified");
+                case PLAY -> done("Player shows this video playing");
             }
         },600);
     }
@@ -546,16 +546,18 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     ui.removeCallbacksAndMessages(null);release();
                     service.buddyPhase("Review command · tap to cancel",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-                    if(command!=null){
-                        scheduleLaunch(command,ticket,-1);
-                    }else{
-                        // A new tap starts a new conversation. Never silently send its query
-                        // to a remembered destination when foreground evidence is missing.
-                        int window=verifySearch?PhoneAgentService.buddyForegroundWindow(inferred.target.pkg):-1;
-                        if(window>=0)scheduleLaunch(inferred,ticket,window);
-                        else reviewPrompt("Tap here to search "+inferred.target.label+"\n"+inferred.query,false,()->{
+                    WakeCommand selected=command!=null?command:inferred;
+                    // Both forms of remembered context (another manual tap or an opted-in
+                    // conversational turn) must use the same destination review boundary.
+                    boolean contextual=BuddyRoute.usesSearchContext(selected,wordsHeard,topic,saved!=null);
+                    int window=contextual&&verifySearch?PhoneAgentService.buddyForegroundWindow(selected.target.pkg):-1;
+                    switch(BuddyRoute.searchGate(contextual,verifySearch,window)){
+                        case CANCEL -> done("App changed or unavailable · search cancelled");
+                        case CURRENT_WINDOW -> scheduleLaunch(selected,ticket,window);
+                        case EXPLICIT -> scheduleLaunch(selected,ticket,-1);
+                        case REVIEW -> reviewPrompt("Tap here to search "+selected.target.label+"\n"+selected.query,false,()->{
                             if(ticket!=serial||!conversation.active(SystemClock.elapsedRealtime())){done("Cancelled");return;}
-                            launch(inferred);
+                            launch(selected);
                         });
                     }
                 }
@@ -604,7 +606,8 @@ final class WakeBuddy implements AutoCloseable {
                 service.buddyPhase("Checking result…",ArrowIslandSessions.Phase.VERIFYING);
                 show(WakeFace.Phase.THINKING,"Checking YouTube…");
                 long ticket=serial;
-                ui.postDelayed(()->checkSearch(command,sent,ticket,0),1050);
+                BuddyWindowProof proof=new BuddyWindowProof(sent);
+                ui.postDelayed(()->checkSearch(command,ticket,proof),800);
             }else if(verifySearch && command.query.isEmpty()){
                 // Compare the package Android was actually asked to launch. Never
                 // inspect text here; an app opening is not proof of an in-app task.
@@ -634,15 +637,22 @@ final class WakeBuddy implements AutoCloseable {
         show(WakeFace.Phase.COUNTDOWN,command.preview()+"\nTap to cancel · "+seconds+"s");
         if(seconds>1)ui.postDelayed(()->countdown(command,ticket,seconds-1),1000);
     }
-    private void checkSearch(WakeCommand command,long sent,long ticket,int attempt){
+    private void checkSearch(WakeCommand command,long ticket,BuddyWindowProof proof){
         if(ticket!=serial||closed)return;
-        if(!permitted()||SystemClock.elapsedRealtime()-sent>4500){done("Search sent · unverified");return;}
-        if(command.target==WakeCommand.Target.YOUTUBE && PhoneAgentService.checkBuddySearch(command.query,verifySearch)){
+        long now=SystemClock.elapsedRealtime();
+        if(!permitted()||!conversation.active(now)||proof.expired(now)){done("Search sent · unverified");return;}
+        int window=PhoneAgentService.buddyForegroundWindow(command.target.pkg);
+        // Require two observations of this query in the same foreground window.
+        // A missing result, window transition or intervening lost permission resets proof.
+        boolean matched=window>=0 && command.target==WakeCommand.Target.YOUTUBE &&
+            PhoneAgentService.checkBuddySearch(command.query,verifySearch) &&
+            PhoneAgentService.buddyForegroundWindow(command.target.pkg)==window;
+        now=SystemClock.elapsedRealtime();
+        if(!permitted()||!conversation.active(now)){done("Search sent · unverified");return;}
+        if(proof.sample(now,matched?window:-1)){
             BuddyShortcutShelf.verified(service,command);
             continueAfterTurn(command,"YouTube results found");
-        }else if(attempt<2){
-            ui.postDelayed(()->checkSearch(command,sent,ticket,attempt+1),850);
-        }else continueAfterTurn(command,"Search sent · unverified");
+        }else ui.postDelayed(()->checkSearch(command,ticket,proof),450);
     }
     private void continueAfterTurn(WakeCommand command,String result){
         if(provider!=null||!followUp||!conversation.advance(command,SystemClock.elapsedRealtime())){

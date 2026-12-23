@@ -14,9 +14,24 @@ internal class DeviceBrain(
     companion object {
         val goals = listOf("Search","Library","Videos","Albums","Downloads")
         private val intermediate = setOf("Menu","Open menu","More options","Browse","Browse books","Explore","Library","Gallery")
-        fun spoken(phrase: String): String? = goals.firstOrNull {
-            phrase.equals("open $it",true) || phrase.equals("find $it tab",true) ||
-                phrase.equals("$it kholo",true)
+        // Only exact public vocabulary. Never map arbitrary user text or observed private strings.
+        private val keywords = mapOf(
+            "Search" to listOf("search","search field","search box","सर्च","खोज"),
+            "Library" to listOf("library","लाइब्रेरी"), "Videos" to listOf("videos","वीडियो"),
+            "Albums" to listOf("albums","एल्बम"), "Downloads" to listOf("downloads","डाउनलोड"))
+        fun spoken(phrase: String): String? {
+            if (phrase.length !in 1..80 || phrase.any(Char::isISOControl)) return null
+            val s = phrase.trim().lowercase(java.util.Locale.ROOT).replace(Regex(" +"), " ")
+            return keywords.entries.singleOrNull { (_, names) -> names.any { name ->
+                s in setOf("open $name","open $name tab","find $name tab","$name kholo",
+                    "$name tab kholo","$name खोलो","$name टैब खोलो")
+            } }?.key
+        }
+        private fun meaning(label: String) = when(label) {
+            "Search button", "Search field", "Search box", "Search bar", "सर्च", "खोज", "खोजें" -> "Search"
+            "लाइब्रेरी" -> "Library"
+            "मेन्यू", "Open menu" -> "Menu"
+            else -> label
         }
     }
 
@@ -27,33 +42,44 @@ internal class DeviceBrain(
     private var last: DeviceObservation? = null
     private var lastVerified: AgentBrain.Request? = null
     private var attempts = 0
+    private val liveReads = mutableSetOf<String>() // bounded by the short goal budget; receipt IDs never leave native
+    private var newestRead = -1L
 
     override fun cancel(session: String) { cancelled = true }
     private fun current(): DeviceObservation? {
         if (cancelled) return null
         val (session, page) = read() ?: return null
-        return page.takeIf { !cancelled && session == engineSession && it.packageName == pkg &&
-            !it.protected && !it.multiWindow && it.windowId >= 0 && it.bounds.valid &&
-            it.elements.none { e -> e.sensitive || e.role in setOf("dialog","web_content","other_field") } }
+        if (cancelled || session != engineSession || page.packageName != pkg || page.protected ||
+            page.multiWindow || page.windowId < 0 || !page.bounds.valid || page.id.isBlank() ||
+            page.fingerprint.isBlank() || page.createdAtMs < 0 || page.createdAtMs < newestRead ||
+            page.elements.size !in 1..220 || page.elements.any { it.sensitive ||
+                it.role in setOf("dialog","web_content","other_field") || !it.id.startsWith(page.id + ":") } ||
+            page.elements.distinctBy { it.id }.size != page.elements.size ||
+            liveReads.size >= 32 || !liveReads.add(page.id)) return null
+        newestRead = page.createdAtMs
+        return page
     }
 
     private fun eligible(page: DeviceObservation) = page.elements.filter {
         it.packageName == pkg && it.windowId == page.windowId && it.visible && it.enabled &&
             it.bounds.valid && it.bounds.overlaps(page.bounds) && it.source == "accessibility"
     }
-    private fun reached(page: DeviceObservation): Boolean {
-        val target = eligible(page).singleOrNull { it.label == destination } ?: return false
-        return if (destination=="Search") target.editable && target.role == "search_field"
-            else target.selected
+    private fun achievedTarget(page: DeviceObservation): DeviceElement? {
+        val matching = eligible(page).filter { meaning(it.label) == destination }
+        // Toolbars may keep their search icon next to the now-visible editor. The goal is one
+        // genuine enabled search editor, not the presence of (or only) a button named Search.
+        return if (destination == "Search") matching.singleOrNull { it.editable && it.role == "search_field" }
+            else matching.singleOrNull()?.takeIf { it.selected && !it.editable && it.checked == null && it.role == "button" }
     }
+    private fun reached(page: DeviceObservation) = achievedTarget(page) != null
     private fun buttons(page: DeviceObservation): List<DeviceElement> {
         if (page.keyboardVisible || reached(page)) return emptyList()
         val controls = eligible(page)
         val taps = controls.filter { it.clickable && !it.selected && !it.editable && it.checked == null &&
             "TAP" in it.actions && it.label.isNotBlank() && it.id.startsWith(page.id+":") &&
-            controls.count { other -> other.label == it.label } == 1 }
-        return if (controls.any { it.label == destination }) taps.filter { it.label == destination }
-            else taps.filter { it.label in intermediate }
+            controls.count { other -> meaning(other.label) == meaning(it.label) } == 1 }
+        return if (controls.any { meaning(it.label) == destination }) taps.filter { meaning(it.label) == destination }
+            else taps.filter { meaning(it.label) in intermediate }
     }
     override fun observe(session: String, goal: String): AgentBrain.Frame? {
         if (goal != this.goal || owner?.let { it != session } == true) return null
@@ -62,7 +88,7 @@ internal class DeviceBrain(
         if (attempts >= 3 && !reached(page)) return null
         last = page
         return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,buttons(page).map {
-            AgentBrain.Option(it.id,AgentBrain.Tool.TAP,it.label)
+            AgentBrain.Option(it.id,AgentBrain.Tool.TAP,meaning(it.label))
         }, destinationObserved = reached(page))
     }
 
@@ -82,26 +108,52 @@ internal class DeviceBrain(
             button.resourceId != selected.resourceId || button.role != selected.role)
             return receipt(AgentBrain.Outcome.STALE_OBSERVATION)
         val expected = when {
-            button.label != destination -> DeviceExpected(elementLabel=destination)
+            meaning(button.label) != destination -> DeviceExpected(elementLabel=destination)
             destination == "Search" -> DeviceExpected(keyboardVisible=true)
-            else -> DeviceExpected(selectedElement=destination)
+            else -> DeviceExpected(selectedElement=button.label)
         }
         val action = DeviceActionRequest(sessionId=engineSession,actionId=request.action,observationId=fresh.id,
             targetPackage=pkg,type=DeviceActionType.TAP,targetElementId=button.id,expected=expected)
         val result = review(action) ?: return receipt(AgentBrain.Outcome.BLOCKED)
-        if (cancelled || result.status == DeviceStatus.CANCELLED) return receipt(AgentBrain.Outcome.CANCELLED)
+        if (cancelled) return receipt(AgentBrain.Outcome.CANCELLED)
         if (result.sessionId != engineSession || result.actionId != request.action ||
-            result.beforeObservationId != fresh.id || !result.executed || !result.verified ||
-            result.status != DeviceStatus.VERIFIED || result.afterObservationId.isNullOrBlank() ||
-            result.afterObservationId == fresh.id) return receipt(AgentBrain.Outcome.EXECUTED_UNVERIFIED)
+            (result.beforeObservationId != null && result.beforeObservationId != fresh.id))
+            return receipt(AgentBrain.Outcome.EXECUTED_UNVERIFIED)
+        if (result.status == DeviceStatus.CANCELLED) return receipt(AgentBrain.Outcome.CANCELLED)
+        // Native pre-dispatch rejections carry request/session IDs but may have no observation ID.
+        // Never replan or retry an action that may already have run, even for STALE or NO_CHANGE.
+        if (!result.executed && !result.verified) return receipt(when (result.status) {
+            DeviceStatus.STALE_OBSERVATION -> AgentBrain.Outcome.STALE_OBSERVATION
+            DeviceStatus.TARGET_NOT_FOUND -> AgentBrain.Outcome.TARGET_NOT_FOUND
+            DeviceStatus.BLOCKED, DeviceStatus.APP_CHANGED, DeviceStatus.PERMISSION_REQUIRED,
+            DeviceStatus.UNSUPPORTED -> AgentBrain.Outcome.BLOCKED
+            else -> AgentBrain.Outcome.FAILED
+        })
+        val afterId = result.afterObservationId
+        if (result.beforeObservationId != fresh.id || !result.executed || !result.verified ||
+            result.status != DeviceStatus.VERIFIED || afterId.isNullOrBlank() || !liveReads.add(afterId))
+            return receipt(AgentBrain.Outcome.EXECUTED_UNVERIFIED)
         lastVerified = request
         return receipt(AgentBrain.Outcome.VERIFIED)
     }
 
     override fun goalMet(goal: String, latest: AgentBrain.Receipt, observation: String): Boolean {
+        if (latest.outcome != AgentBrain.Outcome.VERIFIED || latest.request != lastVerified) return false
+        return independentlyReached(goal, observation)
+    }
+
+    override fun alreadyAtGoal(goal: String, observation: String) =
+        attempts == 0 && lastVerified == null && independentlyReached(goal, observation)
+
+    private fun independentlyReached(goal: String, observation: String): Boolean {
         val prior = last ?: return false
-        if (goal != this.goal || latest.request != lastVerified || prior.id != observation || !reached(prior)) return false
+        if (goal != this.goal || prior.id != observation) return false
+        val first = achievedTarget(prior) ?: return false
         val now = current() ?: return false
-        return prior.windowId == now.windowId && prior.rotation == now.rotation && reached(now)
+        val second = achievedTarget(now) ?: return false
+        return !cancelled && prior.windowId == now.windowId && prior.rotation == now.rotation &&
+            prior.bounds == now.bounds && prior.widthPx == now.widthPx && prior.heightPx == now.heightPx &&
+            prior.fingerprint == now.fingerprint && first.resourceId == second.resourceId &&
+            first.label == second.label && first.role == second.role && first.bounds == second.bounds
     }
 }
