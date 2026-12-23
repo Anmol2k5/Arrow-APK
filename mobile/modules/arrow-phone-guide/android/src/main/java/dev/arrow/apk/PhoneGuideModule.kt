@@ -234,6 +234,10 @@ class PhoneGuideModule : Module() {
     AsyncFunction("stopAgent") {
       PhoneAgentService.stop()
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reviewAppSequence") { rows:List<String> ->
+      requireLaunchActivity()
+      Build.VERSION.SDK_INT>=33 && WakeService.offerRoute(rows)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("setBuddyFollowUp") { enabled:Boolean ->
       WakeService.setFollowUp(requireLaunchActivity(),enabled)
     }.runOnQueue(Queues.MAIN)

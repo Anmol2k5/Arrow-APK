@@ -66,6 +66,19 @@ public final class WakeService extends Service {
    if(talk){status="ready";tapToSpeak();}else returnToIdle();
  }
  boolean commandActive(WakeBuddy who){return live==this&&buddy==who&&"command".equals(status);}
+ static boolean offerRoute(List<String> rows){
+   WakeService s=live;
+   BuddyRoute route=BuddyRoute.proposed(rows);
+   if(route==null||s==null||s.buddy==null||!s.buddy.acceptsRoute()||
+      !WakeHandoff.canTap(status,true,!locked(s),allowed(s)&&ArrowShortcutOverlayService.allowed(s)))return false;
+   long epoch=++s.generation;
+   synchronized(s.io){if(s.mic!=null){s.mic.close();s.mic=null;}}
+   s.status="command";
+   s.buddy.reviewRoute(route,()->{
+     if(epoch==s.generation&&s==live&&s.buddy!=null&&"command".equals(status))s.returnToIdle();
+   });
+   return true;
+ }
  private void startCommand(long epoch){
    if(epoch!=generation||buddy==null||live!=this||"off".equals(status))return;
    lastMessage="Starting microphone…";

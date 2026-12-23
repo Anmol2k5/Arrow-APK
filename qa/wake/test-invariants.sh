@@ -6,3 +6,5 @@ if command -v javac >/dev/null; then jc=(javac); else jc=(java -m jdk.compiler/c
 "${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{WakeHandoff,WakeAcoustic,WakeDockMath,WakeSpeechTurn,BuddyWindowProof}.java "$here/qa/wake"/{WakeInvariants,WakeActivationV14Test}.java
 java -cp "$t" dev.arrow.apk.WakeInvariants
 java -cp "$t" dev.arrow.apk.WakeActivationV14Test
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute}.java "$here/qa/wake/BuddyRouteTest.java"
+java -ea -cp "$t" dev.arrow.apk.BuddyRouteTest

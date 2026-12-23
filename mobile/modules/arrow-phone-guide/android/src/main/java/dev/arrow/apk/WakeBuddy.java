@@ -100,7 +100,8 @@ final class WakeBuddy implements AutoCloseable {
         bar.addView(stop);
         View.OnClickListener activate=v->{if(closed)return;if(menu.getVisibility()==View.VISIBLE)owner.exitBuddyControls(true,false);else if(resume!=null)done("Cancelled");else owner.tapToSpeak();};
         chip.setOnClickListener(v->{
-            if(awaitingRead)approveRead();
+            if(routeTap!=null)routeTap.run();
+            else if(awaitingRead)approveRead();
             else activate.onClick(v);
         });
         face.setOnClickListener(activate);
@@ -181,9 +182,93 @@ final class WakeBuddy implements AutoCloseable {
         WakeMic.releaseExternal(this);
     }
     private void clearRead(){
+        routeTap=null;
         awaitingRead=false;
         chip.setEnabled(true);
         if(reader!=null){reader.close();reader=null;}
+    }
+    private Runnable routeTap;
+    boolean acceptsRoute(){return verifySearch && !closed && PhoneAgentService.buddyConnected();}
+    void reviewRoute(BuddyRoute route,Runnable next){
+        resume=next;
+        ui.removeCallbacksAndMessages(null);
+        clearRead();release();conversation.clear();
+        show(WakeFace.Phase.THINKING,"Checking apps…");
+        if(!acceptsRoute()||!permitted()){done("Enable Phone Agent and restart Buddy with verification");return;}
+        try{
+            for(int i=0;i<route.size();i++){
+                if(VoiceLaunchController.buddyIntent(service,route.step(i))==null){
+                    done("Unavailable · "+route.step(i).target.label);return;
+                }
+            }
+        }catch(RuntimeException denied){done("Cannot prepare these apps");return;}
+        service.buddyPhase("Review app sequence",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt(route.preview(),()->dispatch(route,0));
+    }
+    private void routePrompt(String text,Runnable accepted){
+        long ticket=serial,offered=SystemClock.elapsedRealtime();
+        show(WakeFace.Phase.RESULT,text);
+        chip.cancelPendingInputEvents();
+        chip.setEnabled(false);
+        ui.postDelayed(()->{
+            if(ticket!=serial||closed)return;
+            chip.setEnabled(true);
+            routeTap=()->{
+                routeTap=null;
+                ui.removeCallbacksAndMessages(null);
+                long age=SystemClock.elapsedRealtime()-offered;
+                if(age<650||age>=12000||!permitted()||!acceptsRoute()||chip.getLayout()==null||
+                    chip.getLayout().getHeight()>chip.getHeight()-chip.getCompoundPaddingTop()-chip.getCompoundPaddingBottom()){
+                    done("Review unavailable");return;
+                }
+                accepted.run();
+            };
+        },650);
+        ui.postDelayed(()->done("Plan expired"),12000);
+    }
+    private void dispatch(BuddyRoute route,int index){
+        WakeCommand step=route.step(index);
+        try{
+            Intent intent=VoiceLaunchController.buddyIntent(service,step);
+            if(intent==null||intent.getComponent()==null||
+                    !step.target.pkg.equals(intent.getComponent().getPackageName())||!permitted()||!acceptsRoute()){
+                done("Stopped before "+step.target.label);return;
+            }
+            service.buddyPhase("Running reviewed plan",ArrowIslandSessions.Phase.EXECUTING);
+            show(WakeFace.Phase.THINKING,(index+1)+"/"+route.size()+" · "+step.target.label);
+            service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            BuddyRoute.Watch watch=new BuddyRoute.Watch(step,SystemClock.elapsedRealtime());
+            long ticket=serial;
+            ui.postDelayed(()->observe(route,index,watch,ticket,null),450);
+        }catch(RuntimeException denied){done("Unable to open "+step.target.label);}
+    }
+    private void observe(BuddyRoute route,int index,BuddyRoute.Watch watch,long ticket,java.util.function.BooleanSupplier previous){
+        if(ticket!=serial||closed)return;
+        if(!permitted()||!acceptsRoute()){done("Verification stopped");return;}
+        WakeCommand step=route.step(index);
+        int id=PhoneAgentService.buddyForegroundWindow(step.target.pkg);
+        boolean listed=step.target==WakeCommand.Target.SPOTIFY||step.target==WakeCommand.Target.MAPS;
+        java.util.function.BooleanSupplier probe=previous==null && listed && id>=0 && !step.query.isEmpty()
+            ? PhoneAgentService.routeResultProbe(step.target.pkg,step.query,id):previous;
+        boolean matched=probe!=null?probe.getAsBoolean():id>=0 && step.target==WakeCommand.Target.YOUTUBE && !step.query.isEmpty()
+            && PhoneAgentService.checkBuddySearch(step.query,verifySearch);
+        if(matched && PhoneAgentService.buddyForegroundWindow(step.target.pkg)!=id)id=-1;
+        switch(watch.sample(SystemClock.elapsedRealtime(),id,matched)){
+            case WAIT:
+                ui.postDelayed(()->observe(route,index,watch,ticket,probe),450);break;
+            case RECHECK:
+                show(WakeFace.Phase.RESULT,"Return to "+step.target.label+" · rechecking");
+                ui.postDelayed(()->observe(route,index,watch,ticket,null),900);break;
+            case END:
+                done("Stopped · cannot verify "+step.target.label);break;
+            case UNVERIFIED:
+                done(step.target.label+" opened · check results");break;
+            case VERIFIED:
+                if(index+1==route.size())done("Plan verified");
+                else if(PhoneAgentService.buddyForegroundWindow(step.target.pkg)==id)dispatch(route,index+1);
+                else done("Window changed · stopped");
+                break;
+        }
     }
     private void offerRead(AgentBuddyScreen.Question question){
         ui.removeCallbacksAndMessages(null);
@@ -310,6 +395,12 @@ final class WakeBuddy implements AutoCloseable {
                     if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())){done("Conversation ended");return;}
                     if((topic||conversation.following())&&mediaPlaying()){
                         done("Media playing · Tap to speak");return;
+                    }
+                    if(!topic && BuddyRoute.compound(wordsHeard)){
+                        BuddyRoute route=BuddyRoute.spoken(wordsHeard);
+                        if(route==null)done("Try Open Chrome then open Maps");
+                        else reviewRoute(route,next);
+                        return;
                     }
                     AgentBuddyScreen.Question question=topic?null:AgentBuddyScreen.parse(wordsHeard);
                     if(question!=null){offerRead(question);return;}

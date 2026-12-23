@@ -916,6 +916,28 @@ class PhoneAgentService : AccessibilityService() {
                 id
             }.getOrDefault(-1)
         }
+        // Created only during an approved sequence. Keep a local witness for the
+        // same app and window, and never return screen contents to the planner.
+        @JvmStatic fun routeResultProbe(pkg:String,query:String,window:Int):java.util.function.BooleanSupplier? {
+            val service=live ?: return null
+            if(pkg !in AgentSearchResultCheck.supported || !Policy.permittedQuery(query) ||
+                window<0 || buddyForegroundWindow(pkg)!=window)return null
+            val epoch=service.readEpoch
+            val start=service.now()
+            var proof:AgentSearchResultCheck?=null
+            return java.util.function.BooleanSupplier {
+                runCatching {
+                    if(live!==service || epoch!=service.readEpoch || service.now()-start !in 1..4000 ||
+                        buddyForegroundWindow(pkg)!=window)return@runCatching false
+                    val page=AgentScreen.scan({AgentScreen.focused(service,pkg)?.takeIf{it.windowId==window}},
+                        pkg,{AgentScreen.windowContext(service,pkg)?.takeUnless{it.multiWindow||it.keyboardVisible}})
+                        ?: return@runCatching false
+                    val check=proof ?: AgentSearchResultCheck(pkg,window,page.frame,query,start).also{proof=it}
+                    check.sample(page,service.now())==AgentSearchResultCheck.Result.MATCH &&
+                        live===service && epoch==service.readEpoch && buddyForegroundWindow(pkg)==window
+                }.getOrDefault(false)
+            }
+        }
         @JvmStatic fun canCheckYouTube(): Boolean {
             val service = live ?: return false
             return runCatching {
