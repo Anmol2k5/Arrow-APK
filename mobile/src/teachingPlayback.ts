@@ -47,7 +47,7 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
       if(closed||epoch!==g||frame.status!=='startingVoice')return;
       origin=time();update({timeMs:0,status:'playing'});
     },(start,end)=>{
-      if(closed||epoch!==g||frame.status!=='playing'||utteranceDone)return;
+      if(closed||epoch!==g||!['playing','waitingVoice'].includes(frame.status)||utteranceDone)return;
       const length=beats[index].caption.length;
       if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>length||
          (frame.word && start<frame.word[0]))return;
@@ -59,7 +59,15 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
     },speed).then(result=>{
       if(closed||epoch!==g)return;
       if(result!=='done'||frame.status==='startingVoice'){reject();return;}
-      if(wordCeiling!==null){wordCeiling=null;origin=time()-frame.timeMs/speed;}
+      // Some engines emit only the first few ranges. Bound the remaining
+      // animation after native completion instead of replaying seconds of silence.
+      if(wordCeiling!==null){
+        wordCeiling=null;
+        const tail=Math.max(frame.timeMs,duration()-250*speed);
+        origin=time()-tail/speed;
+        delete frame.word;
+        update({timeMs:tail});
+      }
       utteranceDone=true;if(frame.status==='waitingVoice')tick();
     },reject);}catch{reject();}
   }

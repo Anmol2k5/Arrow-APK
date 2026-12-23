@@ -7,7 +7,7 @@ import { requestTeachingLesson, teachingRequestText, type TeachingLesson } from 
 import type { DrawingScene } from './drawingScene';
 import { TeachButton } from './TeachingControls';
 import type { TeachingLanguage } from './teachingPlayback';
-type Form={topic:string;url:string;token:string;provider:AssistantProvider;context?:string;board?:DrawingScene};
+type Form={flow?:boolean;topic:string;url:string;token:string;provider:AssistantProvider;context?:string;board?:DrawingScene};
 type Review=Form&{locale:TeachingLanguage;prompt:string;endpoint:string};
 const initial:Form={topic:'',url:'',token:'',provider:'openai'};
 export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onClose}:{
@@ -38,7 +38,7 @@ export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onC
       const f=latest.current,endpoint=assistantChatEndpoint(f.url),token=f.token.trim();
       if(!/^[A-Za-z0-9_-]{32,128}$/.test(token)||/^(?:sk-|AIza[A-Za-z0-9_-]{35}$|gh[pousr]_|github_pat_)/.test(token))
         throw Error('Enter a relay access token, not a provider API key.');
-      const r:Review={...f,locale,token,endpoint,prompt:teachingRequestText(f.topic,locale,f.context,f.board)};
+      const r:Review={...f,locale,token,endpoint,prompt:teachingRequestText(f.topic,locale,f.context,f.board,f.flow)};
       approved.current=r;setReview(r);setNotice('');
     }catch(e){setNotice(e instanceof Error?e.message:'Check your topic and relay settings.');}
   }
@@ -46,10 +46,10 @@ export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onC
     if(!alive.current||AppState.currentState!=='active'||r!==approved.current||flight.current||locale!==r.locale)return;
     if(r.board&&r.board!==diagram)return;
     try {
-      if(teachingRequestText(r.topic,r.locale,r.context,r.board)!==r.prompt)return;
+      if(teachingRequestText(r.topic,r.locale,r.context,r.board,r.flow)!==r.prompt)return;
     } catch { cancel();setReview(null);setNotice('The drawing changed. Review it again.');return; }
     approved.current=null;const abort=new AbortController();flight.current=abort;setBusy(true);setNotice('');
-    try{const lesson=await requestTeachingLesson({topic:r.topic,context:r.context,board:r.board,locale:r.locale,endpoint:r.endpoint,
+    try{const lesson=await requestTeachingLesson({topic:r.topic,flow:r.flow,context:r.context,board:r.board,locale:r.locale,endpoint:r.endpoint,
       provider:r.provider,token:r.token,signal:abort.signal,approved:true});
       if(alive.current&&flight.current===abort&&AppState.currentState==='active')onLesson(lesson);
     }catch{if(alive.current&&flight.current===abort)setNotice('No playable lesson was returned. Check your relay or try a narrower topic. The previous board is unchanged.');}
@@ -62,6 +62,7 @@ export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onC
     {!review?<>
       <TextInput style={input} accessibilityLabel="Teaching topic or question" placeholder={contextCaption?'What would you like to understand?':'e.g. Why do seasons change?'}
         placeholderTextColor={c.muted} multiline maxLength={280} value={form.topic} onChangeText={topic=>edit({topic})}/>
+      <TeachButton label="Build a step-by-step flowchart" selected={!!form.flow} onPress={()=>edit({flow:!form.flow})}/>
       {contextCaption&&<><Text style={{color:c.text}}>Current caption: {contextCaption}</Text>
         <TeachButton label={form.context?'Remove caption from request':'Include this caption in request'} selected={!!form.context}
           onPress={()=>edit({context:form.context?undefined:contextCaption.slice(0,320)})}/></>}

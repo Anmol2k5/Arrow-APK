@@ -69,3 +69,11 @@ test('narration rate follows the drawing and single-step replay waits for speech
  finish('done');await Promise.resolve();
  assert.deepEqual(p.get(),{index:0,timeMs:1200,status:'paused'});
 });
+
+test('a TTS engine that stops sending ranges leaves at most 250 ms of ink after completion',async()=>{
+ const {p,calls,advance}=setup();
+ p.play(true);calls[0].start();calls[0].range(0,1);advance(2500);
+ assert.equal(p.get().timeMs,400);
+ calls[0].done('done');await Promise.resolve();advance(255);
+ assert.equal(p.get().index,1);
+});

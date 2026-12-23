@@ -1,3 +1,4 @@
+import { motionLesson } from './motionLesson';
 import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, Platform, Pressable, Text, TextInput, View } from 'react-native';
@@ -124,9 +125,10 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
           if(savedRef?.id===id&&savedRef.savedAt===savedAt)setSavedName(name);
           setLast(prev=>prev?.ref?.id===id&&prev.ref.savedAt===savedAt?{...prev,name}:prev);
         }}}/>:
+        <><TeachButton label="Velocity, integrals and gravity" onPress={()=>{if(foreground()){remember();switchTo(motionLesson(language),"diagram");}}}/>
         <DiagramBuilder active={active} buttonLabel="Open as offline lesson" onInsert={(_scene,next,spokenLocale)=>{
           if(foreground()){remember();switchTo(next,'diagram',0,null,spokenLocale);}
-        }}/>}
+        }}/></>}
       <TeachButton label="Return to lesson" onPress={()=>setLocalPanel(null)}/>
     </>:<>
       <Text style={{color:c.accent,fontWeight:'700',letterSpacing:1}}>{savedName?'SAVED LESSON':source==='ai'?'AI-GENERATED LESSON':'OFFLINE LESSON'} · STEP {i+1} OF {lesson.steps.length}</Text>

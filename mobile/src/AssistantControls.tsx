@@ -127,6 +127,7 @@ export function AssistantControls({ active, onPhoneAgent, onVoice }: {
         {Object.prototype.hasOwnProperty.call(labels, wake.state) ? labels[wake.state] : 'Wake word status is unavailable.'}
       </Text>
     </>}
+    {!!note && <Text testID="arrow-stop-feedback" accessibilityLiveRegion="polite" style={{ color: colors.text }}>{note}</Text>}
     <View style={styles.row}>
       {wake?.available && native?.manageBuddyShortcuts && <Pressable accessibilityRole="button" style={[styles.button,{backgroundColor:colors.soft}]}
         onPress={()=>void native.manageBuddyShortcuts?.().then(ok=>{if(!ok)setNote('Open Arrow to manage shortcuts.');},()=>setNote('Shortcuts are unavailable.'))}>
@@ -135,7 +136,6 @@ export function AssistantControls({ active, onPhoneAgent, onVoice }: {
       {wake?.available && btn('Set up Hey Arrow', 'setup')}
       {btn('Emergency Stop', 'stop')}
     </View>
-    {!!note && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>{note}</Text>}
   </View>;
 }
 

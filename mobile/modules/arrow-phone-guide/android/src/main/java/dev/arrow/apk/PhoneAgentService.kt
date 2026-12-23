@@ -375,6 +375,28 @@ class PhoneAgentService : AccessibilityService() {
             assistOnly()
             discover("Assist enabled. Review each step before Arrow acts. ")
         }
+        val feedback=TextView(this).apply {
+            setTextColor(Color.WHITE)
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        body.addView(feedback)
+        option("Why this step?"){
+            feedback.text=when {
+                !proposal.advances -> "This brings the requested control into view. The original step stays pending."
+                step.verb=="type" -> "The search field needs the exact words from your plan. I check the match locally."
+                step.verb=="tap" -> "This opens or selects the requested control. I check the resulting screen before continuing."
+                else -> "Scrolling reveals more of the list. I check whether its contents moved."
+            }
+        }
+        option("What comes next?"){
+            feedback.text=run.steps.getOrNull(run.index+(if(proposal.advances)1 else 0))?.let {
+                when(it.verb){
+                    "type" -> "Next, enter your planned search words."
+                    "tap" -> "Next, look for the planned button. I’ll highlight it when available."
+                    else -> "Next, scroll through the list."
+                }
+            } ?: "This is the final step. Check the result in the app."
+        }
         option("End live hints"){stopTutor();discover()}
         if(spokenHints){
             tutorVoice=AgentTutorVoice(main).also{voice->
@@ -389,6 +411,11 @@ class PhoneAgentService : AccessibilityService() {
             guard {
                 val fresh=AgentScreen.scan(this,pkg)
                 when(val result=watcher.sample(fresh,now())){
+                    AgentTutor.Result.CORRECT_SEARCH -> {
+                        val message="Search text differs. Edit it to match the planned words. I’ll check again."
+                        if(feedback.text.toString()!=message)feedback.text=message
+                        main.postDelayed({tick()},500)
+                    }
                     AgentTutor.Result.WAIT -> main.postDelayed({tick()},500)
                     AgentTutor.Result.CLOSED,AgentTutor.Result.CHECK_DESTINATION -> {
                         stopTutor()

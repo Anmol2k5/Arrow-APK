@@ -10,7 +10,7 @@ internal class AgentTutor(
     private val goal:AgentStep?,
     private val next:AgentStep?
 ) {
-    enum class Result { WAIT, VERIFIED, NEXT_VISIBLE, CHECK_DESTINATION, CLOSED }
+    enum class Result { WAIT, CORRECT_SEARCH, VERIFIED, NEXT_VISIBLE, CHECK_DESTINATION, CLOSED }
     private var last:Policy.Page?=null
     private var closed=false
     private var polls=0
@@ -28,6 +28,20 @@ internal class AgentTutor(
             return finish(Result.CLOSED)
         last=page
         if(prev==null || page.time-prev.time !in 250L..1800L)return Result.WAIT
+        // A stable mismatch can be corrected without losing the current step.
+        // Never echo the entered text or label a partial prefix as an error.
+        val step=proposal.step
+        if(step.verb=="type"){
+            fun field(p:Policy.Page)=p.nodes.singleOrNull{it.edit}?.takeIf {
+                it.enabled && !it.unsafe && it.kind==Policy.Role.SEARCH_FIELD
+            }
+            val a=field(prev)
+            val b=field(page)
+            val value=b?.value
+            if(a!=null && b!=null && a.path==b.path && b.path==field(before)?.path &&
+                !value.isNullOrBlank() && value==a.value && value!=field(before)?.value &&
+                !step.text.startsWith(value))return Result.CORRECT_SEARCH
+        }
         // The same proof as Assist, over a rolling pair. A person may need more than
         // four seconds to act. No earlier approval or execution ticket is retained.
         val proof=AgentActionProof(before,proposal.index,proposal.step,prev.time-1,
