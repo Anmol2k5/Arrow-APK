@@ -3,13 +3,14 @@ import {AppState,Platform,Pressable,StyleSheet,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={supported:boolean;speech:boolean;running:boolean;state:string;message?:string;followUp?:boolean;canVerify?:boolean};
-type Bridge={setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
+type Status={supported:boolean;speech:boolean;running:boolean;state:string;message?:string;followUp?:boolean;canVerify?:boolean;screenReady?:boolean};
+type Bridge={openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
 export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>void;tools:boolean;toggle:()=>void}){
   const {colors:c}=useArrowTheme();
   const [info,setInfo]=useState<Status>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [help,setHelp]=useState(false);
   const [verify,setVerify]=useState(false),[nextTurn,setNextTurn]=useState(false);
   const epoch=useRef(0),lock=useRef(false);
   async function refresh(){
@@ -90,6 +91,18 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
       <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Keep talking · On':'Keep talking · Off'}</Text>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>{info.followUp?'Turn off':'Turn on for this session'}</Text>
     </Pressable>}
+    {!!supported&&info?.speech&&<>
+      <Pressable accessibilityRole="button" accessibilityState={{expanded:help}} style={s.link} onPress={()=>setHelp(!help)}>
+        <Text style={{color:c.accent,fontWeight:'600'}}>Screen help</Text>
+      </Pressable>
+      {help&&<>
+        <Text style={[s.hint,{color:c.muted}]}>In a supported app, ask Buddy “Where is Search?” or “Describe this screen”. Tap the prompt to allow 10 seconds of on-device reading. Tap the face to cancel.</Text>
+        {!info.screenReady&&<Pressable style={s.link} accessibilityRole="button"
+          onPress={()=>void bridge?.openAgentSettings().catch(()=>setError('Open Accessibility settings and enable Arrow Phone Agent.'))}>
+          <Text style={{color:c.accent}}>Enable Arrow Phone Agent</Text>
+        </Pressable>}
+      </>}
+    </>}
     <View style={s.actions}>
       {!!supported&&<Pressable accessibilityRole="button" style={s.link} onPress={chat}><Text style={{color:c.accent,fontWeight:'600'}}>Chat</Text></Pressable>}
       <Pressable accessibilityRole="button" accessibilityState={{expanded:tools}} style={s.link} onPress={toggle}>

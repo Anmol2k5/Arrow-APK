@@ -35,7 +35,7 @@ internal class PairingOutline(private val main: Handler) {
   }
 
   fun show(context: Context, display: Display, bounds: Pixels, pointer: Boolean=false,
-           verb: String="", windowId: Int=-1, stillCurrent: () -> Boolean) {
+           verb: String="", windowId: Int=-1, shape: InkShape?=null, stillCurrent: () -> Boolean) {
     clear()
     try {
       if (!stillCurrent()) return
@@ -48,7 +48,19 @@ internal class PairingOutline(private val main: Handler) {
         AgentPointerMotion.create(bounds, screen.width(), screen.height(), density, verb,
             ValueAnimator.areAnimatorsEnabled(), scope, SystemClock.elapsedRealtime(), last) ?: return
       } else null
-      val view = if (movement!=null) CursorView(ui,movement,density) else View(ui).apply {
+      val region = if (shape==null) null else {
+        val pad = ((if(shape==InkShape.POINT) 96 else 20)*density).roundToInt()
+        val frame = manager.maximumWindowMetrics.bounds
+        android.graphics.Rect(bounds.left-pad,bounds.top-pad,bounds.right+pad,bounds.bottom+pad)
+          .apply { if(!intersect(frame))return }
+      }
+      val view = if (shape!=null && region!=null) {
+        val target=android.graphics.Rect(bounds.left,bounds.top,bounds.right,bounds.bottom)
+        target.offset(-region.left,-region.top)
+        GuideInk(ui).also {
+          if(!it.drawMark(shape,target,android.graphics.Rect(0,0,region.width(),region.height())))return
+        }
+      } else if (movement!=null) CursorView(ui,movement,density) else View(ui).apply {
         background = GradientDrawable().apply {
           setColor(Color.TRANSPARENT)
           cornerRadius = 10f * density
@@ -57,7 +69,7 @@ internal class PairingOutline(private val main: Handler) {
       }
       view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
       view.importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
-      val viewport = movement?.viewport ?: bounds
+      val viewport = region?.let { Pixels(it.left,it.top,it.right,it.bottom) } ?: movement?.viewport ?: bounds
       val params = LayoutParams(
         viewport.right - viewport.left, viewport.bottom - viewport.top, LayoutParams.TYPE_APPLICATION_OVERLAY,
         LayoutParams.FLAG_NOT_TOUCHABLE or LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or

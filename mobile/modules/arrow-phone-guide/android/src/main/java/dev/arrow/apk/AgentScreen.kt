@@ -38,7 +38,7 @@ internal object AgentScreen {
 
     fun scan(service:AccessibilityService,pkg:String)=scan({focused(service,pkg)},pkg,{windowContext(service,pkg)})
     fun scan(source:()->Info?,pkg:String,context:()->Policy.WindowContext?={Policy.WindowContext()},
-             action:((Policy.Page,List<Info>)->Unit)?=null):Policy.Page? {
+             guideActive:(()->Boolean)?=null, action:((Policy.Page,List<Info>)->Unit)?=null):Policy.Page? {
         if(!Policy.allowedPackage(pkg))return null
         val started=SystemClock.elapsedRealtime()
         val windowContext=context() ?: return null
@@ -57,6 +57,12 @@ internal object AgentScreen {
             val rect=Rect().also(n::getBoundsInScreen)
             val rawId=n.viewIdResourceName.orEmpty().substringAfterLast('/')
             // Do not truncate a private/oversized description into a seemingly safe label.
+            if(guideActive!=null){
+                if(!guideActive())return false
+                // A search input can be located by metadata, never by its contents.
+                if(isGuideField(n.className?.toString(),rawId,n.inputType) &&
+                    !(n.isEditable && Policy.searchField(listOf(rawId,n.hintText?.toString().orEmpty()))))return false
+            }
             val sourceHints=listOfNotNull(n.hintText,n.contentDescription)
             val oversized=rawId.length>80 || sourceHints.any{it.length>80}
             val id=Policy.resourceId(rawId).orEmpty()
@@ -66,7 +72,7 @@ internal object AgentScreen {
             val edit=n.isEditable
             if(edit && !Policy.searchField(meta))return false
             if(n.isVisibleToUser && rect.intersect(frame)){
-                val sourceText=n.text
+                val sourceText=if(guideActive!=null && edit)null else n.text
                 val longText=sourceText!=null && sourceText.length>80
                 val text=sourceText?.takeUnless{longText}?.toString().orEmpty()
                 if(Policy.sensitive(text))return false

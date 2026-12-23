@@ -17,7 +17,7 @@
     },
     "android": {
       "package": "com.arrowcompanion.apk",
-      "versionCode": 12,
+      "versionCode": 13,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",

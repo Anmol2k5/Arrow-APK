@@ -86,13 +86,15 @@ class PhoneAgentService : AccessibilityService() {
         if(!transition && event.packageName?.toString()!=pkg)return
         visualRevision.changed(generation,event.windowId,transition)
     }
-    override fun onInterrupt(){ end("Interrupted") }
+    private var readEpoch=0L
+    override fun onInterrupt(){ readEpoch++;end("Interrupted") }
     override fun onUnbind(intent:Intent?):Boolean {
         detach()
         return super.onUnbind(intent)
     }
     override fun onDestroy(){ detach();super.onDestroy() }
     private fun detach(){
+        readEpoch++
         end("Service disconnected")
         if(live===this)live=null
     }
@@ -749,7 +751,28 @@ class PhoneAgentService : AccessibilityService() {
                 }
             }
         }
-        fun stop(){live?.end("Stopped")}
+        fun stop(){live?.apply { readEpoch++;end("Stopped") }}
+        @JvmStatic fun buddyConnected()=live!=null
+        @JvmStatic @JvmName("offerBuddyRead") internal fun offerBuddyRead(question:AgentBuddyScreen.Question):AgentBuddyRead? {
+            val service=live ?: return null
+            return runCatching {
+                if(Looper.myLooper()!=Looper.getMainLooper() || !service.allowed() || service.plan!=null)return null
+                // Only the active package and window identity are needed before approval.
+                val root=service.getRootInActiveWindow(0) ?: return null
+                val app=root.packageName?.toString() ?: return null
+                if(!Policy.allowedPackage(app) || app.length>90)return null
+                val flags=service.packageManager.getApplicationInfo(app,0).flags
+                if(flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0)return null
+                val window=root.windowId
+                if(AgentScreen.focused(service,app)?.windowId!=window)return null
+                val epoch=++service.readEpoch
+                val generation=service.generation
+                AgentBuddyRead(service,app,window,question){
+                    live===service && service.readEpoch==epoch && service.plan==null &&
+                        service.generation==generation && service.allowed()
+                }
+            }.getOrNull()
+        }
         internal fun begin(activity:Activity,intent:Intent,json:String,mode:String="assist",planner:AgentRouteClient?=null):Boolean {
             if(mode!="assist" && mode!="guide" && mode!="automatic")return false
             val service=live ?: return false

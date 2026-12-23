@@ -84,3 +84,13 @@ SOFTWARE.
 
 See [the design-only reference audit](docs/reference-integration.md). No new
 third-party source or assets were bundled in this continuation.
+
+## Buddy screen help
+
+[Freedive cb670de](https://github.com/LarryWg/freedive/tree/cb670de257fc8ce84e62dd7118159d6c2af85426)
+by Larry Wang, copyright © 2026, MIT. Arrow adapts the field and label filters
+from `src/assistant/kotlin/dev/freedive/GuideLabels.kt`, the targeted command
+parser from `src/main/kotlin/dev/freedive/GuideMarks.kt` and the path geometry
+and animation in `src/main/kotlin/dev/freedive/GuideInk.kt`. The local files are
+`AgentGuideLabels.kt` and `AgentGuideInk.kt`. Arrow omits practice drawings and
+uses a round pen tip. The full MIT notice ships in the Android assets linked above.

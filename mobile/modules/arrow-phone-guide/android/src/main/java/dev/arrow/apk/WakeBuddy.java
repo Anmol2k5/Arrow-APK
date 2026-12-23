@@ -21,6 +21,8 @@ final class WakeBuddy implements AutoCloseable {
     private final WakeFace face;
     private final WakeDock dock;
     private SpeechRecognizer speech;
+    private AgentBuddyRead reader;
+    private boolean awaitingRead;
     private Runnable resume;
     private boolean closed,firstTurn=true;
     private final BroadcastReceiver screenOff=new BroadcastReceiver(){
@@ -67,7 +69,10 @@ final class WakeBuddy implements AutoCloseable {
         stop.setOnClickListener(v->WakeService.stop(owner));
         bar.addView(stop);
         View.OnClickListener activate=v->{if(resume!=null)done("Cancelled");else if(!closed)owner.tapToSpeak();};
-        chip.setOnClickListener(activate);
+        chip.setOnClickListener(v->{
+            if(awaitingRead)approveRead();
+            else activate.onClick(v);
+        });
         face.setOnClickListener(activate);
         WindowManager.LayoutParams lp=new WindowManager.LayoutParams(-2,-2,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -112,9 +117,41 @@ final class WakeBuddy implements AutoCloseable {
         if(old!=null)try{old.destroy();}catch(RuntimeException ignored){}
         WakeMic.releaseExternal(this);
     }
+    private void clearRead(){
+        awaitingRead=false;
+        chip.setEnabled(true);
+        if(reader!=null){reader.close();reader=null;}
+    }
+    private void offerRead(AgentBuddyScreen.Question question){
+        ui.removeCallbacksAndMessages(null);
+        release();
+        if(!PhoneAgentService.buddyConnected()){done("Enable Phone Agent in Arrow");return;}
+        reader=PhoneAgentService.offerBuddyRead(question);
+        if(reader==null){done("Screen unavailable or restricted");return;}
+        show(WakeFace.Phase.RESULT,reader.getPkg()+"\nRead controls locally for 10s?\nTap here to allow");
+        // A pending tap on the former Cancel caption cannot grant access.
+        chip.cancelPendingInputEvents();
+        chip.setEnabled(false);
+        ui.postDelayed(()->{chip.setEnabled(true);awaitingRead=true;},650);
+        ui.postDelayed(()->done("Screen request expired"),12000);
+    }
+    private void approveRead(){
+        awaitingRead=false;
+        final AgentBuddyRead request=reader;
+        if(request==null||!permitted()||bar.getDisplay()==null){done("Screen request cancelled");return;}
+        ui.removeCallbacksAndMessages(null);
+        show(WakeFace.Phase.THINKING,"Reading · Tap to end");
+        request.start(bar.getDisplay(),()->reader==request && permitted(),
+            answer->show(WakeFace.Phase.RESULT,answer+"\nLive · Tap to end"),
+            reason->{
+                if(reader!=request||closed)return;
+                clearRead();
+                done(reason);
+            });
+    }
     private void done(String message){
         if(closed||resume==null)return;
-        serial++;ui.removeCallbacksAndMessages(null);release();
+        serial++;ui.removeCallbacksAndMessages(null);clearRead();release();
         Runnable next=resume;resume=null;
         conversation.clear();
         service.reportBuddy(message);
@@ -200,6 +237,8 @@ final class WakeBuddy implements AutoCloseable {
                     if((topic||conversation.following())&&mediaPlaying()){
                         done("Media playing · Tap to speak");return;
                     }
+                    AgentBuddyScreen.Question question=topic?null:AgentBuddyScreen.parse(wordsHeard);
+                    if(question!=null){offerRead(question);return;}
                     if(!topic&&WakeCommand.needsTopic(wordsHeard)){
                         release();ui.removeCallbacksAndMessages(null);
                         show(WakeFace.Phase.PREPARING,"What to search?");
@@ -281,7 +320,7 @@ final class WakeBuddy implements AutoCloseable {
     }
     @Override public void close(){
         if(closed)return;
-        closed=true;conversation.clear();serial++;resume=null;ui.removeCallbacksAndMessages(null);release();
+        closed=true;clearRead();conversation.clear();serial++;resume=null;ui.removeCallbacksAndMessages(null);release();
         try{service.unregisterReceiver(screenOff);}catch(IllegalArgumentException ignored){}
         dock.close();
         try{wm.removeViewImmediate(bar);}catch(RuntimeException ignored){}

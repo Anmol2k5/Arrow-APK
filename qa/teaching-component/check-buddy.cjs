@@ -3,9 +3,10 @@ const root=path.resolve(__dirname,'../..'), ts=require(root+'/mobile/node_module
 const React=require('react'),R=require('react-test-renderer');globalThis.IS_REACT_ACT_ENVIRONMENT=true;
 for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText,file);
 const rn={Platform:{OS:'android'},AppState:{currentState:'active'},StyleSheet:{create:x=>x},View:'View',Text:'Text',Pressable:'Pressable'};
-let starts=0,stops=0,tools=0,setup=0;
+let settings=0,starts=0,stops=0,tools=0,setup=0;
 let status={supported:true,canVerify:true,speech:true,running:false,state:'off'};
 const guide={
+  async openAgentSettings(){settings++;},
   async setBuddyFollowUp(enabled){status.followUp=enabled;return true;},
   async buddyStatus(){return {...status};},
   async startBuddy(verify,follow){starts++;assert.equal(verify,starts===2);assert.equal(follow,starts===2);status.running=true;status.state='command';return 'started';},
@@ -31,6 +32,7 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
  });
  try{
    await render();assert.equal(starts,0);
+   await press('Screen help');assert.equal(settings,0);await press('Enable Arrow Phone Agent');assert.equal(settings,1);
    await press('Phone tools');assert.equal(tools,1);
    await press('Start');assert.equal(starts,1);
    const follow=()=>ui.root.findByProps({accessibilityRole:'switch'});

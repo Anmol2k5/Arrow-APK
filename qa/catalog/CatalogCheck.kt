@@ -26,6 +26,10 @@ object CatalogCheck {
                 ui.rootInActiveWindow?.takeIf { it.packageName?.toString()==pkg }
             }
             val first=awaitPage(source,pkg){page -> page.targets.any {it.label=="Browse books"}}
+            val where=checkNotNull(AgentBuddyScreen.parse("Circle Browse books"))
+            val initialRead=checkNotNull(AgentScreen.scan(source,pkg,guideActive={true}))
+            check(AgentBuddyScreen.answer(initialRead,where)?.box!=null)
+            check(AgentScreen.scan(source,pkg,guideActive={false})==null)
             val reviewed=first.targets.indexOfFirst{it.label=="Browse books"}
             check(reviewed>=0)
             clickFixtureControl(source,"Switch layout")
@@ -33,6 +37,7 @@ object CatalogCheck {
                 page.nodes.count {it.labels.contains("Browse books")} >= 2
             }
             check(ambiguous.targets.none {it.label=="Browse books"}){"Duplicate became actionable"}
+            check(AgentBuddyScreen.answer(ambiguous,where)?.box==null)
             var consumed=false
             check(!AgentScreen.perform(source,first,reviewed,AgentStep("tap","Browse books","")){
                 consumed=true
@@ -160,6 +165,14 @@ object CatalogCheck {
             .getDisplay(android.view.Display.DEFAULT_DISPLAY)!!
         val overlay=context.createWindowContext(display,
             android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null)
+        val ink=GuideInk(overlay)
+        val area=android.graphics.Rect(0,0,1600,1600)
+        val target=android.graphics.Rect(600,600,1000,850)
+        for(shape in InkShape.entries){
+            check(ink.drawMark(shape,target,area))
+            ink.clear()
+            check(!ink.drawMark(shape,area,target))
+        }
         val face=WakeFace(overlay)
         face.layout(0,0,104,104)
         val image=android.graphics.Bitmap.createBitmap(104,104,android.graphics.Bitmap.Config.ARGB_8888)
