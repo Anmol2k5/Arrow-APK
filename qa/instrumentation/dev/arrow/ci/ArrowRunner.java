@@ -120,11 +120,11 @@ public final class ArrowRunner extends Instrumentation {
         awaitVisible("Open teaching whiteboard", true, true);
         awaitVisible("Play silently", true, true);
         awaitVisible("Pause lesson", true, true);
-        awaitVisible("Play silently", false, true);
+        awaitVisible("Paused", false, true);
         awaitVisible("Show completed drawing", true, true);
         awaitVisible("Replay this step", true, true);
         awaitVisible("Pause lesson", true, true);
-        awaitVisible("Play silently", false, true);
+        awaitVisible("Paused", false, true);
     }
 
     private AccessibilityNodeInfo scrollContainer(AccessibilityNodeInfo node,int depth) {

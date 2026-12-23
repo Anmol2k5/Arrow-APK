@@ -131,6 +131,17 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
     </>:<>
       <Text style={{color:c.accent,fontWeight:'700',letterSpacing:1}}>{savedName?'SAVED LESSON':source==='ai'?'AI-GENERATED LESSON':'OFFLINE LESSON'} · STEP {i+1} OF {lesson.steps.length}</Text>
       <Text accessibilityRole="header" style={{...text,fontSize:22,fontWeight:'700'}}>{savedName??lesson.title}</Text>
+      {/* Keep playback controls in a stable location above animated content. The
+          pause control remains mounted as captions/steps change, including on
+          compact screens and with accessibility focus. */}
+      <View style={row}>
+        <TeachButton label="Play silently" primary disabled={run} onPress={()=>{if(foreground()){setInk(false);clock.current?.play(false,language,speed);}}}/>
+        <TeachButton label="Pause lesson" primary disabled={!run} onPress={()=>clock.current?.pause()}/>
+        <TeachButton label="Play with narration" disabled={run} onPress={()=>{if(foreground()){setInk(false);clock.current?.play(true,language,speed);}}}/>
+      </View>
+      <View style={row}><TeachButton label="Replay this step" onPress={()=>{select(i);if(foreground())clock.current?.play(false,language,speed,true);}}/>
+        <TeachButton label="Show completed drawing" disabled={beatDone&&!run} onPress={()=>select(i,duration)}/></View>
+      <Text accessibilityLiveRegion="polite" style={body}>{status}</Text>
       <View style={{width:'100%',aspectRatio:16/9,overflow:'hidden',borderRadius:12}}>
         <DrawingBoard scene={step.scene} timeMs={drawingClock}/>
         <TeachingInkOverlay key={i} enabled={ink&&!run} color={c.accent} lines={markings}
@@ -138,7 +149,6 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
       </View>
       <Text selectable accessibilityLabel={'Caption, step '+(i+1)+': '+step.caption} style={{...text,fontSize:17,lineHeight:24}}>{frame.word ? <>{step.caption.slice(0,frame.word[0])}<Text style={{fontWeight:'bold',color:c.accent}}>{step.caption.slice(frame.word[0],frame.word[1])}</Text>{step.caption.slice(frame.word[1])}</> : step.caption}</Text>
       <DrawingDescription scene={step.scene} timeMs={drawingClock}/>
-      <Text accessibilityLiveRegion="polite" style={body}>{status}</Text>
       <Pressable accessibilityRole="adjustable" accessibilityLabel="Step drawing position" accessibilityHint="Adjust by a quarter step or tap the timeline to seek."
         accessibilityValue={{min:0,max:100,now:Math.round(100*frame.timeMs/duration),text:Math.round(100*frame.timeMs/duration)+' percent'}}
         accessibilityActions={[{name:'increment'},{name:'decrement'}]}
@@ -149,11 +159,6 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
           <View style={{height:7,borderRadius:4,width:(Math.min(100,frame.timeMs/duration*100)+'%') as `${number}%`,backgroundColor:activeColor}}/>
         </View>
       </Pressable>
-      <View style={row}>{run?<TeachButton label="Pause lesson" primary onPress={()=>clock.current?.pause()}/>:<>
-        <TeachButton label="Play silently" primary onPress={()=>{if(foreground()){setInk(false);clock.current?.play(false,language,speed);}}}/>
-        <TeachButton label="Play with narration" onPress={()=>{if(foreground()){setInk(false);clock.current?.play(true,language,speed);}}}/>
-      </>}<TeachButton label="Replay this step" onPress={()=>{select(i);if(foreground())clock.current?.play(false,language,speed,true);}}/>
-        <TeachButton label="Show completed drawing" disabled={beatDone&&!run} onPress={()=>select(i,duration)}/></View>
       <View style={row}>
         <TeachButton label="Replay step with narration" onPress={()=>{select(i);if(foreground())clock.current?.play(true,language,speed,true);}}/>
         <TeachButton label="Replay entire lesson" onPress={()=>{select(0);if(foreground())clock.current?.play(false,language,speed);}}/>

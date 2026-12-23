@@ -101,3 +101,21 @@ cannot be established from source or fixtures alone.
 - An optional system recognizer fallback requires separate explicit approval
   and an installed trusted speech service. Single utterance per tap; no
   continuous provider mic, no silent retry and no persisted permission.
+
+## CI follow-up
+
+Initial v14 commit cdd1945369a36169843d5e277d5b041981797029:
+ARM64 Base, Nano and Overlay assembly, APK verification and upload passed
+(run 51266616291). Overlay emulator passed; Base emulator failed instrumentation
+at "Could not activate Pause lesson" (run 51266616142, job 158361164244).
+All twelve Base Maestro flows and the separate emulated front-camera test
+passed. Independent system calculator unavailable on the emulator was not
+counted as passing. The logs do not establish whether the Pause control
+was absent, offscreen, or raced with playback completion.
+
+Follow-up makes Play, Pause, Replay and completion controls fixed, mounted
+above the animated board with explicit enabled states. The Android fixture
+must now observe the actual Paused status after each Pause action; the
+component fixture checks enabled-state transitions and actual drawing cursor.
+Updated component regression, TypeScript and all 322 app tests passed.
+The new commit still requires fresh ARM64 and emulator verification.
