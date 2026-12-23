@@ -48,3 +48,12 @@ Physical checks pending
 1. Open YouTube via Buddy, tap Buddy again within a minute and say “Search Ronnie Gaming”. With verification disabled, approve the visible destination and query. Confirm the actual result on the phone.
 2. Repeat with verification enabled and Phone Agent connected. Switch to another app during the countdown and check that no search starts.
 3. Try a delayed follow-up, a different explicit application, Stop and an expired preview. Check that no stale action runs.
+
+## Reviewed YouTube commands
+
+On the Overlay build, enable Phone Agent and start Buddy with local verification. These two commands use local accessibility metadata from the focused, signature-checked YouTube app. Each asks first to inspect the screen and then to approve the named action. The latter approval expires in 12 seconds and only applies to one click. The app re-scans before dispatch and looks for two matching destination samples afterwards. Stop cancels future work. It cannot undo a click already dispatched.
+
+* Say “Open his channel”, “Open the channel” or “Uska channel kholo” while the search results and query are visible. Arrow matches the visible query to a uniquely named channel control. It uses no remembered name, screenshots or remote model. Multiple results with identical labels, a video byline, an unrelated title and unsupported layouts should produce no tap.
+* Say “Play his latest video” or “Latest video chalao” while the channel header, selected Videos tab, selected Latest chip and top of the ordered video list are visible. The user must navigate to that view first. The target is the first identifiable video row, and the preview shows its title. Verification looks for the same title in the player and a pause control. This is UI evidence only. It cannot prove audio output.
+
+These are targeted follow-ups, separate from the general Device Engine adapter. The selectors in AgentChannel.kt are hypotheses covered by synthetic accessibility pages in AgentChannelTest.kt. Validate the IDs, roles and layout on a real YouTube installation before claiming device support. A different layout or a missing control should result in a refusal or unverified result. Exercise switching apps, changing the search, sorting by Popular, scrolling past the first row, pressing Stop and allowing the second preview to expire. Confirm no click is made on an unrelated screen.

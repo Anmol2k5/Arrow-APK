@@ -879,6 +879,40 @@ class PhoneAgentService : AccessibilityService() {
         main.postDelayed({tick()},240)
     }
 
+    /** Only reachable after a separate, visible, local read approval from Buddy. */
+    internal class ChannelReview(
+        private val owner: PhoneAgentService,
+        private val match: AgentChannel,
+        private val epoch: Long,
+        private val generation: Int
+    ) {
+        private val pkg = AgentBuddyProof.packageName
+        val name get() = match.name
+        private var acceptedAt: Long? = null
+
+        private fun current() = live === owner && owner.readEpoch == epoch &&
+            owner.generation == generation && owner.plan == null && canCheckYouTube() &&
+            buddyForegroundWindow(pkg) == match.before.window
+
+        fun approve(visible: java.util.function.BooleanSupplier): Boolean = runCatching {
+            if (!visible.asBoolean || !current() || !match.claim(owner.now())) return false
+            val step = AgentStep("tap", match.actionLabel, "")
+            val success = AgentScreen.perform({ AgentScreen.focused(owner,pkg) },match.before,
+                match.index,step,{ AgentScreen.windowContext(owner,pkg) }) {
+                visible.asBoolean && current() && owner.now()-match.before.time in 650L..11_999L
+            }
+            if (success) acceptedAt = owner.now()
+            success
+        }.getOrDefault(false)
+
+        fun verified(): Boolean = runCatching {
+            val start = acceptedAt ?: return false
+            if (owner.now()-start !in 0L..4_000L || !current()) return false
+            val page = AgentScreen.scan(owner,pkg) ?: return false
+            current() && match.verified(page,owner.now())
+        }.getOrDefault(false)
+    }
+
     companion object {
         private var live:PhoneAgentService?=null
         private var report=""
@@ -946,6 +980,20 @@ class PhoneAgentService : AccessibilityService() {
                 VoiceLaunchController.officialYouTube(service.packageManager)
             }.getOrDefault(false)
         }
+
+        @JvmStatic @JvmName("reviewChannel")
+        internal fun reviewChannel(window: Int, video: Boolean): ChannelReview? = runCatching {
+            val owner = live ?: return null
+            val pkg = AgentBuddyProof.packageName
+            if (window < 0 || buddyForegroundWindow(pkg) != window || !canCheckYouTube()) return null
+            val epoch = owner.readEpoch
+            val generation = owner.generation
+            val page = AgentScreen.scan(owner,pkg) ?: return null
+            val match = (if (video) AgentChannel.latest(page) else AgentChannel.match(page)) ?: return null
+            if (page.window != window || live !== owner || owner.readEpoch != epoch ||
+                owner.generation != generation || buddyForegroundWindow(pkg) != window) return null
+            ChannelReview(owner,match,epoch,generation)
+        }.getOrNull()
 
         @JvmStatic fun checkBuddySearch(query:String,sessionOptedIn:Boolean):Boolean {
             val service=live ?: return false

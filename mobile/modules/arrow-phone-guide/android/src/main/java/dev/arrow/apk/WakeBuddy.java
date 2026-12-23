@@ -289,6 +289,39 @@ final class WakeBuddy implements AutoCloseable {
                 break;
         }
     }
+    private void offerChannel(long ticket,boolean video){
+        ui.removeCallbacksAndMessages(null);
+        release();
+        if(!acceptsRoute()){done("Enable Phone Agent and restart Buddy with verification");return;}
+        int window=PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE);
+        if(window<0||!PhoneAgentService.canCheckYouTube()){done(video?"Show YouTube Videos · Latest":"Show YouTube results and hide keyboard");return;}
+        service.buddyPhase("Review local screen access",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt(video?"Tap here to read the YouTube Videos tab locally":"Tap here to read YouTube results locally",()->{
+            if(ticket!=serial||!permitted())return;
+            PhoneAgentService.ChannelReview review=PhoneAgentService.reviewChannel(window,video);
+            if(review==null){done(video?"Show Videos · Latest, scrolled to top":"No unique channel matching the search");return;}
+            routePrompt((video?"Tap to play and verify\n":"Tap here to open and verify channel\n")+review.getName(),()->{
+                if(ticket!=serial||!permitted())return;
+                service.buddyPhase(video?"Opening video":"Opening channel",ArrowIslandSessions.Phase.EXECUTING);
+                if(!review.approve(()->ticket==serial&&permitted()&&acceptsRoute())){
+                    done("Not verified · check YouTube");return;
+                }
+                show(WakeFace.Phase.THINKING,video?"Checking playback…":"Checking channel…");
+                service.buddyPhase(video?"Checking playback":"Checking channel",ArrowIslandSessions.Phase.VERIFYING);
+                checkChannel(review,ticket,SystemClock.elapsedRealtime(),video);
+            });
+        });
+    }
+    private void checkChannel(PhoneAgentService.ChannelReview review,long ticket,long started,boolean video){
+        ui.postDelayed(()->{
+            if(closed||ticket!=serial)return;
+            if(!permitted()||!acceptsRoute()||SystemClock.elapsedRealtime()-started>4000){
+                done(video?"Tap sent · playback unverified":"Tap sent · channel unverified");return;
+            }
+            if(review.verified()){done(video?"Playback verified":"Channel opened · "+review.getName());return;}
+            checkChannel(review,ticket,started,video);
+        },600);
+    }
     private void offerRead(AgentBuddyScreen.Question question){
         ui.removeCallbacksAndMessages(null);
         release();
@@ -421,6 +454,11 @@ final class WakeBuddy implements AutoCloseable {
                         if(route==null)done("Try Open Chrome then open Maps");
                         else reviewRoute(route,next);
                         return;
+                    }
+                    String phrase=WakeCommand.normalize(wordsHeard);
+                    boolean video=AgentChannel.playRequested(phrase);
+                    if(!topic&&(video||AgentChannel.requested(phrase))){
+                        offerChannel(ticket,video);return;
                     }
                     AgentBuddyScreen.Question question=topic?null:AgentBuddyScreen.parse(wordsHeard);
                     if(question!=null){offerRead(question);return;}
