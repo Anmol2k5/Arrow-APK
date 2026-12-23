@@ -76,7 +76,8 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
     {supported&&info?.speech&&!running&&!other&&!starting&&<>
       <Pressable accessibilityRole="switch" accessibilityState={{checked:nextTurn}} disabled={busy}
         onPress={()=>setNextTurn(!nextTurn)} style={s.link}>
-        <Text style={{color:c.accent}}>Listen for one follow-up · {nextTurn?'On':'Off'}</Text>
+        <Text style={{color:c.accent}}>Keep talking · {nextTurn?'On':'Off'}</Text>
+        {nextTurn&&<Text style={[s.hint,{color:c.muted}]}>Up to 6 turns or 3 minutes. Silence returns to wake mode. Say “Stop” to turn Buddy off.</Text>}
       </Pressable>
       {info.canVerify&&<Pressable accessibilityRole="switch" accessibilityState={{checked:verify}} disabled={busy}
         onPress={()=>setVerify(!verify)} style={s.link}>
@@ -86,7 +87,7 @@ export function BuddyHome({active,chat,tools,toggle}:{active:boolean;chat:()=>vo
     </>}
     {running&&<Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.followUp}}
       disabled={busy} onPress={()=>void toggleFollowUp()} style={s.link}>
-      <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Follow-up on · listen once after launch':'Listen for one more command after launch'}</Text>
+      <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Keep talking · On':'Keep talking · Off'}</Text>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>{info.followUp?'Turn off':'Turn on for this session'}</Text>
     </Pressable>}
     <View style={s.actions}>

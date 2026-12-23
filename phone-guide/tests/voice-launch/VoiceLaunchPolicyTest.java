@@ -2,6 +2,38 @@ package dev.arrow.apk;
 
 public final class VoiceLaunchPolicyTest {
   public static void main(String[] args) {
+    WakeConversation chat=new WakeConversation();
+    chat.start(10);
+    assert chat.advance(chat.resolve("Open YouTube",false),20);
+    assert chat.advance(chat.resolve("Search for cricket highlights",false),30);
+    WakeCommand hindi=chat.resolve("Ab Hindi wale",false);
+    assert hindi.query.equals("cricket highlights Hindi");
+    assert chat.answer("last search").equals("You asked for cricket highlights");
+    assert chat.advance(hindi,40);
+    WakeCommand dated=chat.resolve("अब कल वाले",false);
+    assert dated.query.equals("cricket highlights Hindi yesterday");
+    assert chat.advance(dated,50);
+    assert chat.resolve("previous search",false).query.equals(hindi.query);
+    WakeCommand english=chat.resolve("in English",false);
+    assert english.query.equals("cricket highlights yesterday English");
+    assert chat.advance(english,60);
+    assert !chat.advance(null,70);
+    assert !chat.active(80) && chat.resolve("repeat search",false)==null;
+    chat.start(0);
+    assert !chat.active(WakeConversation.WINDOW_MS);
+    assert !chat.advance(null,WakeConversation.WINDOW_MS);
+    chat.start(10);
+    assert chat.advance(chat.resolve("YouTube search cats",false),20);
+    assert chat.resolve("Ab OTP 12345",false)==null;
+    assert chat.advance(chat.resolve("Open Maps",false),30);
+    assert chat.resolve("Ab Hindi wale",false)==null;
+    assert !chat.advance(chat.resolve("Open Camera",false),40);
+    for(String stop:new String[]{"Stop","Hey Arrow, stop listening.","bas karo","बंद करो","रुको"})
+      assert WakeConversation.stop(stop);
+    assert !WakeConversation.stop("search YouTube for stop motion");
+    chat.start(10);
+    chat.clear();
+    assert !chat.active(11) && !chat.following();
     assert WakeCommand.needsTopic("Open YouTube and search");
     assert !WakeCommand.needsTopic("YouTube search cats");
     assert "".equals(WakeCommand.parse("open YouTube"));

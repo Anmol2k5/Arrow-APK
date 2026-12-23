@@ -105,6 +105,25 @@ internal object ChatGptProtocol {
                 .takeIf { slug->slug.matches(Regex("[A-Za-z0-9_.-]{1,128}")) }
         }.distinct().take(40).also{require(it.isNotEmpty())}
     }
+    /** One current question with at most three completed exchanges. No tools or system input. */
+    fun conversation(model:String,raw:String):String {
+        require(raw.length <= 32000)
+        val input = JSONArray(raw)
+        require(input.length() in 1..7 && input.length()%2==1)
+        val messages = JSONArray()
+        for (i in 0 until input.length()) {
+            val item = input.getJSONObject(i)
+            val role = if (i%2==0) "user" else "assistant"
+            require(item.get("role")==role)
+            val text = item.get("content") as String
+            require(text.isNotBlank() && text.length<=1500)
+            messages.put(JSONObject().put("role",role).put("content",text))
+        }
+        return JSONObject().put("model",model).put("store",false).put("stream",true)
+            .put("instructions","Answer in the user's language for spoken playback. Use at most three short sentences. You cannot see the screen or take actions.")
+            .put("input",messages).toString()
+    }
+
     fun question(model:String,prompt:String):String{
         require(prompt.isNotBlank() && prompt.length<=4000)
         return JSONObject().put("model",model).put("store",false).put("stream",true)

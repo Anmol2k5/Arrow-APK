@@ -40,7 +40,7 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    await R.act(async()=>follow().props.onPress());
    assert.equal(follow().props.accessibilityState.checked,false);
    await press('Stop');assert.equal(stops,1);
-   await press('Listen for one follow-up · Off');
+   await press('Keep talking · Off');
    await press('Check YouTube results locally · Off');
    await press('Start');assert.equal(starts,2);
    await press('Stop');

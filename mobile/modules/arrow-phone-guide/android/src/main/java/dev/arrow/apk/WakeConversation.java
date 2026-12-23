@@ -1,0 +1,101 @@
+package dev.arrow.apk;
+
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Memory for one burst of local voice turns. Only dispatched commands enter history. */
+final class WakeConversation {
+    static final int MAX_TURNS = 6;
+    static final long WINDOW_MS = 180_000;
+    private long started = -1;
+    private int turns;
+    private WakeCommand last;
+    private String earlier = "";
+
+    void start(long now) {
+        clear();
+        started = now;
+    }
+
+    void clear() {
+        started = -1;
+        turns = 0;
+        last = null;
+        earlier = "";
+    }
+
+    boolean active(long now) {
+        return started >= 0 && now >= started && now - started < WINDOW_MS;
+    }
+
+    boolean following() { return turns != 0; }
+
+    boolean advance(WakeCommand sent, long now) {
+        if (!active(now) || (sent != null && sent.target == WakeCommand.Target.CAMERA)
+                || ++turns >= MAX_TURNS) {
+            clear();
+            return false;
+        }
+        if (sent != null) {
+            earlier = !sent.query.isEmpty() && last != null ? last.query : "";
+            last = sent;
+        }
+        return true;
+    }
+
+    private static String normalize(String raw) {
+        if (raw == null || raw.length() > 160 || raw.codePoints().anyMatch(c ->
+                Character.isISOControl(c) || Character.getType(c)==Character.FORMAT)) return "";
+        return raw.trim().toLowerCase(Locale.ROOT).replaceAll(" +"," ")
+            .replaceFirst("^(?:hey arrow|हे एरो)[, ]+","").replaceFirst("[.!?।]+$","").trim();
+    }
+
+    static boolean stop(String raw) {
+        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|end conversation|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+    }
+
+    String answer(String raw) {
+        String text = normalize(raw);
+        if (text.matches("what did i (?:last )?search(?: for)?|last search|maine kya search kiya|मैंने क्या सर्च किया"))
+            return last == null || last.query.isEmpty() ? "No recent search." : "You asked for " + last.query;
+        if (text.matches("what did i ask|what was my last command|last command|maine kya bola|मैंने क्या बोला"))
+            return last == null ? "No recent command." : "You asked for " + last.preview();
+        if (text.matches("help|what can you do|kya kar sakte ho|मदद"))
+            return "Try Open YouTube, then Search for cricket, then In Hindi.";
+        return null;
+    }
+
+    private static final Pattern FILTER = Pattern.compile(
+        "(?:(?:ab|now|अब|aur|और) )?(?:in )?(hindi|english|हिंदी|हिन्दी|इंग्लिश|today|yesterday|aaj|kal|आज|कल)"+
+        "(?: (?:wale|wala|ones|वाले|वाला|mein|me|में|ke|के))?(?: (?:dikhao|दिखाओ))?");
+    private static final String LANGUAGE = "hindi|english|हिंदी|हिन्दी|इंग्लिश";
+    private static final String DATE = "today|yesterday|aaj|kal|आज|कल";
+
+    WakeCommand resolve(String raw, boolean topic) {
+        String text = normalize(raw);
+        if (text.isEmpty() || stop(raw) || WakeCommand.cancelled(text)) return null;
+        if (topic) return WakeCommand.resolve(raw,null,true);
+        Matcher filter = FILTER.matcher(text);
+        boolean repeat = text.matches("repeat search|same search|phir se|फिर से");
+        boolean back = text.matches("previous search|pichli search|पिछली सर्च");
+        if (filter.matches() || repeat || back) {
+            if (last == null || last.query.isEmpty()) return null;
+            String query = back ? earlier : last.query;
+            if (!repeat && !back) {
+                String word = filter.group(1);
+                boolean language = word.matches(LANGUAGE);
+                String qualifier = language ? (word.matches("english|इंग्लिश") ? "English" : "Hindi")
+                    : (word.matches("today|aaj|आज") ? "today" : "yesterday");
+                String category = language ? LANGUAGE : DATE;
+                query = query.replaceAll("(?iu)(?<!\\S)(?:"+category+")(?!\\S)","")
+                    .trim().replaceAll(" +"," ");
+                if (query.isEmpty()) return null;
+                query += " " + qualifier;
+            }
+            // Run composed queries through exactly the same checks as new speech.
+            return query.isEmpty() ? null : WakeCommand.resolve(query,null,true);
+        }
+        return WakeCommand.resolve(raw,last == null ? null : last.target,false);
+    }
+}

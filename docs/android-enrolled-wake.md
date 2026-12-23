@@ -34,16 +34,14 @@ This separate path needs the Overlay build on Android 13+, on-device speech reco
 
 A wake match is not speaker authentication. Keep the phone away from unwanted audio sources. Android and vendor battery policies may stop the process, restrict the overlay or block an activity launch. The service does not try to bypass these limits. In the absence of on-device recognition Home offers the original wake alerts.
 
-## Buddy 9
+## Buddy 12
 
-After Start, tap **Tap to speak** on the floating control or use the enrolled wake phrase. Wait for **Speak now** before giving the YouTube command. Tap the command side during recognition or the countdown to cancel this turn. The separate **Stop** button ends the session. Each new command needs a tap or wake phrase. No open-ended conversation recording is enabled.
+After setup, tap **Start**, wait for **Speak now** and give a command. Tap the face to cancel a turn or drag it to move Buddy. The separate **Stop** button ends the session. Say “Stop” while the command recognizer is listening to end the session by voice.
 
-If the tap works but the wake phrase does not, check enrollment and sensitivity in Settings. For speech errors, check the last message on Home. It contains a status only, never the transcript. The wake microphone is released before offline speech recognition starts. A busy recognizer can retry once before speech starts.
+**Keep talking** is optional and resets when Buddy stops. Each conversation lasts up to six turns or three minutes. Try “Open YouTube”, “Search for cricket highlights”, “Ab Hindi wale”, “In English”, “Previous search” and “What did I search for?”. Wait for **Listening again** between turns. Language and date modifiers change search words, not YouTube filters. A query shown on the overlay records a request, not proof of results.
 
-### Voice actions and follow-up
+Buddy uses only the latest dispatched command and one earlier query in memory. A different app command clears YouTube context. Silence, cancel, screen off, Camera and the conversation limit clear that context and return to wake mode. Active music playback blocks automatic follow-ups. Tell Buddy a fresh command by tapping the face or using the wake word. No microphone is open for command recognition during the countdown.
 
-Home offers **Listen for one more command after launch** while Buddy is running. This setting is off by default and only applies to this session. After a launch request, wait for **Next command**. For example, say “Open YouTube” then “Search for music”. The current app is not inspected. YouTube search context comes only from the preceding YouTube request. A camera launch skips the extra listening turn. Tap Cancel to end the turn or Stop to end the whole session.
+Supported destinations include Camera, Settings, Bluetooth settings, Wi-Fi settings, Display settings, Battery settings, Calculator, Google Maps, WhatsApp, Instagram, Spotify, Chrome, Gmail, Telegram, Google Photos and YouTube. Android may block launches. Only the optional eligible YouTube check reads controls. Buddy does not inspect other apps to infer context.
 
-Supported destinations include Camera, Settings, Bluetooth settings, Wi-Fi settings, Display settings, Battery settings, Calculator, Google Maps, WhatsApp, Instagram, Spotify, Chrome, Gmail, Telegram, Google Photos and YouTube. Device-specific defaults and installed packages matter. Opening an app does not send a message, capture a photo, change settings or verify results.
-
-Design reference — [OpenClicky](https://github.com/prasanthsasikumar/openclicky/tree/2dd60559e62feaff245c99a6d0e2cefe12777c7f/macos/OpenClicky/OpenClicky), particularly StandardHandsFree and LocalVoiceTurn. Arrow uses an independent Android implementation, processes only final speech results, releases speech input during actions and restricts destinations to a local list.
+For general questions, stop Buddy and open Settings → ChatGPT plan → Talk to ChatGPT after signing in. This foreground experience is separate from local commands. See [model access](model-account-readiness.md).

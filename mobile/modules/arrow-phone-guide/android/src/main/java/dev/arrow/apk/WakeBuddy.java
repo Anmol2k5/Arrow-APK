@@ -23,12 +23,17 @@ final class WakeBuddy implements AutoCloseable {
     private SpeechRecognizer speech;
     private Runnable resume;
     private boolean closed,firstTurn=true;
+    private final BroadcastReceiver screenOff=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(Intent.ACTION_SCREEN_OFF.equals(intent.getAction()))done("Conversation ended");
+        }
+    };
     private long serial;
-    private WakeCommand.Target previous;
+    private final WakeConversation conversation=new WakeConversation();
     boolean followUp;
     void setFollowUp(boolean enabled){
         followUp=enabled;
-        if(!enabled&&previous!=null)done("Follow-up off");
+        if(!enabled&&conversation.following())done("Conversation off");
     }
     private int dp(int value){return Math.round(value*service.getResources().getDisplayMetrics().density);}
     private final boolean verifySearch;
@@ -71,6 +76,12 @@ final class WakeBuddy implements AutoCloseable {
         dock=new WakeDock(wm,lp,bar,face,chip,stop);
         idle("Starting");
         wm.addView(bar,lp);
+        try{
+            service.registerReceiver(screenOff,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);
+        }catch(RuntimeException failure){
+            close();
+            throw failure;
+        }
     }
     void idle(String label){
         if(closed||resume!=null)return;
@@ -92,6 +103,10 @@ final class WakeBuddy implements AutoCloseable {
             && service.getSystemService(PowerManager.class).isInteractive()
             && WakeService.allowed(service) && ArrowShortcutOverlayService.allowed(service);
     }
+    private boolean mediaPlaying(){
+        android.media.AudioManager audio=service.getSystemService(android.media.AudioManager.class);
+        return audio==null||audio.isMusicActive();
+    }
     private void release(){
         SpeechRecognizer old=speech;speech=null;
         if(old!=null)try{old.destroy();}catch(RuntimeException ignored){}
@@ -101,13 +116,13 @@ final class WakeBuddy implements AutoCloseable {
         if(closed||resume==null)return;
         serial++;ui.removeCallbacksAndMessages(null);release();
         Runnable next=resume;resume=null;
-        previous=null;
+        conversation.clear();
         service.reportBuddy(message);
         idle(message);
         ui.postDelayed(next,650);
     }
     void listen(Runnable next){
-        previous=null;
+        conversation.start(SystemClock.elapsedRealtime());
         resume=next;
         show(WakeFace.Phase.PREPARING,"Getting ready…");
         // Start as soon as the new window is attached. Later turns have to
@@ -120,6 +135,7 @@ final class WakeBuddy implements AutoCloseable {
     private void recognize(Runnable next,boolean topic){recognize(next,topic,false);}
     private void recognize(Runnable next,boolean topic,boolean retried){
         if(closed)return;
+        if(!conversation.active(SystemClock.elapsedRealtime())){done("Conversation ended");return;}
         resume=next;
         if(!permitted()){done(WakeService.locked(service)?"Unlock to talk":"Check mic and overlay access");return;}
         if(!WakeMic.claimExternal(this)){done("Mic busy");return;}
@@ -140,7 +156,7 @@ final class WakeBuddy implements AutoCloseable {
                     if(!current()||ready||ended)return;
                     ready=true;
                     chip.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    show(WakeFace.Phase.LISTENING,topic?"Say YouTube topic":previous!=null?"Next command":"Speak now");
+                    show(WakeFace.Phase.LISTENING,topic?"Say YouTube topic":conversation.following()?"Listening again":"Speak now");
                 }
                 public void onReadyForSpeech(Bundle b){prompt();}
                 public void onBeginningOfSpeech(){prompt();}
@@ -160,7 +176,7 @@ final class WakeBuddy implements AutoCloseable {
                     if(words==null||words.isEmpty()||words.get(0)==null)return;
                     prompt();
                     // Only display a safe local preview. Never dispatch partial speech.
-                    WakeCommand preview=WakeCommand.resolve(words.get(0),previous,topic);
+                    WakeCommand preview=conversation.resolve(words.get(0),topic);
                     chip.setText(preview==null?"Listening… · Cancel":preview.preview()+"… · Cancel");
                 }
                 public void onEvent(int event,Bundle b){}
@@ -171,27 +187,42 @@ final class WakeBuddy implements AutoCloseable {
                         release();
                         show(WakeFace.Phase.PREPARING,"Retrying mic…");
                         ui.postDelayed(()->recognize(next,topic,true),750);
-                    }else done(WakeHandoff.speechError(code));
+                    }else if(conversation.following()&&(code==SpeechRecognizer.ERROR_SPEECH_TIMEOUT||
+                            code==SpeechRecognizer.ERROR_NO_MATCH))done("Conversation paused");
+                    else done(WakeHandoff.speechError(code));
                 }
                 public void onResults(Bundle data){
                     if(!current())return;
                     ArrayList<String> words=data==null?null:data.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     String wordsHeard=words==null||words.isEmpty()?null:words.get(0);
-                    if(!topic&&WakeCommand.needsTopic(wordsHeard)&&permitted()){
+                    if(WakeConversation.stop(wordsHeard)){WakeService.stop(service);return;}
+                    if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())){done("Conversation ended");return;}
+                    if((topic||conversation.following())&&mediaPlaying()){
+                        done("Media playing · Tap to speak");return;
+                    }
+                    if(!topic&&WakeCommand.needsTopic(wordsHeard)){
                         release();ui.removeCallbacksAndMessages(null);
                         show(WakeFace.Phase.PREPARING,"What to search?");
                         ui.postDelayed(()->recognize(next,true),600);
                         return;
                     }
                     if(WakeCommand.cancelled(wordsHeard)){done("Cancelled");return;}
-                    WakeCommand command=WakeCommand.resolve(wordsHeard,previous,topic);
+                    String answer=topic||!followUp?null:conversation.answer(wordsHeard);
+                    if(answer!=null){
+                        ui.removeCallbacksAndMessages(null);
+                        release();
+                        show(WakeFace.Phase.RESULT,answer);
+                        ui.postDelayed(()->continueAfterTurn(null,"Ready"),2700);
+                        return;
+                    }
+                    WakeCommand command=conversation.resolve(wordsHeard,topic);
                     if(command==null||!permitted()){done("Try “Open YouTube”");return;}
                     ui.removeCallbacksAndMessages(null);release();
                     long start=SystemClock.elapsedRealtime();
                     countdown(command,ticket,3);
                     ui.postDelayed(()->{
                         if(ticket!=serial||closed)return;
-                        if(!permitted()||SystemClock.elapsedRealtime()-start>4500){done("Cancelled");return;}
+                        if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||SystemClock.elapsedRealtime()-start>4500){done("Cancelled");return;}
                         launch(command);
                     },3000);
                 }
@@ -216,7 +247,7 @@ final class WakeBuddy implements AutoCloseable {
                 show(WakeFace.Phase.THINKING,"Checking YouTube…");
                 long ticket=serial;
                 ui.postDelayed(()->checkSearch(command,sent,ticket,0),1050);
-            }else afterLaunch(command,command.query.isEmpty()?"Open request sent":"Search sent · unverified");
+            }else continueAfterTurn(command,command.query.isEmpty()?"Open request sent":"Search sent · unverified");
         }catch(RuntimeException blocked){done("Unable to open "+command.target.label);}
     }
     private void countdown(WakeCommand command,long ticket,int seconds){
@@ -228,26 +259,30 @@ final class WakeBuddy implements AutoCloseable {
         if(ticket!=serial||closed)return;
         if(!permitted()||SystemClock.elapsedRealtime()-sent>4500){done("Search sent · unverified");return;}
         if(PhoneAgentService.checkBuddySearch(command.query)){
-            afterLaunch(command,"YouTube results found");
+            continueAfterTurn(command,"YouTube results found");
         }else if(attempt<2){
             ui.postDelayed(()->checkSearch(command,sent,ticket,attempt+1),850);
-        }else afterLaunch(command,"Search sent · unverified");
+        }else continueAfterTurn(command,"Search sent · unverified");
     }
-    private void afterLaunch(WakeCommand command,String result){
-        if(!followUp||previous!=null||command.target==WakeCommand.Target.CAMERA){
+    private void continueAfterTurn(WakeCommand command,String result){
+        if(!followUp||!conversation.advance(command,SystemClock.elapsedRealtime())){
             done(result);return;
         }
-        previous=command.target;
-        show(WakeFace.Phase.RESULT,result+"\nNext command soon · Cancel");
+        show(WakeFace.Phase.RESULT,result+"\nListening again soon · Cancel");
         long sent=SystemClock.elapsedRealtime();
         ui.postDelayed(()->{
-            if(!followUp||!permitted()||SystemClock.elapsedRealtime()-sent>3500){done(result);return;}
+            if(!followUp||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
+                    SystemClock.elapsedRealtime()-sent>3500){done(result);return;}
+            if(mediaPlaying()){
+                done("Media playing · Tap to speak");return;
+            }
             recognize(resume,false);
         },1300);
     }
     @Override public void close(){
         if(closed)return;
-        closed=true;serial++;resume=null;ui.removeCallbacksAndMessages(null);release();
+        closed=true;conversation.clear();serial++;resume=null;ui.removeCallbacksAndMessages(null);release();
+        try{service.unregisterReceiver(screenOff);}catch(IllegalArgumentException ignored){}
         dock.close();
         try{wm.removeViewImmediate(bar);}catch(RuntimeException ignored){}
     }

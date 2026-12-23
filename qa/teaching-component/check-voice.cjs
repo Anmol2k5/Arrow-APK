@@ -134,6 +134,35 @@ const settle=()=>new Promise(r=>setImmediate(r));
     await press('Cancel handoff');assert.deepEqual(external,[]);assert.equal(closed,0);
     await press('Review Joyride handoff');await press('Open Joyride app');
     assert.deepEqual(external,[[ticket]]);assert.equal(closed,1);assert.equal(network.length,beforeNetwork);
+    await R.act(async()=>ui.unmount());
+    const histories=[],spoken=[];
+    words.length=0;
+    voice.speak=async text=>{spoken.push(text);return true;};
+    const planChat={model:'test-model',stop:async()=>{},close:()=>{},
+      askConversation:async(model,json)=>{assert.equal(model,'test-model');histories.push(JSON.parse(json));return 'An answer';}};
+    await R.act(async()=>{ui=R.create(React.createElement(HandsFree,{active:true,relay:null,planChat,beforeStart:()=>{}}));});
+    words.push('What is gravity?','Why does it matter?','stop');
+    await press('Start voice chat with auto-send');
+    await R.act(async()=>{await new Promise(r=>setTimeout(r,1200));});
+    assert.deepEqual(histories.map(h=>h.map(m=>m.content)),[['What is gravity?'],['What is gravity?','An answer','Why does it matter?']]);
+    assert.deepEqual(spoken,['An answer','An answer']);
+    words.push('open camera');
+    await press('Start voice chat with auto-send');
+    assert.equal(histories.length,2);assert.equal(network.length,beforeNetwork);
+    let lateAnswer,planStops=0;
+    planChat.stop=async()=>{planStops++;};
+    planChat.askConversation=async(_,json)=>{
+      histories.push(JSON.parse(json));return new Promise(resolve=>{lateAnswer=resolve;});
+    };
+    words.push('What is light?');
+    await press('Start voice chat with auto-send');
+    assert.deepEqual(histories.at(-1),[{role:'user',content:'What is light?'}]);
+    await press('Stop hands-free');
+    await R.act(async()=>{lateAnswer('Stale reply');await settle();});
+    assert.equal(planStops,1);
+    assert.doesNotMatch(txt(ui.root),/Stale reply/);
+    assert.equal(spoken.length,2);
+    console.log('PASS ChatGPT voice context, readback, stop and no phone command forwarding.');
     console.log('PASS Joyride UI: absent, busy, cancel, explicit open and no chat request using a simulated Android boundary.');
     console.log('PASS real shipped controls: Chrome and WhatsApp review, camera draft → review; Emergency Stop abort; English/Hindi local two-step draft → chosen app → separate reviewed Guide start; permissions and profile gating.');
   }finally{if(ui)await R.act(async()=>ui.unmount());}

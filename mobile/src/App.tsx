@@ -789,7 +789,7 @@ function ArrowHome() {
             </View>
             <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Connections and permissions</Text>
-              <ProviderReadiness color={color.muted} />
+              <ProviderReadiness active={activePhoneTab('settings')} color={color.muted} />
               <ArrowAccountPanel color={color.muted} />
               <Text style={styles.body}>Phone Chat and Phone Guide use separate relay settings. PC pairing is independent from access on this phone.</Text>
               <View style={styles.flowRow}>

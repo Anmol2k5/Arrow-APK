@@ -1,12 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
 import {AppState,Platform,Text,TextInput,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
+import {HandsFree} from './HandsFree';
 import {TeachButton} from './TeachingControls';
 import {useArrowTheme} from './arrowTheme';
 
 type PlanBridge={
   available():Promise<boolean>;
   login(change:boolean):Promise<string[]>;
+  askConversation(model:string,history:string):Promise<string>;
   ask(model:string,question:string):Promise<string>;
   stop():Promise<void>;
   clear():Promise<void>;
@@ -14,12 +16,13 @@ type PlanBridge={
 };
 const plan=Platform.OS==='android' ? requireOptionalNativeModule<PlanBridge>('ArrowChatGptPlan'):null;
 
-export function ChatGptPlanPanel(){
+export function ChatGptPlanPanel({active}:{active:boolean}){
   const {colors:c}=useArrowTheme();
   const [enabled,setEnabled]=useState(false),[open,setOpen]=useState(false);
   const [models,setModels]=useState<string[]>([]),[selected,setSelected]=useState(0);
   const [question,setQuestion]=useState(''),[answer,setAnswer]=useState(''),[note,setNote]=useState('');
   const [busy,setBusy]=useState(''),[change,setChange]=useState(false);
+  const [talk,setTalk]=useState(false);
   const revision=useRef(0),pending=useRef(false);
   useEffect(()=>{
     let alive=true;
@@ -29,7 +32,7 @@ export function ChatGptPlanPanel(){
   if(!plan||!enabled)return null;
   const model=models[selected];
   function clear(){
-    setModels([]);setSelected(0);setQuestion('');setAnswer('');setNote('');setChange(false);
+    setTalk(false);setModels([]);setSelected(0);setQuestion('');setAnswer('');setNote('');setChange(false);
   }
   async function run(op:'login'|'ask'|'logout'){
     if(!plan||pending.current||AppState.currentState!=='active')return;
@@ -58,17 +61,22 @@ export function ChatGptPlanPanel(){
     else void plan?.stop().catch(()=>{});
     setNote('Stopped.');
   }
+  if(talk&&model)return <HandsFree active={active} relay={null} beforeStart={()=>{setAnswer('');setNote('');}}
+    planChat={{model,askConversation:(name,history)=>plan.askConversation(name,history),
+      stop:()=>plan.stop(),close:()=>setTalk(false)}}/>;
   if(!open)return <TeachButton label="ChatGPT plan · experimental" onPress={()=>setOpen(true)}/>;
   return <View style={{gap:8,paddingVertical:8}}>
-    <Text style={{color:c.text}}>Personal text session · OpenAI</Text>
+    <Text style={{color:c.text}}>Personal session · OpenAI</Text>
     <Text style={{color:c.muted}}>Sign in through your browser and return to Arrow. OpenAI decides eligibility. Your plan limits apply. Leaving Settings clears the local session. A device registration ID stays on this phone.</Text>
     {!model&&!busy&&<>
       <TeachButton label={change?'Use existing registration':'Register for a different account'} onPress={()=>setChange(!change)}/>
       <TeachButton primary label={change?'Register with ChatGPT':'Continue with ChatGPT'} onPress={()=>void run('login')}/>
     </>}
     {!!model&&<>
-      <Text style={{color:c.muted}}>Only the question below goes directly to OpenAI. No screen, history, relay or phone actions.</Text>
+      <Text style={{color:c.muted}}>Text sends one question to OpenAI. Voice chat includes recent replies.</Text>
       <TeachButton label={'Model · '+model} disabled={!!busy||models.length<2} onPress={()=>setSelected((selected+1)%models.length)}/>
+      {Number(Platform.Version)>=33&&typeof plan.askConversation==='function'&&
+        <TeachButton label="Talk to ChatGPT" disabled={!!busy} onPress={()=>setTalk(true)}/>}
       <TextInput accessibilityLabel="Question for ChatGPT" style={{color:c.text,borderColor:c.border,borderWidth:1,padding:12,borderRadius:10}} placeholder="Ask one question" placeholderTextColor={c.muted} multiline maxLength={4000} editable={!busy} value={question} onChangeText={setQuestion}/>
       <TeachButton primary label="Send using ChatGPT plan" disabled={!!busy||!question.trim()} onPress={()=>void run('ask')}/>
       {!!answer&&<Text selectable style={{color:c.text}}>{answer}</Text>}

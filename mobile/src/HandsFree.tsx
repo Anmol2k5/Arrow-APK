@@ -43,10 +43,16 @@ const captions={
 };
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 
-export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{active:boolean;relay:Relay|null;beforeStart:()=>void;retainLocalDraft?:boolean}){
+type PlanChat={
+  model:string;
+  askConversation:(model:string,history:string)=>Promise<string>;
+  stop:()=>Promise<void>;
+  close:()=>void;
+};
+export function HandsFree({active,relay,beforeStart,retainLocalDraft=false,planChat}:{planChat?:PlanChat;active:boolean;relay:Relay|null;beforeStart:()=>void;retainLocalDraft?:boolean}){
   const {colors:c}=useArrowTheme();
   const [open,setOpen]=useState(false),[lang,setLang]=useState('en-IN');
-  const [local,setLocal]=useState(!relay),[aloud,setAloud]=useState(false);
+  const [local,setLocal]=useState(!relay&&!planChat),[aloud,setAloud]=useState(!!planChat);
   const [windowIndex,setWindowIndex]=useState(0),[silence,setSilence]=useState(1600);
   const {ms:duration,turns}=VOICE_WINDOWS[windowIndex]!;
   const [seconds,setSeconds]=useState(0),[attempt,setAttempt]=useState(0);
@@ -124,7 +130,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
     }
   }
   async function start(){
-    const offline=local||!relay;
+    const offline=!planChat&&(local||!relay);
     if(!voice||!active||lease.current||AppState.currentState!=='active')return;
     const run=new AbortController();lease.current=run;
     const owns=()=>lease.current===run&&state.current.active&&state.current.relay===relay&&AppState.currentState==='active';
@@ -134,7 +140,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
     const clock=setInterval(()=>{if(owns())setSeconds(Math.max(0,Math.ceil((until-performance.now())/1000)));},1000);
     const timer=setTimeout(()=>{if(owns())stop('Voice session time limit reached.');},duration);
     try{
-      beforeStart();setStage('wake');setNote('');setContextUntil(0);setReview(null);setTurn(['','']);setPartial('');
+      beforeStart();setStage(planChat?'question':'wake');setNote('');setContextUntil(0);setReview(null);setTurn(['','']);setPartial('');
       const epoch=await guide?.assistantStopEpoch?.();check();
       async function ensure(){
         check();if(epoch!==undefined && await guide?.assistantStopEpoch?.()!==epoch)throw Error('Emergency stop');
@@ -143,14 +149,19 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
       const perm=await getRecordingPermissionsAsync();check();
       if(!perm.granted){await requestRecordingPermissionsAsync();if(owns())stop('Tap Start again after granting microphone access.');return;}
       let fromKeyword=false;
-      if(guide?.assistantWakeStatus && guide?.consumeWakeDetection){
+      if(planChat){
+        const wake=await guide?.assistantWakeStatus?.();check();
+        if(wake?.available&&!['off','error','paused'].includes(wake.state)){
+          stop('Stop Buddy before starting voice chat.');return;
+        }
+      }else if(guide?.assistantWakeStatus && guide?.consumeWakeDetection){
         const claim=await claimVoiceMic({status:()=>guide.assistantWakeStatus!(),consume:()=>guide.consumeWakeDetection!(),check,pause:()=>sleep(500)});
         if(claim==='stopped'){stop('Wake session stopped or expired. Start again when ready.');return;}
         fromKeyword=claim==='keyword';
       }
       let handedOff=false;
       const result=await converse({
-        turns,signal:run.signal,token:relay?.token??'',skipWake:fromKeyword,localOnly:offline,readAloud:aloud,streamSpeech:aloud,
+        turns,signal:run.signal,token:relay?.token??'',skipWake:!!planChat||fromKeyword,localOnly:offline,readAloud:aloud,streamSpeech:aloud,
         listen:async()=>{await ensure();check();return dictate(voice);},
         bindReply:turn=>{
           if(!owns())return;
@@ -165,9 +176,18 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
           catch(err){if(!signal.aborted||!owns())throw err;return 'interrupted' as const;}
           finally{if(speaking.current===mine)speaking.current=0;}
         },
-        ask:async(messages,onDelta,signal)=>{await ensure();if(offline||!relay||signal.aborted)throw Error('No relay session');
+        ask:async(messages,onDelta,signal)=>{
+          await ensure();
+          if(signal.aborted)throw Error('Stopped');
+          if(planChat){
+            const cancel=()=>{void planChat.stop().catch(()=>{});};
+            signal.addEventListener('abort',cancel,{once:true});
+            try{return await planChat.askConversation(planChat.model,JSON.stringify(messages));}
+            finally{signal.removeEventListener('abort',cancel);}
+          }
+          if(offline||!relay||signal.aborted)throw Error('No relay session');
           return streamAssistantChat({...relay,messages,signal,onDelta});},
-        route:intent=>{check();handedOff=true;setReview(intent);setDraftVersion(v=>v+1);setContextUntil(intent.kind==='agent'?performance.now()+VOICE_DRAFT_MS:0);},
+        route:planChat?undefined:intent=>{check();handedOff=true;setReview(intent);setDraftVersion(v=>v+1);setContextUntil(intent.kind==='agent'?performance.now()+VOICE_DRAFT_MS:0);},
         stage:value=>{check();setMicId(0);setStage(value);setPartial('');setLevel(undefined);},
         display:(q,a)=>{check();setTurn([q,a]);},pause:()=>sleep(500),
       });
@@ -219,22 +239,24 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
   }
   if(!voice||(!active&&!retainLocalDraft))return null;
   return <View style={{gap:8}}>
-    {!open?<TeachButton label="Hey Arrow · hands-free" onPress={()=>setOpen(true)}/>:<>
+    {!open&&!planChat?<TeachButton label="Hey Arrow · hands-free" onPress={()=>setOpen(true)}/>:<>
+      {planChat?<Text style={{color:c.text}}>Voice chat · {planChat.model} · {turns} questions or {duration/60000} min. Each transcript and up to three recent exchanges go to OpenAI automatically. No audio or screen is sent. Stay here and say “Stop” while listening.</Text>:<>
       <Text style={{color:c.text}}>Say “Hey Arrow” or “हे एरो”. Review phone commands locally before they run. Say “Arrow ruk ja” while listening, or tap Stop anytime.</Text>
       <Text style={{color:c.muted}}>Keep Chat open. Sessions end after {duration/60000} min or {turns} questions. Hindi, English and mixed speech depend on the installed offline recognizer. Nearby voices can trigger requests.</Text>
       <Text style={{color:c.text}}>{local||!relay?'Phone commands only. No relay or network speech fallback.':'Chat questions and up to three recent exchanges auto-send to '+ASSISTANT_PROVIDER_LABELS[relay.provider]+' via '+relay.endpoint+'. No audio or screen is sent.'}</Text>
+      </>}
       {stage?<><Text accessibilityLiveRegion="polite" style={{color:c.text}}>{heardStep?'Listening for one local draft step':captions[stage]}</Text>
         {!!partial&&<Text style={{color:c.muted}}>Heard locally: {partial}</Text>}
-        {!heardStep&&<Text style={{color:c.muted}}>{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')} remaining{!local&&relay?' · '+attempt+'/'+turns+' questions':''}</Text>}
+        {!heardStep&&<Text style={{color:c.muted}}>{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')} remaining{planChat||(!local&&relay)?' · '+attempt+'/'+turns+' questions':''}</Text>}
         {finish&&<TeachButton label="Finish speaking" onPress={finish}/>}
         {reply&&(stage==='speaking'||stage==='waiting')&&<TeachButton label="Interrupt reply and listen" onPress={interruptReply}/>}
         <TeachButton primary label="Stop hands-free" onPress={()=>stop(undefined,true)}/></>:<>
         <TeachButton label={lang==='en-IN'?'English · switch to Hindi':'हिन्दी · switch to English'} onPress={()=>setLang(lang==='en-IN'?'hi-IN':'en-IN')}/>
         {relay&&<TeachButton label={local?'Phone commands only · switch to chat and commands':'Chat and commands · switch to phone only'} onPress={()=>setLocal(!local)}/>}
-        {!local&&relay&&<TeachButton label={aloud?'Read replies aloud: on':'Read replies aloud: off'} onPress={()=>setAloud(!aloud)}/>}
+        {(planChat||(!local&&relay))&&<TeachButton label={aloud?'Read replies aloud: on':'Read replies aloud: off'} onPress={()=>setAloud(!aloud)}/>}
         <TeachButton label={'Time limit: '+(duration/60000)+' min · change'} onPress={()=>setWindowIndex((windowIndex+1)%VOICE_WINDOWS.length)}/>
         <TeachButton label={'Silence hint: '+(silence/1000)+' s · change'} onPress={()=>setSilence(silence===900?1600:silence===1600?2600:900)}/>
-        <TeachButton primary label={local||!relay?'Start hands-free phone commands':'Start hands-free with auto-send'} onPress={()=>void start()}/>
+        <TeachButton primary label={planChat?'Start voice chat with auto-send':local||!relay?'Start hands-free phone commands':'Start hands-free with auto-send'} onPress={()=>void start()}/>
       </>}
       {!!note&&<Text style={{color:c.muted}}>{note}</Text>}
       {turn.map((line,i)=>line?<Text selectable key={i} style={{color:c.text}}>{line}</Text>:null)}
@@ -243,7 +265,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false}:{act
       {review?.kind==='agent'&&!stage&&<><Text style={{color:c.muted}}>Requires the Overlay build and an app you choose. Review the steps below. If the panel is unavailable, nothing executes.</Text><PhoneAgentPanel key={draftVersion} active={active} initialSteps={review.steps} onAppPicked={()=>setContextUntil(0)}/></>}
       {review?.kind==='media'&&!stage&&<TeachButton label="Open local photo review" onPress={()=>void reviewMedia(review.entry)}/>}
       {!!review&&<TeachButton label="Discard voice request" onPress={()=>{++mediaRevision.current;setContextUntil(0);setReview(null);stop('Request discarded.');}}/>}
-      <TeachButton label="Close hands-free" onPress={()=>{stop('');setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}}/>
+      <TeachButton label={planChat?"Back to text":"Close hands-free"} onPress={()=>{stop('');planChat?.close();setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}}/>
     </>}
   </View>;
 }

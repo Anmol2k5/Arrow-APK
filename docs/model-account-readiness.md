@@ -17,7 +17,13 @@ particular user, workspace, region, or distribution channel.
 
 The personal overlay exposes an experimental sign-in control in Settings.
 Access and refresh tokens stay in memory. This panel sends single text
-questions separately from the relay. Before distribution, verify Android
+questions separately from the relay. On Android 13+, **Talk to ChatGPT** also offers
+an opt-in foreground text conversation. Android handles dictation and readback
+locally. After explicit start, each question and up to three recent exchanges
+are sent as text to OpenAI. No audio, screen image or phone tool is attached.
+The voice loop ends on Stop, silence, leaving the panel or session expiry.
+Interrupting a reply excludes it from subsequent context. Stop cannot
+withdraw text already sent. Before distribution, verify Android
 redirects, registration eligibility and a Responses request with a consenting
 test account. A listed model alone does not prove access.
 The [preview limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)

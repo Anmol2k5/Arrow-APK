@@ -2,7 +2,7 @@ import { ChatGptPlanPanel } from './ChatGptPlanPanel';
 import React from 'react';
 import { Text, View } from 'react-native';
 
-export function ProviderReadiness({ color = '#9da7b7' }: { color?: string }) {
+export function ProviderReadiness({ active, color = '#9da7b7' }: { active:boolean; color?: string }) {
   return (
     <View accessibilityLabel="Account and model access">
       <Text style={{ color }}>
@@ -14,7 +14,7 @@ export function ProviderReadiness({ color = '#9da7b7' }: { color?: string }) {
       <Text style={{ color }}>
         Arrow account sign-in is separate from model access. A relay does not connect your ChatGPT subscription.
       </Text>
-      <ChatGptPlanPanel />
+      <ChatGptPlanPanel active={active} />
     </View>
   );
 }

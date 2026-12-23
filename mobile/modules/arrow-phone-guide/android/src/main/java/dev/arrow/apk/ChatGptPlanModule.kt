@@ -183,6 +183,23 @@ class ChatGptPlanModule:Module(){
         main.post{if(active===request){session=grant;models=list}}
         return list
     }
+    private fun submit(model:String,promise:Promise,buildBody:()->String){
+        val grant=session
+        if(grant==null || model !in models)promise.reject("PLAN_LOGIN","Sign in again.",null)
+        else launch(promise){request,_->
+            val body=buildBody()
+            val current=if(grant.expires>System.currentTimeMillis()/1000+30)grant else {
+                require(grant.refresh.isNotEmpty())
+                val response=request.json(P.token,P.form("grant_type" to "refresh_token","client_id" to grant.client,
+                    "refresh_token" to grant.refresh,"resource" to P.resource))
+                P.Session(grant.client,response,grant.refresh).also{fresh->
+                    main.post{if(active===request)session=fresh}
+                }
+            }
+            request.request(P.resource+"/responses",body,current,P::answer)
+        }
+    }
+
     override fun definition()=ModuleDefinition{
         Name("ArrowChatGptPlan")
         AsyncFunction("available"){
@@ -192,20 +209,10 @@ class ChatGptPlanModule:Module(){
             launch(promise,true){request,activity->login(request,activity,change)}
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("ask"){model:String,question:String,promise:Promise->
-            val grant=session
-            if(grant==null || model !in models)promise.reject("PLAN_LOGIN","Sign in again.",null)
-            else launch(promise){request,_->
-                val body=P.question(model,question)
-                val current=if(grant.expires>System.currentTimeMillis()/1000+30)grant else {
-                    require(grant.refresh.isNotEmpty())
-                    val response=request.json(P.token,P.form("grant_type" to "refresh_token","client_id" to grant.client,
-                        "refresh_token" to grant.refresh,"resource" to P.resource))
-                    P.Session(grant.client,response,grant.refresh).also{fresh->
-                        main.post{if(active===request)session=fresh}
-                    }
-                }
-                request.request(P.resource+"/responses",body,current,P::answer)
-            }
+            submit(model,promise){P.question(model,question)}
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("askConversation"){model:String,history:String,promise:Promise->
+            submit(model,promise){P.conversation(model,history)}
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("stop"){cancel()}.runOnQueue(Queues.MAIN)
         AsyncFunction("clear"){
