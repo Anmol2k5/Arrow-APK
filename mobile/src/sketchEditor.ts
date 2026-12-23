@@ -128,3 +128,34 @@ export function zoomBoard(v:SketchViewport,zoom:SketchViewport['zoom']):SketchVi
 export function viewToBoard(v:SketchViewport,p:Point):Point {
   return [bounded(v.left+p[0]/v.zoom),bounded(v.top+p[1]/v.zoom)];
 }
+
+const offsetClamp=(delta:number,low:number,high:number)=>Math.min(high,Math.max(low,delta));
+export function translateMark(e:DrawingElement, deltaX:number, deltaY:number):DrawingElement {
+  if(!Number.isFinite(deltaX)||!Number.isFinite(deltaY))return e;
+  let left=0, right=1, top=0, bottom=1;
+  if(e.kind==='stroke'){
+    left=Math.min(...e.points.map(p=>p[0]));right=Math.max(...e.points.map(p=>p[0]));
+    top=Math.min(...e.points.map(p=>p[1]));bottom=Math.max(...e.points.map(p=>p[1]));
+  }else if(e.kind==='line'||e.kind==='arrow'){
+    left=Math.min(e.x1,e.x2);right=Math.max(e.x1,e.x2);top=Math.min(e.y1,e.y2);bottom=Math.max(e.y1,e.y2);
+  }else if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label'){
+    left=e.x;right=e.x+e.w;top=e.y;bottom=e.y+('h' in e?e.h:.08);
+  }
+  const dx=offsetClamp(deltaX,-left,Math.max(0,1-right));
+  const dy=offsetClamp(deltaY,-top,Math.max(0,1-bottom));
+  if(dx===0&&dy===0)return e;
+  if(e.kind==='stroke')return {...e,points:e.points.map(p=>[bounded(p[0]+dx),bounded(p[1]+dy)] as Point)};
+  if(e.kind==='line'||e.kind==='arrow')return {...e,x1:bounded(e.x1+dx),x2:bounded(e.x2+dx),y1:bounded(e.y1+dy),y2:bounded(e.y2+dy)};
+  if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label')return {...e,x:bounded(e.x+dx),y:bounded(e.y+dy)};
+  return e;
+}
+
+/** Always derive the preview from the grant scene, so reversing at an edge never drifts. */
+export function dragSketch(scene:DrawingScene,id:string|null,points:Point[],zoom:number):DrawingScene {
+  const from=points[0],to=points.at(-1);
+  if(!id||!from||!to||pxDist(from,to)*zoom<6)return scene;
+  const mark=scene.elements.find(e=>e.id===id);
+  if(!mark)return scene;
+  const moved=translateMark(mark,to[0]-from[0],to[1]-from[1]);
+  return moved===mark?scene:{...scene,elements:scene.elements.map(e=>e===mark?moved:e)};
+}

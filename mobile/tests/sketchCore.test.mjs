@@ -149,3 +149,43 @@ test('Hinglish and Hindi quarter turns match the same validated selection edit',
  assert.ok(Math.abs(restored.x1-.2)<1e-9&&Math.abs(restored.x2-.5)<1e-9&&Math.abs(restored.y1-.45)<1e-9);
  assert.equal(restored.startMs,10);
 });
+
+test('spoken connectors clip to the outlines, support Hindi and keep a separate replay step',()=>{
+ const blank={version:1,title:'Flow',elements:[]};
+ const left=prepareSketchEdit(blank,null,'draw a blue circle on the left').result;
+ const both=prepareSketchEdit(left,null,'draw a red box on the right').result;
+ const [circle,box]=both.elements;
+ const link=prepareSketchEdit(both,null,'connect the blue circle to the red box');
+ const arrow=link.result.elements[2];
+ assert.equal(arrow.kind,'arrow');assert.equal(link.nextId,arrow.id);
+ assert.equal(arrow.startMs,box.startMs+box.durationMs);
+ assert.equal(arrow.y1,arrow.y2);
+ assert.ok(arrow.x1>circle.x+circle.w && arrow.x2<box.x && arrow.x1<arrow.x2);
+ assert.equal(both.elements.length,2);
+ assert.deepEqual(prepareSketchEdit(both,null,'गोले से आयत तक तीर बनाओ').result,link.result);
+ const reverse=prepareSketchEdit(both,null,'draw an arrow from the box to the circle').result.elements[2];
+ assert.ok(reverse.x1>reverse.x2);
+ assert.throws(()=>prepareSketchEdit(both,null,'connect circle to circle'),/different/);
+ assert.throws(()=>prepareSketchEdit(both,null,'connect circle to box and delete'));
+ const duplicate=prepareSketchEdit(both,null,'draw a red circle at the top right').result;
+ assert.throws(()=>prepareSketchEdit(duplicate,circle.id,'connect circle to box'),/Several/);
+ const diagonal=prepareSketchEdit(duplicate,null,'connect first circle to last circle').result.elements[3];
+ assert.ok(diagonal.x1<diagonal.x2 && diagonal.y1>diagonal.y2);
+ const close=prepareSketchEdit(left,null,'draw a red box on the left').result;
+ assert.throws(()=>prepareSketchEdit(close,null,'connect circle to box'),/apart/);
+});
+
+test('spoken sequences resolve against a private draft and fail atomically',()=>{
+ const blank={version:1,title:'Diagram',elements:[]};
+ const review=prepareSketchEdit(blank,null,'Draw a circle on the left, then draw a square on the right and then connect the circle to the square.');
+ assert.deepEqual(review.result.elements.map(x=>x.kind),['ellipse','rect','arrow']);
+ assert.equal(review.nextId,review.result.elements[2].id);
+ assert.equal(isCurrentSketchEdit(review,blank,null,true),true);
+ assert.equal(isCurrentSketchEdit(review,{...blank},null,true),false);
+ const hindi=prepareSketchEdit(blank,null,'बाईं ओर गोला बनाओ फिर दाईं ओर वर्ग बनाओ फिर गोले से वर्ग तक तीर बनाओ');
+ assert.deepEqual(hindi.result,review.result);
+ for(const cmd of ['draw a box then delete it','draw a circle then connect circle to square',
+   'draw a circle then open YouTube', Array(7).fill('draw a box').join(' then ')])
+   assert.throws(()=>prepareSketchEdit(blank,null,cmd));
+ assert.equal(blank.elements.length,0);
+});

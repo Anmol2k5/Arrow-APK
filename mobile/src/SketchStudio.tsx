@@ -6,7 +6,7 @@ import { useArrowTheme } from './arrowTheme';
 import { DrawingBoard, DrawingDescription } from './DrawingBoard';
 import { DRAWING_COLORS, compileDrawingScene, drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingScene, type Point } from './drawingScene';
 import { TeachButton } from './TeachingControls';
-import { blankSketch, appendPoint, boardPoint, brushColors, editSketch, editor, eraseSketch, makeMark, nameSketch, fullBoard, panBoard, zoomBoard, viewToBoard, selectSketchMark, stackMark, smoothPen, redoSketch, undoSketch, type SketchTool } from './sketchEditor';
+import { blankSketch, appendPoint, boardPoint, brushColors, editSketch, editor, eraseSketch, makeMark, nameSketch, fullBoard, panBoard, zoomBoard, viewToBoard, selectSketchMark, dragSketch, stackMark, smoothPen, redoSketch, undoSketch, type SketchTool } from './sketchEditor';
 import { emptyShelf, readSketchShelf, removeNamedSketch, saveNamedSketch, type SavedSketch, type SketchShelf } from './sketchStorageCore';
 import { prepareSketchEdit } from './SketchCore';
 import { SketchGenerationPanel } from './SketchGenerationPanel';
@@ -31,7 +31,7 @@ type StudioTool=SketchTool|'select'|'smooth';
 const tools:ReadonlyArray<[StudioTool,string]>=[['select','Select object'],['pen','Pen'],['smooth','Smooth pen'],['line','Line'],['arrow','Arrow'],['rect','Box'],
   ['ellipse','Oval'],['label','Label'],['erase','Object eraser']];
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:7};
-const help:Record<StudioTool,string>={select:'Tap an object or select it by name below.',smooth:'Draw a softly rounded stroke.',pen:'Draw on the board with your finger.',line:'Drag from one endpoint to the other.',
+const help:Record<StudioTool,string>={select:'Tap to select an object or drag it to move.',smooth:'Draw a softly rounded stroke.',pen:'Draw on the board with your finger.',line:'Drag from one endpoint to the other.',
   arrow:'Drag from tail to tip.',rect:'Drag between opposite corners.',ellipse:'Drag to size the oval.',
   label:'Enter your label, then tap to place it.',erase:'Tap or sweep across marks to remove them as one undoable edit.'};
 function Studio({active,onClose}:{active:boolean;onClose():void}){
@@ -46,6 +46,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   const [voice,setVoice]=useState(false),[library,setLibrary]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState('');
   const [size,measure]=useState({width:0,height:0}), [cursor,setCursor]=useState<number|null>(null),[reduced,setReduced]=useState(false);
   const mounted=useRef(false), focus=useRef(AppState.currentState==='active'), route=useRef(active), lock=useRef(false);
+  const drag=useRef<{scene:DrawingScene;id:string|null}|null>(null);
   const live=useRef<Point[]|null>(null), generation=useRef(0),epoch=useRef(0), playback=useRef<ReturnType<typeof setInterval>|null>(null);
   const [auto,setAuto]=useState(false),[recovery,setRecovery]=useState(''), autoSeq=useRef(0);
   route.current=active;
@@ -60,13 +61,13 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     },()=>{if(mounted.current&&sequence===autoSeq.current)setRecovery('Recovery copy not saved. Use Save named sketch before closing.');});
   },[auto,scene]);
   const pending=preview.length&&tool!=='select'&&tool!=='erase'?makeMark(scene,tool==='smooth'?'pen':tool,tool==='smooth'?smoothPen(preview):preview,brush,width,label):null;
-  const shown=pending?{...scene,elements:[...scene.elements,pending]}:tool==='erase'&&preview.length?eraseSketch(scene,preview):scene;
+  const shown=tool==='select'&&drag.current?.scene===scene?dragSketch(scene,drag.current.id,preview,viewport.zoom):pending?{...scene,elements:[...scene.elements,pending]}:tool==='erase'&&preview.length?eraseSketch(scene,preview):scene;
   const mark=scene.elements.find(e=>e.id===selected);
   const context=useMemo(()=>oneMark&&mark?{...scene,elements:[mark]}:scene,[scene,oneMark,mark]);
   const t=cursor??drawingDurationMs(shown);
   function stopPlayback(){if(playback.current){clearInterval(playback.current);playback.current=null;}setCursor(null);}
   useIslandActivity(active&&playing?'drawing':null,stopPlayback);
-  function cancelStroke(){live.current=null;setPreview([]);}
+  function cancelStroke(){drag.current=null;live.current=null;setPreview([]);}
   function suspend(){generation.current++;cancelStroke();stopPlayback();setMode('edit');setExplanation(null);setVoice(false);setReplacement(null);}
   useEffect(()=>{
     mounted.current=true;
@@ -86,6 +87,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     const p0=boardPoint(event.nativeEvent.locationX,event.nativeEvent.locationY,size.width,size.height);
     if(!p0)return;
     const p=viewToBoard(viewport,p0);
+    if(tool==='select'&&!live.current.length)drag.current={scene,id:selectSketchMark(scene,p)};
     live.current=tool==='pen'||tool==='smooth'||tool==='erase'?appendPoint(live.current,p):live.current.length?[live.current[0],p]:[p];
     setPreview(live.current);
   }
@@ -93,8 +95,15 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     if(!live.current||!current()){cancelStroke();return;}
     draw(event);
     const points=live.current??[];
+    const start=drag.current;
     cancelStroke();setNotice('');
-    if(tool==='select'){setSelected(points.length?selectSketchMark(scene,points.at(-1)!):null);return;}
+    if(tool==='select'){
+      if(start?.scene!==scene)return;
+      setSelected(start.id);
+      const moved=dragSketch(scene,start.id,points,viewport.zoom);
+      if(moved!==scene)setState(h=>h.scene===scene?editSketch(h,moved):h);
+      return;
+    }
     if(tool==='erase'){setState(h=>editSketch(h,eraseSketch(h.scene,points)));setSelected(null);return;}
     if(tool==='label'&&!label.trim()){setNotice('Enter label text before tapping the sketch.');return;}
     const mark=makeMark(scene,tool==='smooth'?'pen':tool,tool==='smooth'?smoothPen(points):points,brush,width,label);
@@ -191,9 +200,10 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
       if(mounted.current)setNotice(written?format.toUpperCase()+' saved and verified in Android Files.':'Export cancelled; no drawing was written.');
     });
   }
-  function replay(){
-    if(!current()||reduced||!scene.elements.length||playback.current)return;
-    const end=drawingDurationMs(scene),origin=performance.now();setVoice(false);setCursor(0);
+  function replay(){playRange(scene,0);}
+  function playRange(drawing:DrawingScene,start:number){
+    if(!current()||reduced||!drawing.elements.length||playback.current)return;
+    const end=drawingDurationMs(drawing),origin=performance.now()-start;setVoice(false);setCursor(start);
     playback.current=setInterval(()=>{const age=performance.now()-origin;if(!current()||age>=end)stopPlayback();else setCursor(age);},50);
   }
   const header={color:c.text,fontWeight:'700' as const,fontSize:18}, body={color:c.muted,lineHeight:20};
@@ -225,7 +235,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
         {shown.elements.length?<View pointerEvents="none" style={{position:'absolute',left:-viewport.left*viewport.zoom*size.width,top:-viewport.top*viewport.zoom*size.height,width:`${100*viewport.zoom}%`}}><DrawingBoard scene={shown} timeMs={t}/></View>:<Text style={{textAlign:'center',color:'#203047'}}>Blank sketch</Text>}
         <View style={{position:'absolute',top:0,bottom:0,left:0,right:0}} accessible={false} importantForAccessibility="no-hide-descendants"
           pointerEvents={active&&!playing&&!busy?'auto':'none'}
-          onLayout={({nativeEvent:{layout:{width,height}}})=>measure({width,height})}
+          onLayout={({nativeEvent:{layout:{width,height}}})=>{cancelStroke();measure({width,height});}}
           onStartShouldSetResponder={()=>current()&&!playing&&!busy}
           onResponderGrant={e=>{if(current()){live.current=[];draw(e);}}}
           onResponderMove={draw} onResponderRelease={release} onResponderTerminate={cancelStroke}/>
@@ -276,7 +286,12 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
         {scene.elements.map((e,i)=><TeachButton key={e.id} label={e.kind==='label'?e.text:`Mark ${i+1}: ${e.kind}`}
           selected={selected===e.id} onPress={()=>setSelected(e.id)}/>)}</View></>}
         <SketchVoiceEditPanel active={active&&focus.current&&!playing&&!busy} scene={scene} selectedId={selected&&scene.elements.some(m=>m.id===selected)?selected:null}
-          onApply={(v,nextId)=>{if(current()){setState(h=>h.scene===scene?editSketch(h,v):h);setSelected(nextId);}}}/></>}
+          onApply={(v,nextId)=>{
+            if(!current())return;
+            setState(h=>h.scene===scene?editSketch(h,v):h);
+            setSelected(nextId);
+            if(v.elements.length>scene.elements.length+1)playRange(v,drawingDurationMs(scene));
+          }}/></>}
       <Text accessibilityRole="header" style={header}>Save or export</Text>
       {!!drafts&&<><Text style={body}>Optional auto-save keeps one private working copy on this phone. It never replaces named projects.</Text>
         <View style={row}><TeachButton label={auto?'Pause draft auto-save':'Resume or start local draft'} disabled={busy||playing}

@@ -3,7 +3,7 @@
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
 import { BOARD_H, BOARD_W, drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 
-import { makeMark, sketchScene } from "./sketchEditor.ts";
+import { makeMark, sketchScene, translateMark } from "./sketchEditor.ts";
 import { INK_PROMPT, InkStream, parseInk } from './liveInk.ts';
 
 export type SketchForm = {liveInk?:boolean; prompt:string; relay:string; token:string; provider:AssistantProvider};
@@ -100,25 +100,65 @@ export function parseSketchEditCommand(input:string):SketchOperation|null {
   return null;
 }
 export type SketchEditReview = Readonly<{scene:DrawingScene;result:DrawingScene;id:string|null;nextId:string|null;summary:string}>;
-const offsetClamp=(delta:number,low:number,high:number)=>Math.min(high,Math.max(low,delta));
-const coordClamp=(v:number)=>Math.max(0,Math.min(1,v));
 function move(e:DrawingElement, op:Extract<SketchOperation,{kind:'move'}>):DrawingElement {
-  let left=0, right=1, top=0, bottom=1;
-  if(e.kind==='stroke'){
-    left=Math.min(...e.points.map(p=>p[0]));right=Math.max(...e.points.map(p=>p[0]));
-    top=Math.min(...e.points.map(p=>p[1]));bottom=Math.max(...e.points.map(p=>p[1]));
-  }else if(e.kind==='line'||e.kind==='arrow'){
-    left=Math.min(e.x1,e.x2);right=Math.max(e.x1,e.x2);top=Math.min(e.y1,e.y2);bottom=Math.max(e.y1,e.y2);
-  }else if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label'){
-    left=e.x;right=e.x+e.w;top=e.y;bottom=e.y+('h' in e?e.h:.08);
+  return translateMark(e,op.direction==='left'?-op.distance:op.direction==='right'?op.distance:0,
+    op.direction==='up'?-op.distance:op.direction==='down'?op.distance:0);
+}
+
+function resolveMark(elements:DrawingElement[],ref:string){
+  const order=/^(first|last|second|third) (.+)$/.exec(ref);
+  if(order)ref=order[2];
+  const color=names.find(([,aliases])=>aliases.some(a=>ref.startsWith(a+' ')));
+  if(color)ref=ref.slice(color[1].find(a=>ref.startsWith(a+' '))!.length+1);
+  const matches=elements.filter(e=>{
+    if(color&&e.color!==color[0])return false;
+    return ref===e.kind||ref==='mark'||ref==='#'+e.id.toLowerCase()||
+      (e.kind==='rect'&&['box','rectangle','आयत'].includes(ref))||
+      (e.kind==='ellipse'&&['circle','oval','गोल','गोला','गोले','वृत्त','gola'].includes(ref))||
+      (e.kind==='rect'&&['square','वर्ग'].includes(ref)&&Math.abs(e.w*BOARD_W-e.h*BOARD_H)<1)||
+      (e.kind==='label'&&ref==='label '+normalize(e.text));
+  });
+  if(!order&&matches.length>1)throw Error('Several marks match. Say first or last, specify a color, or select one and say “it”.');
+  const index=order?['first','second','third'].indexOf(order[1]):0;
+  return matches[index<0?matches.length-1:index];
+}
+
+type NodeShape=Extract<DrawingElement,{kind:'rect'|'ellipse'}>;
+// Clip the center ray to each shape in board coordinates. Padding is measured
+// in design pixels so vertical, horizontal and diagonal arrows have equal clearance.
+function connectorPath(a:NodeShape,b:NodeShape):Point[]{
+  const x=a.x+a.w/2,y=a.y+a.h/2,dx=b.x+b.w/2-x,dy=b.y+b.h/2-y;
+  const length=Math.hypot(dx*BOARD_W,dy*BOARD_H);
+  if(!length)throw Error('Move the shapes apart first.');
+  function boundary(e:NodeShape){
+    const u=Math.abs(2*dx/e.w),v=Math.abs(2*dy/e.h);
+    return 1/(e.kind==='rect'?Math.max(u,v):Math.hypot(u,v))+(5+(e.width??3)/2)/length;
   }
-  const dx=offsetClamp(op.direction==='left'?-op.distance:op.direction==='right'?op.distance:0,-left,Math.max(0,1-right));
-  const dy=offsetClamp(op.direction==='up'?-op.distance:op.direction==='down'?op.distance:0,-top,Math.max(0,1-bottom));
-  if(dx===0&&dy===0)return e;
-  if(e.kind==='stroke')return {...e,points:e.points.map(p=>[coordClamp(p[0]+dx),coordClamp(p[1]+dy)] as Point)};
-  if(e.kind==='line'||e.kind==='arrow')return {...e,x1:coordClamp(e.x1+dx),x2:coordClamp(e.x2+dx),y1:coordClamp(e.y1+dy),y2:coordClamp(e.y2+dy)};
-  if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label')return {...e,x:coordClamp(e.x+dx),y:coordClamp(e.y+dy)};
-  return e;
+  const start=boundary(a),end=1-boundary(b);
+  if((end-start)*length<16)throw Error('Move the shapes apart first.');
+  return [[x+dx*start,y+dy*start],[x+dx*end,y+dy*end]];
+}
+
+function newConnector(source:DrawingScene,command:string){
+  if(!command||command.length>120||INVALID_TEXT.test(command))return null;
+  const phrase=normalize(command);
+  const pair=/^(?:connect|draw (?:an? )?arrow from|add (?:an? )?arrow from) (.+?) to (.+)$/.exec(phrase)
+    ?? /^(.+?) से (.+?) (?:तक )?तीर बनाओ$/.exec(phrase)
+    ?? /^(.+?) se (.+?) (?:tak )?teer banao$/.exec(phrase);
+  if(!pair)return null;
+  function node(ref:string):NodeShape {
+    const e=resolveMark(source.elements,ref.replace(/^the /,''));
+    if(!e||(e.kind!=='rect'&&e.kind!=='ellipse'))throw Error('Name two existing circles or boxes.');
+    return e;
+  }
+  const a=node(pair[1]),b=node(pair[2]);
+  if(a.id===b.id)throw Error('Choose two different shapes.');
+  const arrow=makeMark(source,'arrow',connectorPath(a,b),'ink',3);
+  if(!arrow)throw Error('No more room for an arrow.');
+  const result=parseDrawingScene({...source,elements:[...source.elements,
+    {...arrow,startMs:drawingDurationMs(source),durationMs:800}]});
+  if(!result)throw Error('This sketch is too long for another arrow.');
+  return {result,nextId:arrow.id,summary:'Draw an arrow from '+a.id+' to '+b.id+'?'};
 }
 
 // Match an entire instruction. Multiple matches never fall back to the selection.
@@ -137,21 +177,7 @@ function resolveEdit(elements:DrawingElement[],selected:string|null,input:string
     if(!single && (!arg || arg.startsWith('it ')))continue;
     const op=parseSketchEditCommand(single?verb:verb==='make'?'make it '+arg:verb+' '+arg);
     if(!op)continue;
-    let ref=parts.slice(0,i).join(' ');
-    const order=/^(first|last|second|third) (.+)$/.exec(ref);
-    if(order)ref=order[2];
-    const color=names.find(([,aliases])=>aliases.some(a=>ref.startsWith(a+' ')));
-    if(color)ref=ref.slice(color[1].find(a=>ref.startsWith(a+' '))!.length+1);
-    const matches=elements.filter(e=>{
-      if(color&&e.color!==color[0])return false;
-      return ref===e.kind||ref==='mark'||ref==='#'+e.id.toLowerCase()||
-        (e.kind==='rect'&&['box','rectangle'].includes(ref))||
-        (e.kind==='ellipse'&&['circle','oval'].includes(ref))||
-        (e.kind==='label'&&ref==='label '+normalize(e.text));
-    });
-    if(!order&&matches.length>1)throw Error('Several marks match. Say first or last, specify a color, or select one and say “it”.');
-    const index=order?['first','second','third'].indexOf(order[1]):0;
-    return {mark:matches[index<0?matches.length-1:index],op};
+    return {mark:resolveMark(elements,parts.slice(0,i).join(' ')),op};
   }
   return null;
 }
@@ -216,10 +242,27 @@ function newShape(source:DrawingScene,command:string){
   if(!result)throw Error('This sketch is too long for another mark.');
   return {result,nextId:mark.id,summary:'Add a '+color+' '+shapes[i][0]+' ('+zone+')?'};
 }
+export const MAX_SKETCH_COMMAND=360;
 export function prepareSketchEdit(scene:DrawingScene,id:string|null,command:string):SketchEditReview{
   const source=sketchScene(scene);
   if(!source)throw Error('Check the drawing first.');
-  const added=newShape(source,command);
+  if(!command||command.length>MAX_SKETCH_COMMAND||INVALID_TEXT.test(command))
+    throw Error('Use a shorter drawing command.');
+  // A sequence only adds marks. Resolve each reference against the private draft,
+  // and expose a single review only after all the steps validate.
+  const steps=normalize(command).split(/(?:[,।.]? (?:and then|then|phir|फिर) )/u);
+  if(steps.length>1){
+    if(steps.length>6)throw Error('Draw up to six shapes or arrows at a time.');
+    let result=source;
+    for(const step of steps){
+      const addition=newConnector(result,step)??newShape(result,step);
+      if(!addition)throw Error('Use only drawing or connection commands in a sequence.');
+      result=addition.result;
+    }
+    return Object.freeze({scene,id,result,nextId:result.elements.at(-1)!.id,
+      summary:'Add '+steps.length+' marks together?'});
+  }
+  const added=newConnector(source,command)??newShape(source,command);
   if(added)return Object.freeze({scene,id,...added});
   const resolved=resolveEdit(source.elements,id,command);
   if(!resolved)throw Error('Try “make the first arrow red”, “move it left”, “duplicate”, or “इसे बड़ा करो”.');

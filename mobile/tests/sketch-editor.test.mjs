@@ -74,3 +74,17 @@ test('2× and 4× pan/zoom map touches to normalized canvas coordinates and clam
  v=zoomBoard(v,4);assert.deepEqual(viewToBoard(v,[.5,.5]),[.75,.25]);
  assert.deepEqual(zoomBoard(v,1),fullBoard);assert.equal(panBoard(v,Infinity,0),v);
 });
+
+test('drag preserves geometry, remains on the board and commits as one undoable change',async()=>{
+ const {dragSketch}=await import('../src/sketchEditor.ts');
+ assert.equal(dragSketch(scene,stroke.id,[[.3,.15],[.301,.15]],1),scene);
+ assert.equal(dragSketch(scene,null,[[0,0],[1,1]],1),scene);
+ const moved=dragSketch(scene,stroke.id,[[.3,.15],[1,.8]],1);
+ const [a,b]=moved.elements[0].points;
+ assert.equal(b[0],1);assert.ok(Math.abs(a[0]-.1)<1e-8);
+ assert.equal(a[1],.8);assert.equal(b[1],.8);
+ assert.equal(moved.elements[1],arrow);
+ const history=editSketch(editor(scene),moved);
+ assert.deepEqual(undoSketch(history).scene,scene);
+ assert.deepEqual(redoSketch(undoSketch(history)).scene,moved);
+});
