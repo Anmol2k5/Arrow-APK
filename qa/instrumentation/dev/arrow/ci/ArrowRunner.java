@@ -37,7 +37,11 @@ public final class ArrowRunner extends Instrumentation {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivitySync(launch);
             awaitVisible("Home", false);
-            awaitVisible("Chat", false);
+            awaitVisible("Voice", true);
+            awaitVisible("Go to phone tasks", false);
+            AccessibilityNodeInfo voiceRoot = getUiAutomation().getRootInActiveWindow();
+            if (find(voiceRoot,"Chat",0)!=null || find(voiceRoot,"Message for Arrow",0)!=null)
+                throw new AssertionError("Unexpected chat UI in voice mode");
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
             awaitSkill("Offline Calculator");
