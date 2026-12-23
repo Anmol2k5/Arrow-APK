@@ -9,8 +9,10 @@ import { isSettingGoal, settingPage, settingTitle, type SettingGoal } from './se
 import { PHONE_REVIEW_MS, previewToken } from './phoneCommandCore';
 
 type Launch = {
+  draftLocalSearch(goal:string):unknown;
   readBatterySaverState():Promise<unknown>;
   readScreenTimeoutMs():Promise<unknown>;
+  previewPublicSearch(kind:'maps_search'|'spotify_search',query:string):Promise<unknown>;
   previewChromeSearch(query:string):Promise<unknown>;
   previewYouTubeSearch(query:string):Promise<unknown>;
   startBluetoothInspection():Promise<string>;
@@ -85,6 +87,15 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
   function edit(patch:Partial<typeof empty>) {
     if (!foreground()) return;
     revokeRequest(); const next={...formNow.current,...patch}; formNow.current=next; setForm(next);setNote('');
+  }
+  function localSearch() {
+    if (!foreground() || current.current || flight.current) return;
+    try {
+      const step=launch?.draftLocalSearch(formNow.current.goal);
+      const plan=parsePhoneWorkflow({version:1,title:'Search an app',steps:[step]});
+      revokeRequest();wipeInputs();setNote('');
+      update(newWorkflow(plan,++revision.current));
+    } catch { setNote('Nothing opened. Try “YouTube par cricket highlights search karo” or “Search Maps for India Gate”. No relay was contacted.'); }
   }
   function prepareRequest() {
     if (!foreground() || flight.current || current.current) return;
@@ -161,12 +172,12 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
     if (!foreground() || current.current!==plan || !launch?.previewVoiceLaunch) return;
     const step=plan.workflow.steps[plan.index];
     const target=isSettingGoal(step)?settingPage(step):step?.kind==='open_app'?step.target:step?.kind==='open_chosen_app'?plan.picked?.id:null;
-    if(!target&&step?.kind!=='youtube_search'&&step?.kind!=='chrome_search')return;
+    if(!target&&(!step||!('query' in step)))return;
     const checking=change({type:'prepare',revision:plan.revision});
     if (!checking || checking.phase!=='checking') return;
     setNote('');
     let raw:unknown;
-    try {raw=step.kind==='chrome_search'?await launch.previewChromeSearch(step.query):step.kind==='youtube_search'?await launch.previewYouTubeSearch(step.query):await launch.previewVoiceLaunch(target!);} catch {raw=null;}
+    try {raw=(step.kind==='maps_search'||step.kind==='spotify_search')?await launch.previewPublicSearch(step.kind,step.query):step.kind==='chrome_search'?await launch.previewChromeSearch(step.query):step.kind==='youtube_search'?await launch.previewYouTubeSearch(step.query):await launch.previewVoiceLaunch(target!);} catch {raw=null;}
     if(!foreground() || current.current!==checking) {
       const token=previewToken(raw);if(token)cancelToken(token);return;
     }
@@ -217,6 +228,8 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
         })}
         <TextInput accessibilityLabel="Phone workflow goal" style={input} placeholder="e.g. Calculate 125 × 8, then open the calculator"
           placeholderTextColor={c.muted} value={form.goal} maxLength={420} onChangeText={goal=>edit({goal})}/>
+        {btn('Prepare app search on this phone',localSearch,{disabled:!form.goal.trim()||!launch?.draftLocalSearch})}
+        <Text style={body}>No account or AI relay needed for a supported YouTube, Chrome, Maps or Spotify search. You review the exact app and words before launch.</Text>
         <TextInput accessibilityLabel="Phone planner relay HTTPS address" style={input} placeholder="https://your-relay" keyboardType="url"
           autoCorrect={false} autoCapitalize="none" placeholderTextColor={c.muted} value={form.endpoint} maxLength={512} onChangeText={endpoint=>edit({endpoint,token:''})}/>
         <TextInput accessibilityLabel="Phone planner relay access token" style={input} placeholder="Relay token (not provider key)"
@@ -255,7 +268,7 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
           </>}
           {state.phase==='ready'&&!isSettingGoal(step)&&(step?.kind==='find_pairing_control'
             ?btn('Approve one Bluetooth inspection',()=>void inspect(state),{primary:true})
-            :step?.kind==='open_app'||(step?.kind==='youtube_search'||step?.kind==='chrome_search')
+            :step?.kind==='open_app'||(step && 'query' in step)
             ?btn('Preview Android step',()=>void preview(state),{primary:true})
             :step?.kind==='open_chosen_app'?btn('Choose an app for this step',()=>void pick(state),{primary:true,disabled:!launch.pickLaunchApp})
             :btn(step?.kind==='calculate'?'Run local calculation':'Mark note read',()=>{if(foreground()&&current.current===state)change({type:'local',revision:state.revision});},{primary:true}))}
@@ -274,7 +287,7 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
           {state.phase==='checking'&&<Text accessibilityLiveRegion="polite" style={body}>Finding Android destination…</Text>}
           {state.phase==='review'&&state.preview&&<>
             <Text selectable style={tone}>Exact destination: {state.preview.label} ({state.preview.packageName})</Text>
-            {(step?.kind==='youtube_search'||step?.kind==='chrome_search')&&<Text selectable style={tone}>Exact search words: {step.query}</Text>}
+            {(step && 'query' in step)&&<Text selectable style={tone}>Exact search words: {step.query}</Text>}
             {isSettingGoal(step)&&<Text style={body}>Make the change yourself. On return within two minutes Arrow will read this setting once.</Text>}
             {btn(isSettingGoal(step)?'Open and verify on return':'Approve and open this step',()=>void run(state),{primary:true})}
             {btn('Cancel step preview',()=>{if(current.current===state)change({type:'blur'});})}

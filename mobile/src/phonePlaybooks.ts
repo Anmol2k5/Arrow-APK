@@ -117,3 +117,23 @@ export function browseDraft(pkg:string):readonly AgentStep[]|null {
   if(!route || !scroll || route.length>=AGENT_STEPS)return null;
   return Object.freeze([...route,scroll]);
 }
+
+// Provider suggestions supply a public search topic, never a URI, package, coordinates,
+// or destination identifier. The native controller resolves the package and pins it a second
+// time when consuming the short-lived review. No precise location permission is requested.
+export const publicSearchProviders = Object.freeze({
+  maps_search: Object.freeze({label:'Google Maps search', pkg:'com.google.android.apps.maps',
+    effect:'Open Maps with these exact words. Maps may send the search to Google. Arrow does not read your location or start navigation.'}),
+  spotify_search: Object.freeze({label:'Spotify search', pkg:'com.spotify.music',
+    effect:'Open Spotify with these exact words. Spotify may save the search. Arrow does not start playback or change your library.'}),
+});
+export type PublicSearchKind = keyof typeof publicSearchProviders;
+export function publicSearchKind(value:unknown):value is PublicSearchKind {
+  return value==='maps_search'||value==='spotify_search';
+}
+export function publicSearchWords(value:unknown):value is string {
+  return typeof value==='string' && value.trim()===value && value.length>0 && value.length<=80 &&
+    /^[\p{L}\p{M}][\p{L}\p{M} '&()\-]*$/u.test(value) &&
+    !/(?:^| )(?:and|aur|और) (?:then |फिर )?(?:open|send|post|share|buy|pay|delete|call|install|message|भेजो|खोलो|हटाओ|कॉल)(?: |$)/iu.test(value) &&
+    !/\b(?:passcode|password|pin|otp|cvv|token|secret|credential|login|bank|payment|email|phone|home address|work address)\b|पासवर्ड|ओटीपी|भुगतान/iu.test(value);
+}

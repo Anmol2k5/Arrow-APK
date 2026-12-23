@@ -23,7 +23,11 @@ final class WakeDock implements View.OnTouchListener {
     private final int slop, margin;
     private int roomX, roomY, originX, originY;
     private float downX, downY, vertical = -1;
-    private boolean right = true, moved, tracking;
+    private boolean right = true, moved, tracking, longPressed;
+    private final Runnable hold=this::held;
+    private void held(){
+        if(tracking&&!moved&&face.isAttachedToWindow())longPressed=face.performLongClick();
+    }
     private ValueAnimator snap;
 
     WakeDock(WindowManager wm, WindowManager.LayoutParams params, LinearLayout bar,
@@ -55,7 +59,8 @@ final class WakeDock implements View.OnTouchListener {
         Insets safe=metrics.getWindowInsets().getInsetsIgnoringVisibility(
             WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
         int width=metrics.getBounds().width()-safe.left-safe.right;
-        int height=metrics.getBounds().height()-safe.top-safe.bottom;
+        int ime=metrics.getWindowInsets().getInsets(WindowInsets.Type.ime()).bottom;
+        int height=metrics.getBounds().height()-safe.top-Math.max(safe.bottom,ime);
         int maxWidth=Math.min(dp(212),Math.max(0,width-face.getWidth()-stop.getWidth()-2*margin));
         if(caption.getMaxWidth()!=maxWidth)caption.setMaxWidth(maxWidth);
         int nextX=Math.max(0,width-bar.getWidth());
@@ -82,6 +87,7 @@ final class WakeDock implements View.OnTouchListener {
         if(snap!=null){snap.cancel();snap=null;}
     }
     void close(){
+        face.removeCallbacks(hold);
         tracking=false;
         cancelSnap();
         face.setOnTouchListener(null);
@@ -101,13 +107,16 @@ final class WakeDock implements View.OnTouchListener {
         if(action==MotionEvent.ACTION_DOWN){
             cancelSnap();
             tracking=true;
+            longPressed=false;
             moved=false;
+            face.postDelayed(hold,ViewConfiguration.getLongPressTimeout());
             originX=params.x;originY=params.y;
             downX=event.getRawX();downY=event.getRawY();
             return true;
         }
         if(!tracking)return true;
         if(action==MotionEvent.ACTION_CANCEL || event.getPointerCount()!=1){
+            face.removeCallbacks(hold);
             tracking=false;
             face.dragging(false);
             dock();
@@ -115,15 +124,18 @@ final class WakeDock implements View.OnTouchListener {
         }
         float dx=event.getRawX()-downX,dy=event.getRawY()-downY;
         moved |= WakeDockMath.drag(dx,dy,slop);
-        if(moved){
+        if(moved&&!longPressed){
+            face.removeCallbacks(hold);
             face.dragging(true);
             move(originX+Math.round(dx),originY+Math.round(dy));
         }
         if(action==MotionEvent.ACTION_UP){
+            face.removeCallbacks(hold);
             tracking=false;
             face.dragging(false);
             dock();
-            if(!moved)v.performClick();
+            if(!moved&&!longPressed)v.performClick();
+            if(longPressed)bar.post(this::resize);
         }
         return true;
     }

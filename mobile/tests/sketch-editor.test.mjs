@@ -36,3 +36,41 @@ test('named sketches roundtrip and update existing IDs; deleting never recycles 
  assert.throws(()=>saveNamedSketch(next,blank,'Empty'));
  assert.throws(()=>readSketchShelf('{"version":1,"nextId":2,"items":[{"id":1,"name":"wrong","scene":{"version":1,"title":"Untitled sketch","elements":[]}}]}'));
 });
+
+test('touch selection and stacking affect exported paint order, not replay times',async()=>{
+ const {selectSketchMark,stackMark,smoothPen}=await import('../src/sketchEditor.ts');
+ const {compileDrawingScene}=await import('../src/drawingScene.ts');
+ const base=blankSketch();
+ const box=makeMark(base,'rect',[[.1,.1],[.8,.8]],'blue',4);
+ const oval=makeMark({...base,elements:[box]},'ellipse',[[.25,.25],[.6,.6]],'teal',4);
+ const layered={...base,elements:[box,oval]};
+ assert.equal(selectSketchMark(layered,[.4,.4]),oval.id);assert.equal(selectSketchMark(layered,[.12,.12]),box.id);
+ const reordered=stackMark(layered,oval.id,false);
+ assert.equal(selectSketchMark(reordered,[.4,.4]),box.id);assert.equal(selectSketchMark(reordered,[NaN,.4]),null);
+ assert.deepEqual(compileDrawingScene(reordered).map(e=>[e.id,e.start]),[[oval.id,oval.startMs],[box.id,box.startMs]]);
+ assert.deepEqual(undoSketch(editSketch(editor(layered),reordered)).scene,layered);
+ const points=Array.from({length:125},(_,i)=>[i/124,(i%3)/3]);const result=smoothPen(points);
+ assert.deepEqual(result[0],points[0]);assert.deepEqual(result.at(-1),points.at(-1));assert.ok(result.length<=128);
+ assert.ok(makeMark(base,'pen',result,'teal',3));assert.notDeepEqual(result,points);
+});
+
+test('optional draft repository: serialized save, clear and reopen, rejects corrupt snapshots without rewriting them',async()=>{
+ const {draftRepository}=await import('../src/sketchDraft.ts');
+ let raw=null,release,rejectNext=false;
+ const io={loadSketchDraft:async()=>raw,storeSketchDraft:async s=>{if(!release)await new Promise(r=>release=r);if(rejectNext){rejectNext=false;throw Error('full');}raw=s;},deleteSketchDraft:async()=>{raw=null;}};
+ const repository=draftRepository(io);assert.equal(await repository.load(),null);
+ const a=repository.save(scene),b=repository.clear(),c=repository.save({...scene,title:'Second'});await Promise.resolve();release();await Promise.all([a,b,c]);
+ assert.equal((await draftRepository(io).load()).title,'Second');
+ rejectNext=true;await assert.rejects(repository.save(scene));assert.equal((await repository.load()).title,'Second');
+ await repository.clear();assert.equal(await repository.load(),null);raw='{"foo":"bar"}';
+ await assert.rejects(repository.load(),/read/);assert.equal(raw,'{"foo":"bar"}');
+});
+
+test('2× and 4× pan/zoom map touches to normalized canvas coordinates and clamp at all edges',async()=>{
+ const {fullBoard,panBoard,zoomBoard,viewToBoard}=await import('../src/sketchEditor.ts');
+ let v=zoomBoard(fullBoard,2);assert.deepEqual(viewToBoard(v,[.5,.5]),[.5,.5]);
+ assert.deepEqual(viewToBoard(v,[0,0]),[.25,.25]);
+ v=panBoard(v,99,-99);assert.deepEqual(viewToBoard(v,[1,0]),[1,0]);
+ v=zoomBoard(v,4);assert.deepEqual(viewToBoard(v,[.5,.5]),[.75,.25]);
+ assert.deepEqual(zoomBoard(v,1),fullBoard);assert.equal(panBoard(v,Infinity,0),v);
+});

@@ -1,7 +1,8 @@
+import {solarLesson} from './solarLesson.ts';
 import { parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 import { parseTeachingLesson, type LessonQuiz, type TeachingLesson } from './teachingLesson.ts';
 
-export const DIAGRAM_KINDS = ['tangent', 'linear', 'quadratic', 'cubic', 'projectile', 'charging', 'sine', 'cosine', 'exponential', 'forces', 'flow', 'decision', 'circuit', 'series', 'parallel'] as const;
+export const DIAGRAM_KINDS = ['tangent', 'linear', 'quadratic', 'cubic', 'projectile', 'charging', 'sine', 'cosine', 'exponential', 'forces', 'flow', 'decision', 'circuit', 'series', 'parallel','secant','stack','solar'] as const;
 export type DiagramKind = typeof DIAGRAM_KINDS[number];
 type GraphKind = 'linear'|'quadratic'|'cubic'|'sine'|'cosine'|'exponential';
 type CircuitKind = 'circuit'|'series'|'parallel';
@@ -10,7 +11,10 @@ const resistors = [{label:'Battery (V, 0.1–12)',initial:'6',numeric:true},
   {label:'Resistor R2 (Ω, 100–100000)',initial:'2000',numeric:true}] as const;
 type Form = {title:string; fields:readonly {label:string; initial:string; numeric?:boolean}[]};
 export const DIAGRAM_FORMS: Record<DiagramKind, Form> = {
+  solar:{title:'Solar system',fields:[{label:'Planets to show, starting at Mercury (1–8)',initial:'8',numeric:true}]},
   tangent:{title:'Tangent to y = x²',fields:[{label:'Contact point x (−2 to 2)',initial:'1',numeric:true}]},
+  secant:{title:'Derivative from secants',fields:[{label:'Point a on y = x² (−2 to 2)',initial:'1',numeric:true},{label:'Positive increment h (0.1–1)',initial:'0.5',numeric:true}]},
+  stack:{title:'Stack: push and pop',fields:[{label:'First item',initial:'A'},{label:'Second item',initial:'B'},{label:'Third item',initial:'C'}]},
   linear: {title:'Line', fields:[{label:'Slope m',initial:'1',numeric:true},{label:'Intercept b',initial:'0',numeric:true}]},
   quadratic: {title:'Parabola', fields:[{label:'Quadratic coefficient a',initial:'1',numeric:true},{label:'Linear coefficient b',initial:'0',numeric:true},{label:'Intercept c',initial:'0',numeric:true}]},
   cubic: {title:'Cubic',fields:['Cubic coefficient a','Quadratic coefficient b','Linear coefficient c','Intercept d'].map((label,i)=>({label,initial:['1','0','-3','0'][i],numeric:true}))},
@@ -238,7 +242,7 @@ function dualCircuit(kind:Exclude<CircuitKind,'circuit'>,input:readonly string[]
 
 // The final scene also works as a single editable sketch. Earlier steps
 // reveal the setup first, with independent narration and a replayable quiz.
-function experiment(kind:'projectile'|'charging',input:readonly string[]){
+function experiment(kind:'projectile'|'charging'|'secant'|'stack',input:readonly string[]){
   const m=marks(), title=DIAGRAM_FORMS[kind].title;
   const steps:TeachingLesson['steps']=[];
   function step(name:string,caption:string,quiz?:LessonQuiz){
@@ -246,7 +250,33 @@ function experiment(kind:'projectile'|'charging',input:readonly string[]){
     if(!scene)throw Error('Check the diagram values.');
     steps.push({scene,caption,...(quiz?{quiz}:{})});
   }
-  if(kind==='projectile'){
+  if(kind==='secant'){
+    const a=decimal(input[0],-2,2),h=decimal(input[1],.1,1);
+    const p=(x:number,y:number):Point=>[.49+.135*x,.76-.062*y];
+    m.segment(p(-3,0),p(3.15,0),'ink',0,'arrow');m.segment(p(0,-1),p(0,9.4),'ink',120,'arrow');
+    m.label('y = x²',.06,.02,.32,'blue',0);
+    m.stroke(Array.from({length:81},(_,i)=>{const x=-3+6*i/80;return p(x,x*x);}), 'blue',450,1000);
+    step('The curve','Follow the curve y equals x squared. We will estimate its slope at x equals '+tidy(a)+'.');
+    const sec=2*a+h;
+    m.segment(p(a,a*a),p(a+h,(a+h)**2),'rose',1500,'line',900);
+    m.label('Secant slope: '+tidy(sec),.05,.84,.44,'rose',2100,18);
+    step('Secant slope','From '+tidy(a)+' to '+tidy(a+h)+', the change in y divided by the change in x equals '+tidy(sec)+'. For this parabola the quotient simplifies to 2a + h.');
+    const dx=.38;
+    m.segment(p(a-dx,a*a-2*a*dx),p(a+dx,a*a+2*a*dx),'teal',2550,'line',980);
+    m.label('Tangent slope: '+tidy(2*a),.54,.84,.44,'teal',3400,18);
+    step(title,'As h approaches zero, the secant slope approaches 2a. The tangent touches the curve at x equals '+tidy(a)+' and its slope is '+tidy(2*a)+'.',{
+      question:'What does the secant slope approach as h tends to zero?',choices:['The height of the graph','The tangent slope','The horizontal coordinate'],answerIndex:1,explanation:'The limit of the difference quotient is the derivative at the chosen point.'});
+  }else if(kind==='stack'){
+    const values=input.map(safeLabel);
+    const layout=()=>{m.stroke([[.10,.15],[.10,.82],[.57,.82],[.57,.15]],'ink',0,450);m.label('STACK',.66,.16,.28,'ink',60,20);};
+    const item=(n:number)=>{const y=.64-n*.21;m.rect(.14,y,.39,.14,'blue',500+420*n);m.label(values[n],.16,y+.018,.36,'ink',590+420*n,18);};
+    layout();item(0);step('Push the first item','Push '+values[0]+' onto the empty stack. It is now the top.');
+    item(1);item(2);m.label('TOP → '+values[2],.62,.40,.35,'teal',1800,18);
+    step('Push two more items','Push '+values[1]+', then '+values[2]+'. Each push puts its item above the earlier items.');
+    m.elements.length=0;layout();item(0);item(1);m.label('TOP → '+values[1],.62,.4,.35,'teal',1900,18);
+    step(title,'Pop removes the most recently pushed item, '+values[2]+'. The new top is '+values[1]+'. This is last in, first out.',{
+      question:'Which end does pop remove from?',choices:['The top','The bottom','A random position'],answerIndex:0,explanation:'Push and pop both use the top of the stack.'});
+  }else if(kind==='projectile'){
     const speed=decimal(input[0],1,100), angle=decimal(input[1],5,85);
     const radians=angle*Math.PI/180;
     const vx=speed*Math.cos(radians),vy=speed*Math.sin(radians),g=9.81;
@@ -311,7 +341,8 @@ function experiment(kind:'projectile'|'charging',input:readonly string[]){
 /** Bounded offline generator: allowlisted types, decimal fields, no evaluator or remote access. */
 export function generateDiagram(kind:DiagramKind,input:readonly string[]):{scene:DrawingScene; lesson:TeachingLesson}{
   if(!DIAGRAM_KINDS.includes(kind)||!Array.isArray(input)||input.length!==DIAGRAM_FORMS[kind].fields.length)throw Error('Choose a diagram and fill its required fields.');
-  if(kind==='projectile'||kind==='charging')return experiment(kind,input);
+  if(kind==='solar')return solarLesson(input[0]);
+  if(kind==='projectile'||kind==='charging'||kind==='secant'||kind==='stack')return experiment(kind,input);
   const m=marks();
   const explanation:{caption:string;quiz:LessonQuiz}=kind==='tangent'?tangent(input,m):kind==='forces'?forces(input,m):kind==='flow'?flow(input,m):kind==='decision'?decision(input,m):
     kind==='circuit'?circuit(input,m):kind==='series'||kind==='parallel'?dualCircuit(kind,input,m):graph(kind,input,m);

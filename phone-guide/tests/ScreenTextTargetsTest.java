@@ -4,6 +4,9 @@ import java.util.List;
 
 final class ScreenTextTargetsTest {
     public static void main(String... args) {
+        assert ScreenTextTargets.unsafeTranscript("Search\nSign in");
+        assert ScreenTextTargets.unsafeTranscript("Library\nओटीपी") && ScreenTextTargets.unsafeTranscript(null);
+        assert !ScreenTextTargets.unsafeTranscript("Search\nLibrary");
         var battery = new ScreenTextTargets.Line("Battery  Saver", -3, 5, 45, 12);
         var help = new ScreenTextTargets.Line("Help", 2, 32, 50, 42);
         var match = ScreenTextTargets.find("BATTERY saver", List.of(battery, battery, help), 30, 40);
@@ -41,6 +44,16 @@ final class ScreenTextTargetsTest {
         assert ScreenTextTargets.findTimer(List.of(timer, timer), 30, 40).state() ==
                 ScreenTextTargets.State.FOUND;
 
+        var safeWindow=List.of(new ScreenTextTargets.Line("Search",2,2,9,14));
+        assert !ScreenTextTargets.unsafeWindowText(safeWindow);
+        for(String guard:List.of("Password","Sign in","OTP 222222","यूपीआई भुगतान","mail@example.com","One-time code","Checkout")){
+            var screen=List.of(safeWindow.get(0),new ScreenTextTargets.Line(guard,1,2,4,12));
+            assert ScreenTextTargets.unsafeWindowText(screen) : guard;
+        }
+        var iconBox=new ScreenTextTargets.Box(40,10,60,30);
+        assert ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(45,15,55,25),iconBox);
+        assert !ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(10,10,20,20),iconBox);
+        assert !ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(0,0,0,0),iconBox);
         int[] exact = GuideCore.region(200, 100, new float[]{.75f, .75f}, new float[]{.25f, .25f});
         assert java.util.Arrays.equals(exact, new int[]{50, 25, 150, 75});
         assert GuideCore.region(200, 100, new float[]{.5f, .5f}, new float[]{.5f, .5f}) == null;

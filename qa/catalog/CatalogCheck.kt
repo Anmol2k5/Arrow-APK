@@ -10,9 +10,17 @@ import android.view.accessibility.AccessibilityNodeInfo
 /** Injected only into the disposable emulator build. No service permission is changed. */
 object CatalogCheck {
     @JvmStatic fun run(context:Context, ui:UiAutomation) {
-        val buddyCheck = java.util.concurrent.FutureTask<Unit> { checkBuddy(context) }
+        val buddyCheck = java.util.concurrent.FutureTask<Intent> { checkBuddy(context) }
         android.os.Handler(android.os.Looper.getMainLooper()).post(buddyCheck)
-        buddyCheck.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        val trustedSettings=buddyCheck.get(10, java.util.concurrent.TimeUnit.SECONDS)
+        // Exact service tests below use a controlled transcript, not an acoustic microphone.
+        // Verify a real, read-only Android Settings handoff in the disposable AVD.
+        val settingsPkg=checkNotNull(trustedSettings.component).packageName
+        context.startActivity(trustedSettings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val settingsDeadline=SystemClock.elapsedRealtime()+10000
+        while(ui.rootInActiveWindow?.packageName?.toString()!=settingsPkg && SystemClock.elapsedRealtime()<settingsDeadline)
+            SystemClock.sleep(120)
+        check(ui.rootInActiveWindow?.packageName?.toString()==settingsPkg){"Real Settings handoff did not become foreground"}
         val pkg="dev.arrow.catalog"
         val info=ui.serviceInfo
         val previous=info.flags
@@ -25,11 +33,18 @@ object CatalogCheck {
             val source:()->AccessibilityNodeInfo?={
                 ui.rootInActiveWindow?.takeIf { it.packageName?.toString()==pkg }
             }
+            val beforeRotation=awaitPage(source,pkg){page -> page.targets.any {it.label=="Browse books"}}
+            checkRotation(ui,source,pkg,beforeRotation)
             val first=awaitPage(source,pkg){page -> page.targets.any {it.label=="Browse books"}}
             val where=checkNotNull(AgentBuddyScreen.parse("Circle Browse books"))
             val initialRead=checkNotNull(AgentScreen.scan(source,pkg,guideActive={true}))
             check(AgentBuddyScreen.answer(initialRead,where)?.box!=null)
             check(AgentScreen.scan(source,pkg,guideActive={false})==null)
+            val tour=AgentControlTour(first,first.time)
+            val descriptions=checkNotNull(tour.read(first,first.time))
+            val browse=descriptions.controls.single { it.label=="Browse books" }
+            check(browse.role==AgentScreenPolicy.Role.BUTTON && browse.box.left<browse.box.right)
+            check(tour.explanation(browse,"hi").contains("टैप"))
             val reviewed=first.targets.indexOfFirst{it.label=="Browse books"}
             check(reviewed>=0)
             clickFixtureControl(source,"Switch layout")
@@ -38,6 +53,10 @@ object CatalogCheck {
             }
             check(ambiguous.targets.none {it.label=="Browse books"}){"Duplicate became actionable"}
             check(AgentBuddyScreen.answer(ambiguous,where)?.box==null)
+            val changed=checkNotNull(tour.read(ambiguous,ambiguous.time))
+            check(browse !in changed.controls && changed.controls.none { it.label=="Browse books" })
+            tour.stop()
+            check(tour.read(ambiguous,ambiguous.time)==null)
             var consumed=false
             check(!AgentScreen.perform(source,first,reviewed,AgentStep("tap","Browse books","")){
                 consumed=true
@@ -45,6 +64,11 @@ object CatalogCheck {
             } && !consumed){"Stale approval reached the executor"}
             clickFixtureControl(source,"Switch layout")
             awaitPage(source,pkg){page -> page.targets.any{it.label=="Browse books"}}
+            val downloadRead=checkNotNull(AgentScreen.scan(source,pkg,guideActive={true}))
+            val download=checkNotNull(AgentBuddyScreen.parse("Is screen par download button kahan hai?"))
+            val marked=checkNotNull(AgentBuddyScreen.answer(downloadRead,download)?.box)
+            check(downloadRead.nodes.single { it.guideOnlyName=="Download" }.box==marked)
+            check(downloadRead.resolveLabel("tap","Download")==null && downloadRead.targets.none { it.label=="Download" })
             clickFixtureControl(source,"Show account screen")
             val accountDeadline=SystemClock.elapsedRealtime()+7000
             while(!contains(source(),"Fixture account screen") && SystemClock.elapsedRealtime()<accountDeadline)
@@ -115,6 +139,26 @@ object CatalogCheck {
         }
     }
 
+    // Rotate only the independent synthetic catalog; restore before the remaining checks.
+    private fun checkRotation(ui:UiAutomation, source:()->AccessibilityNodeInfo?,pkg:String,
+                              before:AgentScreenPolicy.Page){
+        val oldIndex=before.targets.indexOfFirst{it.label=="Browse books"}
+        check(oldIndex>=0)
+        val wasPortrait=before.orientation==AgentScreenPolicy.Orientation.PORTRAIT
+        try {
+            check(ui.setRotation(if(wasPortrait)UiAutomation.ROTATION_FREEZE_90 else UiAutomation.ROTATION_FREEZE_0))
+            awaitPage(source,pkg){it.orientation!=before.orientation && it.targets.any{t->t.label=="Browse books"}}
+            var used=false
+            check(!AgentScreen.perform(source,before,oldIndex,AgentStep("tap","Browse books","")){used=true;true} && !used){
+                "Rotated target consumed an obsolete approval"
+            }
+        } finally {
+            check(ui.setRotation(if(wasPortrait)UiAutomation.ROTATION_FREEZE_0 else UiAutomation.ROTATION_FREEZE_90))
+            try { awaitPage(source,pkg){it.orientation==before.orientation} }
+            finally { check(ui.setRotation(UiAutomation.ROTATION_UNFREEZE)) }
+        }
+    }
+
     private fun awaitPage(source:()->AccessibilityNodeInfo?,pkg:String,
         predicate:(AgentScreenPolicy.Page)->Boolean):AgentScreenPolicy.Page {
         val deadline=SystemClock.elapsedRealtime()+10000
@@ -160,7 +204,7 @@ object CatalogCheck {
 
     // Render real Android views in memory. This never requests a microphone
     // or overlay grant and never reads any pixels from other applications.
-    private fun checkBuddy(context: Context) {
+    private fun checkBuddy(context: Context):Intent {
         val display=context.getSystemService(android.hardware.display.DisplayManager::class.java)!!
             .getDisplay(android.view.Display.DEFAULT_DISPLAY)!!
         val overlay=context.createWindowContext(display,
@@ -194,7 +238,9 @@ object CatalogCheck {
             android.view.WindowManager.LayoutParams(),android.widget.LinearLayout(overlay),
             face,android.widget.TextView(overlay),android.widget.TextView(overlay))
         var taps=0
-        face.setOnClickListener { taps++ }
+        var rev=4L
+        var turn:WakeSpeechTurn?=null
+        face.setOnClickListener { taps++; turn=WakeSpeechTurn(++rev) }
         val now=SystemClock.uptimeMillis()
         fun touch(action:Int,x:Float){
             val e=android.view.MotionEvent.obtain(now,now,action,x,24f,0)
@@ -209,6 +255,23 @@ object CatalogCheck {
         touch(android.view.MotionEvent.ACTION_DOWN,20f)
         touch(android.view.MotionEvent.ACTION_UP,20f)
         check(taps==1)
+        val cancelled=checkNotNull(turn)
+        check(cancelled.waiting(rev) && !cancelled.result(rev))
+        rev++ // Stop cancels this generation. No late ready/final may launch.
+        check(!cancelled.ready(rev) && !cancelled.result(rev))
+        face.performClick()
+        val failed=checkNotNull(turn)
+        check(failed.fail(rev) && !failed.ready(rev) && !failed.result(rev))
+        face.performClick()
+        val heard=checkNotNull(turn)
+        check(heard.ready(rev) && heard.end(rev) && heard.result(rev))
+        check(!heard.result(rev))
+        val syntheticTranscript="Settings kholo"
+        val command=checkNotNull(WakeCommand.resolve(syntheticTranscript,null,false))
+        check(command.target==WakeCommand.Target.SETTINGS && command.query.isEmpty())
+        val intent=checkNotNull(VoiceLaunchController.buddyIntent(context,command))
+        check(intent.action==android.provider.Settings.ACTION_SETTINGS && intent.component!=null)
         dock.close()
+        return intent
     }
 }

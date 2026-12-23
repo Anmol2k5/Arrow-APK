@@ -5,7 +5,7 @@ import android.widget.*;import java.util.Arrays;
 
 /** Enrollment + arming surface. No network, tracking, invisible launch or persisted opt-in. */
 public final class WakeSetupActivity extends Activity {
- private Button grant,overlay;private boolean buddy,asked;
+ private Button grant,overlay;private boolean buddy,handsFree,asked,providerSetup;private android.content.ComponentName selectedProvider;
  private TextView state,instructions;private Button record,arm;private CheckBox continuous;private WakeAcoustic.Model draft;
  private final Handler main=new Handler(Looper.getMainLooper());private final Object io=new Object();
  private volatile long generation;private WakeMic mic;private boolean recording,foreground;
@@ -16,7 +16,22 @@ public final class WakeSetupActivity extends Activity {
    TextView title=text(layout,"Hey Arrow");title.setTextSize(24);
    buddy=getIntent().getBooleanExtra("buddy",false);
    if(buddy){
-     text(layout,"Say “Hey Arrow” three times, one recording at a time. Only encrypted sound features stay on this phone.");
+     handsFree=getIntent().getBooleanExtra("handsFree",false);
+     providerSetup=getIntent().getBooleanExtra("chooseSpeechProvider",false);
+     if(providerSetup){
+       handsFree=false;
+       setTitle("Optional Android speech");title.setText("Use Android speech for taps?");
+       text(layout,"Select a system speech service for this Buddy session. Each tap on Talk will send that one utterance to the selected service. It may process audio online under its own privacy policy. No wake word, automatic follow-up or background transcription. Stop ends your choice. To avoid sharing audio, go back and choose local speech or typed Chat.");
+       RadioGroup providers=new RadioGroup(this);layout.addView(providers);
+       for(android.content.ComponentName key:BuddySpeechProvider.choices(this)){
+         RadioButton option=new RadioButton(this);option.setId(android.view.View.generateViewId());
+         option.setSaveEnabled(false);option.setText(key.flattenToShortString());option.setContentDescription(key.flattenToShortString());
+         option.setOnCheckedChangeListener((v,checked)->{if(checked){selectedProvider=key;render();}});
+         providers.addView(option);
+       }
+       if(providers.getChildCount()==0)text(layout,"No eligible system speech provider was found. Go back to use typed Chat.");
+     }
+     if(handsFree)text(layout,"Say “Hey Arrow” three times, one recording at a time. Only encrypted sound features stay on this phone.");
      state=text(layout,"");instructions=text(layout,"");
      grant=button(layout,"Allow mic and notifications",v->{
        if(asked){
@@ -30,11 +45,11 @@ public final class WakeSetupActivity extends Activity {
      });
      record=button(layout,"Record",v->sample());
      overlay=button(layout,"Allow Buddy over other apps",v->ArrowShortcutOverlayService.openPermissionSettings(this));
-     arm=button(layout,"Start Arrow",v->{
-       if(WakeService.startBuddy(this,getIntent().getBooleanExtra("verifySearch",false),getIntent().getBooleanExtra("followUp",false)))instructions.setText("Starting…");
-       else instructions.setText("Check offline speech, audio input and Bluetooth-only settings.");
+     arm=button(layout,providerSetup?"Start tap-to-talk with selected provider":"Start Arrow",v->{
+       if(providerSetup?WakeService.startBuddyWithProvider(this,getIntent().getBooleanExtra("verifySearch",false),selectedProvider):WakeService.startBuddy(this,getIntent().getBooleanExtra("verifySearch",false),getIntent().getBooleanExtra("followUp",false),handsFree))instructions.setText("Starting…");
+       else instructions.setText(providerSetup?"Could not start with this provider. Check mic and notification access, or go back to typed Chat.":"Check offline speech, audio input and Bluetooth-only settings.");
      });
-     text(layout,"Start takes your first command directly. Afterwards, tap Buddy or say “Hey Arrow”. Listening continues until Stop, even after a swipe away. On unlocked phones, apps can open and YouTube can receive searches after a 3-second countdown.");
+     text(layout,handsFree?"Hey Arrow is on for this session. Say it, or tap Buddy, then wait for Speak now. Stop anytime in Buddy or the notification.":"Tap Start, then tap Buddy. Wait for Speak now before giving a command. No wake phrase or voice enrollment is needed. The microphone is idle between commands.");
      return;
    }
    text(layout,"Enroll your own pronunciation: say “Hey Arrow” (हे ऐरो) three times. Speak the entire phrase and pause. Short audio is processed on-device, then discarded. Only encrypted acoustic features are saved on this phone. This detects a sound, not your identity.");
@@ -67,18 +82,18 @@ public final class WakeSetupActivity extends Activity {
  }
  private TextView text(LinearLayout l,String s){TextView t=new TextView(this);t.setText(s);t.setPadding(0,8,0,8);l.addView(t);return t;}
  private Button button(LinearLayout l,String s,android.view.View.OnClickListener click){Button b=new Button(this);b.setAllCaps(false);b.setText(s);b.setOnClickListener(click);l.addView(b,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));return b;}
- private void render(){if(state==null)return;String st=WakeService.state();boolean active="listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"command".equals(st)||"detected".equals(st);
-   boolean has=WakeModelStore.exists(this),allowed=WakeService.allowed(this);int n=draft==null?0:draft.count();
+ private void render(){if(state==null)return;String st=WakeService.state();boolean active="ready".equals(st)||"listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"command".equals(st)||"detected".equals(st);
+   boolean has=(!handsFree&&buddy)||WakeModelStore.exists(this),allowed=WakeService.allowed(this);int n=draft==null?0:draft.count();
    if(buddy){
      if(WakeService.buddyActive()){finish();return;}
      boolean ready=ArrowShortcutOverlayService.allowed(this);
-     state.setText(!allowed?"1 / 3   Microphone and notifications":!has?"2 / 3   Learn your voice":!ready?"3 / 3   Show Arrow Buddy":"Ready");
+     state.setText(!allowed?"Allow microphone and notifications":!has?"Enroll Hey Arrow":!ready?"Allow floating Buddy":"Ready");
      if(asked)grant.setText("Open Arrow permissions");
      grant.setVisibility(!allowed?0:8);
      overlay.setVisibility(allowed&&has&&!ready?0:8);
      record.setVisibility(allowed&&!has?0:8);record.setEnabled(!recording&&!active);
      record.setText(recording?"Recording…":"Record example "+(n+1)+" of 3");
-     arm.setVisibility(allowed&&has&&ready?0:8);arm.setEnabled(!recording&&!active);
+     arm.setVisibility(allowed&&has&&ready?0:8);arm.setEnabled(!recording&&!active&&(!providerSetup||selectedProvider!=null));
      return;
    }
    state.setText("Wake status: "+st+WakeService.durationLabel()+" · "+(has?"saved enrollment":"not enrolled")+" · "+(allowed?"mic and notifications allowed":"permission or notification needed"));
@@ -90,7 +105,7 @@ public final class WakeSetupActivity extends Activity {
  }
  private void sample(){
    if(!WakeService.visible(this)||!WakeService.allowed(this)||recording)return;String st=WakeService.state();
-   if("listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"command".equals(st)||"detected".equals(st)){instructions.setText("Stop wake listening before recording examples.");return;}
+   if("ready".equals(st)||"listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"command".equals(st)||"detected".equals(st)){instructions.setText("Stop wake listening before recording examples.");return;}
    if(draft==null)draft=new WakeAcoustic.Model();final long epoch=++generation;final WakeAcoustic.Model local=draft;recording=true;instructions.setText("Say “Hey Arrow” now, then pause.");render();
    new Thread(()->{
      boolean ok=false,saved=false;short[] result=new short[WakeAcoustic.MAX_SAMPLES],block=new short[WakeAcoustic.HOP];int pos=0;

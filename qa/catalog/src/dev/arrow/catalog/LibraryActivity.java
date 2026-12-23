@@ -49,6 +49,9 @@ public final class LibraryActivity extends Activity {
             dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false));
             dialog.show();
         }));
+        // Read-only guidance fixture. Arrow may point here; no reviewed task
+        // may activate this control. No real download is performed.
+        lobby.addView(button("Download", () -> { throw new AssertionError("guide-only Download was activated"); }));
         setContentView(lobby);
     }
     private void catalog() {

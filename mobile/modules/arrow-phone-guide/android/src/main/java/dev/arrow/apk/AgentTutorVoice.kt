@@ -20,13 +20,13 @@ internal class AgentTutorVoice(private val main:Handler) {
         runCatching { old?.shutdown() }
         WakeMic.releaseExternal(this)
     }
-    fun speak(context:Context,hint:String,current:()->Boolean,onUnavailable:()->Unit){
+    fun speak(context:Context,hint:String,language:String="en",current:()->Boolean,onUnavailable:()->Unit){
         fun fail(){
             if(closed)return
             close()
             if(current())onUnavailable()
         }
-        if(!WakeMic.claimExternal(this)){fail();return}
+        if(language !in setOf("en","hi") || !WakeMic.claimExternal(this)){fail();return}
         main.postDelayed(expiry,10_000L)
         try{
             engine=TextToSpeech(context.applicationContext){status->
@@ -37,7 +37,7 @@ internal class AgentTutorVoice(private val main:Handler) {
                     if(status!=TextToSpeech.SUCCESS || tts==null){fail();return@post}
                     try{
                         val voice=tts.voices.orEmpty().filter {
-                            it.locale.language=="en" && !it.isNetworkConnectionRequired &&
+                            it.locale.language==language && !it.isNetworkConnectionRequired &&
                             TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
                         }.maxByOrNull { it.quality }
                         if(voice==null || tts.setVoice(voice)!=TextToSpeech.SUCCESS ||

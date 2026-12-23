@@ -32,8 +32,11 @@ voice as included in plan access.
 
 ## Arrow accounts
 
-Google/email sign-in, account recovery, remote storage, and account deletion
-are not implemented by this change. They require separate backend setup and
-release signing/redirect configuration. An Arrow login would not establish
-ChatGPT plan access. Guest data should stay local unless the user opts in to
-a clearly described sync or migration.
+Arrow includes an optional Supabase account client: verified email codes and
+Google browser sign-in with PKCE. The build must specify the project's origin
+and publishable key, and its owner must configure email delivery, Google OAuth
+and the Android callback. The access token stays in memory; the refresh token
+is stored with Expo SecureStore and removed on local sign-out. These paths have
+automated contract tests, not a live sign-in result for this release. An Arrow
+login does not establish ChatGPT plan access and does not turn on cloud memory
+or backup. No user account or provider credentials are included in releases.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { favoritePreviews, recentTitles, homeDraft, launcherDestination } from '../src/homeWorkspaceCore.ts';
+import { favoritePreviews, recentTitles, homeDraft, buddyDestination, launcherDestination } from '../src/homeWorkspaceCore.ts';
 import { decodeDock, decodeCard, placementPreference } from '../src/placementPreferences.ts';
 
 test('launcher destinations select screens only; externally supplied commands and data are never imported', () => {
@@ -50,4 +50,12 @@ test('a remount waits for an in-flight dock save before restoring the preference
   const saved=layout.save(value); let restored;
   const read=layout.restore(x=>{restored=x;}); await Promise.resolve(); release();
   await Promise.all([saved,read]); assert.deepEqual(restored,value);
+});
+
+test('Buddy fixed entry points only navigate; extra text, goals, arbitrary routes or autoplay are rejected',()=>{
+  for(const [url,route] of [['arrow://buddy/chat','chat'],['arrow://buddy/settings','settings'],['arrow://lesson/solar-system','solar']]){
+    assert.equal(buddyDestination(url),route);
+    for(const suffix of ['?play=true','?send=1','#text','/'])assert.equal(buddyDestination(url+suffix),null);
+  }
+  assert.equal(buddyDestination('arrow://buddy/command'),null);
 });

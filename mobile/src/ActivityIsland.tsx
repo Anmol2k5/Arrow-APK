@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { createIslandActivityStore, type IslandActivity } from './islandActivityState';
 import type { VoicePhase } from './assistantVoiceState';
 
-type Phase = Exclude<VoicePhase,'idle'> | 'waiting' | 'replying' | 'done' | 'failed' | 'stopped';
+type Phase = Exclude<VoicePhase,'idle'> | 'waiting' | 'replying' | 'done' | 'failed' | 'stopped' | 'drawing' | 'teaching';
 type Activity = IslandActivity<Phase>;
 const info: Record<Phase,[string,string]> = {
   starting:['Preparing','Starting the on-device voice engine.'],
@@ -15,6 +15,8 @@ const info: Record<Phase,[string,string]> = {
   done:['Reply ready','The full reply is available in Chat.'],
   failed:['Reply interrupted','Check the connection and relay settings in Chat.'],
   stopped:['Stopped','Any partial reply remains in Chat.'],
+  drawing:['Drawing','Arrow is editing or generating your sketch. Stop cancels pending work.'],
+  teaching:['Teaching','Arrow is preparing or playing your lesson. Stop pauses the lesson.'],
 };
 
 // Only activity metadata goes into the top bar. Never publish transcript or reply text.

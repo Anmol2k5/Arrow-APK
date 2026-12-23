@@ -15,7 +15,7 @@ import java.util.Locale
 internal object AgentVisualPerception {
     private val matching=java.util.concurrent.atomic.AtomicBoolean(false)
     private fun requested(name:String):IconPerception.Glyph? = when(name.trim().lowercase(Locale.ROOT)) {
-        "search","खोज","खोजें" -> IconPerception.Glyph.SEARCH
+        "search","magnifier","magnifying glass","search icon","khojne wala","khojne wala button","खोज","खोजें","सर्च","खोजने वाला" -> IconPerception.Glyph.SEARCH
         "back","वापस" -> IconPerception.Glyph.BACK
         "close","बंद" -> IconPerception.Glyph.CLOSE
         "add","जोड़ें" -> IconPerception.Glyph.ADD
@@ -108,7 +108,7 @@ internal object AgentVisualPerception {
             val glyph=try{bmp.getPixels(pixels,0,w,x,y,w,h);IconPerception.classify(pixels,w,h).glyph}
                 finally{pixels.fill(0)}
             if(glyph!=want)continue
-            if(match!=null)return null
+            if(match!=null)return AgentVisualHint.Evidence("Several icons match. No mark shown.",null,0,0)
             val row=arrayOf("upper","middle","lower")[(y*2+h)*3/(2*bmp.height)]
             val col=arrayOf("left","center","right")[(x*2+w)*3/(2*bmp.width)]
             match=AgentVisualHint.Evidence(

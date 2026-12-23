@@ -82,3 +82,49 @@ export function eraseSketch(scene:DrawingScene,path:Point[]):DrawingScene{
   return erased.size?{...scene,elements:scene.elements.filter(m=>!erased.has(m.id))}:scene;
 }
 export const brushColors=Object.keys(DRAWING_COLORS) as DrawingColor[];
+
+/** Hit the frontmost rendered object. Also allow a tap inside a closed editable shape. */
+export function selectSketchMark(scene:DrawingScene, at:Point):string|null {
+  if(!at.every(v=>Number.isFinite(v)&&v>=0&&v<=1))return null;
+  const [x,y]=at;
+  for(const e of [...scene.elements].reverse()){
+    if(e.kind==='rect'&&x>=e.x&&x<=e.x+e.w&&y>=e.y&&y<=e.y+e.h)return e.id;
+    if(e.kind==='ellipse'&&((x-e.x-e.w/2)/(e.w/2))**2+((y-e.y-e.h/2)/(e.h/2))**2<=1)return e.id;
+    if(eraseSketch({...scene,elements:[e]},[at]).elements.length===0)return e.id;
+  }
+  return null;
+}
+/** Stacking order is independent of replay time and survives save/export. */
+export function stackMark(scene:DrawingScene,id:string,front:boolean):DrawingScene {
+  const index=scene.elements.findIndex(e=>e.id===id);
+  if(index<0||index===(front?scene.elements.length-1:0))return scene;
+  const rest=scene.elements.filter(e=>e.id!==id),mark=scene.elements[index];
+  return {...scene,elements:front?[...rest,mark]:[mark,...rest]};
+}
+/** One corner-cutting pass in normalized coordinates. Preserve endpoints + point budget. */
+export function smoothPen(input:Point[]):Point[]{
+  if(input.length<3)return input;
+  const pts=input.length<=64?input: Array.from({length:64},(_,i)=>input[Math.round(i*(input.length-1)/63)]);
+  const out:Point[]=[pts[0]];
+  for(let i=1;i<pts.length;i++){
+    const [x,y]=pts[i-1],[u,v]=pts[i];
+    out.push([.75*x+.25*u,.75*y+.25*v],[.25*x+.75*u,.25*y+.75*v]);
+  }
+  return [...out,pts[pts.length-1]];
+}
+
+/** A viewport never changes artwork coordinates or what is exported. */
+export type SketchViewport={zoom:1|2|4;left:number;top:number};
+export const fullBoard:SketchViewport={zoom:1,left:0,top:0};
+export function panBoard(v:SketchViewport,dx:number,dy:number):SketchViewport {
+  const limit=1-1/v.zoom;
+  if(!Number.isFinite(dx)||!Number.isFinite(dy))return v;
+  return {...v,left:Math.min(limit,Math.max(0,v.left+dx)),top:Math.min(limit,Math.max(0,v.top+dy))};
+}
+export function zoomBoard(v:SketchViewport,zoom:SketchViewport['zoom']):SketchViewport{
+  const shift=.5/v.zoom-.5/zoom;
+  return panBoard({zoom,left:v.left,top:v.top},shift,shift);
+}
+export function viewToBoard(v:SketchViewport,p:Point):Point {
+  return [bounded(v.left+p[0]/v.zoom),bounded(v.top+p[1]/v.zoom)];
+}

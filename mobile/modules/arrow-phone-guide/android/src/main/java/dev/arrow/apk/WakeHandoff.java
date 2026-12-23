@@ -13,20 +13,28 @@ final class WakeHandoff {
     }
   }
   static boolean canTap(String status,boolean visible,boolean unlocked,boolean granted){
-    return "listening".equals(status)&&visible&&unlocked&&granted;
+    return ("ready".equals(status)||"listening".equals(status))&&visible&&unlocked&&granted;
+  }
+  static boolean providerAllowed(boolean explicitTap,boolean handsFree,boolean followUp,boolean granted){
+    return granted&&explicitTap&&!handsFree&&!followUp;
   }
   static final class Window {
     private final long start;
-    final boolean continuous,buddy,verifySearch,followUp;
+    final boolean continuous,buddy,verifySearch,followUp,handsFree;
     Window(long now,boolean continuous){this(now,continuous,false);}
     Window(long now,boolean continuous,boolean buddy){
       this(now,continuous,buddy,false,false);
     }
     Window(long now,boolean continuous,boolean buddy,boolean verifySearch,boolean followUp){
+      this(now,continuous,buddy,verifySearch,followUp,false);
+    }
+    Window(long now,boolean continuous,boolean buddy,boolean verifySearch,boolean followUp,boolean handsFree){
       this.start=now;this.continuous=continuous;this.buddy=buddy&&continuous;
       this.verifySearch=this.buddy&&verifySearch;
       this.followUp=this.buddy&&followUp;
+      this.handsFree=this.buddy&&handsFree;
     }
+    boolean requiresWakeModel(){return !buddy||handsFree;}
     long remaining(long now){
       if(start<0||now<start)return 0;
       return continuous?Long.MAX_VALUE:Math.max(0,30*60_000L-(now-start));

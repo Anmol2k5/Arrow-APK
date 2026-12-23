@@ -11,6 +11,7 @@ type AssistantNative = {
   systemShortcutStatus?: () => Promise<unknown>;
   agentStatus?: () => Promise<{available:boolean;connected:boolean;running:boolean}>;
   assistantWakeStatus?: () => Promise<WakeStatus>;
+  manageBuddyShortcuts?: () => Promise<boolean>;
   openAssistantWakeSettings?: () => Promise<boolean>;
   stopAssistantParticipants?: () => Promise<boolean>;
   addListener?: (event: 'onAssistantEmergencyStop', listener: (value: { epoch: number }) => void)
@@ -127,6 +128,10 @@ export function AssistantControls({ active, onPhoneAgent, onVoice }: {
       </Text>
     </>}
     <View style={styles.row}>
+      {wake?.available && native?.manageBuddyShortcuts && <Pressable accessibilityRole="button" style={[styles.button,{backgroundColor:colors.soft}]}
+        onPress={()=>void native.manageBuddyShortcuts?.().then(ok=>{if(!ok)setNote('Open Arrow to manage shortcuts.');},()=>setNote('Shortcuts are unavailable.'))}>
+        <Text style={{color:colors.text,fontWeight:'700'}}>Saved Buddy voice shortcuts</Text>
+      </Pressable>}
       {wake?.available && btn('Set up Hey Arrow', 'setup')}
       {btn('Emergency Stop', 'stop')}
     </View>

@@ -34,6 +34,19 @@ class ArrowDrawingBoardModule : Module() {
       val a=withContext(Dispatchers.Main.immediate){foreground()}
       withContext(Dispatchers.IO){sketchFiles.write(a,json)}
     }
+    AsyncFunction("loadSketchDraft") Coroutine { ->
+      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      withContext(Dispatchers.IO){sketchFiles.read(a,true)}
+    }
+    AsyncFunction("storeSketchDraft") Coroutine { json:String ->
+      require(json.length in 2..110_000)
+      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      withContext(Dispatchers.IO){sketchFiles.write(a,json,true)}
+    }
+    AsyncFunction("deleteSketchDraft") Coroutine { ->
+      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      withContext(Dispatchers.IO){sketchFiles.deleteDraft(a)}
+    }
     AsyncFunction("exportSketch") Coroutine { packet:String, format:String ->
       require(format=="svg"||format=="png")
       val a=withContext(Dispatchers.Main.immediate){foreground()}

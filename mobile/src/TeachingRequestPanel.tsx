@@ -1,3 +1,4 @@
+import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
@@ -26,6 +27,7 @@ export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onC
     const blur=Platform.OS==='android'?AppState.addEventListener('blur',revoke):undefined;
     return()=>{alive.current=false;cancel();latest.current=initial;sub.remove();blur?.remove();};
   },[]);
+  useIslandActivity(busy?'teaching':null,()=>{cancel();setBusy(false);setReview(null);onClose();});
   function edit(patch:Partial<Form>) {
     if(!alive.current||AppState.currentState!=='active')return;
     cancel();const next={...latest.current,...patch};latest.current=next;setForm(next);setReview(null);setBusy(false);setNotice('');

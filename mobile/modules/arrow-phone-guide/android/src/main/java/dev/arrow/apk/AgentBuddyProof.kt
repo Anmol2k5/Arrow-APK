@@ -2,21 +2,26 @@ package dev.arrow.apk
 
 import dev.arrow.apk.AgentScreenPolicy as Policy
 
-/** Only a visible matching search header plus a result row counts as success. */
+/** One synchronous receipt. Retains only bounds and counters, never a result title or field value. */
 internal object AgentBuddyProof {
-    fun matches(page: Policy.Page, query: String): Boolean {
-        if (page.pkg != "com.google.android.youtube" || page.context.multiWindow ||
-            page.context.keyboardVisible || !Policy.permittedQuery(query)) return false
-        val nodes = page.nodes.filter { it.enabled && !it.unsafe }
-        val header = nodes.singleOrNull {
-            it.id in setOf("search_box", "search_edit_text", "search_query", "search_text") &&
-                (it.value ?: it.visibleText)?.equals(query, ignoreCase = true) == true
-        } ?: return false
-        if (nodes.any { it.kind == Policy.Role.DIALOG || it.id.contains("suggestion") }) return false
-        return nodes.any { row ->
-            row.box.top >= header.box.bottom && row.tap && !row.edit &&
-                row.id in setOf("video_renderer", "video_item", "video_card", "video_title", "compact_video_renderer") &&
-                row.labels.any { it.isNotBlank() && !it.equals(query, ignoreCase = true) }
+    val packageName = "com.google.android.youtube"
+    private val fields = setOf("search_box","search_edit_text","search_query","search_text")
+    private val results = setOf("video_renderer","video_item","video_card","video_title","compact_video_renderer")
+    fun header(id:String) = id in fields
+    fun result(id:String) = id in results
+    fun accepts(session:Boolean, signer:Boolean, pkg:String, window:Int, context:Policy.WindowContext, query:String) =
+        session && signer && pkg==packageName && window>=0 && !context.multiWindow && !context.keyboardVisible &&
+            Policy.permittedQuery(query)
+
+    class Receipt {
+        private var headerCount=0
+        private var headerBottom:Int?=null
+        private var resultTop:Int?=null
+        fun header(bottom:Int,exact:Boolean) {
+            headerCount++
+            if(exact)headerBottom=bottom
         }
+        fun row(top:Int) { resultTop=resultTop?.let { maxOf(it,top) } ?: top }
+        fun complete() = headerCount==1 && headerBottom?.let { end->resultTop?.let { it>=end } }==true
     }
 }

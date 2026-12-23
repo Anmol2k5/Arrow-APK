@@ -101,6 +101,17 @@ class PhoneGuideModule : Module() {
     return activity
   }
 
+  private fun startBuddySession(verify:Boolean, followUp:Boolean, handsFree:Boolean):String {
+    val a=requireLaunchActivity()
+    check(Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(a))
+    if(!WakeService.allowed(a) || (handsFree && !WakeModelStore.exists(a)) || !ArrowShortcutOverlayService.allowed(a)){
+      a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true)
+        .putExtra("verifySearch",verify).putExtra("followUp",followUp).putExtra("handsFree",handsFree))
+      return "setup"
+    }
+    return if(WakeService.startBuddy(a,verify,followUp,handsFree)) "started" else "blocked"
+  }
+
   override fun definition() = ModuleDefinition {
     Name("ArrowPhoneGuide")
     Events("onAssistantEmergencyStop")
@@ -119,6 +130,23 @@ class PhoneGuideModule : Module() {
     AsyncFunction("previewVoiceLaunch") { target: String ->
       clearAppLaunch()
       voiceLaunch.preview(requireLaunchActivity(), target)
+    }.runOnQueue(Queues.MAIN)
+    // Purely an offline draft. No installed-app lookup, permission prompt or dispatch.
+    Function("draftLocalSearch") { goal: String ->
+      val command = WakeCommand.resolve(goal, null, false)
+      val kind = when (command?.target) {
+        WakeCommand.Target.CHROME -> "chrome_search"
+        WakeCommand.Target.YOUTUBE -> "youtube_search"
+        WakeCommand.Target.MAPS -> "maps_search"
+        WakeCommand.Target.SPOTIFY -> "spotify_search"
+        else -> null
+      }
+      if (kind == null || command == null || command.query.isEmpty()) null
+      else mapOf("kind" to kind, "query" to command.query)
+    }
+    AsyncFunction("previewPublicSearch") { kind: String, query: String ->
+      clearAppLaunch()
+      voiceLaunch.previewPublicSearch(requireLaunchActivity(), kind, query)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("previewChromeSearch") { query: String ->
       clearAppLaunch()
@@ -169,6 +197,10 @@ class PhoneGuideModule : Module() {
     AsyncFunction("openJoyride") { ticket:String ->
       joyride.open(requireLaunchActivity(),ticket)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("manageBuddyShortcuts") {
+      val activity = requireLaunchActivity()
+      Build.VERSION.SDK_INT >= 33 && ArrowShortcutOverlayService.available(activity) && BuddyShortcutShelf.manage(activity)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("learnedRoutes") { pkg:String ->
       LearnedRoutes.settings(requireLaunchActivity(),pkg)
     }.runOnQueue(Queues.MAIN)
@@ -208,18 +240,29 @@ class PhoneGuideModule : Module() {
     AsyncFunction("buddyStatus") {
       val c=checkNotNull(appContext.reactContext)
       val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
-      mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),
+      mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),"handsFree" to WakeService.handsFreeEnabled(),
         "screenReady" to PhoneAgentService.buddyConnected(),
-        "canVerify" to (supported && PhoneAgentService.canCheckYouTube()),
+        "canVerify" to (supported && PhoneAgentService.buddyConnected()),
+        "systemSpeech" to (supported && BuddySpeechProvider.choices(c).isNotEmpty()),
+        "usingSystemSpeech" to WakeService.usingSystemSpeech(),
         "speech" to (supported && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c)))
     }.runOnQueue(Queues.MAIN)
-    AsyncFunction("startBuddy") { verifySearch:Boolean, followUp:Boolean ->
+    AsyncFunction("openBuddySystemSpeechSetup") { verify:Boolean ->
       val a=requireLaunchActivity()
-      check(Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(a))
-      if(!WakeService.allowed(a) || !WakeModelStore.exists(a) || !ArrowShortcutOverlayService.allowed(a)){
-        a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true).putExtra("verifySearch",verifySearch).putExtra("followUp",followUp))
+      if(Build.VERSION.SDK_INT<33 || !ArrowShortcutOverlayService.available(a) || WakeService.buddyActive() ||
+          BuddySpeechProvider.choices(a).isEmpty()) "blocked"
+      else {
+        // User selects the provider and starts it in a private, foreground-only Android screen.
+        a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true)
+          .putExtra("verifySearch",verify).putExtra("chooseSpeechProvider",true))
         "setup"
-      }else if(WakeService.startBuddy(a,verifySearch,followUp)) "started" else "blocked"
+      }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startBuddy") { verifySearch:Boolean, followUp:Boolean ->
+      startBuddySession(verifySearch, followUp, false)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("startBuddySession") { verifySearch:Boolean, followUp:Boolean, handsFree:Boolean ->
+      startBuddySession(verifySearch, followUp, handsFree)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("assistantWakeStatus") {
       val context = checkNotNull(appContext.reactContext)
@@ -248,7 +291,7 @@ class PhoneGuideModule : Module() {
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopWake") {
       val context = checkNotNull(appContext.reactContext)
-      WakeService.stop(context)
+      if(WakeService.buddyActive()) WakeService.stopBuddyAndTasks(context) else WakeService.stop(context)
       true
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("acquirePairedVoiceMic") {

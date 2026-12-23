@@ -30,6 +30,13 @@ class PhoneAgentService : AccessibilityService() {
     private var detours=0
     private var routeClient:AgentRouteClient?=null
     private val routeHistory=mutableListOf<String>()
+    private data class SearchReceipt(val window:Int,val frame:Policy.Box,val time:Long,val epoch:Long)
+    private var resultReceipt:SearchReceipt?=null
+    private fun rememberEntry(run:AgentPlan,observed:Policy.Page){
+        if(run.done && run.steps.lastOrNull()?.verb=="type" && pkg in AgentSearchResultCheck.supported &&
+            !observed.context.multiWindow)
+            resultReceipt=SearchReceipt(observed.window,observed.frame,observed.time,windowRevision)
+    }
     private var guideOnly=false
     private var automation:AgentAutomation?=null
     private var waitedAt=-1
@@ -110,6 +117,7 @@ class PhoneAgentService : AccessibilityService() {
         stopTutor();marker.resetMotion();marker.clear();heading=null;assistOnly()
         if(inFlight)LearnedRoutes.invalidate(this,pkg,plan!!)
         routeClient?.cancel();routeClient=null;routeHistory.clear()
+        resultReceipt=null
         plan=null
         islandLease?.close();islandLease=null
         generation++
@@ -188,6 +196,7 @@ class PhoneAgentService : AccessibilityService() {
         }else{
             if(inFlight){end("Stopped during verification; check the app before retrying");return}
             run.cancelReview()
+            resultReceipt=null
             assistOnly()
             stopTutor();marker.resetMotion()
             paused=true
@@ -258,6 +267,94 @@ class PhoneAgentService : AccessibilityService() {
         tutorVoice=null
     }
 
+    /** Visible Guide-only session; all updates stay on the device. A page change invalidates
+     * old buttons; re-scan on every selection even between scheduled observations. */
+    private fun exploreControls(){
+        val run=plan ?: return
+        if(!guideOnly || paused)return
+        stopTutor();run.cancelReview()
+        fun scope()=plan===run && guideOnly && !paused && now()<deadline && allowed()
+        // Guide-only reads never inspect the contents of editable fields.
+        fun read()=AgentScreen.scan({AgentScreen.focused(this,pkg)},pkg,
+            {AgentScreen.windowContext(this,pkg)},guideActive={scope()})
+        val first=read()
+        if(first==null || !AgentTutor.supported(first)){discover("Guide unavailable on this screen. ");return}
+        val tour=AgentControlTour(first,now())
+        var view=tour.read(first,now()) ?: return
+        var selection:AgentControlTour.Control?=null
+        var id=-1
+        fun current()=plan===run && guideOnly && !paused && id==generation
+        fun leave(){tour.stop();discover("Control tour ended. ")}
+        fun draw(note:String){
+            val choice=selection
+            id=page(note + (choice?.let { tour.explanation(it) } ?:
+                "Explore controls locally for up to 45 seconds. Choose a control to locate and explain it.")+
+                (if(view.keyboard)" Keyboard visible." else ""),ArrowIslandSessions.Phase.READING_SCREEN)
+            fun inspect(c:AgentControlTour.Control, language:String?=null){
+                if(!current())return
+                if(!tour.active(now())){leave();return}
+                val fresh=read()
+                val seen=tour.read(fresh,now())
+                if(fresh==null || seen==null){leave();return}
+                if(seen!=view || seen.controls.count { it==c }!=1){
+                    view=seen;selection=null;draw("Screen changed; choose again. ");return
+                }
+                val target=fresh.targets.indexOfFirst { it.label==c.label && c.verb in it.verbs &&
+                    fresh.nodes[it.index].box==c.box }
+                if(target<0){leave();return}
+                selection=c
+                draw("")
+                val overlay=panel?.display
+                val marked=id
+                if(overlay!=null){
+                    val outline=BluetoothObservationPolicy.Pixels(c.box.left,c.box.top,c.box.right,c.box.bottom)
+                    val cue=if(c.axis==Policy.CollectionAxis.HORIZONTAL && c.verb=="forward")"left"
+                        else if(c.axis==Policy.CollectionAxis.HORIZONTAL && c.verb=="backward")"right" else c.verb
+                    marker.show(this,overlay,outline,true,cue,fresh.window){
+                        current() && id==marked && tour.active(now()) && scope() && read()?.let{check->
+                            check.window==fresh.window && check.frame==fresh.frame && check.context==fresh.context &&
+                                check.nodes==fresh.nodes
+                        }==true
+                    }
+                }
+                if(language!=null){
+                    val captured=id
+                    tutorVoice=AgentTutorVoice(main).also { v ->
+                        v.speak(this,tour.explanation(c,language),language,{current() && id==captured}){
+                            if(current() && id==captured)draw("Offline voice unavailable. ")
+                        }
+                    }
+                }
+            }
+            if(choice==null){
+                if(view.controls.isEmpty())body.addView(TextView(this).apply {
+                    text="No unambiguous supported controls visible.";setTextColor(Color.WHITE)
+                })
+                view.controls.forEach { c -> option("Explain: "+c.label){inspect(c)} }
+            }else{
+                option("Point it out again"){inspect(choice)}
+                option("Listen in English"){inspect(choice,"en")}
+                option("हिंदी में सुनें"){inspect(choice,"hi")}
+                option("Other controls"){selection=null;draw("")}
+            }
+            option("End control tour"){leave()}
+        }
+        draw("")
+        fun poll(){
+            if(!current())return
+            guard {
+                if(!tour.active(now())){leave();return@guard}
+                val seen=tour.read(read(),now())
+                if(seen==null){leave();return@guard}
+                if(seen!=view){
+                    view=seen;selection=null;draw("Screen changed. ")
+                }
+                main.postDelayed({poll()},tour.nextPollMs)
+            }
+        }
+        main.postDelayed({poll()},tour.nextPollMs)
+    }
+
     private fun liveHint(before:Policy.Page,proposal:AgentPlanner.Proposal){
         val run=plan ?: return
         if(!guideOnly || !tutoring || paused || !AgentTutor.supported(before) ||
@@ -281,7 +378,7 @@ class PhoneAgentService : AccessibilityService() {
         option("End live hints"){stopTutor();discover()}
         if(spokenHints){
             tutorVoice=AgentTutorVoice(main).also{voice->
-                voice.speak(this,hint,current){
+                voice.speak(this,hint,"en",current){
                     spokenHints=false
                     body.addView(TextView(this).apply{text="Offline voice unavailable. Continuing visually.";setTextColor(Color.WHITE)})
                 }
@@ -322,6 +419,17 @@ class PhoneAgentService : AccessibilityService() {
             stopTutor()
             val saved=LearnedRoutes.record(this,pkg,run)
             page("$count verified actions and $navigationCount observed navigation changes. Check the app for the final result. Tap Stop to close." + if(saved)" Learned the verified sequence without storing your words." else "")
+            resultReceipt?.let { receipt ->
+                if(now()-receipt.time in 0L..12_000L && windowRevision==receipt.epoch){
+                    option("Check if a visible result contains my search words (local, 4 seconds)"){
+                        resultReceipt=null
+                        if(now()-receipt.time !in 0L..12_000L || windowRevision!=receipt.epoch){
+                            page("The result-check window expired. No screen was read.");return@option
+                        }
+                        checkVisibleResult(run,receipt)
+                    }
+                }
+            }
             val shape = run.verifiedShortcutShape()
             val app = pkg
             if(shape != null && app in shortcutApps) option("Save verified search pattern only"){
@@ -342,6 +450,10 @@ class PhoneAgentService : AccessibilityService() {
             assistOnly()
             page("Screen unavailable or protected. Navigate manually or stop.")
         } else {
+            if(p.context.multiWindow || p.nodes.any{it.kind==Policy.Role.DIALOG}){
+                assistOnly();stopTutor();page("Another window or dialog is present. Handle it yourself before rescanning.")
+                option("Rescan"){discover()};return
+            }
             val step=run.current
             if(step==null){
                 page(note+p.compactSummary()+". Choose a control for review. Search entry needs a plan.")
@@ -369,6 +481,7 @@ class PhoneAgentService : AccessibilityService() {
                         if(token!=generation || plan!==run || paused || automation!==auto)return@guard
                         val fresh=AgentScreen.scan(this,pkg)
                         if(revision==windowRevision && fresh!=null && auto.canReuse(fresh) && run.verifyExisting(p,fresh)){
+                            rememberEntry(run,fresh)
                             detours=0
                             routeHistory.clear()
                             discover("Existing entry verified without typing. ")
@@ -397,7 +510,7 @@ class PhoneAgentService : AccessibilityService() {
                     page(note+"The unique Search field already contains the requested words. Verify the current field instead of typing again.")
                     option("Verify existing search entry"){
                         val after=AgentScreen.scan(this,pkg)
-                        if(after!=null && run.verifyExisting(p,after)){detours=0;discover("Existing search entry verified; no input was sent. ")}
+                        if(after!=null && run.verifyExisting(p,after)){rememberEntry(run,after);detours=0;discover("Existing search entry verified; no input was sent. ")}
                         else discover("Could not confirm the same field. ")
                     }
                 }else if(suggestion!=null){
@@ -438,6 +551,9 @@ class PhoneAgentService : AccessibilityService() {
                     option("Find text visually"){confirmVision(p,step)}
                 }
             }
+        }
+        if(guideOnly && p!=null && AgentTutor.supported(p)){
+            option("Explore visible controls locally"){exploreControls()}
         }
         option("Rescan"){discover()}
     }
@@ -610,7 +726,8 @@ class PhoneAgentService : AccessibilityService() {
             val ticket=run.review(now())
             if(!run.consume(ticket,now())){discover("Guide expired. ");return@option}
             inFlight=true
-            val proof=AgentActionProof(before,index,step,now(),!advance && step.verb=="tap",run.current)
+            val proof=AgentActionProof(before,index,step,now(),!advance && step.verb=="tap",run.current,
+                if(advance)run.steps.getOrNull(run.index+1) else null)
             val verification=page("Checking your action…",ArrowIslandSessions.Phase.READING_SCREEN)
             verify(proof,run,verification,advance)
         }
@@ -642,7 +759,8 @@ class PhoneAgentService : AccessibilityService() {
             if(originalWindowRevision!=windowRevision){discover("Window changed during review. ");return}
             if(!run.consume(ticket,now())){discover("Expired. ");return}
             val verification=page("Checking the result…",ArrowIslandSessions.Phase.EXECUTING)
-            val proof=AgentActionProof(before,index,step,now(),!advance && !aiDetour && step.verb=="tap",run.current)
+            val proof=AgentActionProof(before,index,step,now(),!advance && !aiDetour && step.verb=="tap",run.current,
+                if(advance)run.steps.getOrNull(run.index+1) else null)
             val accepted=AgentScreen.perform({AgentScreen.focused(this,pkg)},before,index,step,{AgentScreen.windowContext(this,pkg)}){
                 val current=now()
                 val valid=!guideOnly && !paused && current<deadline && current-at in 0L until 12000L &&
@@ -688,16 +806,50 @@ class PhoneAgentService : AccessibilityService() {
                 AgentActionProof.Result.VERIFIED, AgentActionProof.Result.NAVIGATION_CHANGE -> {
                     val observedOnly=result==AgentActionProof.Result.NAVIGATION_CHANGE
                     inFlight=false
-                    if(observedOnly && advance)run.markNavigationOnlyGoal()
+                    if(observedOnly) {
+                        navigationCount++
+                        assistOnly()
+                        // A different layout alone is not a completed goal. Don't
+                        // advertise success, learn it or move to another app action.
+                        if(advance && run.current!=null && run.index+1==run.steps.size){
+                            run.observe(false)
+                            LearnedRoutes.invalidate(this,pkg,run)
+                            end("The screen changed, but the requested destination was not verified. Check the app")
+                            return@guard
+                        }
+                        if(advance)run.markNavigationOnlyGoal()
+                    } else count++
                     run.observe(true,advance)
+                    if(advance && !observedOnly && after!=null)rememberEntry(run,after)
+                    if(proof.exposedSearchEntry && after!=null)run.observedSearchEntry(after)
                     if(advance)routeHistory.clear()
                     detours=if(advance)0 else detours+1
-                    if(observedOnly)navigationCount++ else count++
-                    discover(if(observedOnly)"Stable navigation change observed; check the destination. "
-                        else "Screen result verified. ",replanFrom)
+                    discover(if(observedOnly && advance && run.current!=null)
+                        "Next requested control appeared; review it before continuing. "
+                        else if(observedOnly)"Screen changed; check the destination. "
+                        else "Screen result verified. ",if(observedOnly)null else replanFrom)
                 }
             }
         }},500)
+    }
+
+    private fun checkVisibleResult(run:AgentPlan,receipt:SearchReceipt){
+        val check=AgentSearchResultCheck(pkg,receipt.window,receipt.frame,run.steps.last().text,now())
+        val token=page("Checking locally for a result containing your words. No taps, uploads or stored titles.")
+        fun tick(){
+            guard {
+                if(plan!==run || paused || token!=generation || panel?.isShown!=true)return@guard
+                if(windowRevision!=receipt.epoch){page("The app window changed; search results were not verified.");return@guard}
+                val observed=AgentScreen.scan({AgentScreen.focused(this,pkg)?.takeIf{it.windowId==receipt.window}},
+                    pkg,{AgentScreen.windowContext(this,pkg)?.takeUnless{it.multiWindow}})
+                when(check.sample(observed,now())){
+                    AgentSearchResultCheck.Result.WAIT -> main.postDelayed({tick()},420)
+                    AgentSearchResultCheck.Result.UNVERIFIED -> page("Search entry was verified. No matching result list could be verified.")
+                    AgentSearchResultCheck.Result.MATCH -> page("Verified locally: a visible result contains your search words. No result was opened.")
+                }
+            }
+        }
+        main.postDelayed({tick()},240)
     }
 
     companion object {
@@ -719,23 +871,48 @@ class PhoneAgentService : AccessibilityService() {
 
         fun available(c:Context)=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
         // Session opt-in only. No event filter changes, plans or raw data returned.
+        // One metadata-only sample for the explicit Buddy launch check. This exposes
+        // neither a package inventory nor screen contents; caller only tests the
+        // expected package for the current reviewed intent. Do not widen read leases.
+        @JvmStatic fun buddyForegroundWindow(pkg:String):Int {
+            val service=live ?: return -1
+            if(Build.VERSION.SDK_INT<33 || Looper.myLooper()!=Looper.getMainLooper() ||
+                service.plan!=null || !Policy.allowedPackage(pkg))return -1
+            return runCatching {
+                if(!service.allowed())return -1
+                service.clearCache()
+                val root=AgentScreen.focused(service,pkg) ?: return -1
+                val id=root.windowId.takeIf { it>=0 } ?: return -1
+                val context=AgentScreen.windowContext(service,pkg) ?: return -1
+                if(context.multiWindow || context.keyboardVisible ||
+                    AgentScreen.focused(service,pkg)?.windowId!=id)return -1
+                id
+            }.getOrDefault(-1)
+        }
         @JvmStatic fun canCheckYouTube(): Boolean {
             val service = live ?: return false
             return runCatching {
-                val pm = service.packageManager
-                val flags = pm.getApplicationInfo(VoiceLaunchPolicy.YOUTUBE, 0).flags
-                flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0 &&
-                    VoiceLaunchController.officialYouTube(pm)
+                // System/preinstalled and user-installed are treated identically ONLY
+                // for this one pinned package and the opt-in boolean result below.
+                VoiceLaunchController.officialYouTube(service.packageManager)
             }.getOrDefault(false)
         }
 
-        @JvmStatic fun checkBuddySearch(query: String): Boolean {
-            val service = live ?: return false
-            if (Looper.myLooper() != Looper.getMainLooper() || service.plan != null ||
-                !service.allowed() || !canCheckYouTube()) return false
+        @JvmStatic fun checkBuddySearch(query:String,sessionOptedIn:Boolean):Boolean {
+            val service=live ?: return false
+            val pkg=VoiceLaunchPolicy.YOUTUBE
+            if(!sessionOptedIn || Looper.myLooper()!=Looper.getMainLooper() || !Policy.permittedQuery(query))return false
             return runCatching {
-                val page = AgentScreen.scan(service, VoiceLaunchPolicy.YOUTUBE) ?: return false
-                AgentBuddyProof.matches(page, query)
+                val window=buddyForegroundWindow(pkg)
+                if(window<0)return false
+                val geometry=AgentScreen.windowContext(service,pkg) ?: return false
+                if(!AgentBuddyProof.accepts(sessionOptedIn,canCheckYouTube(),pkg,window,geometry,query))return false
+                val epoch=service.readEpoch
+                val revision=service.windowRevision
+                AgentScreen.buddySearchResult(service,query,window) {
+                    live===service && service.plan==null && service.readEpoch==epoch && service.windowRevision==revision &&
+                        service.allowed() && AgentScreen.focused(service,pkg)?.windowId==window
+                }
             }.getOrDefault(false)
         }
 

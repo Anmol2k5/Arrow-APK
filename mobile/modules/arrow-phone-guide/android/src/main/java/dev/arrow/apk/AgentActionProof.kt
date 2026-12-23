@@ -13,12 +13,17 @@ internal class AgentActionProof(
     private val started: Long,
     private val verifySearch: Boolean = false,
     private val goal: AgentStep? = null,
+    // Optional, independently authored next step. Never take a second action
+    // merely because a preceding tap made a button disappear.
+    private val nextStep: AgentStep? = null,
 ) {
     enum class Result { WAIT, VERIFIED, NAVIGATION_CHANGE, UNRESOLVED }
     private var previous: Policy.Page? = null
     private var last = started
     private var polls = 0
     private var finished = false
+    var exposedSearchEntry = false
+        private set
 
     private fun close(result: Result): Result {
         finished = true
@@ -30,10 +35,13 @@ internal class AgentActionProof(
         if (finished || ++polls > 8 || now < last || now - started !in 0L..4000L ||
             after == null || after.time <= last || after.time > now || after.pkg != before.pkg ||
             after.window != before.window || after.frame != before.frame ||
-            !Policy.allowedPackage(after.pkg)) return close(Result.UNRESOLVED)
+            !Policy.allowedPackage(after.pkg) || after.context.multiWindow ||
+            after.nodes.any { it.kind == Policy.Role.DIALOG }) return close(Result.UNRESOLVED)
         last = after.time
+        val named = !verifySearch && namedDestination(after)
+        val changed = Policy.verified(before, after, index, step.verb, step.text)
         val supported = if (verifySearch) AgentPlanner.openedSearch(before, after, index, goal)
-            else Policy.verified(before, after, index, step.verb, step.text)
+            else named || changed
         if (!supported) { previous = null; return Result.WAIT }
         val candidate = previous
         if (candidate == null || candidate.context != after.context || candidate.nodes != after.nodes) {
@@ -41,10 +49,48 @@ internal class AgentActionProof(
             return Result.WAIT
         }
         if (after.time - candidate.time < 250L) return Result.WAIT
-        val isExact = step.verb != "tap" || verifySearch || exactStateChange(after)
-        return close(if (isExact) Result.VERIFIED else Result.NAVIGATION_CHANGE)
+        val isExact = step.verb != "tap" || verifySearch || named || exactStateChange(after)
+        if (isExact) {
+            exposedSearchEntry = verifySearch && goal!=null &&
+                AgentPlanner.propose(goal,after,1,true)?.let{ AgentPlanner.opensSearchDirectly(after,it) }==true
+            return close(Result.VERIFIED)
+        }
+        // Keep sampling through loading screens rather than interpreting any
+        // stable but unrelated destination as progress toward the next action.
+        if (nextStep != null && !nextControlAppeared(after, nextStep)) return Result.WAIT
+        return close(Result.NAVIGATION_CHANGE)
     }
 
+    private fun nextControlAppeared(after: Policy.Page, next: AgentStep): Boolean {
+        if (before.resolveLabel(next.verb,next.label)!=null || after.context.keyboardVisible ||
+            after.nodes.any { it.kind==Policy.Role.WEB_CONTENT }) return false
+        val proposal=AgentPlanner.propose(next,after,3)?.takeIf{it.advances && it.step==next} ?: return false
+        return Policy.authorized(after, after, proposal.index, next.verb, next.text)
+    }
+
+    /** Exact accessibility heading in a small public navigation vocabulary,
+     * not arbitrary screen text, an ads tile or an accessibility label on a button. */
+    private fun namedDestination(after: Policy.Page): Boolean {
+        if(step.verb!="tap" || before.context.multiWindow || after.context.keyboardVisible ||
+            before.nodes.any { it.kind==Policy.Role.DIALOG || it.kind==Policy.Role.WEB_CONTENT } ||
+            after.nodes.any { it.kind==Policy.Role.WEB_CONTENT } ||
+            !Policy.authorized(before,before,index,step.verb,step.text))return false
+        val target=before.targets.getOrNull(index) ?: return false
+        val requested=step.label.lowercase(java.util.Locale.ROOT)
+        if(requested !in navigationTitles || !target.label.equals(step.label,true))return false
+        fun headings(page:Policy.Page)=page.nodes.filter { n ->
+            n.heading && !n.tap && !n.edit && !n.unsafe && n.enabled &&
+                n.labels.size==1 && n.labels.first().equals(step.label,true) &&
+                n.box.right>n.box.left && n.box.bottom>n.box.top
+        }
+        return headings(before).isEmpty() && headings(after).size==1
+    }
+
+    companion object {
+        private val navigationTitles=setOf("library","explore","browse","results","videos","photos",
+            "albums","playlists","categories","collections","recent","favorites","downloads",
+            "लाइब्रेरी","फ़ोटो","वीडियो","खोज")
+    }
     private fun exactStateChange(after: Policy.Page): Boolean {
         val target = before.targets.getOrNull(index) ?: return false
         val original = before.nodes.getOrNull(target.index) ?: return false
@@ -53,5 +99,64 @@ internal class AgentActionProof(
             ?: return false
         return fresh.selected != original.selected ||
             (fresh.checked != null && original.checked != null && fresh.checked != original.checked)
+    }
+}
+
+/** One separately requested local check, after the exact query has been verified. No
+ * action, remote payload, result title or query is ever part of the receipt. Not a
+ * claim of web origin, playback, ranking, or third-party app compatibility. */
+internal class AgentSearchResultCheck(private val app:String,private val window:Int,private val frame:Policy.Box,
+    private val query:String,private val start:Long){
+    enum class Result{WAIT,MATCH,UNVERIFIED}
+    private data class Witness(val field:String,val list:String,val row:String,val rowIndex:Int,val geometry:Policy.Box)
+    private var previous:Witness?=null
+    private var since=0L
+    private var last=start
+    private var finished=false
+    private var samples=0
+    private fun stop(result:Result):Result { finished=true;previous=null;return result }
+    fun sample(page:Policy.Page?,now:Long):Result {
+        if(finished || ++samples>8 || now-start !in 1L..4_000L || page==null ||
+            page.time !in (last+1)..now || page.pkg!=app || page.window!=window || page.frame!=frame ||
+            app !in supported || !Policy.permittedQuery(query) || page.context.multiWindow ||
+            page.nodes.any{it.kind in setOf(Policy.Role.DIALOG,Policy.Role.WEB_CONTENT)})return stop(Result.UNVERIFIED)
+        last=page.time
+        val current=evidence(page)
+        if(current==null){previous=null;return Result.WAIT}
+        if(previous!=current){previous=current;since=page.time;return Result.WAIT}
+        return if(page.time-since>=250L)stop(Result.MATCH) else Result.WAIT
+    }
+    private fun evidence(page:Policy.Page):Witness? {
+        if(page.context.keyboardVisible || page.nodes.any{n->
+            n.id.contains("suggest",true) || n.id.contains("autocomplete",true) ||
+                n.labels.any { it.equals("Suggestions",true) || it.equals("Recent searches",true) }
+        })return null
+        val field=page.nodes.filter{it.edit}.singleOrNull()?.takeIf {
+            !it.unsafe && it.enabled && it.kind==Policy.Role.SEARCH_FIELD && it.value==query
+        } ?: return null
+        val list=page.nodes.singleOrNull{n->n.enabled && !n.unsafe &&
+            n.kind==Policy.Role.LIST && n.collection in setOf(Policy.CollectionAxis.VERTICAL,Policy.CollectionAxis.GRID) &&
+            n.labels.any { label->resultLabels.any{it.equals(label,true)} } && n.box.top >= field.box.bottom
+        } ?: return null
+        val rows=page.nodes.filter{n->n.path.startsWith(list.path+"/") && n.row!=null &&
+            n.enabled && !n.unsafe && !n.edit && n.box.overlaps(list.box)}
+        // A title must be inside a semantically indexed accessible result, not a
+        // toolbar, suggestion, duplicated field, unrelated text or offscreen child.
+        val tokens=Regex("""[\p{L}\p{M}\p{N}]+""")
+        fun words(text:String)=tokens.findAll(text.lowercase(java.util.Locale.ROOT)).map{it.value}.toList()
+        val wanted=words(query)
+        if(wanted.isEmpty())return null
+        val row=rows.sortedBy{it.row}.firstOrNull{r->
+            rows.count{it.row==r.row && it.column==r.column}==1 && page.nodes.any{n->
+                !n.edit && !n.unsafe && n.enabled && n.box.overlaps(r.box) &&
+                    (n.path==r.path || n.path.startsWith(r.path+"/")) &&
+                    n.visibleText?.let{t->Policy.permittedLabel(t) && words(t).windowed(wanted.size).any{it==wanted}}==true
+            }
+        } ?: return null
+        return Witness(field.path,list.path,row.path,row.row!!,row.box)
+    }
+    companion object {
+        val supported=setOf("com.spotify.music","com.google.android.apps.maps")
+        private val resultLabels=setOf("Search results","Top results","Results","खोज परिणाम","खोज के नतीजे")
     }
 }

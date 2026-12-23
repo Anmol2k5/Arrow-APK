@@ -29,7 +29,7 @@ import { AssistantLocalData, recordAssistantLocalActivity } from './AssistantLoc
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
 import { BuddyHome } from './BuddyHome';
 import { HomeWorkspace } from './HomeWorkspace';
-import { launcherDestination } from './homeWorkspaceCore';
+import { launcherDestination, buddyDestination } from './homeWorkspaceCore';
 import { FloatingArrowStage } from './FloatingArrow';
 import { initialNavigation, nextNavigation, phoneInteractionActive, phoneTabs, type PhoneTab } from './arrowNavigation';
 
@@ -553,6 +553,8 @@ function ArrowHome() {
     if (onPhone) phoneScroll.current?.scrollTo({ y: 0, animated: false });
   }, [onPhone, nav.tab]);
 
+  const [buddyLink,setBuddyLink]=useState<{destination:'settings'|'solar';id:number}>();
+  const buddyLinkId=useRef(0);
   const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'|'Agent'>();
   const showTools=tools||shortcut==="Control"||shortcut==="Agent";
   const locating = useRef<typeof shortcut>(undefined);
@@ -593,6 +595,7 @@ function ArrowHome() {
   },[]);
 
   function go(tab: PhoneTab) {
+    setBuddyLink(undefined);
     locating.current=undefined;
     setShortcut(undefined);
     Keyboard.dismiss();
@@ -655,6 +658,14 @@ function ArrowHome() {
     let mounted = true;
     const fromLink = (url: string) => {
       if (!mounted) return;
+      const buddy=buddyDestination(url);
+      if(buddy){
+        if(buddy==='chat'){go('chat');return;}
+        go(buddy==='settings'?'home':'skills');
+        if(buddy==='solar'){locating.current='Explain';setShortcut('Explain');}
+        setBuddyLink({destination:buddy,id:++buddyLinkId.current});
+        return;
+      }
       const tab = launcherDestination(url);
       if (tab) {
         go(tab);
@@ -726,7 +737,7 @@ function ArrowHome() {
             }
           }}>
           {nav.tab === 'home' && <>
-            <BuddyHome active={activePhoneTab('home')} chat={()=>go('chat')} tools={showTools}
+            <BuddyHome guide={phoneAgentReady?openPhoneAgent:undefined} optionsRequest={buddyLink?.destination==='settings'?buddyLink.id:undefined} active={activePhoneTab('home')} chat={()=>go('chat')} tools={showTools}
               toggle={()=>{setTools(!showTools);setShortcut(undefined);locating.current=undefined;}} />
             {showTools&&<>
             <View style={styles.flowRow}>
@@ -747,7 +758,7 @@ function ArrowHome() {
           </View>
           {nav.tab === 'skills' && <>
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
-            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard requested={shortcut==='Explain'} active={activePhoneTab('skills')} /></View>
+            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard solarRequest={buddyLink?.destination==='solar'?buddyLink.id:undefined} requested={shortcut==='Explain'} active={activePhoneTab('skills')} /></View>
             <OfflineCalculator active={activePhoneTab('skills')} />
             <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={activePhoneTab('skills')} /></View>
             <NanoLocalText active={activePhoneTab('skills')} />

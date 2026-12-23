@@ -83,8 +83,8 @@ export function parseSketchEditCommand(input:string):SketchOperation|null {
   const s=normalize(input);
   if(['make it bigger','make it larger','enlarge','bada karo','इसे बड़ा करो','बड़ा करो'].includes(s))return {kind:'resize',factor:1.25};
   if(['make it smaller','shrink','chhota karo','इसे छोटा करो','छोटा करो'].includes(s))return {kind:'resize',factor:0.8};
-  if(['rotate right','rotate it right','rotate clockwise','इसे दाएँ घुमाओ'].includes(s))return {kind:'rotate',clockwise:true};
-  if(['rotate left','rotate it left','rotate counterclockwise','इसे बाएँ घुमाओ'].includes(s))return {kind:'rotate',clockwise:false};
+  if(['rotate right','rotate it right','rotate clockwise','daaye ghumao','daayein ghumao','right ghumao','इसे दाएँ घुमाओ','दाएं घुमाओ','दाएँ घुमाओ'].includes(s))return {kind:'rotate',clockwise:true};
+  if(['rotate left','rotate it left','rotate counterclockwise','baaye ghumao','baayein ghumao','left ghumao','इसे बाएँ घुमाओ','बाएं घुमाओ','बाएँ घुमाओ'].includes(s))return {kind:'rotate',clockwise:false};
   if(['duplicate','duplicate it','copy it','इसकी कॉपी बनाओ'].includes(s))return {kind:'duplicate'};
   if(['delete','remove','delete it','remove it','delete selected mark','remove selected mark','hatao','isko hatao','इसे हटाओ','हटा दो','इसे हटा दो','हटाओ'].includes(s))return {kind:'delete'};
   for(const [color,aliases] of names) for(const alias of aliases) {

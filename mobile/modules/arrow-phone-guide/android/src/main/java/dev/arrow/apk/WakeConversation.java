@@ -38,7 +38,7 @@ final class WakeConversation {
             return false;
         }
         if (sent != null) {
-            earlier = !sent.query.isEmpty() && last != null ? last.query : "";
+            earlier = !sent.query.isEmpty() && last != null && last.target == sent.target ? last.query : "";
             last = sent;
         }
         return true;
@@ -52,7 +52,7 @@ final class WakeConversation {
     }
 
     static boolean stop(String raw) {
-        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|end conversation|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
     }
 
     String answer(String raw) {
@@ -62,7 +62,7 @@ final class WakeConversation {
         if (text.matches("what did i ask|what was my last command|last command|maine kya bola|मैंने क्या बोला"))
             return last == null ? "No recent command." : "You asked for " + last.preview();
         if (text.matches("help|what can you do|kya kar sakte ho|मदद"))
-            return "Try Open YouTube, then Search for cricket, then In Hindi.";
+            return "Try Open YouTube, then Search for cricket. Or say Open Maps and search for nearby cafes.";
         return null;
     }
 
@@ -94,7 +94,7 @@ final class WakeConversation {
                 query += " " + qualifier;
             }
             // Run composed queries through exactly the same checks as new speech.
-            return query.isEmpty() ? null : WakeCommand.resolve(query,null,true);
+            return query.isEmpty() ? null : WakeCommand.search(last.target,query);
         }
         return WakeCommand.resolve(raw,last == null ? null : last.target,false);
     }

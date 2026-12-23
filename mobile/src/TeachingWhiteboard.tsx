@@ -1,9 +1,11 @@
+import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
 import { DrawingBoard, DrawingDescription } from './DrawingBoard';
 import { drawingDurationMs } from './drawingScene';
 import { createTeachingNarrator } from './teachingNarration';
+import {solarLesson} from './solarLesson';
 import { SceneEditor } from "./SceneEditor";
 import { parseTeachingLesson, demoTeachingLesson, editTeachingCaption, type TeachingLesson } from './teachingLesson';
 import { createTeachingPlayback, teachingDrawingTime, type TeachingFrame, type TeachingSpeed, type TeachingLanguage } from './teachingPlayback';
@@ -18,11 +20,11 @@ import { keepInk, MAX_INK_LINES, type InkLine } from './teachingInk';
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:7};
 const initialFrame:TeachingFrame={index:0,timeMs:0,status:'ready'};
 const pace=(step:TeachingLesson['steps'][number])=>Math.max(1300,drawingDurationMs(step.scene),Math.min(18_000,step.caption.length*55));
-export function BoardSession({active,onClose,initial,locale='en-IN'}:{
-  active:boolean;onClose():void;initial?:TeachingLesson;locale?:TeachingLanguage;
+export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
+  active:boolean;onClose():void;initial?:TeachingLesson;origin?:LessonOrigin;locale?:TeachingLanguage;
 }){
   const {colors:c}=useArrowTheme(),[lesson,setLesson]=useState<TeachingLesson>(()=>initial??demoTeachingLesson());
-  const [source,setSource]=useState<LessonOrigin>(initial?'ai':'demo'),[language,setLanguage]=useState<TeachingLanguage>(locale);
+  const [source,setSource]=useState<LessonOrigin>(origin??(initial?'ai':'demo')),[language,setLanguage]=useState<TeachingLanguage>(locale);
   const [editing,setEditing]=useState(false);
   const [captionDraft,setCaptionDraft]=useState<string|null>(null),[captionError,setCaptionError]=useState('');
   const [speed,setSpeed]=useState<TeachingSpeed>(1);
@@ -64,6 +66,7 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
     return ()=>{clock.current=null;engine.dispose();narrator.dispose();};
   },[lesson]);
   const run=['playing','startingVoice','waitingVoice'].includes(frame.status);
+  useIslandActivity(active&&run?'teaching':null,()=>clock.current?.pause());
   useEffect(()=>{
     if(!run)return;
     const handle=setInterval(()=>{if(foreground())clock.current?.tick();else clock.current?.pause();},50);
@@ -121,8 +124,8 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
           if(savedRef?.id===id&&savedRef.savedAt===savedAt)setSavedName(name);
           setLast(prev=>prev?.ref?.id===id&&prev.ref.savedAt===savedAt?{...prev,name}:prev);
         }}}/>:
-        <DiagramBuilder active={active} buttonLabel="Open as offline lesson" onInsert={(_scene,next)=>{
-          if(foreground()){remember();switchTo(next,'diagram',0,null,'en-IN');}
+        <DiagramBuilder active={active} buttonLabel="Open as offline lesson" onInsert={(_scene,next,spokenLocale)=>{
+          if(foreground()){remember();switchTo(next,'diagram',0,null,spokenLocale);}
         }}/>}
       <TeachButton label="Return to lesson" onPress={()=>setLocalPanel(null)}/>
     </>:<>
@@ -181,15 +184,32 @@ export function BoardSession({active,onClose,initial,locale='en-IN'}:{
         {(source!=='demo'||savedName)&&<TeachButton label="Open offline lesson" onPress={()=>{setLast(null);switchTo(demoTeachingLesson(),'demo',0,null,'en-IN');}}/>}
       </View>
     </>}
-    <TeachButton label={initial?'Return to my sketch':'Close teaching whiteboard'} onPress={onClose}/>
+    <TeachButton label={initial&&!origin?'Return to my sketch':'Close teaching whiteboard'} onPress={onClose}/>
   </View>;
 }
-export function TeachingWhiteboard({active,requested}:{active:boolean;requested?:boolean}){
+export function TeachingWhiteboard({active,requested,solarRequest}:{active:boolean;requested?:boolean;solarRequest?:number}){
   const {colors:c}=useArrowTheme(),[open,setOpen]=useState(false);
+  const [solar,setSolar]=useState<{id:number;lesson:TeachingLesson}|null>(null),seen=useRef<number>(0);
+  const [incoming,setIncoming]=useState<number|null>(null);
+  function showSolar(id:number){
+    setIncoming(null);setSolar({id,lesson:solarLesson('8').lesson});setOpen(true);
+  }
   useEffect(()=>{if(requested&&active)setOpen(true);},[requested,active]);
+  useEffect(()=>{
+    if(active&&solarRequest!==undefined&&solarRequest!==seen.current){
+      seen.current=solarRequest;
+      // Never discard an open lesson, uncommitted caption, quiz answers or marks on a warm link.
+      if(open)setIncoming(solarRequest);else showSolar(solarRequest);
+    }
+  },[active,solarRequest,open]);
   return <View style={{backgroundColor:c.paper,borderWidth:1,borderColor:c.border,borderRadius:16,padding:15,gap:10}}>
     <Text accessibilityRole="header" style={{fontWeight:'700',fontSize:18,color:c.text}}>Teaching whiteboard</Text>
-    {open?<BoardSession active={active} onClose={()=>setOpen(false)}/>:<>
+    {incoming!==null&&open&&<View style={{gap:6}}>
+      <Text style={{color:c.text}}>Open the solar system lesson instead? This closes the current session. Stay here to save the current lesson first.</Text>
+      <TeachButton label="Keep current lesson" disabled={!active} onPress={()=>setIncoming(null)}/>
+      <TeachButton label="Open solar system lesson" disabled={!active} onPress={()=>{if(active&&AppState.currentState==='active')showSolar(incoming);}}/>
+    </View>}
+    {open?<BoardSession key={solar?.id??'local'} active={active} initial={solar?.lesson} origin={solar?'diagram':undefined} onClose={()=>{setIncoming(null);setSolar(null);setOpen(false);}}/>:<>
       <Text style={{color:c.muted}}>Watch a diagram draw itself, hear each step, and try the question. Start with an offline lesson or create one from a topic.</Text>
       <TeachButton primary label="Open teaching whiteboard" disabled={!active} onPress={()=>{if(active&&AppState.currentState==='active')setOpen(true);}}/>
     </>}

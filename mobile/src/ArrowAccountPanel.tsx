@@ -3,6 +3,7 @@ import {Button, Text, TextInput, View} from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import {fetch as expoFetch} from 'expo/fetch';
 import {arrowAccountConfig, createArrowAccount} from './arrowAccount';
+import {AccountProfileControls} from './AccountProfileControls';
 import {authorizeArrowGoogle} from './accountGoogle';
 
 const config = arrowAccountConfig(process.env.EXPO_PUBLIC_ARROW_ACCOUNT_URL,
@@ -41,6 +42,10 @@ export function ArrowAccountPanel({color = '#9da7b7'}: {color?: string}) {
     <Text style={{color}}>Arrow account is optional. Signing in does not sync local data or connect an AI provider.</Text>
     {profile ? <>
       <Text style={{color}}>Signed in as {profile}</Text>
+      <AccountProfileControls key={profile} account={account} email={profile} color={color} disabled={busy} onDeleted={cleared=>{
+        setProfile(null);setEmail('');setSent(false);setCode('');
+        setMessage(cleared?'Arrow cloud account deleted. Local content was kept.':'Arrow cloud account deleted. Clear app storage to remove the stale local sign-in token.');
+      }}/>
       <Button title="Sign out" disabled={busy} onPress={() => void run(async () => {
         const revoked = await account.signOut();
         setProfile(null);

@@ -140,3 +140,51 @@ test('tangent line follows the derivative and passes through the selected point'
  }
  assert.throws(()=>generateDiagram('tangent',['2.1']));
 });
+
+test('calculus computes slopes at both signed extrema and keeps a horizontal tangent at zero',()=>{
+ for(const [a,h] of [[-2,1],[2,.1],[0,.5]]){
+  const {scene,lesson}=generateDiagram('secant',[String(a),String(h)]);
+  assert.equal(lesson.steps.length,3);assert.ok(scene.elements.some(m=>m.text==='Tangent slope: '+String(2*a)));
+  assert.ok(scene.elements.some(m=>m.text==='Secant slope: '+String(2*a+h)));
+  const line=scene.elements.find(e=>e.color==='teal'&&e.kind==='line');
+  near(-(line.y2-line.y1)/.062/((line.x2-line.x1)/.135),2*a);
+ }
+ assert.throws(()=>generateDiagram('secant',['1','0']));
+});
+test('editable stack lesson displays the supplied items, then actually removes the latest on pop',()=>{
+ const {lesson}=generateDiagram('stack',['red','blue','green']);
+ const words=lesson.steps.map(s=>s.scene.elements.filter(e=>e.kind==='label').map(e=>e.text));
+ assert.ok(!words[0].includes('blue'));assert.ok(words[1].includes('green'));
+ assert.ok(!words[2].includes('green'));assert.ok(words[2].includes('TOP → blue'));
+ assert.throws(()=>generateDiagram('stack',['<script>','B','C']));
+});
+
+test('Hindi offline narration and quiz follow the chosen parameters without changing geometry or timing',async()=>{
+ const {buildSpokenDiagram}=await import('../src/teachingDiagramLocale.ts');
+ for(const k of ['forces','charging','secant','stack']){
+  const fields=defaults(k);const hi=buildSpokenDiagram(k,fields,'hi-IN'),en=generateDiagram(k,fields);
+  assert.deepEqual(hi.scene,en.scene);
+  assert.deepEqual(hi.lesson.steps.map(s=>s.scene),en.lesson.steps.map(s=>s.scene));
+  assert.ok(hi.lesson.steps.every(s=>/[\u0900-\u097F]/u.test(s.caption)));
+  assert.ok(hi.lesson.steps.at(-1).quiz.choices.every(s=>/[\u0900-\u097F]/u.test(s)));
+ }
+ assert.match(buildSpokenDiagram('forces',['4','3'],'hi-IN').lesson.steps[0].caption,/12 न्यूटन/);
+ assert.throws(()=>buildSpokenDiagram('sine',['1','1','0'],'hi-IN'),/English/);
+});
+
+test('solar lesson builds selected editable planet geometry in order, localized without a provider',async()=>{
+ const {solarLesson}=await import('../src/solarLesson.ts');
+ for(let count=1;count<=8;count++)for(const locale of ['en-IN','hi-IN']){
+   const {lesson,scene}=solarLesson(String(count),locale);
+   assert.equal(lesson.steps.length,count>4?3:2);
+   const bodies=scene.elements.filter(e=>e.kind==='ellipse');
+   assert.equal(bodies.length,count+1);
+   assert.ok(bodies.every((b,i)=>b.id==='body'+i&&b.startMs===i*500));
+   assert.equal(scene.elements.filter(e=>e.kind==='label').length,bodies.length);
+   assert.deepEqual(parseTeachingLesson(lesson),lesson);
+   assert.ok(lesson.steps.at(-1).quiz.choices.length>=2);
+ }
+ assert.ok(solarLesson('8').scene.elements.some(e=>e.text==='Neptune'));
+ assert.ok(!solarLesson('4').scene.elements.some(e=>e.text==='Jupiter'));
+ for(const invalid of ['0','9','4.5','1;','-1','1e1','8 '])assert.throws(()=>solarLesson(invalid));
+});

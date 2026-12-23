@@ -1,4 +1,4 @@
-# Buddy screen help · Overlay build 13
+# Buddy screen help · Overlay
 
 On Android 13 or newer, open **Screen help** on Home. Enable **Arrow Phone Agent**
 in Accessibility if you want to use this feature. Start Buddy and switch to
@@ -6,6 +6,7 @@ a supported user-installed app. Tap the face and wait for **Speak now**.
 
 - “Is screen pe kya hai?” describes the controls with a short list of known categories.
 - “Search kahan hai?” or “Where is Library?” gives the position of a unique control.
+- “Magnifying glass kahan hai?”, “Where is the top right menu?” and “Is screen par download button kahan hai?” use semantic labels or known exact resource IDs. A direction narrows a candidate set; a position alone can never identify a control. Locating Download here never authorizes activation.
 - “Circle Library”, “Point to Search” and “Underline Next” ask for animated marks.
 
 A question identifies the foreground package and window. Check the package name
@@ -19,6 +20,10 @@ Some screens have no accessible names. Multiple matches, missing labels, a keybo
 split screen, protected fields, system apps and restricted packages may prevent an
 answer or highlight. A mark needs enough room around the target. Android may hide
 overlays. Check the reported position if the mark is unavailable.
+
+The separate Phone Agent visual-guide flow on Android 14+ can request one local window capture when semantic evidence is missing. It requires its own approval, not Buddy read permission. Sensitive OCR indicators, conflicting text and icon evidence, or low confidence withhold a marker. No remote image service is used. General real-app recognition accuracy has not been established.
+
+Buddy’s optional YouTube search verification is separate from general screen help. While the approved search is active, Arrow checks only the installed, certificate-pinned official YouTube package (including a signed preinstall). In a single focused window it compares the known search header to your exact query and checks for a visible actionable result row below it. It does not read result titles or private field values. Unsupported layouts, suggestions, keyboard, sensitive fields or changed windows stay unverified. A foreground package alone does not prove results or playback.
 
 ## Source review
 

@@ -64,3 +64,79 @@ internal class AgentTutor(
         }
     }
 }
+
+/** Local, optional live Q&A. Only safe role/geometry and reviewed control labels are shown;
+ * input values, raw text, IDs and screenshots are never kept in the tour or spoken. */
+internal class AgentControlTour(first:Policy.Page, private val start:Long) {
+    private val pkg=first.pkg
+    private val window=first.window
+    private val frame=first.frame
+    private var last=-1L
+    private var closed=false
+    private var samples=0
+    private var quiet=0
+    private var lastView:View?=null
+    val nextPollMs:Long get()=if(quiet>=3) 1800L else 750L
+    data class Control(val label:String,val verb:String,val role:Policy.Role,
+        val box:Policy.Box,val region:String,val selected:Boolean,val checked:Boolean?,
+        val axis:Policy.CollectionAxis)
+    data class View(val controls:List<Control>,val keyboard:Boolean)
+    fun stop(){closed=true;lastView=null}
+
+    fun active(now:Long)=!closed && samples<90 && now-start in 0L until 45_000L
+
+    /** A stale/protected/split or rotated window permanently ends this lease. */
+    fun read(p:Policy.Page?,now:Long):View? {
+        if(closed || ++samples>90 || now-start !in 0L until 45_000L || p==null ||
+            p.pkg!=pkg || p.window!=window || p.frame!=frame || !AgentTutor.supported(p) ||
+            p.time<start-500 || p.time<last || now-p.time !in 0L..500L){
+            stop();return null
+        }
+        last=p.time
+        return View(p.targets.mapIndexedNotNull { targetIndex,t ->
+            val n=p.nodes.getOrNull(t.index) ?: return@mapIndexedNotNull null
+            val v=t.verbs.firstOrNull() ?: return@mapIndexedNotNull null
+            if(n.unsafe || !n.enabled || !Policy.permittedLabel(t.label) ||
+                (n.edit && n.value!="") || p.context.keyboard?.overlaps(n.box)==true ||
+                n.box.left<frame.left || n.box.top<frame.top || n.box.right>frame.right ||
+                n.box.bottom>frame.bottom || n.box.right<=n.box.left || n.box.bottom<=n.box.top ||
+                p.resolveLabel(v,if(v=="forward" || v=="backward") "" else t.label)!=targetIndex)
+                return@mapIndexedNotNull null
+            Control(t.label,v,n.kind,n.box,AgentGuidePosition.describe(n.box,frame),
+                n.selected,n.checked,n.collection)
+        },p.context.keyboardVisible).also { fresh ->
+            quiet=if(fresh==lastView) minOf(3,quiet+1) else 0
+            lastView=fresh
+        }
+    }
+
+    /** No tap path. The explanation describes evidence, never an unknown destination. */
+    fun explanation(c:Control,language:String="en"):String {
+        if(language=="hi"){
+            val where=when(c.region){
+                "upper left" -> "ऊपर बाईं ओर"; "upper center" -> "ऊपर बीच में"; "upper right" -> "ऊपर दाईं ओर"
+                "lower left" -> "नीचे बाईं ओर"; "lower center" -> "नीचे बीच में"; "lower right" -> "नीचे दाईं ओर"
+                "middle left" -> "बीच में बाईं ओर"; "middle right" -> "बीच में दाईं ओर"; else -> "बीच में"
+            }
+            val role=when{
+                c.verb=="type" -> "यह खोज फ़ील्ड है। आप इसमें खुद लिख सकते हैं।"
+                c.verb=="forward" || c.verb=="backward" -> if(c.axis==Policy.CollectionAxis.HORIZONTAL)
+                    "इस हिस्से को दाएँ या बाएँ स्क्रॉल कर सकते हैं।" else "इस हिस्से को स्क्रॉल कर सकते हैं।"
+                c.role==Policy.Role.TOGGLE && c.checked!=null -> if(c.checked)"यह स्विच अभी चालू है।" else "यह स्विच अभी बंद है।"
+                c.role==Policy.Role.DROPDOWN -> "यह विकल्पों की सूची खोलने वाला नियंत्रण है।"
+                else -> "ऐप के अनुसार इसे टैप कर सकते हैं। आगे क्या खुलेगा, इसकी पुष्टि नहीं हुई है।"
+            }
+            return "$where। $role"+if(c.selected)" ऐप इसे चयनित दिखाता है।" else ""
+        }
+        val detail=when {
+            c.verb=="type" -> "This is a search input. You can type your query here; Arrow won't enter it."
+            c.verb=="forward" || c.verb=="backward" -> if(c.axis==Policy.CollectionAxis.HORIZONTAL)
+                "This area can scroll horizontally to show other items."
+                else "This area supports scrolling through its contents."
+            c.role==Policy.Role.TOGGLE && c.checked!=null -> "This is a toggle. Its current state is "+(if(c.checked)"on." else "off.")
+            c.role==Policy.Role.DROPDOWN -> "This control offers a list of choices."
+            else -> "The app marks this control as tappable. Its destination isn't verified."
+        }
+        return "In the ${c.region}. "+detail+(if(c.selected)" The app marks it as selected." else "")
+    }
+}

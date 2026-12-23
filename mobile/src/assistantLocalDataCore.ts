@@ -55,6 +55,7 @@ export type AssistantLocalMutation =
   | { kind: 'activity'; enabled: boolean }
   | { kind: 'preferences'; patch: LocalPreferencePatch }
   | { kind: 'memory_card'; slot: MemorySlot; expected: string | null; value: string | null }
+  | { kind:'restore_empty_cards'; cards:MemoryCards }
   | { kind: 'clear_activity' }
   | { kind: 'delete_activity'; index: number; expected: LocalActivityEntry };
 
@@ -193,6 +194,16 @@ function updateState(state: AssistantLocalState, operation: AssistantLocalMutati
       if (Object.keys(cards).length) return {...state, memoryCards: cards};
       const { memoryCards: _discard, ...without } = state;
       return without;
+    }
+    case 'restore_empty_cards': {
+      if(state.privacyMode||!state.memoryEnabled||Object.keys(state.memoryCards??{}).length)throw lockedMode();
+      const cards:MemoryCards={};
+      for(const [k,v] of Object.entries(operation.cards)){
+        if(!belongs(memorySlots,k)||cleanMemoryText(v)!==v)throw invalidStore();
+        cards[k]=v;
+      }
+      if(!Object.keys(cards).length)throw invalidStore();
+      return {...state,memoryCards:cards};
     }
     case 'activity':
       if (operation.enabled && state.privacyMode) throw lockedMode();

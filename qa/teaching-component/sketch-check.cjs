@@ -84,7 +84,7 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
   assert.equal(packet().length,1);assert.equal(packet()[0].paths.length,3);
 
   await tap('Generate an animated sketch');
-  const describe=()=>input('Sketch description','A lighthouse under clouds');
+  const describe=async()=>{await tap('Shapes and labels');await input('Sketch description','A lighthouse under clouds');};
   const relay=()=>input('Sketch relay HTTPS address','https://relay.example');
   const token=()=>input('Sketch relay access token','A'.repeat(35));
   await describe();await relay();await token();await tap('Anthropic');
@@ -113,6 +113,17 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
   await tap('Replace current sketch');
   assert.deepEqual(packet().map(m=>m.id),['tower','beam']);
 
+  await tap('Select object');
+  await Renderer.act(async()=>{drawingTarget().props.onResponderGrant(tapAt(160,80));drawingTarget().props.onResponderRelease(tapAt(160,80));});
+  assert.match(allText(ui.root),/Selected: tower/);
+  const beforeTurn=packet();await tap('Rotate right 90°');
+  assert.notDeepEqual(packet()[0].paths,beforeTurn[0].paths);assert.deepEqual(packet()[1],beforeTurn[1]);
+  await tap('Undo sketch edit');assert.deepEqual(packet(),beforeTurn);await tap('Redo sketch edit');
+  assert.notDeepEqual(packet()[0].paths,beforeTurn[0].paths);await tap('Undo sketch edit');
+  await tap('Bring to front');assert.deepEqual(packet().map(x=>x.id),['beam','tower']);
+  const towerX=packet()[1].paths[0][0][0];await tap('Right');assert.ok(packet()[1].paths[0][0][0]>towerX);
+  await tap('Undo sketch edit');await tap('Undo sketch edit');
+  assert.deepEqual(packet().map(x=>x.id),['tower','beam']);
   await tap('Edit sketch by voice');
   await tap('Mark 1: rect');
   await tap('हिन्दी (भारत)');await tap('Dictate');
@@ -133,7 +144,7 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
   await tap('Undo sketch edit');assert.equal(packet()[1].color,'#92400E');
   await tap('Undo sketch edit');assert.equal(packet().length,1);
 
-  await tap('Edit sketch by voice');await tap('Mark 1: arrow');await tap('Dictate');
+  await tap('Mark 1: arrow');await tap('Dictate');
   const mic=dictations[1];assert.ok(mic);
   await Renderer.act(async()=>emit('blur'));assert.ok(stopped.includes(mic.id));
   await Renderer.act(async()=>{mic.resolve('delete');emit('focus');});

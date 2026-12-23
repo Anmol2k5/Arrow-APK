@@ -17,3 +17,9 @@ export const favoritePreviews = (rows: readonly Skill[]) => rows.filter(r => r.f
   .slice(0, 5).map(({ id, title }) => ({ id, title }));
 export const recentTitles = (rows: readonly ArchiveRow[]) => [...rows].sort((a,b) => b.savedAt - a.savedAt || b.id - a.id)
   .slice(0,3).map(({ id, title }) => ({ id, title }));
+
+/** Fixed, navigate-only destinations. Never parse arbitrary command, text or narrator parameters. */
+export function buddyDestination(url:string):'chat'|'settings'|'solar'|null {
+  return url==='arrow://buddy/chat'?'chat':url==='arrow://buddy/settings'?'settings':
+    url==='arrow://lesson/solar-system'?'solar':null;
+}

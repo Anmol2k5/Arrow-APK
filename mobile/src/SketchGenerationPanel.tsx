@@ -1,3 +1,4 @@
+import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
@@ -86,6 +87,11 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
     result.current=example;
     animate(example);
   }
+  // Only active streaming or animation owns a Stop control; reviewed/idle previews do not.
+  useIslandActivity(active&&(busy||(scene!==null&&play.current!==null))?'drawing':null,()=>{
+    if(!fg.owns())return;
+    revoke();onClose();
+  });
   async function send(r:SketchReview){
     if(!fg.owns()||r!==approved.current||controller.current)return;
     approved.current=null;

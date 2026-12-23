@@ -115,7 +115,47 @@ public final class VoiceLaunchController {
     PackageManager pm=owner.getPackageManager();
     String pkg=command.target.pkg;
     Intent action;
+    if (!command.query.isEmpty()) {
+      // Never turn a failed search into a successful-looking generic launch. Query is data, not a URI.
+      if (WakeCommand.search(command.target,command.query)==null || pkg==null) return null;
+      Uri uri;
+      boolean system=false;
+      switch(command.target) {
+        case YOUTUBE:
+          if(!officialYouTube(pm))return null;
+          uri=Uri.parse(VoiceLaunchPolicy.youtubeURL(command.query));break;
+        case CHROME:
+          system=true;uri=Uri.parse(VoiceLaunchPolicy.chromeURL(command.query));break;
+        case MAPS:
+          // Implicit geo intents can open an arbitrary map chooser: bind to a trusted system Maps package.
+          system=true;uri=Uri.parse("geo:0,0?q="+Uri.encode(command.query));break;
+        case SPOTIFY:
+          // Package name alone is not proof of identity. Only send words to a verified App Link handler.
+          if (Build.VERSION.SDK_INT<31) return null;
+          try {
+            android.content.pm.verify.domain.DomainVerificationManager manager=owner.getSystemService(
+              android.content.pm.verify.domain.DomainVerificationManager.class);
+            android.content.pm.verify.domain.DomainVerificationUserState state=manager==null?null:manager.getDomainVerificationUserState(pkg);
+            if(state==null || !state.isLinkHandlingAllowed() || !Integer.valueOf(
+                android.content.pm.verify.domain.DomainVerificationUserState.DOMAIN_STATE_VERIFIED
+              ).equals(state.getHostToStateMap().get("open.spotify.com")))return null;
+          } catch(PackageManager.NameNotFoundException|SecurityException stale){return null;}
+          uri=new Uri.Builder().scheme("https").authority("open.spotify.com").appendPath("search").appendPath(command.query).build();break;
+        default:return null;
+      }
+      Intent view=new Intent(Intent.ACTION_VIEW,uri).setPackage(pkg);
+      if("https".equals(uri.getScheme()))view.addCategory(Intent.CATEGORY_BROWSABLE);
+      List<Choice> options=list(owner,view,PackageManager.MATCH_DEFAULT_ONLY,system);
+      if(options.size()!=1)return null;
+      return view.setComponent(options.get(0).component);
+    }
     switch(command.target){
+      case SOLAR_LESSON: {
+        Intent own=pm.getLaunchIntentForPackage(owner.getPackageName());
+        if(own==null||own.getComponent()==null||!owner.getPackageName().equals(own.getComponent().getPackageName()))return null;
+        return new Intent(Intent.ACTION_VIEW,Uri.parse("arrow://lesson/solar-system")).setComponent(own.getComponent())
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+      }
       case CAMERA: action=new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);break;
       case SETTINGS: action=new Intent(Settings.ACTION_SETTINGS);break;
       case WIFI: action=new Intent(Settings.ACTION_WIFI_SETTINGS);break;
@@ -130,8 +170,6 @@ public final class VoiceLaunchController {
         return null;
       case YOUTUBE:
         if(!officialYouTube(pm))return null;
-        if(!command.query.isEmpty())return new Intent(Intent.ACTION_VIEW,Uri.parse(VoiceLaunchPolicy.youtubeURL(command.query)))
-            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg);
         return pm.getLaunchIntentForPackage(pkg);
       default:return pkg==null?null:pm.getLaunchIntentForPackage(pkg);
     }
@@ -177,6 +215,14 @@ public final class VoiceLaunchController {
       if(c==null)throw unavailable();
       i.putExtra(Intent.EXTRA_TEXT,query); // No ClipData, streams, URI grants, recipient IDs or implied confirmation.
       label=c.label;subject=c.pkg;
+    } else if ("maps_search".equals(target) || "spotify_search".equals(target)) {
+      WakeCommand.Target dest="maps_search".equals(target)?WakeCommand.Target.MAPS:WakeCommand.Target.SPOTIFY;
+      WakeCommand command=WakeCommand.search(dest,query);
+      if(command==null)throw unavailable();
+      i=buddyIntent(a,command);
+      if(i==null || i.getComponent()==null || !dest.pkg.equals(i.getComponent().getPackageName()))throw unavailable();
+      label="maps_search".equals(target)?"Google Maps search":"Spotify search";subject=dest.pkg;
+      return new Plan(target,label,subject,i,stamp(a,subject),query);
     } else if("chrome-search".equals(target)) {
       // Resolve only Chrome installed as a system app or a verified update to one.
       Uri uri=Uri.parse(VoiceLaunchPolicy.chromeURL(query));
@@ -248,6 +294,10 @@ public final class VoiceLaunchController {
   public Map<String,String> previewShare(Activity a,String target,String text) {
     if(target==null||!target.startsWith(VoiceLaunchPolicy.SHARE))throw unavailable();
     return issue(a,target,text);
+  }
+  public Map<String,String> previewPublicSearch(Activity a,String kind,String query) {
+    if(!"maps_search".equals(kind) && !"spotify_search".equals(kind))throw unavailable();
+    return issue(a,kind,query);
   }
   public Map<String,String> previewChromeSearch(Activity a,String query) {
     return issue(a,"chrome-search",query);

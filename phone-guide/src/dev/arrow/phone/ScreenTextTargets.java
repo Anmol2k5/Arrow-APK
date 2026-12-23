@@ -40,6 +40,39 @@ final class ScreenTextTargets {
         return findCanonical(Set.of(query), lines, width, height);
     }
 
+    // A one-shot Buddy visual lookup must fail closed for a whole protected
+    // image, not merely skip a private OCR line and return a neighbouring icon.
+    // Called only by the selected-window target lookup, not generic photo OCR.
+    static boolean unsafeWindowText(List<Line> lines) {
+        if(lines==null || lines.size()>MAX_LINES)return true;
+        for(Line line:lines)if(line==null || privateLine(line.text()))return true;
+        return false;
+    }
+    // OCR implementations may omit bounding boxes for some recognized text.
+    // Check the full transient transcript too, locally; never return or log it.
+    static boolean unsafeTranscript(String text) {
+        if(text==null || text.length()>16384)return true;
+        String[] lines=text.split("\\R",-1);
+        if(lines.length>MAX_LINES)return true;
+        for(String line:lines)if(privateLine(line))return true;
+        return false;
+    }
+    private static final Pattern PROTECTED=Pattern.compile("(?iu)\\b(?:sign in|log in|checkout|payment method|biometrics?|recovery phrase|passkey)\\b|भुगतान");
+    private static boolean privateLine(String text) {
+        if(text==null || text.length()>180)return true;
+        String normalized=clean(text);
+        return (!text.isBlank() && normalized.isEmpty()) ||
+            SENSITIVE.matcher(normalized).find() || PROTECTED.matcher(normalized).find();
+    }
+    // Associate independent text and glyph hypotheses only if the text centre
+    // is inside the same visual affordance. Do not rank one over another.
+    static boolean sameRegion(Box text,Box icon) {
+        if(text==null || icon==null || text.left>=text.right || text.top>=text.bottom ||
+            icon.left>=icon.right || icon.top>=icon.bottom)return false;
+        long x=(long)text.left+text.right, y=(long)text.top+text.bottom;
+        return 2L*icon.left<=x && x<2L*icon.right && 2L*icon.top<=y && y<2L*icon.bottom;
+    }
+
     static Result findTimer(List<Line> lines, int width, int height) {
         return findCanonical(TIMER_LABELS, lines, width, height);
     }

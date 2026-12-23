@@ -33,7 +33,62 @@ internal object AgentScreen {
             it.layer>selected.layer }.map { w->Rect().also(w::getBoundsInScreen) }.filterNot(Rect::isEmpty)
         // Treat multiple keyboard panels as one conservative bounding region.
         val keyboard=keyboards.reduceOrNull { a,b->a.apply{union(b)} }?.box()
-        return Policy.WindowContext(applications.any{it.id!=selected.id},keyboard)
+        val display=service.getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY) ?: return null
+        val rotation=display.rotation.takeIf { it in 0..3 } ?: return null
+        // Match boundsInScreen: physical pixels in the current rotation, not dp.
+        @Suppress("DEPRECATION")
+        val pixels=android.graphics.Point().also(display::getRealSize)
+        if(pixels.x<=0 || pixels.y<=0)return null
+        return Policy.WindowContext(applications.any{it.id!=selected.id},keyboard,rotation,pixels.x,pixels.y)
+    }
+
+    /** Narrow signed-YouTube receipt, not a general semantic read lease. Only
+     * read text on known query headers, as a bounded equality comparison. For
+     * result rows we need package-owned resource ID, geometry and clickability,
+     * not result titles, contents, descriptions, account data or screenshots.
+     * Unsupported layouts produce no receipt rather than guessing. */
+    fun buddySearchResult(service:AccessibilityService,query:String,window:Int,
+                          permitted:()->Boolean):Boolean {
+        val pkg=AgentBuddyProof.packageName
+        if(!permitted() || !Policy.permittedQuery(query) || Build.VERSION.SDK_INT<33)return false
+        val started=SystemClock.elapsedRealtime()
+        val geometry=windowContext(service,pkg) ?: return false
+        if(geometry.multiWindow || geometry.keyboardVisible)return false
+        val root=focused(service,pkg)?.takeIf { it.windowId==window } ?: return false
+        val frame=Rect().also { root.window?.getBoundsInScreen(it) }
+        if(frame.isEmpty)return false
+        val receipt=AgentBuddyProof.Receipt()
+        var visited=0
+        fun visit(n:Info,depth:Int):Boolean {
+            if(++visited>220 || depth>22 || SystemClock.elapsedRealtime()-started>450 ||
+                n.packageName?.toString()!=pkg || n.windowId!=window || n.isPassword ||
+                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive))return false
+            val full=n.viewIdResourceName.orEmpty()
+            val id=if(full.startsWith("$pkg:id/"))full.substringAfter('/') else ""
+            val cls=n.className?.toString().orEmpty().substringAfterLast('.').lowercase(java.util.Locale.ROOT)
+            if(Policy.sensitive(full) || "suggestion" in id ||
+                cls in setOf("dialog","alertdialog","popupwindow") ||
+                ((n.isEditable || isGuideField(cls,id,n.inputType)) && !AgentBuddyProof.header(id)))return false
+            if(n.isVisibleToUser && n.isEnabled && (AgentBuddyProof.header(id) || AgentBuddyProof.result(id))){
+                val box=Rect().also(n::getBoundsInScreen)
+                if(box.intersect(frame) && box.width()>1 && box.height()>1){
+                    if(AgentBuddyProof.header(id)){
+                        val value=if(n.isShowingHintText)null else n.text
+                        receipt.header(box.bottom,value!=null && value.length==query.length &&
+                            value.toString().equals(query,ignoreCase=true))
+                    }else if(n.isClickable && !n.isEditable &&
+                        n.actionList.any { it.id==Info.ACTION_CLICK })receipt.row(box.top)
+                }
+            }
+            if(n.childCount>220)return false
+            for(i in 0 until n.childCount)if(!visit(n.getChild(i,0) ?: return false,depth+1))return false
+            return true
+        }
+        if(!visit(root,0) || !receipt.complete() || !permitted())return false
+        val fresh=focused(service,pkg)?.takeIf { it.windowId==window } ?: return false
+        val endFrame=Rect().also { fresh.window?.getBoundsInScreen(it) }
+        return endFrame==frame && windowContext(service,pkg)==geometry && SystemClock.elapsedRealtime()-started<=450
     }
 
     fun scan(service:AccessibilityService,pkg:String)=scan({focused(service,pkg)},pkg,{windowContext(service,pkg)})
@@ -78,6 +133,9 @@ internal object AgentScreen {
                 if(Policy.sensitive(text))return false
                 val raw=if(edit)listOf("Search") else (hints+text).filter { it.isNotBlank() }
                 val labels=raw.mapNotNull(Policy::clean)
+                val guideOnly=if(guideActive!=null && !edit && !oversized && !longText &&
+                    n.isEnabled && n.isClickable && rect.width()>1 && rect.height()>1)
+                    AgentBuddyScreen.readOnlyName(raw,rawId) else null
                 val actions=n.actionList.map{it.id}
                 val usable=n.isEnabled && rect.width()>1 && rect.height()>1
                 val value=if(edit && !longText && Info.ACTION_SET_TEXT in actions) {
@@ -97,7 +155,7 @@ internal object AgentScreen {
                     column=item?.columnIndex?.takeIf{it in 0..9999 && item.columnSpan==1},
                     visibleText=text.trim().takeIf { !edit && Policy.permittedLabel(it) },
                     description=n.contentDescription?.takeIf{it.length<=80}?.toString()?.trim()
-                        ?.takeIf{!edit && Policy.permittedLabel(it)}))
+                        ?.takeIf{!edit && Policy.permittedLabel(it)},guideOnlyName=guideOnly))
                 refs.add(n)
             }
             if(n.childCount>220)return false

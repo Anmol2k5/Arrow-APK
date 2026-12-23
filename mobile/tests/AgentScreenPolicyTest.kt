@@ -30,17 +30,24 @@ fun main(){
     check(guide.answer(P.Page("org.bank.app",1,box,listOf(button),1L),overview)==null)
     check(guide.answer(P.Page("dev.arrow.catalog",1,box,listOf(button),1L,P.WindowContext(true)),find)==null)
     check(guide.answer(P.Page("dev.arrow.catalog",1,box,listOf(button),1L,P.WindowContext(false,box)),find)==null)
-    val ytHeader=field.copy(id="search_box",value="Moon",box=box.copy(bottom=70))
-    val ytVideo=button.copy(id="video_renderer",labels=listOf("Moon landing"),box=box.copy(top=90))
-    fun result(vararg nodes:P.Node,context:P.WindowContext=P.WindowContext())=
-        P.Page("com.google.android.youtube",1,box,nodes.toList(),10L,context)
-    check(AgentBuddyProof.matches(result(ytHeader,ytVideo),"moon"))
-    check(!AgentBuddyProof.matches(page(ytHeader,ytVideo),"Moon"))
-    check(!AgentBuddyProof.matches(result(ytHeader,ytVideo),"Other"))
-    check(!AgentBuddyProof.matches(result(ytHeader),"Moon"))
-    check(!AgentBuddyProof.matches(result(ytHeader,ytVideo.copy(unsafe=true)),"Moon"))
-    check(!AgentBuddyProof.matches(result(ytHeader,ytVideo.copy(id="suggestion")),"Moon"))
-    check(!AgentBuddyProof.matches(result(ytHeader,ytVideo,context=P.WindowContext(true)),"Moon"))
+    val proof=AgentBuddyProof
+    val yt=proof.packageName
+    fun accepts(pkg:String=yt,window:Int=1,context:P.WindowContext=P.WindowContext(),
+                signer:Boolean=true,session:Boolean=true,query:String="Moon")=
+        proof.accepts(session,signer,pkg,window,context,query)
+    check(accepts() && !accepts(signer=false) && !accepts(session=false))
+    check(!accepts(pkg="dev.arrow.catalog") && !accepts(window=-1) &&
+        !accepts(context=P.WindowContext(true)) && !accepts(context=P.WindowContext(false,box)) &&
+        !accepts(query="password"))
+    check(proof.header("search_box") && !proof.header("user_email") &&
+        proof.result("video_renderer") && !proof.result("suggestion"))
+    val receipt=AgentBuddyProof.Receipt()
+    check(!receipt.complete())
+    receipt.row(90); check(!receipt.complete())
+    receipt.header(70,true); check(receipt.complete())
+    receipt.header(70,false);check(!receipt.complete()) // duplicate query field, never choose randomly
+    check(!AgentBuddyProof.Receipt().apply { header(70,false);row(90) }.complete())
+    check(!AgentBuddyProof.Receipt().apply { header(70,true);row(10) }.complete())
     val before=page(button)
     val goal=AgentStep("type","Search","Moon")
     val search=button.copy(labels=listOf("Search"))
@@ -146,5 +153,43 @@ fun main(){
     check(page(results,first,second.copy(unsafe=true)).resolveLabel("tap","second video")==null)
     check(page(results,first.copy(labels=listOf("Same")),second.copy(labels=listOf("Same"))).resolveLabel("tap","first video")==null)
     check(page(results,first,second).resolveLabel("tap","first result")==null)
+
+    val decoy=button.copy(path="r/9",labels=listOf("first video"))
+    check(page(decoy).resolveLabel("tap","first video")==null)
+    check(page(decoy,results,first,second).targets[
+        checkNotNull(page(decoy,results,first,second).resolveLabel("tap","first video"))].label=="Moon walk")
+    check(page(menu.copy(labels=listOf("top right menu"))).resolveLabel("tap","top right menu")==null)
+    check(!P.authorized(P.Page("dev.arrow.catalog",1,box,listOf(button),1L,P.WindowContext(true)),
+        P.Page("dev.arrow.catalog",1,box,listOf(button),2L,P.WindowContext(true)),0,"tap",""))
+    val sourceLabels=mutableListOf("Library")
+    val sourceNodes=mutableListOf(button.copy(path="r",tap=false,labels=sourceLabels),
+        button.copy(path="r/1",id="action_search",labels=emptyList()))
+    val frozen=P.Page("dev.arrow.catalog",1,box,sourceNodes,120,P.WindowContext(rotation=0))
+    sourceLabels.clear();sourceNodes.clear()
+    check(frozen.nodes.size==2 && frozen.nodes.first().labels==listOf("Library"))
+    check(frozen.element(P.ElementId(frozen.revision,1))?.parentId==P.ElementId(frozen.revision,0))
+    check(frozen.element(P.ElementId(frozen.revision+1,1))==null)
+    check(P.Page(frozen.pkg,1,box,frozen.nodes,121,P.WindowContext(rotation=2)).layoutFingerprint!=frozen.layoutFingerprint)
+    val idOnly=button.copy(id="btnSearch",labels=emptyList(),box=high)
+    val directSearch=button.copy(path="r/1",id="button",labels=listOf("Search"),box=low)
+    fun locate(command:String,vararg controls:P.Node)=guide.answer(page(*controls),checkNotNull(guide.parse(command)))
+    for(q in listOf("Magnifying glass kahan hai?", "Khojne wala button kahan hai?", "Where is the search icon?","खोजने वाला बटन कहाँ है?")){
+        check(locate(q,idOnly)?.box==high)
+        check(locate(q,idOnly,directSearch)?.box==null)
+    }
+    check(locate("Where is the top right search icon?",idOnly,directSearch)?.box==high)
+    check(page(idOnly).targets.isEmpty()) // guide-only resource names confer no authority
+    check(locate("Where is Search?",idOnly.copy(id="untrusted_search_suggestion"))?.box==null)
+    check(locate("Where is Search?",idOnly.copy(labels=listOf("Forward")))?.box==null)
+    check(locate("Where is Search?",idOnly.copy(labels=listOf("Menu")))?.box==null)
+    check(locate("Where is Search?",idOnly.copy(unsafe=true))?.box==null)
+    val download=button.copy(labels=listOf("Download"),id="",unsafe=true,
+        guideOnlyName=guide.readOnlyName(listOf("Download"),"action_download"))
+    check(locate("Is screen par download button kahan hai?",download)?.box==box)
+    check(page(download).targets.isEmpty())
+    check(guide.readOnlyName(listOf("Download","Password"),"")==null)
+    check(guide.readOnlyName(listOf("Send"),"download_icon")==null)
+    check(guide.readOnlyName(listOf("Download"),"unrelated_action")==null)
+    check(guide.readOnlyName(emptyList(),"")==null)
     println("Agent screen policy passed for duplicate, stale and sensitive controls, semantic roles and scoped selectors")
 }

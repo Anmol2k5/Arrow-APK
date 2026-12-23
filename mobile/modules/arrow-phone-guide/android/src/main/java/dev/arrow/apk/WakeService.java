@@ -13,9 +13,33 @@ public final class WakeService extends Service {
  private final Object io=new Object();private WakeMic mic;private ArrowIslandSessions.Lease island;
  private volatile WakeHandoff.Window window;private WakeAcoustic.Model model;private int sensitivity,lastStart;
  private WakeBuddy buddy;
+ private boolean wakePaused;
+ private static ComponentName pendingProvider;
+ private ComponentName speechProvider;
+ static boolean usingSystemSpeech(){return buddyActive()&&live.speechProvider!=null;}
  private String lastMessage="";
  static String buddyMessage(){return live==null?"":live.lastMessage;}
  void reportBuddy(String message){lastMessage=message;}
+ void buddyPhase(String caption, ArrowIslandSessions.Phase phase){
+   if(live!=this || buddy==null)return;
+   // Only static phase labels; transcripts and requested searches never enter the notification.
+   if(island!=null)island.update(phase);
+   lastMessage=caption;
+   updateNotice(caption);
+ }
+ private void returnToIdle(){
+   if(window==null||buddy==null||locked(this)||!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
+   if(window.handsFree&&!wakePaused){
+     status="starting";
+     beginListening();
+   }else{
+     status="ready";
+     if(island!=null)island.update(ArrowIslandSessions.Phase.PAUSED);
+     String caption=lastMessage.isEmpty()?"Tap to talk":lastMessage+" · Tap to talk";
+     buddy.idle(caption);
+     updateNotice("Buddy ready · tap Buddy to talk · microphone idle");
+   }
+ }
  void tapToSpeak(){
    if(buddy==null||!WakeHandoff.canTap(status,live==this,!locked(this),allowed(this)&&ArrowShortcutOverlayService.allowed(this)))return;
    // Invalidate any queued wake match and release AudioRecord before ASR claims it.
@@ -23,29 +47,57 @@ public final class WakeService extends Service {
    synchronized(io){if(mic!=null){mic.close();mic=null;}}
    startCommand(epoch);
  }
+ boolean openBuddyControls(){
+   if(live!=this||buddy==null||locked(this)||!allowed(this)||!ArrowShortcutOverlayService.allowed(this))return false;
+   if("controls".equals(status)){exitBuddyControls(false,false);return true;}
+   // Cancel the pending turn, any delayed dispatch and an already-queued wake match.
+   generation++;
+   synchronized(io){if(mic!=null){mic.close();mic=null;}}
+   status="controls";
+   buddy.showControls();
+   buddyPhase("Buddy controls · microphone idle",ArrowIslandSessions.Phase.PAUSED);
+   return true;
+ }
+ void exitBuddyControls(boolean talk,boolean pause){
+   if(live!=this||buddy==null||!"controls".equals(status))return;
+   if(locked(this)||!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
+   buddy.hideControls();lastMessage="";
+   if(pause){wakePaused=true;buddy.setFollowUp(false);lastMessage="Paused";}
+   if(talk){status="ready";tapToSpeak();}else returnToIdle();
+ }
+ boolean commandActive(WakeBuddy who){return live==this&&buddy==who&&"command".equals(status);}
  private void startCommand(long epoch){
-   if(epoch!=generation||buddy==null||live!=this)return;
-   lastMessage="";
+   if(epoch!=generation||buddy==null||live!=this||"off".equals(status))return;
+   lastMessage="Starting microphone…";
    status="command";
    updateNotice("Arrow Buddy · voice command");
    if(epoch!=generation||buddy==null)return;
    buddy.listen(()->{
-     if(epoch!=generation||live!=this||buddy==null)return;
-     if(!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
-     status="starting";beginListening();
+     if(epoch!=generation||live!=this||buddy==null||!"command".equals(status))return;
+     if(!allowed(this)||locked(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
+     returnToIdle();
    });
+ }
+ static boolean handsFreeEnabled(){return buddyActive() && live.window.handsFree&&!live.wakePaused;}
+ static void stopBuddyAndTasks(Context context){
+   // User-facing Stop revokes all native assistant leases and notifies JS task owners.
+   ArrowIslandSessions.stopAll();
+   stop(context);
  }
  static boolean followUpEnabled(){return buddyActive() && live.buddy.followUp;}
  static boolean setFollowUp(Activity activity,boolean enabled){
-   if(!visible(activity)||locked(activity)||!buddyActive()||!allowed(activity))return false;
+   if(!visible(activity)||locked(activity)||!buddyActive()||!allowed(activity)||(enabled&&usingSystemSpeech()))return false;
    live.buddy.setFollowUp(enabled);
    return true;
  }
  static boolean buddyActive(){return live!=null && live.buddy!=null;}
  static synchronized boolean startBuddy(Activity a,boolean verify,boolean followUp){
+   return startBuddy(a,verify,followUp,false);
+ }
+ static synchronized boolean startBuddy(Activity a,boolean verify,boolean followUp,boolean handsFree){
    if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
        ||a.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false)||live!=null)return false;
-   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp));
+   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp,handsFree));
  }
  public static String state(){return status;}
  static String durationLabel(){
@@ -60,7 +112,7 @@ public final class WakeService extends Service {
    long now=SystemClock.elapsedRealtime();
    return current!=null&&"detected".equals(status)&&current.window.valid(now)&&handoff.take(now,!locked(current));
  }
- private static synchronized void revoke(){owner.clear();leaseTicket=0;pending=null;handoff.clear();}
+ private static synchronized void revoke(){owner.clear();leaseTicket=0;pending=null;pendingProvider=null;handoff.clear();}
  static boolean visible(Activity a){return a!=null&&a.hasWindowFocus()&&!a.isFinishing()&&!a.isDestroyed();}
  static boolean allowed(Context c){
    if(Build.VERSION.SDK_INT<33||c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED||c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return false;
@@ -70,11 +122,17 @@ public final class WakeService extends Service {
  static synchronized boolean start(Activity a,boolean continuous){
    return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),continuous));
  }
- private static boolean requestStart(Activity a,WakeHandoff.Window request){
-   if(!visible(a)||locked(a)||!allowed(a)||WakeMic.isBusy()||!WakeModelStore.exists(a)||"listening".equals(status)||"starting".equals(status)||"interrupted".equals(status)||"command".equals(status))return false;
+ static synchronized boolean startBuddyWithProvider(Activity a,boolean verify,ComponentName selected){
+   if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||live!=null||
+      a.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false)||!BuddySpeechProvider.available(a,selected))return false;
+   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,false,false),selected);
+ }
+ private static boolean requestStart(Activity a,WakeHandoff.Window request){return requestStart(a,request,null);}
+ private static boolean requestStart(Activity a,WakeHandoff.Window request,ComponentName provider){
+   if(!visible(a)||locked(a)||!allowed(a)||WakeMic.isBusy()||(request.requiresWakeModel()&&!WakeModelStore.exists(a))||"controls".equals(status)||"ready".equals(status)||"listening".equals(status)||"starting".equals(status)||"interrupted".equals(status)||"command".equals(status))return false;
    try{
      a.getPackageManager().getServiceInfo(new ComponentName(a,WakeService.class),0);
-     revoke();pending=request;owner=new WeakReference<>(a);leaseTicket=SystemClock.elapsedRealtime()+3000;status="starting";
+     revoke();pending=request;pendingProvider=provider;owner=new WeakReference<>(a);leaseTicket=SystemClock.elapsedRealtime()+3000;status="starting";
      a.startForegroundService(new Intent(a,WakeService.class).setAction(ARM));return true;
    }catch(RuntimeException|PackageManager.NameNotFoundException ex){
      WakeService current=live;
@@ -133,16 +191,20 @@ public final class WakeService extends Service {
    try{
      NotificationManager nm=getSystemService(NotificationManager.class);if(Build.VERSION.SDK_INT<33||nm==null){finish("error");return START_NOT_STICKY;}
      nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Arrow wake microphone",NotificationManager.IMPORTANCE_LOW));
-     startForeground(NOTICE,notification("Starting wake listener"),ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+     startForeground(NOTICE,notification("Starting Arrow"),ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
      boolean authorized;
      synchronized(WakeService.class){
        Activity a=owner.get();long now=SystemClock.elapsedRealtime();
        authorized=pending!=null&&pending.valid(now)&&leaseTicket>now&&visible(a)&&!locked(this)&&"starting".equals(status);
-       if(authorized)window=pending;
+       if(authorized){
+         window=pending;speechProvider=pendingProvider;
+         if(speechProvider!=null && !WakeHandoff.providerAllowed(window.buddy,window.handsFree,window.followUp,
+               BuddySpeechProvider.available(this,speechProvider)))authorized=false;
+       }
        revoke();
      }
      if(!authorized||!allowed(this)){finish("error");return START_NOT_STICKY;}
-     closeMic();main.removeCallbacks(offerExpired);main.removeCallbacks(handoffExpired);model=WakeModelStore.load(this);sensitivity=WakeModelStore.sensitivity(this);live=this;
+     closeMic();main.removeCallbacks(offerExpired);main.removeCallbacks(handoffExpired);model=window.requiresWakeModel()?WakeModelStore.load(this):null;sensitivity=WakeModelStore.sensitivity(this);live=this;
      main.removeCallbacks(expire);
      if(!window.continuous)main.postDelayed(expire,window.remaining(SystemClock.elapsedRealtime()));
      if(island!=null)island.close();
@@ -151,11 +213,11 @@ public final class WakeService extends Service {
        public void pause(){WakeService.this.pause();}
      },false);
      if(window.buddy){
-       buddy=new WakeBuddy(this,window.verifySearch);
+       buddy=new WakeBuddy(this,window.verifySearch,speechProvider);
        buddy.setFollowUp(window.followUp);
-       // A visible Start is already an explicit request to speak. Reserve
-       // AudioRecord for idle wake detection only after this turn ends.
-       startCommand(++generation);
+       // Show a clickable idle Buddy before acquiring any speech input. Tap is
+       // the user activation; an enrolled wake listener is a separate opt-in.
+       returnToIdle();
      }else beginListening();
    }catch(Exception e){finish("error");}return START_NOT_STICKY;
  }
@@ -232,7 +294,7 @@ public final class WakeService extends Service {
    Intent content="detected".equals(status)?getPackageManager().getLaunchIntentForPackage(getPackageName()):null;
    if(content==null)content=new Intent(this,WakeSetupActivity.class);content.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);
    int immutable=PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT;
-   return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Arrow wake microphone")
+   return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle(window!=null && window.buddy?"Arrow Buddy":"Arrow wake microphone")
      .setContentText(line).setSubText(window==null?null:window.continuous?"Continuous":"30 min").setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
      .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
      .setContentIntent(PendingIntent.getActivity(this,6421,content,immutable))

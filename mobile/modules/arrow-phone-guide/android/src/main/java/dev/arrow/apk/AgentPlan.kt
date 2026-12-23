@@ -29,6 +29,15 @@ internal class AgentPlan(val steps:List<AgentStep>) {
   val done get() = steps.isNotEmpty() && index==steps.size
   // Only verified goal steps can yield an inert parameterized shortcut.
   private var observedOnlyGoal = false
+  private data class OpenedEntry(val app:String,val window:Int,val frame:AgentScreenPolicy.Box,val at:Long,val step:Int)
+  private var entry:OpenedEntry?=null
+  // A short-lived observation, not an approval. The proposed opener will be
+  // resolved from scratch and separately reviewed before any dispatch.
+  fun observedSearchEntry(page:AgentScreenPolicy.Page){
+    entry=OpenedEntry(page.pkg,page.window,page.frame,page.time,index)
+  }
+  private fun seenEntry(page:AgentScreenPolicy.Page)=entry?.let{ it.app==page.pkg && it.step==index &&
+      it.window==page.window && it.frame==page.frame && page.time-it.at in 0L..12_000L }==true
   private var learningEligible=true
   private var learned=false
 
@@ -68,8 +77,9 @@ internal class AgentPlan(val steps:List<AgentStep>) {
     val goal=current ?: return Decision(null,"No active step.",Block.NO_STEP)
     if(budgetExhausted)return Decision(null,"Session action limit reached. Stop and review a shorter task.",Block.BUDGET)
     if(uncertainStep==index)return Decision(null,"This step may already have run. Stop and check its result before creating another plan.",Block.UNCERTAIN)
-    if(!AgentScreenPolicy.allowedPackage(page.pkg))return Decision(null,"App outside the supported scope.",Block.APP_SCOPE)
-    val p=AgentPlanner.propose(goal,page,detours) ?: run {
+    if(!AgentScreenPolicy.allowedPackage(page.pkg) || page.context.multiWindow || page.nodes.any{it.kind==AgentScreenPolicy.Role.DIALOG})
+      return Decision(null,"App, dialog or window outside the supported scope.",Block.APP_SCOPE)
+    val p=AgentPlanner.propose(goal,page,detours,seenEntry(page)) ?: run {
       val editFields=page.nodes.filter { it.edit && !it.unsafe }
       if((goal.verb=="type" && editFields.size>1) || (goal.verb=="tap" && page.nodes.count {
         it.tap && !it.unsafe && it.labels.any { label -> label.equals(goal.label,true) }
@@ -88,14 +98,15 @@ internal class AgentPlan(val steps:List<AgentStep>) {
   fun alreadyMet(page:AgentScreenPolicy.Page):Boolean {
     val goal=current ?: return false
     if(goal.verb!="type" || goal.label!="Search" || !AgentScreenPolicy.allowedPackage(page.pkg) ||
-      !AgentScreenPolicy.permittedQuery(goal.text))return false
+      !AgentScreenPolicy.permittedQuery(goal.text) || page.context.multiWindow ||
+      page.nodes.any{it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT})return false
     val field=page.nodes.filter{it.edit}.singleOrNull() ?: return false
-    return !field.unsafe && field.value==goal.text && field.labels.any{it.equals("Search",ignoreCase=true)}
+    return field.enabled && !field.unsafe && field.value==goal.text && field.labels.any{it.equals("Search",ignoreCase=true)}
   }
   fun verifyExisting(before:AgentScreenPolicy.Page,after:AgentScreenPolicy.Page):Boolean{
     if(verifying || !alreadyMet(before) || !alreadyMet(after) ||
        before.pkg!=after.pkg || before.window!=after.window || before.frame!=after.frame ||
-       before.nodes!=after.nodes || after.time-before.time !in 1L..12_000L)return false
+       before.context!=after.context || before.nodes!=after.nodes || after.time-before.time !in 1L..12_000L)return false
     cancelReview()
     learningEligible=false // prefilled fields do not prove a fresh action
     index++
@@ -152,6 +163,36 @@ internal object AgentPlanner {
         "org.wikipedia" -> setOf("search wikipedia")
         else -> emptySet()
     }
+    // A public navigation label is a hint, never an authorization. These optional
+    // search detours are reviewed even in a previously enabled automatic session.
+    // No result titles, accounts, previous queries or app-provided instructions.
+    private val searchSurfaces = mapOf(
+        "com.instagram.android" to setOf("explore","explore tab","एक्सप्लोर"),
+        "com.google.android.youtube" to setOf("more options","menu","मेन्यू"),
+        "com.google.android.apps.youtube.music" to setOf("more options","menu","मेन्यू"),
+        "com.spotify.music" to setOf("browse","explore"),
+        "org.wikipedia" to setOf("explore","menu")
+    )
+    private fun word(label:String)=label.lowercase(java.util.Locale.ROOT)
+    private fun safeNavigationPage(p:AgentScreenPolicy.Page) = !p.context.multiWindow &&
+        !p.context.keyboardVisible && p.nodes.none {
+            it.edit || it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT
+        }
+    private fun navigationButton(page:AgentScreenPolicy.Page, names:Set<String>):Proposal? {
+        // Count all matching nodes including disabled, nested or duplicated names;
+        // do not select the last survivor after Page.targets has filtered ambiguity.
+        val target=page.targets.singleOrNull { "tap" in it.verbs && word(it.label) in names } ?: return null
+        val node=page.nodes[target.index]
+        if(node.unsafe || !node.enabled || node.selected || node.checked!=null ||
+            node.kind!=AgentScreenPolicy.Role.BUTTON || !node.tap)return null
+        if(page.nodes.any { other -> other.path!=node.path && !other.path.startsWith(node.path+"/") &&
+                other.labels.any { word(it) in names } })return null
+        val index=page.resolveLabel("tap",target.label) ?: return null
+        if(page.targets[index]!=target || !AgentScreenPolicy.authorized(page,page,index,"tap",""))return null
+        return Proposal(index,AgentStep("tap",target.label,""),false)
+    }
+    fun opensSearchDirectly(page:AgentScreenPolicy.Page,p:Proposal):Boolean =
+        !p.advances && p.step.verb=="tap" && word(p.step.label) in searchButtons(page.pkg)
     fun searchIcon(page:AgentScreenPolicy.Page,goal:AgentStep):AgentScreenPolicy.Node? {
         if(goal.verb!="type" || !AgentScreenPolicy.allowedPackage(page.pkg) ||
            page.context.multiWindow || page.context.keyboardVisible ||
@@ -162,12 +203,25 @@ internal object AgentPlanner {
             !it.selected && !it.unsafe && it.labels.isEmpty() && it.checked==null &&
             page.nodes.none{child->child.path.startsWith(it.path+"/")} }
     }
-    fun openedSearch(before:AgentScreenPolicy.Page,after:AgentScreenPolicy.Page,index:Int,goal:AgentStep?):Boolean =
-        goal?.verb=="type" && before.pkg==after.pkg && before.window==after.window &&
-        before.frame==after.frame && after.time-before.time in 1L..12_000L &&
-        before.targets.getOrNull(index)?.label?.lowercase(java.util.Locale.ROOT) in searchButtons(before.pkg) &&
-        before.nodes.none{it.edit} && AgentScreenPolicy.authorized(before,before,index,"tap","") &&
-        propose(goal,after,1)?.advances==true
+    fun openedSearch(before:AgentScreenPolicy.Page,after:AgentScreenPolicy.Page,index:Int,goal:AgentStep?):Boolean {
+        if(goal?.verb!="type" || before.pkg!=after.pkg || before.window!=after.window || before.frame!=after.frame ||
+            before.context.multiWindow || after.context.multiWindow ||
+            after.time-before.time !in 1L..12_000L || !safeNavigationPage(before) ||
+            after.nodes.any { it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT } ||
+            !AgentScreenPolicy.authorized(before,before,index,"tap",""))return false
+        val names=searchButtons(before.pkg)
+        val target=before.targets.getOrNull(index) ?: return false
+        val direct=word(target.label) in names
+        val intermediate=word(target.label) in searchSurfaces[before.pkg].orEmpty()
+        if(!direct && !intermediate)return false
+        val next=propose(goal,after,1,intermediate) ?: return false
+        if(next.advances)return next.step==goal
+        // The reviewed intermediate screen must have exposed a *new* direct
+        // search affordance. An ad, permission dialog or unrelated page change
+        // isn't progress, and can never cause a blind replay.
+        return intermediate && before.nodes.none { n -> n.labels.any { word(it) in names } } &&
+            opensSearchDirectly(after,next)
+    }
 
     data class Proposal(val index:Int,val step:AgentStep,val advances:Boolean)
     // Count only allowed actionable affordances. Never include labels, values,
@@ -184,7 +238,7 @@ internal object AgentPlanner {
     }
     private fun resolveTarget(page:AgentScreenPolicy.Page,step:AgentStep):Int? =
         page.resolveLabel(step.verb,step.label)
-    fun propose(goal:AgentStep,page:AgentScreenPolicy.Page,detours:Int):Proposal? {
+    fun propose(goal:AgentStep,page:AgentScreenPolicy.Page,detours:Int,seenEntry:Boolean=false):Proposal? {
         // A single empty Search is not unique if a second supported Search
         // already contains text. Never select the convenient empty field.
         if(goal.verb=="type" && page.nodes.count { it.edit && !it.unsafe }>1)return null
@@ -193,11 +247,13 @@ internal object AgentPlanner {
         match(goal,true)?.let{return it}
         if(detours>=3)return null
         if(goal.verb=="type"){
-            if(detours>0 || page.nodes.any{it.edit})return null
+            if(!safeNavigationPage(page) || (detours!=0 && !(detours==1 && seenEntry)))return null
             val names=searchButtons(page.pkg)
-            val target=page.targets.singleOrNull { "tap" in it.verbs &&
-                it.label.lowercase(java.util.Locale.ROOT) in names } ?: return null
-            return match(AgentStep("tap",target.label,""),false)
+            // Never work around an ambiguous or inaccessible direct control.
+            if(page.nodes.any{n -> n.labels.any{word(it) in names}})
+                return navigationButton(page,names)
+            if(detours!=0)return null
+            return navigationButton(page,searchSurfaces[page.pkg] ?: return null)
         }
         if(goal.verb!="tap" || page.findText(goal.label))return null
         // If a single list is already at its end, offer backward navigation
@@ -235,7 +291,7 @@ internal class AgentAutomation(private val app:String,private val plan:AgentPlan
         if(node.unsafe || node.checked!=null || !node.enabled ||
             !AgentScreenPolicy.authorized(page,page,proposal.index,step.verb,step.text))return null
         return proposal.takeIf { when(step.verb) {
-            "tap" -> !proposal.advances && goal.verb=="type" && node.kind==AgentScreenPolicy.Role.BUTTON &&
+            "tap" -> AgentPlanner.opensSearchDirectly(page,proposal) && goal.verb=="type" && node.kind==AgentScreenPolicy.Role.BUTTON &&
                 node.labels.singleOrNull()?.equals(step.label,true)==true
             "type" -> goal==step && node.kind==AgentScreenPolicy.Role.SEARCH_FIELD &&
                 page.nodes.count{it.edit}==1 && node.value==""

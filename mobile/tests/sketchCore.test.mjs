@@ -140,3 +140,12 @@ test('offline dictation starts from a blank board and selects the new shape for 
  for(const bad of ['draw a circle and delete','draw violet red square','draw a secret','draw a circle on the right and left'])
    assert.throws(()=>prepareSketchEdit(blank,null,bad));
 });
+
+test('Hinglish and Hindi quarter turns match the same validated selection edit',()=>{
+ const source={version:1,title:'Rotations',elements:[{kind:'arrow',color:'teal',id:'a',startMs:10,durationMs:150,x1:.2,y1:.45,x2:.5,y2:.45}]};
+ const ref=prepareSketchEdit(source,'a','rotate clockwise').result;
+ for(const phrase of ['daaye ghumao','right ghumao','दाएँ घुमाओ'])assert.deepEqual(prepareSketchEdit(source,'a',phrase).result,ref);
+ const restored=prepareSketchEdit(ref,'a','baaye ghumao').result.elements[0];
+ assert.ok(Math.abs(restored.x1-.2)<1e-9&&Math.abs(restored.x2-.5)<1e-9&&Math.abs(restored.y1-.45)<1e-9);
+ assert.equal(restored.startMs,10);
+});

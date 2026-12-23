@@ -23,7 +23,8 @@ expected=fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c
 if [[ "$signer" == "$expected" ]]; then
   compatibility="Signer matches prior Arrow test APK; update compatibility still needs a device test."
 else
-  compatibility="Signer differs from prior Arrow test APK; only install on a clean test device."
+  printf 'Signer differs from the prior Arrow test APK; withholding incompatible update.\n' | tee "$report/signer-compatibility.log" >&2
+  false
 fi
 printf '%s\n' "$compatibility" | tee "$report/signer-compatibility.log"
 gate=apk-alignment
@@ -33,8 +34,8 @@ apkanalyzer manifest print "$apk" > "$report/apk-manifest.xml"
 apkanalyzer manifest version-code "$apk" > "$report/apk-version-code.txt"
 version="$(tr -d '[:space:]' < "$report/apk-version-code.txt")"
 declared="$(node -p "require('./mobile/app.json').expo.android.versionCode")"
-if [[ ! "$declared" =~ ^[0-9]+$ ]] || (( declared < 3 )) || [[ "$version" != "$declared" ]]; then
-  printf 'Expected APK versionCode %s (newer than baseline 2); got %s\n' "$declared" "$version" >&2
+if [[ ! "$declared" =~ ^[0-9]+$ ]] || (( declared < 14 )) || [[ "$version" != "$declared" ]]; then
+  printf 'Expected APK versionCode %s (newer than baseline 13); got %s\n' "$declared" "$version" >&2
   false
 fi
 gate=apk-inspector-resource

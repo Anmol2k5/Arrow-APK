@@ -48,7 +48,9 @@ internal object AgentScreenPolicy {
     enum class Role { BUTTON, SEARCH_FIELD, OTHER_FIELD, LIST, WEB_CONTENT, TOGGLE, DROPDOWN, HEADING, DIALOG, TEXT, OTHER }
     enum class Source { ANDROID_ACCESSIBILITY_TREE }
     enum class Orientation { PORTRAIT, LANDSCAPE, SQUARE }
-    data class WindowContext(val multiWindow:Boolean=false,val keyboard:Box?=null) {
+    // Rotation uses Android Surface quarter turns (0..3); null denotes a fixture/no display.
+    data class WindowContext(val multiWindow:Boolean=false,val keyboard:Box?=null,val rotation:Int?=null,
+                             val screenWidth:Int?=null,val screenHeight:Int?=null) {
         val keyboardVisible get()=keyboard!=null
     }
     enum class CollectionAxis { NONE, VERTICAL, HORIZONTAL, GRID }
@@ -69,6 +71,8 @@ internal object AgentScreenPolicy {
         val unsafe: Boolean = false, val enabled:Boolean=true, val heading:Boolean=false,
         val collection:CollectionAxis=CollectionAxis.NONE, val row:Int?=null, val column:Int?=null,
         val visibleText:String?=null,val description:String?=null,
+        // A curated read-only label. It never creates an action target.
+        val guideOnlyName:String?=null,
     ) {
         val kind:Role get() {
             val klass=role.substringAfterLast('.').lowercase(Locale.ROOT)
@@ -94,9 +98,16 @@ internal object AgentScreenPolicy {
     data class Element(val id:ElementId,val pkg:String,val window:Int,val role:Role,val labels:List<String>,
         val resourceId:String,val region:Box,val visible:Boolean,val enabled:Boolean,val clickable:Boolean,
         val editable:Boolean,val scrollable:Boolean,val selected:Boolean,val source:Source,
-        val visibleText:String?,val description:String?)
-    class Page(val pkg: String, val window: Int, val frame: Box, val nodes: List<Node>, val time: Long,
+        val visibleText:String?,val description:String?,val parentId:ElementId?=null,
+        val collectionRow:Int?=null,val collectionColumn:Int?=null)
+    class Page(val pkg: String, val window: Int, val frame: Box, nodes: List<Node>, val time: Long,
                val context:WindowContext=WindowContext()) {
+        // The source list and Android-derived label buffers belong to the scan.
+        // Action review must never accidentally observe their later mutation.
+        val nodes:List<Node> = java.util.Collections.unmodifiableList(nodes.map { node ->
+            node.copy(labels=java.util.Collections.unmodifiableList(ArrayList(node.labels)))
+        })
+        private val byPath=this.nodes.mapIndexed { index,n->n.path to index }.toMap()
         val revision = revisions.incrementAndGet()
         val orientation=when {
             frame.right-frame.left>frame.bottom-frame.top -> Orientation.LANDSCAPE
@@ -109,7 +120,9 @@ internal object AgentScreenPolicy {
             if(id.revision!=revision)return null
             val n=nodes.getOrNull(id.index)?.takeUnless{it.unsafe} ?: return null
             return Element(id,pkg,window,n.kind,n.labels,n.id,n.box,true,n.enabled,n.tap,n.edit,n.scrollable,
-                n.selected,Source.ANDROID_ACCESSIBILITY_TREE,n.visibleText,n.description)
+                n.selected,Source.ANDROID_ACCESSIBILITY_TREE,n.visibleText,n.description,
+                n.path.substringBeforeLast('/',"").let { byPath[it] }?.takeIf { !nodes[it].unsafe }?.let { ElementId(revision,it) },
+                n.row,n.column)
         }
         // Static vocabulary only. No labels, package names, IDs, input values or pixels.
         fun compactSummary():String {
@@ -118,19 +131,19 @@ internal object AgentScreenPolicy {
                 (if(context.multiWindow)" · other window present" else "")+(if(context.keyboardVisible)" · keyboard shown" else "")+
                 Role.entries.mapNotNull{r->counts[r]?.let{" · "+r.name.lowercase(Locale.ROOT)+" "+it}}.joinToString("")
         }
-        val labels = nodes.filterNot{it.unsafe}.flatMap { it.labels }.map(::normalized).toSet()
+        val labels:Set<String> = java.util.Collections.unmodifiableSet(this.nodes.filterNot{it.unsafe}.flatMap { it.labels }.map(::normalized).toSet())
         fun findText(text: String) = clean(text) == text && normalized(text) in labels
 
         private val candidates: List<Target> = buildList {
-            nodes.forEachIndexed { index, node ->
+            this@Page.nodes.forEachIndexed { index, node ->
                 if (node.unsafe || !node.enabled || context.keyboard?.overlaps(node.box)==true) return@forEachIndexed
                 if (node.edit) {
                     if (node.value == "") add(Target(index,"Search",listOf("type")))
                 } else if (node.forward || node.backward) {
                     val verbs = listOfNotNull("forward".takeIf { node.forward }, "backward".takeIf { node.backward })
-                    add(Target(index,"Scroll",verbs))
+                    add(Target(index,"Scroll",java.util.Collections.unmodifiableList(verbs)))
                 } else if (node.tap && !node.unsafe) {
-                    val children = nodes.filter { it.path.startsWith(node.path + "/") }
+                    val children = this@Page.nodes.filter { it.path.startsWith(node.path + "/") }
                     if (children.any { it.unsafe || it.tap || it.edit }) return@forEachIndexed
                     val labels = (node.labels + children.flatMap { it.labels }).distinctBy(::normalized)
                     val label = labels.singleOrNull() ?: return@forEachIndexed
@@ -138,23 +151,28 @@ internal object AgentScreenPolicy {
                 }
             }
         }
-        val targets: List<Target> = candidates.filter { target ->
+        val targets: List<Target> = java.util.Collections.unmodifiableList(candidates.filter { target ->
             candidates.count { normalized(it.label)==normalized(target.label) && it.verbs.any(target.verbs::contains) }==1
-        }.take(32)
+        }.take(32))
         // All matches must remain existing concrete, reviewable native targets.
         // These phrases refine labels and structure; a geometry hint cannot dispatch.
         fun resolveLabel(verb:String,label:String):Int? {
             val q=normalized(label)
             fun matching(predicate:(Target)->Boolean):List<Target> = candidates.filter{verb in it.verbs && predicate(it)}
             fun accepted(options:List<Target>):Int?=options.singleOrNull()?.let{targets.indexOf(it).takeIf{i->i>=0}}
-            matching{ q.isEmpty() || normalized(it.label)==q }.let { if(it.isNotEmpty())return accepted(it) }
+            // Reserved selectors always have structural meaning. A control's
+            // own label "first video" or "top right menu" cannot impersonate it.
+            val ordinal=q in setOf("first result","second result","first video","second video")
+            val corner=q in setOf("top-right menu","top right menu","upper right menu")
+            if(!ordinal && !corner)
+                matching{ q.isEmpty() || normalized(it.label)==q }.let { if(it.isNotEmpty())return accepted(it) }
             if(verb=="type" && q in setOf("search box","search field","search input","खोज बॉक्स"))
                 return accepted(matching{ nodes[it.index].kind==Role.SEARCH_FIELD })
             if(verb!="tap")return null
-            if(q in setOf("top-right menu","top right menu","upper right menu"))
+            if(corner)
                 return accepted(matching{ normalized(it.label) in setOf("menu","more options","open menu") &&
                     AgentGuidePosition.describe(nodes[it.index].box,frame)=="upper right" })
-            if(q !in setOf("first result","second result","first video","second video"))return null
+            if(!ordinal)return null
             val video=q.endsWith("video")
             val position=if(q.startsWith("first"))0 else 1
             val container=nodes.singleOrNull { n ->
@@ -178,7 +196,7 @@ internal object AgentScreenPolicy {
     fun authorized(before: Page, current: Page, index: Int, verb: String, text: String): Boolean {
         val target = before.targets.getOrNull(index) ?: return false
         return verb in target.verbs && (if (verb=="type") permittedQuery(text) else text.isEmpty()) &&
-            allowedPackage(before.pkg) && current.pkg==before.pkg && before.window==current.window &&
+            allowedPackage(before.pkg) && !before.context.multiWindow && current.pkg==before.pkg && before.window==current.window &&
             current.frame==before.frame && current.context==before.context && current.nodes==before.nodes &&
             current.time >= before.time && current.time - before.time < 30_000
     }

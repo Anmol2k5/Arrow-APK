@@ -53,6 +53,16 @@ function parseLocal(segment:string):AgentStep|AgentClarification{
   if(/^(?:scroll (?:down|forward|forwards|a little down)|(?:thoda )?(?:neeche|niche) scroll karo|scroll (?:neeche|niche) karo|(?:थोड़ा )?नीचे (?:स्क्रॉल|स्क्रोल) (?:करो|करें)|(?:स्क्रॉल|स्क्रोल) नीचे (?:करो|करें))$/iu.test(s))return step('forward')!;
   if(/^(?:scroll (?:up|backward|backwards|a little up)|(?:thoda )?(?:upar|oopar) scroll karo|scroll (?:upar|oopar) karo|(?:थोड़ा )?ऊपर (?:स्क्रॉल|स्क्रोल) (?:करो|करें)|(?:स्क्रॉल|स्क्रोल) ऊपर (?:करो|करें))$/iu.test(s))return step('backward')!;
   if(/\bscroll\b|स्क्रॉल|स्क्रोल/iu.test(s) && !/\bsearch\b|खोज/iu.test(s))return 'scroll_direction';
+  // Ordinals are *selectors*, not stored result names or screen coordinates.
+  // The native planner must later find a unique collection whose accessible
+  // row indexes start at zero. Selection is never a playback receipt.
+  const ordinal= /^(?:now |ab |अब )?(?:open|select|play) (?:the )?(first|second) (result|video)$/iu.exec(s) ??
+    /^(?:ab )?(pehla|pahla|pehli|doosra|dusra|dusri|second|first) (result|video) (?:kholo|chalao|open karo)$/iu.exec(s) ??
+    /^(?:अब )?(पहला|पहली|दूसरा|दूसरी) (नतीजा|परिणाम|वीडियो) (?:खोलो|खोलें|चलाओ|चलाएँ)$/u.exec(s);
+  if(ordinal){
+    const rank=/^(?:first|pehla|pahla|pehli|पहला|पहली)$/iu.test(ordinal[1])?'first':'second';
+    return step('tap',rank+' '+(/^(?:video|वीडियो)$/iu.test(ordinal[2])?'video':'result'))!;
+  }
   const tap=/^(?:tap|click|press|select) (.+)$/iu.exec(s)?.[1] ??
     /^(.+?)\s+(?:par|pe)\s+(?:tap|click|press)\s+karo$/iu.exec(s)?.[1] ??
     /^(.+?)\s+(?:पर दबाओ|पर दबाएं|पर टैप करो|पर टैप करें)$/u.exec(s)?.[1];
