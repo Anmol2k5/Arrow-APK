@@ -32,11 +32,13 @@ internal class AgentBrain(
         fun cancel(session: String)
     }
     interface Model {
+        fun active(): Boolean = true
         fun choose(prompt: String): String
         fun cancel()
     }
 
     private val session = UUID.randomUUID().toString()
+    private val observations = mutableSetOf<String>()
     private val history = mutableListOf<Pair<String,String>>()
     private var running = false
     @Volatile private var stopped = false
@@ -56,7 +58,7 @@ internal class AgentBrain(
     fun turn(goal: String): Result {
         val start = now()
         synchronized(this) {
-            if (stopped) return Result.CANCELLED
+            if (stopped || !model.active()) return Result.CANCELLED
             if (running) return Result.BUSY
             if (!safe(goal, 180)) return Result.BLOCKED
             if (expiredSession || start-last !in 0L..90_000L || turns >= 8) {
@@ -69,9 +71,9 @@ internal class AgentBrain(
         }
         return try {
             val result = runTurn(goal, start)
-            if (stopped) Result.CANCELLED else result
+            if (stopped || !model.active()) Result.CANCELLED else result
         } catch (_: Exception) {
-            if (stopped) Result.CANCELLED else Result.FAILED
+            if (stopped || !model.active()) Result.CANCELLED else Result.FAILED
         } finally {
             synchronized(this) { last = now(); running = false }
         }
@@ -85,49 +87,64 @@ internal class AgentBrain(
         var proof: Pair<Receipt,String>? = null
         fun expired() = now()-start !in 0L..90_000L
         repeat(10) { step ->
-            if (stopped) return Result.CANCELLED
+            if (stopped || !model.active()) return Result.CANCELLED
             if (expired()) return Result.LIMIT
             val frame = device.observe(session, goal) ?: return Result.BLOCKED
-            if (stopped) return Result.CANCELLED
-            val options = frame.options.toList()
-            require(frame.id.isNotBlank() && frame.fingerprint.isNotBlank() && safe(frame.app, 64))
-            require(options.size <= 32 && options.map { it.key }.distinct().size == options.size)
-            require(options.all { it.key.isNotBlank() && safe(it.description, 96) })
+            if (stopped || !model.active()) return Result.CANCELLED
+            val offered = frame.options.toList()
+            require(frame.id.length in 1..256 && frame.id.isNotBlank() && frame.fingerprint.isNotBlank())
+            if (!safe(frame.app, 64)) return Result.BLOCKED
+            if (!observations.add(frame.id)) return Result.UNVERIFIED
+            require(offered.size <= 32 && offered.map { it.key }.distinct().size == offered.size)
+            require(offered.all { it.key.isNotBlank() })
+            if (offered.any { !safe(it.description, 96) }) return Result.BLOCKED
+            // Never ask the model to distinguish visually identical options by private keys.
+            // Keep original indices so repeating a failed choice cannot select its neighbour.
+            fun signature(option: Option) = Triple(frame.fingerprint, option.tool,
+                option.description.trim().lowercase().replace(Regex("\\s+"), " "))
+            val counts = offered.groupingBy(::signature).eachCount()
+            val options = offered.indices.filter { counts[signature(offered[it])] == 1 && signature(offered[it]) !in seen }
+            if (options.isEmpty() && proof == null) {
+                return if (counts.values.any { it > 1 } || offered.isEmpty()) Result.CLARIFY else Result.LIMIT
+            }
             val input = JSONObject()
                 .put("previous", JSONArray().apply {
                     past.forEach { (goal, target) -> put(JSONObject().put("goal", goal).put("verified", target)) }
                 })
                 .put("goal", goal).put("app", frame.app).put("attempts", attempts)
                 .put("choices", JSONArray().apply {
-                    options.forEachIndexed { i, o ->
+                    options.forEach { i ->
+                        val o = offered[i]
                         put(JSONObject().put("choice", i+1).put("tool", o.tool.name).put("label", o.description))
                     }
                 })
             val prompt = RULES + input.toString()
             require(prompt.length <= 8192)
-            if (expired() || stopped) return Result.LIMIT
-            val answer = model.choose(prompt)
-            if (stopped) return Result.CANCELLED
             if (expired()) return Result.LIMIT
-            val choice = parse(answer, options.size) ?: return Result.FAILED
+            if (stopped || !model.active()) return Result.CANCELLED
+            val answer = model.choose(prompt)
+            if (stopped || !model.active()) return Result.CANCELLED
+            if (expired()) return Result.LIMIT
+            val choice = parse(answer, offered.size) ?: return Result.FAILED
             if (choice == 0) return Result.CLARIFY
             if (choice == -1) {
                 val (latest, verified) = proof ?: return Result.UNVERIFIED
                 if (!device.goalMet(goal, latest, frame.id) || expired()) return Result.UNVERIFIED
                 synchronized(this) {
-                    if (stopped) return Result.CANCELLED
+                    if (stopped || !model.active()) return Result.CANCELLED
                     history.add(goal to verified)
                     if (history.size > 3) history.removeAt(0)
                 }
                 return Result.COMPLETE
             }
             if (step == 9) return Result.LIMIT
-            val option = options[choice-1]
-            if (!seen.add(Triple(frame.fingerprint, option.tool, option.description))) return Result.LIMIT
+            if (choice-1 !in options) return Result.LIMIT
+            val option = offered[choice-1]
+            seen.add(signature(option))
             val request = Request(session, UUID.randomUUID().toString(), frame.id, option.key)
-            if (stopped) return Result.CANCELLED
+            if (stopped || !model.active()) return Result.CANCELLED
             val receipt = device.execute(request)
-            if (stopped) return Result.CANCELLED
+            if (stopped || !model.active()) return Result.CANCELLED
             if (receipt.request != request) return Result.UNVERIFIED
             attempts.put(JSONObject().put("tool", option.tool.name).put("label", option.description)
                 .put("result", receipt.outcome.name))
@@ -151,7 +168,7 @@ internal class AgentBrain(
 """
         private val invalid = Regex("""(?i)[\p{Cc}\p{Cf}]|\b(otp|pin|password|passcode|token|secret|bearer|cvv)\b|\d{4}|@|https?://|sk-""")
         private fun safe(value: String, max: Int) =
-            value.isNotBlank() && value.length <= max && !invalid.containsMatchIn(value)
+            value.isNotBlank() && value.length <= max && AgentScreenPolicy.safeText(value) && !invalid.containsMatchIn(value)
         private val choice = Regex("""\s*\{\s*"choice"\s*:\s*(-1|0|[1-9][0-9]?)\s*}\s*""")
         fun parse(raw: String, count: Int): Int? =
             if (raw.length > 64) null else choice.matchEntire(raw)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it <= count }

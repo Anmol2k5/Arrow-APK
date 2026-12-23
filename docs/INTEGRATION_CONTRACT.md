@@ -34,3 +34,17 @@ COMPLETE requires goal proof. CLARIFY asks the user to disambiguate. REVIEW hand
 ## Validation and limits
 
 Run `bash scripts/ci/run-arrow-tests.sh /tmp/arrow-tests`. AgentBrainTest uses simulated app transitions and model responses, including reordered options, stale screens, mismatched evidence, interrupted inference and incomplete goals. It does not exercise a live account, the pending device adapter or a physical phone. No direct code import from OpenPhoneUse. The observation and numbered-choice pattern references joungminsung/OpenPhoneUse at db3a107. Existing Arrow transport and local action policy remain authoritative.
+
+## Follow-up searches and recovery
+
+After Buddy dispatches a YouTube, Spotify, Maps or Chrome command, the next tap can use a plain search phrase within 60 seconds. Only the destination enum and dispatch time survive a manual turn. Explicit commands take priority. Controls, session close, a non-searchable launch or consuming the hint clears it. This path does not upload a prompt or turn on continuous listening.
+
+With verification enabled, the selected package and window must match at recognition and again after the three-second countdown. A changed window cancels the search. Without foreground evidence, the user must tap a preview of the destination and query within 12 seconds. A preview with clipped text cannot be approved.
+
+For Dots, issue a new observation ID on every observation, including unchanged screens. Keep the fingerprint stable for equivalent screens. Numbered choices can have gaps after a failed action or a duplicate label. Distinguish same-role controls using approved public context or omit them. The planner excludes ambiguous controls and only sends eligible options to the model.
+
+Physical checks pending
+
+1. Open YouTube via Buddy, tap Buddy again within a minute and say “Search Ronnie Gaming”. With verification disabled, approve the visible destination and query. Confirm the actual result on the phone.
+2. Repeat with verification enabled and Phone Agent connected. Switch to another app during the countdown and check that no search starts.
+3. Try a delayed follow-up, a different explicit application, Stop and an expired preview. Check that no stale action runs.

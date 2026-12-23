@@ -100,7 +100,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       {info.canVerify?<Pressable accessibilityRole="switch" accessibilityState={{checked:verify}} disabled={busy}
         onPress={()=>setVerify(!verify)} style={s.link}>
         <Text style={[s.hint,{color:c.accent}]}>Verify launches and searches locally · {verify?'On':'Off'}</Text>
-        {verify&&<Text style={[s.hint,{color:c.muted}]}>Check the foreground app after launch and check visible YouTube, Spotify and Maps results in approved sequences after a search. On-device for this session only. Say “Run plan, open Chrome then open Maps” for a 5-second countdown. Tap to cancel.</Text>}
+        {verify&&<Text style={[s.hint,{color:c.muted}]}>Check the app after launch and before a follow-up search. Check results in approved YouTube, Spotify and Maps sequences. Checks stay on this phone. Say “Run plan, open Chrome then open Maps” for a 5-second countdown. Tap to cancel.</Text>}
       </Pressable>:<Text style={[s.hint,{color:c.muted}]}>Launch verification is unavailable. You can still open apps. Screen help explains setup.</Text>}
     </>}
     {supported&&(info?.speech||optionsRequest)&&!other&&!starting&&<Pressable accessibilityRole="button"

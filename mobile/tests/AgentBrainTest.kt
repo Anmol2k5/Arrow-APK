@@ -15,13 +15,16 @@ private class Rig : B.Device, B.Model {
     var verified = true
     var wrong = false
     var stopAt = ""
+    var enabled = true
+    var stale = false
+    override fun active() = enabled
     var cancelled = 0
     var label = "Search"
     var toolbar = listOf(B.Tool.OPEN, B.Tool.SEARCH, B.Tool.TAP, B.Tool.PLAY, B.Tool.PAUSE)
     override fun observe(session: String, goal: String): B.Frame {
         if (stopAt == "observe") brain.cancel()
         observeCount++
-        return B.Frame("private-frame-$observeCount", "YouTube",
+        return B.Frame(if (stale) "old" else "private-frame-$observeCount", "YouTube",
             if (change) "private-$observeCount" else "same", toolbar.mapIndexed { i, tool ->
                 B.Option("private-key-$observeCount-$i", tool, listOf("YouTube",label,"Ronnie Gaming","Latest","Pause")[i])
             })
@@ -29,6 +32,7 @@ private class Rig : B.Device, B.Model {
     override fun choose(prompt: String): String {
         prompts += prompt
         if (stopAt == "model") brain.cancel()
+        if (stopAt == "revoke") enabled = false
         if (stopAt == "expire") time += 91_000
         return """{"choice":${answers.removeFirst()}}"""
     }
@@ -118,8 +122,24 @@ fun main() {
     check(Rig().turn("Open", 0) == B.Result.CLARIFY)
     val loop = Rig().apply { change = false }
     check(loop.turn("Open", 1,1) == B.Result.LIMIT && loop.actions.size == 1)
+    val revoked = Rig().apply { stopAt = "revoke" }
+    check(revoked.turn("Open", 1) == B.Result.CANCELLED && revoked.actions.isEmpty())
+    val replay = Rig().apply { stale = true }
+    check(replay.turn("Open", 1, 2) == B.Result.UNVERIFIED && replay.actions.size == 1)
+    val retry = Rig().apply { change = false; outcomes.add(B.Outcome.NO_CHANGE) }
+    check(retry.turn("Search", 1, 2, -1) == B.Result.COMPLETE)
+    check(retry.actions.last().key == "private-key-2-1")
+    val remaining = JSONObject(retry.prompts[1].substringAfter("Data:\n")).getJSONArray("choices")
+    check(remaining.length()==4 && remaining.getJSONObject(0).getInt("choice")==2)
+    val ambiguous = Rig().apply { toolbar = listOf(B.Tool.TAP, B.Tool.TAP); label = " YouTube  " }
+    check(ambiguous.turn("Open", 1) == B.Result.CLARIFY && ambiguous.actions.isEmpty())
     val private = Rig()
     check(private.turn("Enter OTP 987654",1) == B.Result.BLOCKED && private.prompts.isEmpty())
+    for (sensitive in listOf("ओटीपी बताओ", "find ९ ८ ७ ६", "api key", "find 1-2-3-4", "Find www.example.com")) {
+        check(private.turn(sensitive, 1) == B.Result.BLOCKED && private.prompts.isEmpty())
+        val screen = Rig().apply { label = sensitive }
+        check(screen.turn("Search", 1) == B.Result.BLOCKED && screen.prompts.isEmpty())
+    }
     for ((code, expected) in listOf(B.Outcome.BLOCKED to B.Result.BLOCKED,
         B.Outcome.CONFIRMATION_REQUIRED to B.Result.REVIEW,
         B.Outcome.EXECUTED_UNVERIFIED to B.Result.UNVERIFIED)) {

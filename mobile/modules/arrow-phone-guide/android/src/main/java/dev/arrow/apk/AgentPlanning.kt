@@ -76,6 +76,7 @@ internal object PhonePlanning {
 
     private class ChoiceModel(private val account: Access) : AgentBrain.Model {
         private val call = PlanningHttp()
+        override fun active() = !call.closed && account.valid()
         override fun cancel() = call.cancel()
         override fun choose(prompt: String): String {
             synchronized(account) {
