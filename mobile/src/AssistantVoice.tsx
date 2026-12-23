@@ -49,8 +49,8 @@ function Control({ title, onPress, disabled = false, selected }: {
   </Pressable>;
 }
 
-export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, dictationOnly = false, ref }: {
-  active: boolean; sessionAllowed?: boolean; dictationOnly?: boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
+export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, dictationOnly = false, planVoice=false, ref }: {
+  active: boolean; sessionAllowed?: boolean; dictationOnly?: boolean; planVoice?:boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
   onTranscript: (text: string) => void; onStopConversation?: () => void; ref?: Ref<VoiceControls>;
 }) {
   const [language, setLanguage] = useState<VoiceLanguage>('en-IN');
@@ -209,7 +209,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         return;
       }
       current.current.onTranscript(text);
-      setNotice(dictationOnly ? 'Dictation added. Review the text before applying an edit.' : 'Dictation added. Review the text and tap Send if you want to share it with your relay.');
+      setNotice(planVoice?'Check what I heard before sharing.':dictationOnly ? 'Dictation added. Review the text before applying an edit.' : 'Dictation added. Review the text and tap Send if you want to share it with your relay.');
     } catch (failure) {
       if (owns(request)) setNotice(voiceProblem(failure, 'dictate'));
     } finally {
@@ -248,7 +248,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
       setNotice('Applied the saved on-device voice language.');
     } else {
       setNotice(preferences.language === 'hinglish'
-        ? 'Android provides a Hindi or English voice. Pick one; typed chat can still use Hinglish.'
+        ? 'Choose a Hindi or English voice in Android settings.'
         : 'No local voice language is saved. Choose English or Hindi here.');
     }
   }
@@ -294,7 +294,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   return (
     <View style={styles.section}>
       <Text style={styles.label}>Voice on this phone</Text>
-      <Text style={styles.body}>{dictationOnly ? 'On-device dictation fills the editable command. It never changes the drawing by itself.' : 'Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.'}</Text>
+      <Text style={styles.body}>{planVoice?'Speak your goal. Nothing is sent until you approve.':dictationOnly ? 'On-device dictation fills the editable command. It never changes the drawing by itself.' : 'Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.'}</Text>
       {!dictationOnly && onStopConversation && voice.openRealtimeVoice && <View style={styles.session}>
         <Text style={styles.body}>Optional online audio with OpenAI. Opening setup does not turn on the microphone. A temporary client secret and a separate Start are required each time. Arrow does not share your screen or camera in this mode.</Text>
         <Control title="Open live voice setup · OpenAI" disabled={!active || busy || !sessionAllowed}
@@ -348,7 +348,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         {phase === 'listening' && <Control title="Finish dictation" onPress={() => void finishDictation()} />}
         {busy ? <Control title={phase === 'speaking' ? 'Stop speaking' : 'Cancel voice'} onPress={() => cancel('Voice stopped.')} />
           : <>
-            <Control title="Dictate" disabled={!active} onPress={() => void dictate()} />
+            <Control title={planVoice?'Speak goal':'Dictate'} disabled={!active} onPress={() => void dictate()} />
             {!dictationOnly && <Control title="Read last complete reply aloud" disabled={!active || !reply.trim()} onPress={() => void speak()} />}
           </>}
       </View>

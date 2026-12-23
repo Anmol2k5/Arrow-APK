@@ -8,7 +8,7 @@ type Status={supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemS
 type Bridge={openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
-export function BuddyHome({active,chat,tools,toggle,guide,optionsRequest}:{active:boolean;chat:()=>void;tools:boolean;toggle:()=>void;guide?:()=>void;optionsRequest?:number}){
+export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{active:boolean;voice:()=>void;tools:boolean;toggle:()=>void;guide?:()=>void;optionsRequest?:number}){
   const {colors:c}=useArrowTheme();
   const [info,setInfo]=useState<Status>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [help,setHelp]=useState(false),[options,setOptions]=useState(false),[handsFree,setHandsFree]=useState(false);
@@ -41,11 +41,11 @@ export function BuddyHome({active,chat,tools,toggle,guide,optionsRequest}:{activ
   }
   async function press(){
     if(!active||lock.current||AppState.currentState!=='active')return;
-    if(!bridge||!supported){chat();return;}
+    if(!bridge||!supported){voice();return;}
     lock.current=true;setBusy(true);setError('');
     try{
       if(running||other)await bridge.stopWake();
-      else if(!info.speech)chat();
+      else if(!info.speech)setError('Install an offline speech service in Android settings.');
       else {
         // Older builds start the microphone immediately; do not silently offer
         // their behavior as the new private tap-only mode.
@@ -54,7 +54,7 @@ export function BuddyHome({active,chat,tools,toggle,guide,optionsRequest}:{activ
           : await bridge.startBuddy(!!info.canVerify&&verify,nextTurn);
         if(result==='blocked')setError('Check microphone access and turn off Bluetooth-only mode in voice settings.');
         else if(result==='setup'||result==='started'){setVerify(false);setNextTurn(false);setHandsFree(false);setOptions(false);}
-        else setError('Buddy did not start. Try again or open Chat.');
+        else setError('Buddy did not start. Check microphone access.');
       }
       await refresh();
     }catch{setError(running||other?'Could not confirm Stop. Use Stop in the Buddy notification.':'Could not start Buddy. Check permissions and try again.');}
@@ -66,9 +66,9 @@ export function BuddyHome({active,chat,tools,toggle,guide,optionsRequest}:{activ
     try{
       const status=await bridge.openBuddySystemSpeechSetup(!!info.canVerify&&verify);
       if(status==='setup'){setVerify(false);setHandsFree(false);setNextTurn(false);setOptions(false);}
-      else setError('Android speech setup is unavailable. You can type in Chat.');
+      else setError('Android speech setup is unavailable.');
       await refresh();
-    }catch{setError('Could not open Android speech setup. You can type in Chat.');}
+    }catch{setError('Could not open Android speech setup.');}
     finally{lock.current=false;setBusy(false);}
   }
   const title=info?.state==='command'?info.message||'Working…':info?.state==='ready'?'Ready to talk':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running&&info.handsFree?'Listening for Hey Arrow':running?'Buddy is on':other?'Wake word is on':supported?'Arrow Buddy':'How can I help?';
@@ -77,30 +77,30 @@ export function BuddyHome({active,chat,tools,toggle,guide,optionsRequest}:{activ
     info?.state==='command'?'Tap the face to cancel. Stop ends the session.':
     running?(info.handsFree?'Say “Hey Arrow” or tap the face. Drag Buddy to move it.':info.message||'Tap the face to talk.'):
     other?'Stop the current listener to start Buddy.':
-    !supported?'Chat and phone tools are available without the floating Buddy.':
-    !info.speech?'Offline speech is unavailable. Install an offline speech service and language in Android settings, or type in Chat.':
-    bridge?.startBuddySession?'Start Buddy, then tap its floating face. When you see “Speak now”, say “Open YouTube”.':
+    !supported?'Floating Buddy needs the Android Overlay build.':
+    !info.speech?'Offline speech is unavailable. Install an offline speech service and language in Android settings.':
+    bridge?.startBuddySession?'Tap Start, then tap Buddy and speak.':
     'Start listens immediately in this build. Wait for “Speak now”, then say “Open YouTube”.');
   return <View style={s.center}>
     <BuddyPortrait active={active} running={!!running} working={info?.state==='command'}/>
     <Text accessibilityRole="header" style={[s.title,{color:c.text}]}>{title}</Text>
     <Text accessibilityLiveRegion="polite" style={[s.hint,{color:error?c.error:c.muted}]}>{caption}</Text>
     <Pressable accessibilityRole="button" testID="buddy-primary" disabled={busy||(!running&&starting)||!!bridge?.buddyStatus&&!info&&!error}
-      onPress={()=>void press()} style={({pressed})=>[s.main,{backgroundColor:running||other?c.hero:c.accent,opacity:pressed||busy?.7:1}]}>
+      onPress={()=>void (!running&&!other&&supported&&!info?.speech&&info?.systemSpeech?reviewSystemSpeech():press())} style={({pressed})=>[s.main,{backgroundColor:running||other?c.hero:c.accent,opacity:pressed||busy?.7:1}]}>
       <Text style={{fontSize:18,fontWeight:'700',color:running||other?c.heroText:c.onAccent}}>
-        {running||other?'Stop':!supported?'Start a chat':info.speech?'Start':'Type instead'}
+        {running||other?'Stop':!supported?'Open voice controls':info.speech?'Start':'Set up speech'}
       </Text>
     </Pressable>
-    {supported&&info?.systemSpeech&&!!bridge?.openBuddySystemSpeechSetup&&!running&&!other&&!starting&&<Pressable accessibilityRole="button"
+    {options&&supported&&info?.speech&&info.systemSpeech&&!!bridge?.openBuddySystemSpeechSetup&&!running&&!other&&!starting&&<Pressable accessibilityRole="button"
       testID="buddy-system-speech" disabled={busy} style={s.link} onPress={()=>void reviewSystemSpeech()}>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>Use Android speech for taps…</Text>
       <Text style={[s.hint,{color:c.muted}]}>Optional. The Android speech provider you select may process audio online. Review the provider before starting. No wake word or follow-up listening.</Text>
     </Pressable>}
-    {supported&&(info?.speech||info?.systemSpeech)&&!running&&!other&&!starting&&<>
+    {options&&supported&&(info?.speech||info?.systemSpeech)&&!running&&!other&&!starting&&<>
       {info.canVerify?<Pressable accessibilityRole="switch" accessibilityState={{checked:verify}} disabled={busy}
         onPress={()=>setVerify(!verify)} style={s.link}>
         <Text style={[s.hint,{color:c.accent}]}>Verify launches and searches locally · {verify?'On':'Off'}</Text>
-        {verify&&<Text style={[s.hint,{color:c.muted}]}>Check the foreground app after launch and check visible YouTube, Spotify and Maps results in approved sequences after a search. On-device for this session only. Try “Open Chrome then open Maps”. Tap the plan to run it.</Text>}
+        {verify&&<Text style={[s.hint,{color:c.muted}]}>Check the foreground app after launch and check visible YouTube, Spotify and Maps results in approved sequences after a search. On-device for this session only. Say “Run plan, open Chrome then open Maps” for a 5-second countdown. Tap to cancel.</Text>}
       </Pressable>:<Text style={[s.hint,{color:c.muted}]}>Launch verification is unavailable. You can still open apps. Screen help explains setup.</Text>}
     </>}
     {supported&&(info?.speech||optionsRequest)&&!other&&!starting&&<Pressable accessibilityRole="button"
@@ -124,7 +124,7 @@ export function BuddyHome({active,chat,tools,toggle,guide,optionsRequest}:{activ
       <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Keep talking · On':'Keep talking · Off'}</Text>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>{info.followUp?'Turn off':'Turn on for this session'}</Text>
     </Pressable>}
-    {options&&supported&&<Text style={[s.hint,{color:c.muted}]}>Tap the floating face to talk. Hold it for Talk, Type, Pause or Settings. Stop ends this session.</Text>}
+    {options&&supported&&<Text style={[s.hint,{color:c.muted}]}>Tap the floating face to talk. Hold it for voice controls. Stop ends this session.</Text>}
     {!!supported&&<>
       <Pressable accessibilityRole="button" accessibilityState={{expanded:help}} style={s.link} onPress={()=>setHelp(!help)}>
         <Text style={{color:c.accent,fontWeight:'600'}}>Screen help</Text>
@@ -142,7 +142,6 @@ export function BuddyHome({active,chat,tools,toggle,guide,optionsRequest}:{activ
       </>}
     </>}
     <View style={s.actions}>
-      {!!supported&&<Pressable accessibilityRole="button" style={s.link} onPress={chat}><Text style={{color:c.accent,fontWeight:'600'}}>Chat</Text></Pressable>}
       <Pressable accessibilityRole="button" accessibilityState={{expanded:tools}} style={s.link} onPress={toggle}>
         <Text style={{color:c.accent,fontWeight:'600'}}>{tools?'Hide tools':'Phone tools'}</Text>
       </Pressable>

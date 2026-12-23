@@ -1,8 +1,9 @@
 import {useEffect, useRef, useState} from 'react';
-import {AppState, Pressable, Text, TextInput, View} from 'react-native';
+import {AppState, Pressable, Text, View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {streamAssistantChat, type AssistantProvider} from './assistantTransport';
 import {parseSequence, sequencePrompt, type RouteDraft} from './appSequence';
+import {AssistantVoice} from './AssistantVoice';
 import {useArrowTheme} from './arrowTheme';
 
 type Relay={endpoint:string;token:string;provider:AssistantProvider};
@@ -59,11 +60,11 @@ export function AppSequencePanel({relay,close}:{relay:Relay;close:()=>void}){
     </Pressable>;
   return <View style={{gap:14,padding:18,borderRadius:22,backgroundColor:colors.paper}}>
     <Text accessibilityRole="header" style={{color:colors.text,fontWeight:'700',fontSize:23}}>Plan across apps</Text>
-    <Text style={{color:colors.muted,lineHeight:21}}>Name two or three apps. Buddy will show you the steps before it starts.</Text>
-    <TextInput accessibilityLabel="App sequence goal" style={{color:colors.text,borderWidth:1,borderColor:colors.border,
-      backgroundColor:colors.surface,borderRadius:14,padding:14,minHeight:92,fontSize:16,textAlignVertical:'top'}}
-      placeholder="Search YouTube for jazz then search Spotify for jazz" placeholderTextColor={colors.muted}
-      maxLength={160} multiline value={goal} onChangeText={v=>{reset();setGoal(v);}}/>
+    <Text style={{color:colors.muted,lineHeight:21}}>Say “Search YouTube for jazz then search Spotify for jazz”.</Text>
+    {!draft&&!busy&&<AssistantVoice active reply="" dictationOnly planVoice onTranscript={text=>{
+      reset();setGoal(text);
+    }}/>}
+    {!!goal&&<Text accessibilityLabel="Spoken request" style={{color:colors.text,fontSize:16}}>{goal}</Text>}
     {draft?<>{draft.map(({app,query},i)=><View key={app} style={{backgroundColor:colors.soft,padding:14,borderRadius:14,gap:5}}>
       <Text style={{color:colors.accent,fontWeight:'700'}}>{i+1}  ·  {app}</Text>
       <Text style={{color:colors.text,fontSize:16}}>{query?'Search for '+query:'Open app'}</Text>

@@ -87,9 +87,8 @@ final class WakeBuddy implements AutoCloseable {
         LinearLayout top=new LinearLayout(overlay),bottom=new LinearLayout(overlay);
         menu.addView(top);menu.addView(bottom);
         menuItem(top,"Talk",()->owner.exitBuddyControls(true,false));
-        menuItem(top,"Type",()->openArrow(true));
         menuItem(bottom,"Pause",()->owner.exitBuddyControls(false,true));
-        menuItem(bottom,"Settings",()->openArrow(false));
+        menuItem(bottom,"Settings",()->openArrow());
         menu.setVisibility(View.GONE);bar.addView(menu);
         TextView stop=new TextView(overlay);
         stop.setText("Stop");stop.setTextSize(15);stop.setTextColor(0xffffc3bf);
@@ -135,7 +134,7 @@ final class WakeBuddy implements AutoCloseable {
         ui.postDelayed(()->{if(!closed&&menu.getVisibility()==View.VISIBLE)service.exitBuddyControls(false,false);},15000);
     }
     void hideControls(){ui.removeCallbacksAndMessages(null);menu.setVisibility(View.GONE);}
-    private void openArrow(boolean chat){
+    private void openArrow(){
         if(closed||!menu.isShown()||!bar.isAttachedToWindow()||WakeService.locked(service))return;
         service.exitBuddyControls(false,true);
         if(closed)return;
@@ -143,7 +142,7 @@ final class WakeBuddy implements AutoCloseable {
             Intent open=service.getPackageManager().getLaunchIntentForPackage(service.getPackageName());
             if(open==null||open.getComponent()==null||!service.getPackageName().equals(open.getComponent().getPackageName()))
                 throw new IllegalStateException();
-            open.setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse(chat?"arrow://buddy/chat":"arrow://buddy/settings"));
+            open.setAction(Intent.ACTION_VIEW).setData(android.net.Uri.parse("arrow://buddy/settings"));
             service.startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
         }catch(RuntimeException unavailable){service.reportBuddy("Open Arrow from home");idle("Open Arrow from home");}
     }
@@ -203,7 +202,20 @@ final class WakeBuddy implements AutoCloseable {
             }
         }catch(RuntimeException denied){done("Cannot prepare these apps");return;}
         service.buddyPhase("Review app sequence",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-        routePrompt(route.preview(),()->dispatch(route,0));
+        if(route.voiceRun){
+            // Only an explicit spoken "run plan" can use the cancellable countdown.
+            // Relay proposals always require a separate physical approval.
+            long ticket=serial,start=SystemClock.elapsedRealtime();
+            show(WakeFace.Phase.COUNTDOWN,route.preview());
+            ui.postDelayed(()->{
+                if(ticket!=serial||closed)return;
+                if(!permitted()||!acceptsRoute()||SystemClock.elapsedRealtime()-start>6200||
+                    chip.getLayout()==null||chip.getLayout().getHeight()>chip.getHeight()-chip.getCompoundPaddingTop()-chip.getCompoundPaddingBottom()){
+                    done("Plan cancelled");return;
+                }
+                dispatch(route,0);
+            },5000);
+        }else routePrompt(route.preview(),()->dispatch(route,0));
     }
     private void routePrompt(String text,Runnable accepted){
         long ticket=serial,offered=SystemClock.elapsedRealtime();

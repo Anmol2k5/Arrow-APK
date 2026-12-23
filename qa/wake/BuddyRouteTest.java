@@ -5,6 +5,10 @@ public class BuddyRouteTest {
  public static void main(String[] args){
     BuddyRoute plan=BuddyRoute.spoken("Open YouTube and search for jazz then search Spotify for jazz");
     assert plan!=null && plan.size()==2 && plan.step(1).query.equals("jazz");
+    assert !plan.voiceRun;
+    assert BuddyRoute.spoken("Hey Arrow run plan open Chrome then open Maps").voiceRun;
+    assert !BuddyRoute.proposed(List.of("CHROME:","YOUTUBE:run plan")).voiceRun;
+    assert BuddyRoute.spoken("Run plan open Chrome then call Alex")==null;
     assert BuddyRoute.spoken("Chrome kholo phir Maps par Delhi search karo")!=null;
     assert BuddyRoute.spoken("Open YouTube then open Spotify then open Chrome")!=null;
     assert BuddyRoute.proposed(List.of("CHROME:","MAPS:London"))!=null;

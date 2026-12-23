@@ -13,12 +13,11 @@ import { createPcForegroundLease } from './pcForegroundLease';
 import type { Device, Screen } from './protocol';
 import { PushToTalk } from './PushToTalk';
 import { deviceFixtureAvailable, openDeviceFixture, openPhoneGuide, phoneGuideAvailable } from './phoneGuide';
-import { AssistantChat } from './AssistantChat';
+import { VoiceTools } from './VoiceTools';
 import { OfflineCalculator } from './OfflineCalculator';
 import { NanoLocalText } from './NanoLocalText';
 import { ProviderReadiness } from './ProviderReadiness';
 import { ArrowAccountPanel } from './ArrowAccountPanel';
-import { PromptSkills } from './PromptSkills';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { SketchStudio } from './SketchStudio';
 import { ActivityIsland } from './ActivityIsland';
@@ -509,8 +508,8 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
   );
 }
 
-const tabs: Record<PhoneTab, string> = { home: 'Home', chat: 'Chat', skills: 'Skills', activity: 'Activity', settings: 'Settings' };
-const tabHints: Record<PhoneTab, string> = { home: '⌂', chat: '···', skills: '✦', activity: '≡', settings: '⚙' };
+const tabs: Record<PhoneTab, string> = { home: 'Home', chat: 'Voice', skills: 'Skills', activity: 'Activity', settings: 'Settings' };
+const tabHints: Record<PhoneTab, string> = { home: '⌂', chat: '◉', skills: '✦', activity: '≡', settings: '⚙' };
 
 function Brand({ right }: { right?: ReactNode }) {
   const { styles } = useStyles();
@@ -537,8 +536,6 @@ function ArrowHome() {
   const onPhone = nav.scope === 'phone';
   const [advanced, setAdvanced] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const [externalDraft, setExternalDraft] = useState<{ id: number; text: string }>();
-  const draftSequence = useRef(0);
   const phoneScroll = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const [floatingEnabled, setFloatingEnabled] = useState(true);
   const [foreground, setForeground] = useState(AppState.currentState === null || AppState.currentState === 'active');
@@ -719,11 +716,7 @@ function ArrowHome() {
         onMinimize={() => dispatch({ type: 'close-quick' })}
         onClose={() => { setFloatingEnabled(false); dispatch({ type: 'close-quick' }); }}
         onStop={() => AccessibilityInfo.announceForAccessibility('Stopped. No compact assistant shortcuts are active.')}
-        onAsk={(draft) => {
-          if (!compactActive) return;
-          if (draft) setExternalDraft({ id: ++draftSequence.current, text: draft });
-          go('chat');
-        }}
+        onAsk={() => {if(compactActive)go('chat');}}
         onGuide={() => { if (compactActive) openGuide(); }} onTasks={() => { if (compactActive) openTaskPlan(); }}>
       <KeyboardAvoidingView pointerEvents={compactActive ? 'none' : 'auto'} accessibilityElementsHidden={!onPhone || compactActive}
         importantForAccessibility={onPhone && !compactActive ? 'auto' : 'no-hide-descendants'}
@@ -737,24 +730,20 @@ function ArrowHome() {
             }
           }}>
           {nav.tab === 'home' && <>
-            <BuddyHome guide={phoneAgentReady?openPhoneAgent:undefined} optionsRequest={buddyLink?.destination==='settings'?buddyLink.id:undefined} active={activePhoneTab('home')} chat={()=>go('chat')} tools={showTools}
+            <BuddyHome voice={()=>go('chat')} guide={phoneAgentReady?openPhoneAgent:undefined} optionsRequest={buddyLink?.destination==='settings'?buddyLink.id:undefined} active={activePhoneTab('home')} tools={showTools}
               toggle={()=>{setTools(!showTools);setShortcut(undefined);locating.current=undefined;}} />
             {showTools&&<>
             <View style={styles.flowRow}>
               {phoneAgentReady && <Button title="Go to Phone Agent" secondary onPress={openPhoneAgent} />}
               {phoneGuideAvailable && <Button title="Ask about a screen" secondary onPress={openGuide} />}
             </View>
-            <HomeWorkspace control={shortcut==='Control'} locate={y=>locate('Control',y)} agent={shortcut==='Agent'} locateAgent={y=>locate('Agent',y)} active={activePhoneTab('home')} onDraft={(text) => {
-              setExternalDraft({ id: ++draftSequence.current, text }); go('chat');
-            }} onChat={() => go('chat')} onSkills={() => go('skills')} onTasks={openTaskPlan} />
+            <HomeWorkspace control={shortcut==='Control'} locate={y=>locate('Control',y)} agent={shortcut==='Agent'} locateAgent={y=>locate('Agent',y)} active={activePhoneTab('home')} />
             </>}
           </>}
           <View style={nav.tab === 'chat' ? styles.chatSection : styles.hiddenMode}
             accessibilityElementsHidden={!activePhoneTab('chat')}
             importantForAccessibility={activePhoneTab('chat') ? 'auto' : 'no-hide-descendants'}>
-            <AssistantChat active={activePhoneTab('chat')} hideSkillShelf onReveal={revealChatSection}
-              attachmentScope={onPhone && nav.tab === 'chat' && !nav.quick}
-              externalDraft={externalDraft} onExternalDraftConsumed={() => setExternalDraft(undefined)} />
+            <VoiceTools active={activePhoneTab('chat')} onReveal={revealChatSection}/>
           </View>
           {nav.tab === 'skills' && <>
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
@@ -767,12 +756,6 @@ function ArrowHome() {
               <Text style={styles.body}>Use a selected screenshot for step-by-step guidance, or re-open a saved manual recipe.</Text>
               <Button title="Open Phone Guide" secondary onPress={openGuide} />
             </View>}
-            <PromptSkills active={activePhoneTab('skills')} canLoad
-              onLoadDraft={(value) => {
-                if (!activePhoneTab('skills') || AppState.currentState !== 'active') return;
-                setExternalDraft({ id: ++draftSequence.current, text: value });
-                go('chat');
-              }} />
           </>}
           {nav.tab === 'activity' && <>
             <Heading eyebrow="ON THIS DEVICE" title="Activity" description="An optional, redacted list of recent Arrow activity. No raw screenshot or transcript history." />
@@ -802,9 +785,9 @@ function ArrowHome() {
               <Text accessibilityRole="header" style={styles.label}>Connections and permissions</Text>
               <ProviderReadiness active={activePhoneTab('settings')} color={color.muted} />
               <ArrowAccountPanel color={color.muted} />
-              <Text style={styles.body}>Phone Chat and Phone Guide use separate relay settings. PC pairing is independent from access on this phone.</Text>
+              <Text style={styles.body}>Voice and Phone Guide use separate relay settings. PC pairing is independent from access on this phone.</Text>
               <View style={styles.flowRow}>
-                <Button title="Chat provider settings" secondary onPress={() => go('chat')} />
+                <Button title="Voice provider settings" secondary onPress={() => go('chat')} />
                 <Button title="Open Android app settings" secondary onPress={() => { void Linking.openSettings().catch(() => Alert.alert('Settings', 'Could not open app settings.')); }} />
               </View>
             </View>
@@ -839,7 +822,7 @@ function ArrowHome() {
       {!onPhone && <Remote pairingLink={pairingLink} onPairingLinkUsed={() => setPairingLink('')} />}
       {onPhone && !keyboardVisible && <View style={styles.footer}>
         <View accessibilityRole="tablist" accessibilityLabel="Phone navigation" style={styles.tabs}>
-          {phoneTabs.map((tab) => <Pressable key={tab} testID={`arrow-tab-${tab}`} accessibilityRole="tab" accessibilityLabel={tabs[tab]}
+          {phoneTabs.map((tab) => <Pressable key={tab} testID={`arrow-tab-${tab==='chat'?'voice':tab}`} accessibilityRole="tab" accessibilityLabel={tabs[tab]}
             accessibilityState={{ selected: nav.tab === tab }} onPress={() => go(tab)}
             style={[styles.tab, nav.tab === tab && styles.tabSelected]}>
             <Text accessible={false} importantForAccessibility="no" style={styles.tabIcon}>{tabHints[tab]}</Text>

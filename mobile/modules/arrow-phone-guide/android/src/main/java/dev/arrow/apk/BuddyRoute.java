@@ -5,19 +5,23 @@ import java.util.*;
 /** Ephemeral, reviewed launch/search sequence. Never accepts packages, URIs or gestures. */
 final class BuddyRoute {
     private static final String THEN="(?iu) *,? *(?:\\b(?:and +)?then\\b|\\b(?:aur +)?phir\\b|(?:और +)?फिर) +";
+    private static final String RUN="(?iu)^(?:run plan|plan chalao|प्लान चलाओ)[, ]+";
     private final List<WakeCommand> steps;
-    private BuddyRoute(List<WakeCommand> steps){this.steps=new ArrayList<>(steps);}
+    final boolean voiceRun;
+    private BuddyRoute(List<WakeCommand> steps,boolean voiceRun){this.voiceRun=voiceRun;this.steps=new ArrayList<>(steps);}
     int size(){return steps.size();}
     WakeCommand step(int i){return steps.get(i);}
     static boolean compound(String text){
         return text!=null && text.split(THEN,-1).length>1;
     }
     static BuddyRoute spoken(String text){
-        String[] parts=WakeCommand.normalize(text).split(THEN,-1);
+        String normalized=WakeCommand.normalize(text);
+        String clean=normalized.replaceFirst(RUN,"");
+        String[] parts=clean.split(THEN,-1);
         if(parts.length<2||parts.length>3)return null;
         List<WakeCommand> commands=new ArrayList<>();
         for(String part:parts)commands.add(WakeCommand.resolve(part,null,false));
-        return validate(commands);
+        return validate(commands,!normalized.equals(clean));
     }
     static BuddyRoute proposed(List<String> rows){
         if(rows==null||rows.size()<2||rows.size()>3)return null;
@@ -33,9 +37,9 @@ final class BuddyRoute {
             String q=row.substring(split+1);
             commands.add(q.isEmpty()?WakeCommand.resolve("open "+target.label,null,false):WakeCommand.search(target,q));
         }
-        return validate(commands);
+        return validate(commands,false);
     }
-    private static BuddyRoute validate(List<WakeCommand> commands){
+    private static BuddyRoute validate(List<WakeCommand> commands,boolean run){
         EnumSet<WakeCommand.Target> seen=EnumSet.noneOf(WakeCommand.Target.class);
         for(int i=0;i<commands.size();i++){
             WakeCommand c=commands.get(i);
@@ -43,14 +47,14 @@ final class BuddyRoute {
             // Browser results cannot be certified from foreground metadata.
             if(!c.query.isEmpty() && i+1<commands.size() && c.target==WakeCommand.Target.CHROME)return null;
         }
-        return new BuddyRoute(commands);
+        return new BuddyRoute(commands,run);
     }
     String preview(){
         StringBuilder text=new StringBuilder();
         for(WakeCommand c:steps)text.append(c.preview()).append('\n');
         if(steps.stream().anyMatch(c->!c.query.isEmpty()&&c.target!=WakeCommand.Target.CHROME))
             text.append("Check visible results locally\n");
-        return text.append("Tap to run · face cancels").toString();
+        return text.append(voiceRun?"Starts in 5s · tap to cancel":"Tap to run · face cancels").toString();
     }
     enum Outcome { WAIT, RECHECK, VERIFIED, UNVERIFIED, END }
     /** One dispatch, bounded re-observation. No retry can resend the intent. */

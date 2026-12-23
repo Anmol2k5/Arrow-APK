@@ -242,8 +242,8 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false,planC
     {!open&&!planChat?<TeachButton label="Hey Arrow · hands-free" onPress={()=>setOpen(true)}/>:<>
       {planChat?<Text style={{color:c.text}}>Voice chat · {planChat.model} · {turns} questions or {duration/60000} min. Each transcript and up to three recent exchanges go to OpenAI automatically. No audio or screen is sent. Stay here and say “Stop” while listening.</Text>:<>
       <Text style={{color:c.text}}>Say “Hey Arrow” or “हे एरो”. Review phone commands locally before they run. Say “Arrow ruk ja” while listening, or tap Stop anytime.</Text>
-      <Text style={{color:c.muted}}>Keep Chat open. Sessions end after {duration/60000} min or {turns} questions. Hindi, English and mixed speech depend on the installed offline recognizer. Nearby voices can trigger requests.</Text>
-      <Text style={{color:c.text}}>{local||!relay?'Phone commands only. No relay or network speech fallback.':'Chat questions and up to three recent exchanges auto-send to '+ASSISTANT_PROVIDER_LABELS[relay.provider]+' via '+relay.endpoint+'. No audio or screen is sent.'}</Text>
+      <Text style={{color:c.muted}}>Keep Voice open. Sessions end after {duration/60000} min or {turns} questions. Hindi, English and mixed speech depend on the installed offline recognizer. Nearby voices can trigger requests.</Text>
+      <Text style={{color:c.text}}>{local||!relay?'Phone commands only. No relay or network speech fallback.':'Spoken questions and up to three recent exchanges auto-send to '+ASSISTANT_PROVIDER_LABELS[relay.provider]+' via '+relay.endpoint+'. No audio or screen is sent.'}</Text>
       </>}
       {stage?<><Text accessibilityLiveRegion="polite" style={{color:c.text}}>{heardStep?'Listening for one local draft step':captions[stage]}</Text>
         {!!partial&&<Text style={{color:c.muted}}>Heard locally: {partial}</Text>}
@@ -252,7 +252,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false,planC
         {reply&&(stage==='speaking'||stage==='waiting')&&<TeachButton label="Interrupt reply and listen" onPress={interruptReply}/>}
         <TeachButton primary label="Stop hands-free" onPress={()=>stop(undefined,true)}/></>:<>
         <TeachButton label={lang==='en-IN'?'English · switch to Hindi':'हिन्दी · switch to English'} onPress={()=>setLang(lang==='en-IN'?'hi-IN':'en-IN')}/>
-        {relay&&<TeachButton label={local?'Phone commands only · switch to chat and commands':'Chat and commands · switch to phone only'} onPress={()=>setLocal(!local)}/>}
+        {relay&&<TeachButton label={local?'Phone commands only · switch to questions and commands':'Questions and commands · switch to phone only'} onPress={()=>setLocal(!local)}/>}
         {(planChat||(!local&&relay))&&<TeachButton label={aloud?'Read replies aloud: on':'Read replies aloud: off'} onPress={()=>setAloud(!aloud)}/>}
         <TeachButton label={'Time limit: '+(duration/60000)+' min · change'} onPress={()=>setWindowIndex((windowIndex+1)%VOICE_WINDOWS.length)}/>
         <TeachButton label={'Silence hint: '+(silence/1000)+' s · change'} onPress={()=>setSilence(silence===900?1600:silence===1600?2600:900)}/>
@@ -265,7 +265,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false,planC
       {review?.kind==='agent'&&!stage&&<><Text style={{color:c.muted}}>Requires the Overlay build and an app you choose. Review the steps below. If the panel is unavailable, nothing executes.</Text><PhoneAgentPanel key={draftVersion} active={active} initialSteps={review.steps} onAppPicked={()=>setContextUntil(0)}/></>}
       {review?.kind==='media'&&!stage&&<TeachButton label="Open local photo review" onPress={()=>void reviewMedia(review.entry)}/>}
       {!!review&&<TeachButton label="Discard voice request" onPress={()=>{++mediaRevision.current;setContextUntil(0);setReview(null);stop('Request discarded.');}}/>}
-      <TeachButton label={planChat?"Back to text":"Close hands-free"} onPress={()=>{stop('');planChat?.close();setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}}/>
+      <TeachButton label={planChat?"Back to model settings":"Close hands-free"} onPress={()=>{stop('');planChat?.close();setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}}/>
     </>}
   </View>;
 }

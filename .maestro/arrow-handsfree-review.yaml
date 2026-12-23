@@ -11,7 +11,7 @@ tags: [android, offline, consent]
       id: ".*arrow-scope-phone"
     timeout: 30000
 - tapOn:
-    id: ".*arrow-tab-chat"
+    id: ".*arrow-tab-voice"
 - scrollUntilVisible:
     element: "Hey Arrow · hands-free"
     direction: DOWN

@@ -12,9 +12,9 @@ const info: Record<Phase,[string,string]> = {
   speaking:['Reading aloud','Playing the reply with your installed voice.'],
   waiting:['Thinking','Waiting for the first words from your relay.'],
   replying:['Replying','New text is appearing in the conversation.'],
-  done:['Reply ready','The full reply is available in Chat.'],
-  failed:['Reply interrupted','Check the connection and relay settings in Chat.'],
-  stopped:['Stopped','Any partial reply remains in Chat.'],
+  done:['Reply ready','Return to Voice for your next command.'],
+  failed:['Reply interrupted','Check the connection and relay settings in Voice.'],
+  stopped:['Stopped','Voice activity stopped.'],
   drawing:['Drawing','Arrow is editing or generating your sketch. Stop cancels pending work.'],
   teaching:['Teaching','Arrow is preparing or playing your lesson. Stop pauses the lesson.'],
 };

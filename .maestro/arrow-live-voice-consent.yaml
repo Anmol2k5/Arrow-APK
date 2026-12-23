@@ -10,7 +10,7 @@ tags: [android, offline, consent]
       id: ".*arrow-scope-phone"
     timeout: 30000
 - tapOn:
-    id: ".*arrow-tab-chat"
+    id: ".*arrow-tab-voice"
 - scrollUntilVisible:
     element: "Open live voice setup · OpenAI"
     direction: DOWN

@@ -27,7 +27,7 @@ const labels: Readonly<Record<string, string>> = {
   command: 'Buddy is handling a voice command. Tap Buddy to cancel.',
   interrupted: 'Android interrupted the microphone. Wake detection is temporarily unavailable.',
   paused: 'Wake listening is paused.',
-  detected: 'Wake phrase detected. Open Chat to continue.',
+  detected: 'Wake phrase detected. Open Voice to continue.',
   error: 'Wake listening stopped. Check permissions and microphone availability.',
 };
 
@@ -116,10 +116,10 @@ export function AssistantControls({ active, onPhoneAgent, onVoice }: {
     </View>}
     <Text accessibilityRole="header" style={{color:colors.text,fontWeight:'700'}}>What the assistant can use</Text>
     <Text style={{color:colors.muted}}>Guide suggests an action. Assist waits for your approval before acting. Each reviewed task is limited to one app you pick on this device. Passwords, purchases, and other protected actions stay outside the agent.</Text>
-    <Text style={{color:colors.muted}}>Screen content stays local. A separate chat or task-draft review names the provider before sending any text. Manage opt-in history in Privacy below.</Text>
+    <Text style={{color:colors.muted}}>Screen content stays local. A separate voice or task review names the provider before sending any text. Manage opt-in history in Privacy below.</Text>
     <View style={styles.row}>
       {hasAgent&&onPhoneAgent&&<Pressable accessibilityRole="button" style={[styles.button,{backgroundColor:colors.soft}]} onPress={onPhoneAgent}><Text style={{color:colors.text,fontWeight:'700'}}>Review Phone Agent settings</Text></Pressable>}
-      {onVoice&&Platform.OS==='android'&&Number(Platform.Version)>=33&&<Pressable accessibilityRole="button" style={[styles.button,{backgroundColor:colors.soft}]} onPress={onVoice}><Text style={{color:colors.text,fontWeight:'700'}}>Open Chat voice controls</Text></Pressable>}
+      {onVoice&&Platform.OS==='android'&&Number(Platform.Version)>=33&&<Pressable accessibilityRole="button" style={[styles.button,{backgroundColor:colors.soft}]} onPress={onVoice}><Text style={{color:colors.text,fontWeight:'700'}}>Open voice controls</Text></Pressable>}
     </View>
     {wake?.available && <>
       <Text style={{ color: colors.muted }}>Optional Hey Arrow listening uses a local enrolled voice sample. Android shows a notification while the microphone is active.</Text>

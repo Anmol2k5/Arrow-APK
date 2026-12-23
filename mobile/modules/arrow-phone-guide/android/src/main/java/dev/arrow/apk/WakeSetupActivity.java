@@ -21,7 +21,7 @@ public final class WakeSetupActivity extends Activity {
      if(providerSetup){
        handsFree=false;
        setTitle("Optional Android speech");title.setText("Use Android speech for taps?");
-       text(layout,"Select a system speech service for this Buddy session. Each tap on Talk will send that one utterance to the selected service. It may process audio online under its own privacy policy. No wake word, automatic follow-up or background transcription. Stop ends your choice. To avoid sharing audio, go back and choose local speech or typed Chat.");
+       text(layout,"Select a system speech service for this Buddy session. Each tap on Talk will send that one utterance to the selected service. It may process audio online under its own privacy policy. No wake word, automatic follow-up or background transcription. Stop ends your choice. To avoid sharing audio, go back and choose local speech.");
        RadioGroup providers=new RadioGroup(this);layout.addView(providers);
        for(android.content.ComponentName key:BuddySpeechProvider.choices(this)){
          RadioButton option=new RadioButton(this);option.setId(android.view.View.generateViewId());
@@ -29,7 +29,7 @@ public final class WakeSetupActivity extends Activity {
          option.setOnCheckedChangeListener((v,checked)->{if(checked){selectedProvider=key;render();}});
          providers.addView(option);
        }
-       if(providers.getChildCount()==0)text(layout,"No eligible system speech provider was found. Go back to use typed Chat.");
+       if(providers.getChildCount()==0)text(layout,"No eligible system speech provider was found. Install an offline speech service and try again.");
      }
      if(handsFree)text(layout,"Say “Hey Arrow” three times, one recording at a time. Only encrypted sound features stay on this phone.");
      state=text(layout,"");instructions=text(layout,"");
@@ -47,7 +47,7 @@ public final class WakeSetupActivity extends Activity {
      overlay=button(layout,"Allow Buddy over other apps",v->ArrowShortcutOverlayService.openPermissionSettings(this));
      arm=button(layout,providerSetup?"Start tap-to-talk with selected provider":"Start Arrow",v->{
        if(providerSetup?WakeService.startBuddyWithProvider(this,getIntent().getBooleanExtra("verifySearch",false),selectedProvider):WakeService.startBuddy(this,getIntent().getBooleanExtra("verifySearch",false),getIntent().getBooleanExtra("followUp",false),handsFree))instructions.setText("Starting…");
-       else instructions.setText(providerSetup?"Could not start with this provider. Check mic and notification access, or go back to typed Chat.":"Check offline speech, audio input and Bluetooth-only settings.");
+       else instructions.setText(providerSetup?"Could not start with this provider. Check mic and notification access and try again.":"Check offline speech, audio input and Bluetooth-only settings.");
      });
      text(layout,handsFree?"Hey Arrow is on for this session. Say it, or tap Buddy, then wait for Speak now. Stop anytime in Buddy or the notification.":"Tap Start, then tap Buddy. Wait for Speak now before giving a command. No wake phrase or voice enrollment is needed. The microphone is idle between commands.");
      return;

@@ -36,7 +36,7 @@ Module._load=function(r,...args){
 const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
 (async()=>{
  let ui;
- const render=async()=>R.act(async()=>{ui=R.create(React.createElement(C,{active:true,toggle:()=>tools++,chat:()=>chats++}));});
+ const render=async()=>R.act(async()=>{ui=R.create(React.createElement(C,{active:true,toggle:()=>tools++,voice:()=>chats++}));});
  const press=async label=>R.act(async()=>{
    const b=ui.root.findAllByType('Pressable').find(b=>b.findAllByType('Text').some(t=>t.children.join('')===label));
    assert(b&&!b.props.disabled,label);b.props.onPress();
@@ -65,9 +65,11 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    await press('Start');assert.equal(starts,3);
    await press('Stop');
    await R.act(async()=>ui.unmount());
-   status.speech=false;status.systemSpeech=true;await render();await press('Type instead');
-   assert.equal(chats,1);assert.equal(setup,0);assert.equal(starts,3);
-   assert.equal(reviews,0);await press('Use Android speech for taps…');
+   status.speech=false;status.systemSpeech=true;await render();
+   assert(!ui.root.findAllByType('Text').some(t=>/Chat|Type instead/.test(t.children.join(''))));
+   await press('Set up speech');
+   assert.equal(chats,0);assert.equal(setup,0);assert.equal(starts,3);
+
    assert.equal(reviews,1);assert.equal(starts,3,'opening disclosure must not start a session or microphone');
    console.log('PASS Buddy Home controls with simulated Android bridge, including unavailable offline speech.');
  }finally{if(ui)await R.act(async()=>ui.unmount());}
