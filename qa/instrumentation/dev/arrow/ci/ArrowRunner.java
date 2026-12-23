@@ -79,6 +79,19 @@ public final class ArrowRunner extends Instrumentation {
         } catch (Throwable t) {
             result.putString("arrow_stage", stage);
             result.putString("arrow_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+            // Bounded diagnostic type and source frames only, with no exception causes' messages
+            // or live screen text. Useful for initialization/R8/platform failures in this fixture.
+            Throwable cause = t;
+            StringBuilder trace = new StringBuilder();
+            for(int level=0; cause!=null && level<4; level++, cause=cause.getCause()) {
+                if(level>0) trace.append(" <- ");
+                trace.append(cause.getClass().getName());
+                StackTraceElement[] frames = cause.getStackTrace();
+                for(int i=0;i<Math.min(frames.length,4);i++) {
+                    trace.append(" | ").append(frames[i].getClassName()).append('.').append(frames[i].getMethodName()).append(':').append(frames[i].getLineNumber());
+                }
+            }
+            result.putString("arrow_diagnostic", trace.toString());
             finish(Activity.RESULT_CANCELED, result);
         }
     }

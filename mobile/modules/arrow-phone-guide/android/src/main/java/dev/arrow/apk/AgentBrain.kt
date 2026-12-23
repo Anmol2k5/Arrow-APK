@@ -189,7 +189,8 @@ internal class AgentBrain(
         private val invalid = Regex("""(?i)[\p{Cc}\p{Cf}]|\b(otp|pin|password|passcode|token|secret|bearer|cvv)\b|\d{4}|@|https?://|sk-""")
         private fun safe(value: String, max: Int) =
             value.isNotBlank() && value.length <= max && AgentScreenPolicy.safeText(value) && !invalid.containsMatchIn(value)
-        private val choice = Regex("""\s*\{\s*"choice"\s*:\s*(-1|0|[1-9][0-9]?)\s*}\s*""")
+        // Android Pattern uses ICU rather than the host JDK regex engine; both braces must be escaped.
+        private val choice = Regex("""\s*\{\s*"choice"\s*:\s*(-1|0|[1-9][0-9]?)\s*\}\s*""")
         fun parse(raw: String, count: Int): Int? =
             if (raw.length > 64) null else choice.matchEntire(raw)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it <= count }
     }

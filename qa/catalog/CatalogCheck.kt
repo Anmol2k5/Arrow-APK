@@ -10,6 +10,13 @@ import android.view.accessibility.AccessibilityNodeInfo
 /** Injected only into the disposable emulator build. No service permission is changed. */
 object CatalogCheck {
     @JvmStatic fun run(context:Context, ui:UiAutomation) {
+        // Exercise the release-minified production parser on ART before the UI work.
+        try {
+            check(AgentBrain.parse("{\"choice\":1}",2)==1 && AgentBrain.parse("{\"choice\":3}",2)==null &&
+                AgentBrain.parse("{\"choice\":1,\"extra\":2}",2)==null) { "CATALOG_BRAIN_PARSE" }
+        } catch (failure: ExceptionInInitializerError) {
+            throw AssertionError("CATALOG_BRAIN_INIT_" + (failure.cause?.javaClass?.simpleName ?: "Unknown"), failure)
+        }
         val buddyCheck = java.util.concurrent.FutureTask<Intent> { checkBuddy(context) }
         android.os.Handler(android.os.Looper.getMainLooper()).post(buddyCheck)
         val trustedSettings=buddyCheck.get(10, java.util.concurrent.TimeUnit.SECONDS)
