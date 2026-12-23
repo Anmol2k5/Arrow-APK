@@ -72,6 +72,8 @@ jobs:
           cp ../qa/catalog/CatalogCheck.kt modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
           echo '-keep class dev.arrow.apk.CatalogCheck { *; }' >> android/app/proguard-rules.pro
           # Reflection is confined to the separately signed synthetic instrumentation package.
+          # Keep the callback interface binary names and invoke methods expected by the Java fixture.
+          printf '%s\n' '-keep interface kotlin.jvm.functions.Function0 { *; }' '-keep interface kotlin.jvm.functions.Function1 { *; }' >> android/app/proguard-rules.pro
           printf '%s\n' '-keep class dev.arrow.apk.DeviceAppTools { *; }' '-keep class dev.arrow.apk.DeviceIntentReview { *; }' '-keep class dev.arrow.apk.DeviceActionRequest { *; }' '-keep class dev.arrow.apk.DeviceActionType { *; }' '-keep class dev.arrow.apk.DeviceActionResult { *; }' '-keep class dev.arrow.apk.DeviceStatus { *; }' '-keep class dev.arrow.apk.DeviceAppReview { *; }' '-keep class dev.arrow.apk.DeviceInstalledApp { *; }' >> android/app/proguard-rules.pro
 
           cd android
