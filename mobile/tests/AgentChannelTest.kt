@@ -52,6 +52,28 @@ fun main() {
     val list = P.Node("r/3","RecyclerView","videos",frame.copy(top=250),collection=P.CollectionAxis.VERTICAL)
     val first = P.Node("r/3/0","Button","video_renderer",frame.copy(top=260,bottom=380),
         listOf("Gaming highlights"),tap=true,row=0,column=0)
+    // Start from the channel home page. Every screen produces a separate one-use review.
+    val openTab = checkNotNull(AgentChannel.planLatest(page(title,videos)))
+    check(openTab.stage == AgentChannel.Stage.VIDEOS && openTab.claim(800))
+    val idleSort = sort.copy(tap=true,selected=false)
+    check(!openTab.verified(page(title,tab,idleSort,time=1200),1200))
+    check(openTab.verified(page(title,tab,idleSort,time=1700),1700))
+    val selectLatest = checkNotNull(openTab.next)
+    check(selectLatest.stage == AgentChannel.Stage.LATEST && selectLatest.claim(2500))
+    check(!selectLatest.verified(page(title,tab,sort,list,first,time=3000),3000))
+    check(selectLatest.verified(page(title,tab,sort,list,first,time=3500),3500))
+    val startVideo = checkNotNull(selectLatest.next)
+    check(startVideo.video && startVideo.name==first.labels.single() && startVideo.claim(4400))
+    check(!startVideo.claim(4450))
+    val changed = checkNotNull(AgentChannel.planLatest(page(title,videos)))
+    check(changed.claim(800))
+    for (t in listOf(1100L,1600L)) {
+        check(!changed.verified(page(title.copy(labels=listOf("Someone else")),tab,idleSort,time=t),t))
+        check(changed.next==null)
+    }
+    check(AgentChannel.planLatest(page(title,tab,idleSort,idleSort.copy(path="r/5")))==null)
+    check(AgentChannel.planLatest(page(title,tab,sort,list,first.copy(row=2)))==null)
+    check(AgentChannel.planLatest(page(title,tab,sort,list,first))?.video==true)
     val play = checkNotNull(AgentChannel.latest(page(title,tab,sort,list,first)))
     check(play.video && play.name=="Gaming highlights" && play.claim(1100))
     for (bad in listOf(page(title,tab,sort,list,first.copy(row=1)),

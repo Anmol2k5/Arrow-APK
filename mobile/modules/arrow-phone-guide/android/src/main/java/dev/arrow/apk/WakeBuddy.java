@@ -289,6 +289,40 @@ final class WakeBuddy implements AutoCloseable {
                 break;
         }
     }
+    private void pauseMedia(long ticket){
+        ui.removeCallbacksAndMessages(null);
+        release();
+        recentApp.clear();
+        show(WakeFace.Phase.COUNTDOWN,"Pause active media · Tap to cancel");
+        service.buddyPhase("Pause active media",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        samplePlayback(ticket,new BuddyPause(SystemClock.elapsedRealtime()));
+    }
+    private void samplePlayback(long ticket,BuddyPause pause){
+        if(closed||ticket!=serial)return;
+        try{
+            AudioManager audio=service.getSystemService(AudioManager.class);
+            if(audio==null||audio.getMode()!=AudioManager.MODE_NORMAL){done("Media unavailable");return;}
+            long now=SystemClock.elapsedRealtime();
+            switch(pause.sample(now,permitted()&&conversation.active(now),audio.isMusicActive())){
+                case SEND:
+                    service.buddyPhase("Pausing media",ArrowIslandSessions.Phase.EXECUTING);
+                    if(closed||ticket!=serial||!permitted()||!audio.isMusicActive()||
+                        audio.getMode()!=AudioManager.MODE_NORMAL){done("Pause cancelled");return;}
+                    long at=SystemClock.uptimeMillis();
+                    // Android routes this to the active media session. A toggle could restart a paused player.
+                    audio.dispatchMediaKeyEvent(new KeyEvent(at,at,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PAUSE,0));
+                    audio.dispatchMediaKeyEvent(new KeyEvent(at,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,KeyEvent.KEYCODE_MEDIA_PAUSE,0));
+                    show(WakeFace.Phase.THINKING,"Checking audio…");
+                    break;
+                case WAIT: break;
+                case QUIET: done("Pause sent · audio stopped");return;
+                case NO_MEDIA: done("No active media detected");return;
+                case UNVERIFIED: done("Pause sent · check player");return;
+                case CANCELLED: done("Pause cancelled");return;
+            }
+            ui.postDelayed(()->samplePlayback(ticket,pause),250);
+        }catch(RuntimeException unavailable){done("Pause unverified · check player");}
+    }
     private void offerChannel(long ticket,boolean video){
         ui.removeCallbacksAndMessages(null);
         release();
@@ -296,30 +330,52 @@ final class WakeBuddy implements AutoCloseable {
         int window=PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE);
         if(window<0||!PhoneAgentService.canCheckYouTube()){done(video?"Show YouTube Videos · Latest":"Show YouTube results and hide keyboard");return;}
         service.buddyPhase("Review local screen access",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-        routePrompt(video?"Tap here to read the YouTube Videos tab locally":"Tap here to read YouTube results locally",()->{
+        routePrompt(video?"Read YouTube channel locally? Tap to review each step":"Tap here to read YouTube results locally",()->{
             if(ticket!=serial||!permitted())return;
             PhoneAgentService.ChannelReview review=PhoneAgentService.reviewChannel(window,video);
             if(review==null){done(video?"Show Videos · Latest, scrolled to top":"No unique channel matching the search");return;}
-            routePrompt((video?"Tap to play and verify\n":"Tap here to open and verify channel\n")+review.getName(),()->{
-                if(ticket!=serial||!permitted())return;
-                service.buddyPhase(video?"Opening video":"Opening channel",ArrowIslandSessions.Phase.EXECUTING);
-                if(!review.approve(()->ticket==serial&&permitted()&&acceptsRoute())){
-                    done("Not verified · check YouTube");return;
-                }
-                show(WakeFace.Phase.THINKING,video?"Checking playback…":"Checking channel…");
-                service.buddyPhase(video?"Checking playback":"Checking channel",ArrowIslandSessions.Phase.VERIFYING);
-                checkChannel(review,ticket,SystemClock.elapsedRealtime(),video);
-            });
+            reviewChannelStep(review,ticket);
         });
     }
-    private void checkChannel(PhoneAgentService.ChannelReview review,long ticket,long started,boolean video){
+    private void reviewChannelStep(PhoneAgentService.ChannelReview review,long ticket){
+        if(ticket!=serial||closed)return;
+        if(!permitted()||!acceptsRoute()||!conversation.active(SystemClock.elapsedRealtime())){
+            done("Review expired");return;
+        }
+        String prompt=switch(review.getStage()){
+            case CHANNEL -> "Tap to open and verify channel";
+            case VIDEOS -> "Tap to open Videos";
+            case LATEST -> "Tap to select Latest";
+            case PLAY -> "Tap to play and verify";
+        };
+        service.buddyPhase("Review YouTube action",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt(prompt+"\n"+review.getName(),()->{
+            if(ticket!=serial||closed)return;
+            service.buddyPhase("YouTube action",ArrowIslandSessions.Phase.EXECUTING);
+            if(!review.approve(()->ticket==serial&&permitted()&&acceptsRoute()&&
+                    conversation.active(SystemClock.elapsedRealtime()))){
+                done("Not verified · check YouTube");return;
+            }
+            show(WakeFace.Phase.THINKING,"Checking YouTube…");
+            service.buddyPhase("Checking YouTube",ArrowIslandSessions.Phase.VERIFYING);
+            checkChannel(review,ticket,SystemClock.elapsedRealtime());
+        });
+    }
+    private void checkChannel(PhoneAgentService.ChannelReview review,long ticket,long started){
         ui.postDelayed(()->{
             if(closed||ticket!=serial)return;
             if(!permitted()||!acceptsRoute()||SystemClock.elapsedRealtime()-started>4000){
-                done(video?"Tap sent · playback unverified":"Tap sent · channel unverified");return;
+                done("Tap sent · check YouTube");return;
             }
-            if(review.verified()){done(video?"Playback verified":"Channel opened · "+review.getName());return;}
-            checkChannel(review,ticket,started,video);
+            if(!review.verified()){checkChannel(review,ticket,started);return;}
+            switch(review.getStage()){
+                case VIDEOS, LATEST -> {
+                    PhoneAgentService.ChannelReview next=review.nextReview();
+                    if(next==null)done("Check YouTube");else reviewChannelStep(next,ticket);
+                }
+                case CHANNEL -> done("Channel opened · "+review.getName());
+                case PLAY -> done("Playback verified");
+            }
         },600);
     }
     private void offerRead(AgentBuddyScreen.Question question){
@@ -456,6 +512,7 @@ final class WakeBuddy implements AutoCloseable {
                         return;
                     }
                     String phrase=WakeCommand.normalize(wordsHeard);
+                    if(!topic&&BuddyPause.requested(phrase)){pauseMedia(ticket);return;}
                     boolean video=AgentChannel.playRequested(phrase);
                     if(!topic&&(video||AgentChannel.requested(phrase))){
                         offerChannel(ticket,video);return;

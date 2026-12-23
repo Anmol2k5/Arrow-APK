@@ -5,8 +5,12 @@ import java.util.Locale
 
 /** A local, reviewed YouTube search result. No model, coordinates or retained Android nodes. */
 internal class AgentChannel private constructor(
-    val before: Policy.Page, val index: Int, val name: String, val video: Boolean = false
+    val before: Policy.Page, val index: Int, val name: String, val stage: Stage = Stage.CHANNEL
 ) {
+    enum class Stage { CHANNEL, VIDEOS, LATEST, PLAY }
+    val video get() = stage == Stage.PLAY
+    var next: AgentChannel? = null
+        private set
     val actionLabel get() = before.targets[index].label
     private var consumed = false
     private var firstProof: Long? = null
@@ -24,15 +28,30 @@ internal class AgentChannel private constructor(
     /** A changed layout alone proves nothing. Require two samples of a named channel header and tabs. */
     fun verified(page: Policy.Page, now: Long): Boolean {
         val sent = dispatchedAt ?: return false
+        next = null
+        val tab = videoTab(page)
+        val onChannel = channelName(page)?.equals(name,true) == true && tab != null
         val same = eligible(page) && page.window == before.window && page.frame == before.frame &&
             page.context == before.context && page.nodes != before.nodes && page.time > sent &&
             now - sent in 1..5_000 && now - page.time in 0..500 &&
             page.nodes.none { AgentBuddyProof.header(it.id) } &&
-            if (video) playback(page,name) else channelName(page)?.equals(name,true) == true && videoTab(page) != null
+            when(stage) {
+                Stage.CHANNEL -> onChannel
+                Stage.VIDEOS -> onChannel && tab?.selected == true
+                Stage.LATEST -> onChannel && tab?.selected == true && latestChip(page)?.active() == true
+                Stage.PLAY -> playback(page,name)
+            }
         if (!same) { firstProof = null; return false }
         val prior = firstProof
         if (prior == null) firstProof = page.time
-        return prior != null && page.time - prior >= 300
+        if (prior == null || page.time - prior < 300) return false
+        // Only move forward. A new action always needs its own review against the new screen.
+        if (stage == Stage.VIDEOS || stage == Stage.LATEST) {
+            val candidate = planLatest(page) ?: return false
+            if (candidate.stage != Stage.PLAY && !(stage == Stage.VIDEOS && candidate.stage == Stage.LATEST)) return false
+            next = candidate
+        }
+        return true
     }
 
     companion object {
@@ -67,15 +86,35 @@ internal class AgentChannel private constructor(
                     node.labels.any { it.lowercase(Locale.ROOT) in setOf("pause","pause video","रोकें") }
             }
 
+        private fun Policy.Node.active() = selected || checked == true
+        private fun latestChip(page: Policy.Page) = page.nodes.singleOrNull { node ->
+            !node.unsafe && node.enabled && node.id in setOf("sort_chip","chip","chip_text") &&
+                node.labels.any { it.lowercase(Locale.ROOT) in setOf("latest","सबसे नए","नवीनतम") }
+        }
+
+        fun planLatest(page: Policy.Page): AgentChannel? {
+            if (!eligible(page) || page.nodes.any { AgentBuddyProof.header(it.id) }) return null
+            val channel = channelName(page) ?: return null
+            val tab = videoTab(page) ?: return null
+            fun navigation(node: Policy.Node, stage: Stage): AgentChannel? {
+                if (node.kind != Policy.Role.BUTTON || node.active()) return null
+                val label = node.labels.distinct().singleOrNull() ?: return null
+                val i = page.resolveLabel("tap",label) ?: return null
+                if (page.nodes[page.targets[i].index] !== node || !Policy.authorized(page,page,i,"tap","")) return null
+                return AgentChannel(page,i,channel,stage)
+            }
+            if (!tab.selected) return navigation(tab,Stage.VIDEOS)
+            val sort = latestChip(page) ?: return null
+            if (sort.box.top < tab.box.bottom) return null
+            if (!sort.active()) return navigation(sort,Stage.LATEST)
+            return latest(page)
+        }
+
         /** Never infer upload order from geometry or a recommended video on Home. */
         fun latest(page: Policy.Page): AgentChannel? {
             if (!eligible(page) || channelName(page)==null || page.nodes.any { AgentBuddyProof.header(it.id) }) return null
             val tab = videoTab(page)?.takeIf { it.selected } ?: return null
-            val sort = page.nodes.singleOrNull { node ->
-                !node.unsafe && node.enabled && node.id in setOf("sort_chip","chip","chip_text") &&
-                    (node.selected || node.checked == true) &&
-                    node.labels.any { it.lowercase(Locale.ROOT) in setOf("latest","सबसे नए","नवीनतम") }
-            } ?: return null
+            val sort = latestChip(page)?.takeIf { it.active() } ?: return null
             val index = page.resolveLabel("tap","first video") ?: return null
             val target = page.targets[index]
             val node = page.nodes[target.index]
@@ -84,7 +123,7 @@ internal class AgentChannel private constructor(
                 node.selected || target.label.length !in 2..64 ||
                 page.resolveLabel("tap",target.label)!=index ||
                 !Policy.authorized(page,page,index,"tap","")) return null
-            return AgentChannel(page,index,target.label,true)
+            return AgentChannel(page,index,target.label,Stage.PLAY)
         }
 
         private fun eligible(page: Policy.Page) =

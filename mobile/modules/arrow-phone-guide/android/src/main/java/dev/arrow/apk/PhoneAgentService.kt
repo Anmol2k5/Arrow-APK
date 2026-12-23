@@ -888,6 +888,8 @@ class PhoneAgentService : AccessibilityService() {
     ) {
         private val pkg = AgentBuddyProof.packageName
         val name get() = match.name
+        val stage get() = match.stage
+        fun nextReview(): ChannelReview? = match.next?.let { ChannelReview(owner,it,epoch,generation) }
         private var acceptedAt: Long? = null
 
         private fun current() = live === owner && owner.readEpoch == epoch &&
@@ -989,7 +991,7 @@ class PhoneAgentService : AccessibilityService() {
             val epoch = owner.readEpoch
             val generation = owner.generation
             val page = AgentScreen.scan(owner,pkg) ?: return null
-            val match = (if (video) AgentChannel.latest(page) else AgentChannel.match(page)) ?: return null
+            val match = (if (video) AgentChannel.planLatest(page) else AgentChannel.match(page)) ?: return null
             if (page.window != window || live !== owner || owner.readEpoch != epoch ||
                 owner.generation != generation || buddyForegroundWindow(pkg) != window) return null
             ChannelReview(owner,match,epoch,generation)
