@@ -1,0 +1,11 @@
+# Progress
+- Dec 23: fetched base 22027f6, confirmed target feature branch absent remotely, created local feature/device-engine. No integration contract existed in base.
+- Six parallel specialists assigned exclusive new files: screen, dispatch, visual, app tools, verification, safety.
+- Root created DTO contract, service-native controller, native intent bridge and connected existing reviewed action and one-shot visual routes.
+- Added native contract runner, existing emulator catalog and native app-picker scenario; enabled feature branch builds without enabling release publication.
+- Regression and integrated native compilation in progress. See DEVICE_ENGINE_TESTS.md for measured results; no physical Android test has been performed.
+- Integrated first checkpoint 8f8025b (local tree 4b867ca8) preserving six specialist modules; source archive saved before attempting remote operations.
+- Verified original full regression script exit 0 (327 app, 36 packaging, 30 relay plus native, wake, icon, rendered components). Native integrated Kotlin/Android API 35 preflight including service and catalog fixture compiled; Java instrumentation compiled.
+- Six specialist results: 38 perception checks, 40 executor checks before Back extension, native app matching and dial-string checks, 91 verifier assertion groups, 151 safety assertions + production screen projection integration, visual geometry/privacy suite. This is host or API compilation evidence, not physical compatibility.
+- Final follow-up adds scoped Back and keyboard dismissal, proof-only occupied-field redaction normalization, exact contact preview, instrumentation Back return, and optional build-only reflection keep rules. Expo Overlay prebuild and all required native autolinking check passed without dependency-lock changes.
+- Remote feature/device-engine is created at starting base; candidate push and CI verification are separate steps.
