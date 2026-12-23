@@ -11,7 +11,8 @@ import android.widget.*;
 public final class LibraryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if (getIntent().getBooleanExtra("brain_fixture", false)) brainMenu(false);
+        if (getIntent().getBooleanExtra("brain_fixture", false) &&
+                (state == null || !state.getBoolean("catalog_open"))) brainMenu(false);
         else openLobby(false);
     }
     private Button button(String text, Runnable onClick) {
@@ -45,7 +46,16 @@ public final class LibraryActivity extends Activity {
         setContentView(view);
     }
 
+    // Rotation recreates this Activity with the original brain_fixture launch intent.
+    // Keep the completed handoff to the catalog across that recreation.
+    private boolean catalogOpen;
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("catalog_open", catalogOpen);
+    }
+
     private void openLobby(boolean duplicate) {
+        catalogOpen = true;
         LinearLayout lobby = new LinearLayout(this);
         lobby.setOrientation(LinearLayout.VERTICAL);
         lobby.setPadding(30, 120, 30, 120);
