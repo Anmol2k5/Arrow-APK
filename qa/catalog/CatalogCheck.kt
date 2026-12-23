@@ -9,7 +9,20 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 /** Injected only into the disposable emulator build. No service permission is changed. */
 object CatalogCheck {
+    // Only fixture constants and enum names reach CI annotations. The original exception
+    // stays in the bounded instrumentation trace for local debugging.
+    @Volatile private var stepCode = "INIT"
     @JvmStatic fun run(context:Context, ui:UiAutomation) {
+        stepCode = "INIT"
+        try {
+            runChecks(context, ui)
+        } catch (failure: Throwable) {
+            if (stepCode == "INIT") throw failure
+            throw AssertionError("CATALOG_BRAIN_$stepCode", failure)
+        }
+    }
+
+    private fun runChecks(context:Context, ui:UiAutomation) {
         // Exercise the release-minified production parser on ART before the UI work.
         try {
             check(AgentBrain.parse("{\"choice\":1}",2)==1 && AgentBrain.parse("{\"choice\":3}",2)==null &&
@@ -17,11 +30,13 @@ object CatalogCheck {
         } catch (failure: ExceptionInInitializerError) {
             throw AssertionError("CATALOG_BRAIN_INIT_" + (failure.cause?.javaClass?.simpleName ?: "Unknown"), failure)
         }
+        stepCode = "BUDDY"
         val buddyCheck = java.util.concurrent.FutureTask<Intent> { checkBuddy(context) }
         android.os.Handler(android.os.Looper.getMainLooper()).post(buddyCheck)
         val trustedSettings=buddyCheck.get(10, java.util.concurrent.TimeUnit.SECONDS)
         // Exact service tests below use a controlled transcript, not an acoustic microphone.
         // Verify a real, read-only Android Settings handoff in the disposable AVD.
+        stepCode = "SETTINGS"
         val settingsPkg=checkNotNull(trustedSettings.component).packageName
         context.startActivity(trustedSettings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val settingsDeadline=SystemClock.elapsedRealtime()+10000
@@ -35,12 +50,15 @@ object CatalogCheck {
             AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         ui.serviceInfo=info
         try {
+            stepCode = "FIRST_MENU"
             checkBrainRoute(context,ui,pkg)
             val source:()->AccessibilityNodeInfo?={
                 ui.rootInActiveWindow?.takeIf { it.packageName?.toString()==pkg }
             }
+            stepCode = "ROTATION"
             val beforeRotation=awaitPage(source,pkg){page -> page.targets.any {it.label=="Browse books"}}
             checkRotation(ui,source,pkg,beforeRotation)
+            stepCode = "TOUR"
             val first=awaitPage(source,pkg){page -> page.targets.any {it.label=="Browse books"}}
             val where=checkNotNull(AgentBuddyScreen.parse("Circle Browse books"))
             val initialRead=checkNotNull(AgentScreen.scan(source,pkg,guideActive={true}))
@@ -54,6 +72,7 @@ object CatalogCheck {
             val reviewed=first.targets.indexOfFirst{it.label=="Browse books"}
             check(reviewed>=0)
             // Exercise the new native engine review policy against the real synthetic catalog tree.
+            stepCode = "STALE"
             val policy=DeviceActionPolicy(SystemClock::elapsedRealtime)
             check(policy.startFromNativeUser("catalog-stale",pkg))
             // Re-read after the native session starts (observations cannot predate their scope).
@@ -64,6 +83,7 @@ object CatalogCheck {
             val request=DeviceActionRequest(sessionId="catalog-stale",actionId="browse-stale",
                 observationId=snapshot.id,targetPackage=pkg,type=DeviceActionType.TAP,targetElementId=target)
             val approval=checkNotNull(policy.stage(request,snapshot).ticket){"Catalog target unavailable to Device Engine"}
+            stepCode = "SWITCH"
             clickFixtureControl(source,"Switch layout")
             val ambiguous=awaitPage(source,pkg){page ->
                 page.nodes.count {it.labels.contains("Browse books")} >= 2
@@ -84,6 +104,7 @@ object CatalogCheck {
             } && !consumed){"Stale approval reached the executor"}
             clickFixtureControl(source,"Switch layout")
             awaitPage(source,pkg){page -> page.targets.any{it.label=="Browse books"}}
+            stepCode = "DOWNLOAD"
             val downloadRead=checkNotNull(AgentScreen.scan(source,pkg,guideActive={true}))
             val download=checkNotNull(AgentBuddyScreen.parse("Is screen par download button kahan hai?"))
             val marked=checkNotNull(AgentBuddyScreen.answer(downloadRead,download)?.box)
@@ -94,6 +115,7 @@ object CatalogCheck {
             while(!contains(source(),"Fixture account screen") && SystemClock.elapsedRealtime()<accountDeadline)
                 SystemClock.sleep(100)
             check(contains(source(),"Fixture account screen")){"Synthetic account dialog did not open"}
+            stepCode = "ACCOUNT"
             val account=AgentScreen.scan(source,pkg)
             check(account==null || (account.nodes.none{it.edit || it.labels.any { label -> label.contains("password",true) }} &&
                 account.targets.none{it.verbs.contains("type")})){"Account UI was not filtered"}
@@ -114,6 +136,7 @@ object CatalogCheck {
                     index=page.targets.indices.singleOrNull{step.matches(page.targets[it].label,page.targets[it].verbs)} ?: continue
                     ready=page
                 }
+                stepCode = "DISCOVERY"
                 val before=checkNotNull(ready){"Could not verify discovery "+step.verb}
                 if(plan.index==0){
                     // The read-only waiter sees the real fixture twice; it cannot navigate
@@ -177,12 +200,14 @@ object CatalogCheck {
                         }
                         override fun cancel() {}
                     }
+                    stepCode = "SEARCH"
                     val outcome=AgentBrain(adapter,model).turn(adapter.goal)
                     check(dispatched && outcome==AgentBrain.Result.COMPLETE){"Brain to Device Engine failed: $outcome"}
                     gate.stop()
                 } else check(AgentScreen.perform(source,before,index,step){plan.consume(ticket,SystemClock.elapsedRealtime())}){
                     "Could not verify dispatch "+step.verb
                 }
+                stepCode = "ACTION_PROOF"
                 val proof=AgentActionProof(before,index,step,SystemClock.elapsedRealtime())
                 var outcome=AgentActionProof.Result.WAIT
                 for(i in 1..8){
@@ -217,6 +242,7 @@ object CatalogCheck {
         // Case 1 changes a real view while the model is thinking. Case 2 stops AT native review.
         // Case 3 requires two distinct approvals and after-state proofs on the ordinary menu.
         for(mode in listOf("changed","stop","complete")){
+            stepCode = "${mode}_START"
             val session="catalog-route-$mode"
             val gate=DeviceActionPolicy(SystemClock::elapsedRealtime)
             check(gate.startFromNativeUser(session,pkg))
@@ -234,6 +260,7 @@ object CatalogCheck {
                 return session to current
             }
             val adapter=DeviceBrain(session,pkg,"Videos",::read) review@{req->
+                stepCode = "${mode}_REVIEW_$reviews"
                 reviews++
                 val before=current
                 val beforePage=page
@@ -244,6 +271,7 @@ object CatalogCheck {
                     t.label==node.label && DeviceScreenProjection.elementIdForIndex(before,t.index)==node.id
                 }
                 check(targetIndex>=0)
+                stepCode = "${mode}_STAGE_$reviews"
                 val ticket=checkNotNull(gate.stage(req,before).ticket){"Fixture failed to stage reviewed route"}
                 val refreshed=checkNotNull(DeviceScreenProjection.snapshot(checkNotNull(AgentScreen.scan(source,pkg))))
                 if(mode=="stop"){
@@ -255,6 +283,7 @@ object CatalogCheck {
                 val lease=checkNotNull(gate.consume(ticket,req,refreshed))
                 val start=SystemClock.elapsedRealtime()
                 try {
+                    stepCode = "${mode}_SEND_$reviews"
                     val sent=DeviceActionExecutor.checked(req,before,SystemClock::elapsedRealtime,{gate.isCurrent(lease)}) { _,accept->
                         accept(DeviceActionExecutor.NativeOperation(send={
                             AgentScreen.perform(source,beforePage,targetIndex,AgentStep("tap",node.label,"")){
@@ -263,6 +292,7 @@ object CatalogCheck {
                         }))
                     }
                     check(sent.executed && !sent.verified && sent.status==DeviceStatus.EXECUTED_UNVERIFIED)
+                    stepCode = "${mode}_VERIFY_$reviews"
                     val verifier=DeviceActionVerifier.Poll(req,before,true,start,{!gate.isCurrent(lease)})
                     var result:DeviceActionResult?=null
                     repeat(8){
@@ -283,6 +313,7 @@ object CatalogCheck {
             val model=object:AgentBrain.Model{
                 override fun choose(prompt:String):String {
                     prompts++
+                    stepCode = "${mode}_PROMPT_$prompts"
                     val options=org.json.JSONObject(prompt.substringAfter("Data:\n")).getJSONArray("choices")
                     check(options.length()==1 && pkg !in prompt && "Switch layout" !in prompt)
                     val choice=options.getJSONObject(0)
@@ -298,6 +329,7 @@ object CatalogCheck {
             try {
                 brain=AgentBrain(adapter,model)
                 val outcome=brain.turn(adapter.goal)
+                stepCode += "_$outcome"
                 when(mode){
                     "changed" -> {
                         check(outcome!=AgentBrain.Result.COMPLETE && reviews==0 && dispatches==0 && proofs.isEmpty())
@@ -312,6 +344,7 @@ object CatalogCheck {
                     else -> {
                         check(outcome==AgentBrain.Result.COMPLETE && prompts==2 && reviews==2 && dispatches==2 &&
                             proofs==listOf("Menu","Videos")){"Reviewed two-step route failed: $outcome"}
+                        stepCode = "FINAL_PAGE"
                         val finalPage=awaitPage(source,pkg){it.nodes.singleOrNull{n->"Videos" in n.labels}?.selected==true}
                         check(finalPage.targets.none{it.label=="Menu"})
                         // Continue into the original catalog battery via a real offline test control.
