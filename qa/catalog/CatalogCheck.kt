@@ -47,11 +47,25 @@ object CatalogCheck {
             check(tour.explanation(browse,"hi").contains("टैप"))
             val reviewed=first.targets.indexOfFirst{it.label=="Browse books"}
             check(reviewed>=0)
+            // Exercise the new native engine review policy against the real synthetic catalog tree.
+            val policy=DeviceActionPolicy(SystemClock::elapsedRealtime)
+            check(policy.startFromNativeUser("catalog-stale",pkg))
+            // Re-read after the native session starts (observations cannot predate their scope).
+            val reviewedPage=awaitPage(source,pkg){it.targets.any {t->t.label=="Browse books"}}
+            val snapshot=checkNotNull(DeviceScreenProjection.snapshot(reviewedPage))
+            val nativeIndex=reviewedPage.targets.single{it.label=="Browse books"}.index
+            val target=checkNotNull(DeviceScreenProjection.elementIdForIndex(snapshot,nativeIndex))
+            val request=DeviceActionRequest(sessionId="catalog-stale",actionId="browse-stale",
+                observationId=snapshot.id,targetPackage=pkg,type=DeviceActionType.TAP,targetElementId=target)
+            val approval=checkNotNull(policy.stage(request,snapshot).ticket){"Catalog target unavailable to Device Engine"}
             clickFixtureControl(source,"Switch layout")
             val ambiguous=awaitPage(source,pkg){page ->
                 page.nodes.count {it.labels.contains("Browse books")} >= 2
             }
             check(ambiguous.targets.none {it.label=="Browse books"}){"Duplicate became actionable"}
+            val ambiguousSnapshot=checkNotNull(DeviceScreenProjection.snapshot(ambiguous))
+            check(!policy.approveFromNativeUser(approval,request,ambiguousSnapshot)){"Device Engine accepted stale native approval"}
+            policy.stop();check(!policy.isActive("catalog-stale"))
             check(AgentBuddyScreen.answer(ambiguous,where)?.box==null)
             val changed=checkNotNull(tour.read(ambiguous,ambiguous.time))
             check(browse !in changed.controls && changed.controls.none { it.label=="Browse books" })
@@ -116,7 +130,30 @@ object CatalogCheck {
                     check(proposed.step==step && proposed.index==index && plan.select(before,proposed,0))
                 }
                 val ticket=plan.review(SystemClock.elapsedRealtime())
-                check(AgentScreen.perform(source,before,index,step){plan.consume(ticket,SystemClock.elapsedRealtime())}){
+                if(plan.index==0) {
+                    val gate=DeviceActionPolicy(SystemClock::elapsedRealtime)
+                    check(gate.startFromNativeUser("catalog-review",pkg))
+                    val initial=awaitPage(source,pkg){it.targets.any{t->t.label=="Browse books"}}
+                    val observed=checkNotNull(DeviceScreenProjection.snapshot(initial))
+                    val targetIndex=initial.targets.indexOfFirst{it.label=="Browse books"}
+                    val element=checkNotNull(DeviceScreenProjection.elementIdForIndex(observed,initial.targets[targetIndex].index))
+                    val req=DeviceActionRequest(sessionId="catalog-review",actionId="browse-reviewed",
+                        observationId=observed.id,targetPackage=pkg,type=DeviceActionType.TAP,targetElementId=element,
+                        expected=DeviceExpected(elementLabel="Search"))
+                    val approval=checkNotNull(gate.stage(req,observed).ticket)
+                    val fresh=checkNotNull(DeviceScreenProjection.snapshot(awaitPage(source,pkg){it.targets.any{t->t.label=="Browse books"}}))
+                    check(gate.approveFromNativeUser(approval,req,fresh))
+                    val lease=checkNotNull(gate.consume(approval,req,fresh))
+                    val result=DeviceActionExecutor.checked(req,observed,SystemClock::elapsedRealtime,{gate.isCurrent(lease)}) { _,consume ->
+                        consume(DeviceActionExecutor.NativeOperation(send={
+                            AgentScreen.perform(source,initial,targetIndex,step){gate.isCurrent(lease) && plan.consume(ticket,SystemClock.elapsedRealtime())}
+                        }))
+                    }
+                    gate.finish(lease)
+                    check(result.executed && !result.verified && result.status==DeviceStatus.EXECUTED_UNVERIFIED){"Device Engine dispatch not acknowledged"}
+                    check(gate.consume(approval,req,fresh)==null){"Device Engine allowed duplicate approval"}
+                    gate.stop()
+                } else check(AgentScreen.perform(source,before,index,step){plan.consume(ticket,SystemClock.elapsedRealtime())}){
                     "Could not verify dispatch "+step.verb
                 }
                 val proof=AgentActionProof(before,index,step,SystemClock.elapsedRealtime())

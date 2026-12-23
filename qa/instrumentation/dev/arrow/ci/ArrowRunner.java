@@ -35,7 +35,9 @@ public final class ArrowRunner extends Instrumentation {
             Intent launch = target.getPackageManager().getLaunchIntentForPackage(APP);
             if (launch == null) throw new AssertionError("Missing launcher");
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            startActivitySync(launch);
+            Activity homeActivity=startActivitySync(launch);
+            awaitVisible("Home", false);
+            DeviceAppToolsCheck.run(this,homeActivity);
             awaitVisible("Home", false);
             awaitVisible("Voice", true);
             awaitVisible("Go to phone tasks", false);
