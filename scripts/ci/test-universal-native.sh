@@ -12,7 +12,9 @@ compiler=(java -m jdk.compiler/com.sun.tools.javac.Main)
 if command -v javac >/dev/null; then compiler=(javac); fi
 "${compiler[@]}" -source 17 -target 17 -cp "$json" -d "$work/classes" \
   "$src/main/java/$pkg"/{UniversalGeometry,UniversalGlb,UniversalAssetGuard,UniversalOrbit,UniversalMotion,UniversalMatrices,UniversalPrepared,UniversalSoftware}.java \
-  "$src/test/java/$pkg"/{UniversalGeometrySelfTest,UniversalAssetGuardSelfTest,UniversalOrbitSelfTest,UniversalMotionSelfTest,UniversalPixelsSelfTest}.java qa/universal-3d/ShowcasePixels.java
+  "$src/test/java/$pkg"/{UniversalGeometrySelfTest,UniversalAssetGuardSelfTest,UniversalOrbitSelfTest,UniversalMotionSelfTest,UniversalPixelsSelfTest}.java qa/universal-3d/ShowcasePixels.java \
+  qa/emulator-target/UniversalRenderProbeScene.java qa/universal-3d/RenderProbeSceneTest.java
+java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.RenderProbeSceneTest
 java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.UniversalGeometrySelfTest "$work/export.glb"
 ARROW_TEST_PALETTE_GLB="$work/palette.glb" java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.UniversalAssetGuardSelfTest
 java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.UniversalOrbitSelfTest

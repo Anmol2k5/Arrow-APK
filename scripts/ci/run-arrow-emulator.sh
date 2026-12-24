@@ -71,6 +71,7 @@ timeout 180 "$adb" -s "$serial" wait-for-device
 [[ "$("$adb" -s "$serial" emu avd name | tr -d '\r' | head -1)" == 'arrow-ci' ]]
 ad=("$adb" -s "$serial")
 source scripts/ci/emulator-transport.sh
+source scripts/ci/emulator-diagnostics.sh
 deadline=$((SECONDS+240))
 while [[ "$("${ad[@]}" shell getprop sys.boot_completed | tr -d '\r')" != 1 ]]; do
   if ((SECONDS >= deadline)) || ! kill -0 "$emulator_pid"; then echo 'Emulator failed to boot' >&2; exit 4; fi
@@ -108,8 +109,8 @@ arrow_avd_require_transport before-renderer || exit 4
 if ! timeout 240 "${ad[@]}" shell am instrument -w -e profile "$profile" -e universalOnly true dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$work/renderer-result.txt" ||
    ! grep -q 'arrow_result=PASS: actual Filament pixels' "$work/renderer-result.txt" ||
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$work/renderer-result.txt"; then
-  code="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_error=AssertionError: (U3D_[A-Z0-9_]{1,64})\r?$/\1/p' "$work/renderer-result.txt" | head -1)"
-  echo "::error::Universal 3D instrumentation failed: ${code:-see renderer report}" >&2; failed=1
+  summary="$(arrow_avd_u3d_failure_summary "$work/renderer-result.txt" render)"
+  echo "::error::Universal 3D instrumentation failed: $summary" >&2; failed=1
 else
   if ! python3 scripts/ci/save-render-evidence.py "$work/renderer-result.txt" "$report" "$profile" "$gpu_mode"; then
     echo '::error::Synthetic render evidence missing or invalid' >&2; failed=1
@@ -120,7 +121,8 @@ arrow_avd_require_transport after-renderer || exit 4
 if [[ "$profile" == overlay ]]; then
   source scripts/ci/check-avd-3d-files.sh
   if ! arrow_avd_check_files; then
-    echo '::error::Fresh AVD project storage, Files export or candidate reinstall check failed (see files-* reports).' >&2
+    summary="$(arrow_avd_files_failure_summary "$report")"
+    echo "::error::Fresh AVD project storage, Files export or candidate reinstall check failed: $summary (see files-* reports)." >&2
     failed=1
   fi
   arrow_avd_require_transport after-files || exit 4

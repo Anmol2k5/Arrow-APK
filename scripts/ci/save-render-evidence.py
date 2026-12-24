@@ -122,7 +122,7 @@ def measured_report(report,profile,gpu_mode):
         delta=changed(original,blue)
         if delta<=80 or visibly_blue(blue)<=visibly_blue(original)+30:raise ValueError('no visible blue material edit')
         if changed(original,restored)>=delta//2 or changed(blue,restored)<=delta//2:raise ValueError('material undo not demonstrated')
-    for k in ('arrow_rotation_background','arrow_scene_stop','arrow_png_roundtrip','arrow_exported_glb_reopen','arrow_rig_pause','arrow_bookmark_pixels'):
+    for k in ('arrow_rotation_background','arrow_scene_stop','arrow_png_roundtrip','arrow_exported_glb_reopen','arrow_rig_pause','arrow_bookmark_pixels','arrow_surface_resize'):
         if value(report,k)!='PASS':raise ValueError('incomplete fixture: '+k)
     ms=measure(report,'arrow_first_pixel_ms',0,60_000)
     intervals=measure(report,'arrow_sampled_intervals',0,1600)

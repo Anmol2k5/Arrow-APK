@@ -66,7 +66,7 @@ class ProductionFrameEvidenceTests(unittest.TestCase):
         cls.fields=dict(arrow_synthetic_png=base,arrow_focused_png=focus,arrow_recolored_png=edit,arrow_reopened_png=base,
                         arrow_straight_png=synthetic_capture((10,30),(0,0),left=(1,240,60)),
                         arrow_bent_png=synthetic_capture((17,45),(0,0),left=(1,240,60)),arrow_rig_pause='PASS',arrow_bookmark_pixels='PASS',
-                        arrow_rotation_background='PASS',arrow_scene_stop='PASS',arrow_png_roundtrip='PASS',
+                        arrow_rotation_background='PASS',arrow_surface_resize='PASS',arrow_scene_stop='PASS',arrow_png_roundtrip='PASS',
                         arrow_exported_glb_reopen='PASS',arrow_first_pixel_ms=76,arrow_sampled_intervals=5,
                         arrow_sampled_p50_ms=24,arrow_sampled_p95_ms=75,arrow_before_pss_kib=81123,
                         arrow_during_pss_kib=95870,arrow_after_release_pss_kib=89993)

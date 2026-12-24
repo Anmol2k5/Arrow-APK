@@ -52,11 +52,12 @@ public final class ArrowRunner extends Instrumentation {
                 awaitVisible("Passenger aeroplane",false,true);awaitVisible("Hardware 3D",false,true);
                 if("save".equals(fileMode)){
                     sceneCommand("add a blue box");
-                    awaitVisible("Added blue box 1.",false,true);
+                    awaitSceneEditReceipt();
+                    awaitVisible("Hardware 3D · blue box 1",false,true);
                 }
                 awaitVisible("More",true,true);awaitVisible("Saved scenes",true,true);
                 if("save".equals(fileMode)){
-                    setFixtureText("Project name","Arrow QA Airliner");awaitVisible("Save project",true,true);
+                    setFixtureText("Project name","Arrow QA Airliner");activateFixtureButton("Save project");
                     awaitVisible("Saved on this device.",false,true);
                     for(String type:new String[]{"json","glb","png"}){
                         stage="UNIVERSAL_DOCUMENT_"+type.toUpperCase(java.util.Locale.ROOT);
@@ -254,23 +255,71 @@ public final class ArrowRunner extends Instrumentation {
     }
     private void sceneCommand(String command) {
         // Only the fixed public, synthetic fixture strings from this test are used.
-        setFixtureText("3D command",command);awaitVisible("Apply",true,true);
+        setFixtureText("3D command",command);
+        activateFixtureButton("Apply");
+    }
+    private AccessibilityNodeInfo fixtureRoot(){
+        AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+        return root!=null&&APP.contentEquals(String.valueOf(root.getPackageName()))?root:null;
     }
     private void setFixtureText(String label,String command){
         awaitVisible(label,false,true);
         long end=SystemClock.elapsedRealtime()+6000;boolean set=false;
         do{
-            AccessibilityNodeInfo tree=getUiAutomation().getRootInActiveWindow();
-            if(tree!=null&&APP.contentEquals(String.valueOf(tree.getPackageName()))){
-                AccessibilityNodeInfo field=find(tree,label,0);
-                if(field!=null&&field.isEditable()&&field.isEnabled()){
-                    Bundle args=new Bundle();args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,command);
-                    set=field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);
-                }
+            AccessibilityNodeInfo field=find(fixtureRoot(),label,0);
+            if(field!=null&&field.isEditable()&&field.isEnabled()){
+                Bundle args=new Bundle();args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,command);
+                set=field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);
             }
             if(!set)SystemClock.sleep(120);
         }while(!set&&SystemClock.elapsedRealtime()<end);
         if(!set)throw new AssertionError("U3D_SCENE_COMMAND_FIELD");
+        // ACTION_SET_TEXT signals dispatch, not completion of the controlled RN
+        // input update. Observe the exact synthetic value in a new active tree.
+        end=SystemClock.elapsedRealtime()+6000;
+        do{
+            AccessibilityNodeInfo field=find(fixtureRoot(),label,0);
+            if(field!=null&&field.isEditable()&&field.isEnabled()&&command.contentEquals(String.valueOf(field.getText())))return;
+            SystemClock.sleep(100);
+        }while(SystemClock.elapsedRealtime()<end);
+        throw new AssertionError("U3D_SCENE_TEXT_NOT_OBSERVED");
+    }
+    private void activateFixtureButton(String label){
+        awaitVisible(label,false,true);
+        long end=SystemClock.elapsedRealtime()+8000;
+        do{
+            AccessibilityNodeInfo button=find(fixtureRoot(),label,0);
+            // Restrict this action to the requested RN Pressable. Generic
+            // awaitVisible may click a different clickable ancestor of a
+            // disabled label, before the native text event reaches React.
+            for(int i=0;button!=null&&i<5;i++,button=button.getParent()){
+                if(!"android.widget.Button".contentEquals(String.valueOf(button.getClassName())))continue;
+                if(button.isVisibleToUser()&&button.isEnabled()&&button.isClickable()&&button.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;
+                break;
+            }
+            SystemClock.sleep(100);
+        }while(SystemClock.elapsedRealtime()<end);
+        throw new AssertionError("U3D_SCENE_APPLY_NOT_ACTIVATED");
+    }
+    private void awaitSceneEditReceipt(){
+        // The exact receipt remains mandatory. If it is replaced by one of the
+        // product's known failure states, report only a fixed diagnostic code,
+        // never arbitrary screen content. The fixture exports the same added
+        // component and separately requires presentation of the edited revision.
+        try{awaitVisible("Added blue box 1.",false,true);}
+        catch(AssertionError missing){
+            AccessibilityNodeInfo root=fixtureRoot();
+            String[][] diagnostics={
+                {"The renderer could not prepare that change. Previous scene restored.","U3D_SCENE_EDIT_ROLLED_BACK"},
+                {"That would exceed this scene’s limits. Nothing changed.","U3D_SCENE_EDIT_LIMIT"},
+                {"This edit is too large for this device. Nothing changed.","U3D_SCENE_EDIT_BUDGET"},
+                {"Try “make it blue”, “focus left engine”, “undo”, or name another 3D model.","U3D_SCENE_EDIT_UNRECOGNIZED"},
+                {"Software 3D fallback · blue box 1","U3D_SCENE_EDIT_FALLBACK"},
+                {"3D command","U3D_SCENE_EDIT_NO_RECEIPT"}
+            };
+            for(String[] d:diagnostics)if(find(root,d[0],0,false)!=null)throw new AssertionError(d[1],missing);
+            throw new AssertionError("U3D_SCENE_EDIT_RECEIPT_MISSING",missing);
+        }
     }
     private static void verifyExports(Context target) throws Exception {
         String packet="[{\"start\":0,\"duration\":900,\"width\":4,\"color\":\"#1D4ED8\","
