@@ -51,3 +51,9 @@ With local verification and Keep Talking enabled, try “Notion app open karo”
 Switching to an arbitrary launcher clears the previous search destination. After a YouTube search and a reviewed switch to another app, check that “search for football” does not silently target the old YouTube session. Stop during lookup and during verification should prevent any later listening turn. An accepted launch without foreground proof ends the attempt without an automatic retry.
 
 The emulator calculator check records the native handoff status separately from foreground arrival. An accepted request alone cannot satisfy the arrival check.
+
+## Linking searches in a spoken plan
+
+Try “Search YouTube for jazz then search the same on Spotify” or “Search YouTube for jazz phir Spotify par bhi wahi search karo”. Only the immediately preceding explicit search supplies the words. The expanded plan requires a tap, including when prefixed with “run plan”. Arrow dispatches each next step only after confirming the prior one. A changed window can trigger a bounded recheck without resending the intent.
+
+Maps and Spotify require a stable foreground window and matching search field and result row on two reads. Their local checker issues a single success for this evidence. After a spoken plan finishes, Keep Talking can resume. For up to 60 seconds a verified final YouTube, Spotify or Maps query can be reused by saying “Search it on Maps” with a fresh review while the source window is still in front. Chrome results, a launch alone and externally proposed plans supply no such query. No background microphone restart is added.

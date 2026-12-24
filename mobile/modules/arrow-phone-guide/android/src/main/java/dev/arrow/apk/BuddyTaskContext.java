@@ -20,13 +20,20 @@ final class BuddyTaskContext {
 
     void verified(WakeCommand command,int visibleWindow,long now,boolean onChannel){
         clear();
-        if(command==null||command.target!=WakeCommand.Target.YOUTUBE||command.query.isEmpty()
+        if(command==null||!supportsProof(command.target)||command.query.isEmpty()
+                ||(onChannel&&command.target!=WakeCommand.Target.YOUTUBE)
                 ||visibleWindow<0||now<0)return;
         search=command;
         window=visibleWindow;
         at=now;
         channel=onChannel;
     }
+
+    static boolean supportsProof(WakeCommand.Target target){
+        return target==WakeCommand.Target.YOUTUBE||target==WakeCommand.Target.MAPS||target==WakeCommand.Target.SPOTIFY;
+    }
+
+    WakeCommand.Target source(long now){return fresh(now)?search.target:null;}
 
     boolean fresh(long now){
         if(at<0||now<at||now-at>=TTL)clear();
@@ -37,7 +44,7 @@ final class BuddyTaskContext {
         return fresh(now)&&window==visibleWindow;
     }
 
-    String subject(long now){return fresh(now)?search.query:null;}
+    String subject(long now){return source(now)==WakeCommand.Target.YOUTUBE?search.query:null;}
     boolean onChannel(long now){return fresh(now)&&channel;}
 
     // Collapse a launch followed by a search in the same app into a single scoped intent.
@@ -67,11 +74,14 @@ final class BuddyTaskContext {
         "(?:ab |अब )?(.+?) (?:par|pe|mein|में|पर) (?:bhi |भी )?(?:wahi|wohi|वही) (?:search karo|सर्च करो))");
     static boolean repeats(String phrase){return SAME.matcher(phrase).matches();}
     WakeCommand forward(String phrase,long now){
+        return fresh(now)?transfer(phrase,search):null;
+    }
+    static WakeCommand transfer(String phrase,WakeCommand previous){
         Matcher match=SAME.matcher(phrase);
-        if(!match.matches()||!fresh(now))return null;
+        if(!match.matches()||previous==null||!supportsProof(previous.target)||previous.query.isEmpty())return null;
         String app=match.group(1)!=null?match.group(1):match.group(2);
         WakeCommand target=WakeCommand.resolve("open "+app,null,false);
         if(target==null||!target.query.isEmpty())return null;
-        return WakeCommand.search(target.target,search.query);
+        return WakeCommand.search(target.target,previous.query);
     }
 }

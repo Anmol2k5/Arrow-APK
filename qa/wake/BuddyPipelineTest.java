@@ -31,6 +31,23 @@ public final class BuddyPipelineTest {
             var plan=AgentChannel.sequence(invalid);
             assert plan==null||BuddyTaskContext.videoSearch(plan.getPrefix(),true)==null:invalid;
         }
+        // The Android result probe returns MATCH just once, after stable field and list evidence.
+        for(String app:new String[]{"Spotify","Maps"}){
+            var route=BuddyRoute.spoken("search YouTube for jazz then search it on "+app);
+            var step=route.step(1);
+            var watch=new BuddyRoute.Watch(step,0);
+            assert watch.sample(450,1,false)==BuddyRoute.Outcome.WAIT;
+            assert !watch.canProbe(900,1) && watch.canProbe(1350,1);
+            var page=AgentV14RecoveryTestKt.routeListPage(step.target.pkg,1800,step.query);
+            var probe=new AgentSearchResultCheck(step.target.pkg,1,page.getFrame(),step.query,1350);
+            assert probe.sample(page,1800)==AgentSearchResultCheck.Result.WAIT;
+            assert watch.sample(1800,1,false)==BuddyRoute.Outcome.WAIT;
+            var second=AgentV14RecoveryTestKt.routeListPage(step.target.pkg,2250,step.query);
+            boolean match=probe.sample(second,2250)==AgentSearchResultCheck.Result.MATCH;
+            assert match && watch.sample(2250,1,match)==BuddyRoute.Outcome.VERIFIED;
+            assert probe.sample(second,2700)==AgentSearchResultCheck.Result.UNVERIFIED;
+            assert watch.sample(2700,1,true)==BuddyRoute.Outcome.END;
+        }
         System.out.println("PASS mixed English/Hinglish Buddy plan and verified query handoff");
     }
 }

@@ -261,7 +261,9 @@ final class WakeBuddy implements AutoCloseable {
         forgetTask();recentApp.clear();
         resume=next;
         ui.removeCallbacksAndMessages(null);
-        clearRead();release();conversation.clear();
+        clearRead();release();
+        if(route.spoken)conversation.forgetDestination();
+        else conversation.clear();
         show(WakeFace.Phase.THINKING,"Checking apps…");
         if(!acceptsRoute()||!permitted()){done("Enable Phone Agent and restart Buddy with verification");return;}
         try{
@@ -334,8 +336,7 @@ final class WakeBuddy implements AutoCloseable {
         if(!permitted()||!acceptsRoute()){done("Verification stopped");return;}
         WakeCommand step=route.step(index);
         int id=PhoneAgentService.buddyForegroundWindow(step.target.pkg);
-        boolean listed=step.target==WakeCommand.Target.SPOTIFY||step.target==WakeCommand.Target.MAPS;
-        java.util.function.BooleanSupplier probe=previous==null && listed && id>=0 && !step.query.isEmpty()
+        java.util.function.BooleanSupplier probe=previous==null && watch.canProbe(SystemClock.elapsedRealtime(),id)
             ? PhoneAgentService.routeResultProbe(step.target.pkg,step.query,id):previous;
         boolean matched=probe!=null?probe.getAsBoolean():id>=0 && step.target==WakeCommand.Target.YOUTUBE && !step.query.isEmpty()
             && PhoneAgentService.checkBuddySearch(step.query,verifySearch);
@@ -351,9 +352,17 @@ final class WakeBuddy implements AutoCloseable {
             case UNVERIFIED:
                 done(step.target.label+" opened · check results");break;
             case VERIFIED:
-                if(index+1==route.size())done("Plan verified");
-                else if(PhoneAgentService.buddyForegroundWindow(step.target.pkg)==id)dispatch(route,index+1);
-                else done("Window changed · stopped");
+                if(PhoneAgentService.buddyForegroundWindow(step.target.pkg)!=id){
+                    done("Window changed · stopped");return;
+                }
+                if(index+1<route.size())dispatch(route,index+1);
+                else {
+                    if(route.spoken){
+                        if(!step.query.isEmpty())remember(step,id,false);
+                        recentApp.dispatched(step,SystemClock.elapsedRealtime());
+                        continueAfterTurn(step,step.query.isEmpty()?step.target.label+" is open":"Plan verified");
+                    }else done("Plan verified");
+                }
                 break;
         }
     }
@@ -394,8 +403,9 @@ final class WakeBuddy implements AutoCloseable {
     // Route only exact supported requests. A chain is never sent as literal search text.
     private boolean routeTask(String phrase,long ticket){
         long now=SystemClock.elapsedRealtime();
-        if(BuddyTaskContext.repeats(phrase)){
-            int source=acceptsRoute()?PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE):-1;
+        if(!BuddyRoute.compound(phrase)&&BuddyTaskContext.repeats(phrase)){
+            WakeCommand.Target origin=task.source(now);
+            int source=origin!=null&&acceptsRoute()?PhoneAgentService.buddyForegroundWindow(origin.pkg):-1;
             WakeCommand forward=task.forward(phrase,now);
             if(forward==null||!task.matches(source,now)){
                 forgetTask();done("Say the app and search words");return true;
@@ -405,7 +415,7 @@ final class WakeBuddy implements AutoCloseable {
             routePrompt("Tap to search "+forward.target.label+"\n"+forward.query,()->{
                 long time=SystemClock.elapsedRealtime();
                 if(ticket!=serial||!conversation.active(time)||!task.matches(source,time)||
-                        PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE)!=source){
+                        !acceptsRoute()||task.source(time)!=origin||PhoneAgentService.buddyForegroundWindow(origin.pkg)!=source){
                     forgetTask();done("Source changed · cancelled");return;
                 }
                 forgetTask();launchNow(forward,ticket,-1);
@@ -441,6 +451,9 @@ final class WakeBuddy implements AutoCloseable {
         int window=PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE);
         if(window<0||!PhoneAgentService.canCheckYouTube()){done(video?"Show YouTube Videos · Latest":"Show YouTube results and hide keyboard");return;}
         long observed=SystemClock.elapsedRealtime();
+        if(task.fresh(observed)&&task.source(observed)!=WakeCommand.Target.YOUTUBE){
+            forgetTask();done("Search YouTube first");return;
+        }
         String subject=task.subject(observed);
         if(subject!=null&&!task.matches(window,observed)){
             forgetTask();done("YouTube window changed · repeat search");return;
@@ -923,7 +936,7 @@ final class WakeBuddy implements AutoCloseable {
         }else ui.postDelayed(()->checkSearch(command,ticket,proof),450);
     }
     private void continueAfterTurn(WakeCommand command,String result){
-        boolean verified=result.endsWith(" is open")||result.equals("YouTube results found");
+        boolean verified=result.endsWith(" is open")||result.equals("YouTube results found")||result.equals("Plan verified");
         session.update(session.id,voiceTurn,BuddySession.State.SUCCESS);
         if(command!=null&&!followUp&&!WakeService.handsFreeEnabled()&&!mediaPlaying()
                 && command.target!=WakeCommand.Target.CAMERA && (verified||result.contains("sent")))

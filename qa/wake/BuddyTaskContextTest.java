@@ -37,6 +37,17 @@ public class BuddyTaskContextTest {
         assert !task.fresh(101);
         task.verified(WakeCommand.resolve("open YouTube",null,false),7,100,true);
         assert !task.fresh(101);
+        for(WakeCommand.Target source:new WakeCommand.Target[]{WakeCommand.Target.SPOTIFY,WakeCommand.Target.MAPS}){
+            WakeCommand local=WakeCommand.search(source,"jazz");
+            task.verified(local,7,100,false);
+            assert task.source(101)==source && task.subject(101)==null;
+            assert task.forward("search it on YouTube",102).query.equals("jazz");
+            assert !task.matches(8,103) && task.source(60100)==null;
+            task.verified(local,7,100,true);
+            assert !task.fresh(101);
+        }
+        task.verified(WakeCommand.search(WakeCommand.Target.CHROME,"jazz"),7,100,false);
+        assert !task.fresh(101);
         System.out.println("PASS verified context, scoped transfer, invalidation and expiry");
     }
 }

@@ -111,3 +111,15 @@ fun main(){
     check(checker("com.android.chrome").sample(music(700,pkg="com.android.chrome"),700)==AgentSearchResultCheck.Result.UNVERIFIED)
     println("V14 reviewed semantic search recovery and independent destination proofs passed.")
 }
+
+/** Used by the Java voice route test with the real one-shot Kotlin list verifier. */
+internal fun routeListPage(pkg:String,time:Long,query:String):P.Page {
+    val row=P.Box(1,160,271,240)
+    return P.Page(pkg,1,P.Box(0,0,300,600),listOf(
+        P.Node("r/3","EditText","query",P.Box(1,70,260,111),listOf("Search"),edit=true,value=query),
+        P.Node("r/4","RecyclerView","items",P.Box(0,140,280,540),listOf("Search results"),
+            collection=P.CollectionAxis.VERTICAL),
+        P.Node("r/4/1","View","item",row,row=0,tap=true),
+        P.Node("r/4/1/1","TextView","title",row,listOf(query),visibleText=query)
+    ),time)
+}
