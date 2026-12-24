@@ -63,8 +63,10 @@ public final class UniversalRenderCheck {
     }
     private interface Check { boolean accept(Frame frame); }
     private static Frame sample(Instrumentation ins,UniversalSurface view,Check check,String error) {
-        long end=SystemClock.elapsedRealtime()+TIMEOUT;
+        long start=SystemClock.elapsedRealtime(),end=start+TIMEOUT,previousStamp=0;
+        int samples=0,stampSamples=0,stampChanges=0,stampRegressions=0,matchingFrames=0;
         while(SystemClock.elapsedRealtime()<end) {
+            final long[] stamp={0};
             AtomicReference<Bitmap> bitmap=new AtomicReference<>();
             AtomicReference<String> current=new AtomicReference<>("pending");
             AtomicReference<String> reason=new AtomicReference<>("NONE");
@@ -74,24 +76,46 @@ public final class UniversalRenderCheck {
                 // product showcase has its own existing listener that we must not replace.
                 current.set(view.rendererStatus());reason.set(view.failureCode());
                 TextureView t=texture(view);
+                if(t!=null&&t.isAvailable()&&t.getSurfaceTexture()!=null)stamp[0]=t.getSurfaceTexture().getTimestamp();
                 if(view.isHardwareFramePresented()&&t!=null&&t.isAvailable()&&t.getWidth()>8&&t.getHeight()>8)
                     bitmap.set(t.getBitmap(N,N));
             });
+            samples++;
+            if(stamp[0]>0){
+                stampSamples++;
+                if(previousStamp>0&&stamp[0]!=previousStamp){stampChanges++;if(stamp[0]<previousStamp)stampRegressions++;}
+                previousStamp=stamp[0];
+            }
             // A failed parse/import and a software renderer are different regressions.
             // Neither can satisfy the mandatory GPU pixel gate, even if a previous
             // revision's TextureView pixels are still accessible.
             if("invalid".equals(current.get())||"software".equals(current.get())||"unavailable".equals(current.get())){
                 if(bitmap.get()!=null)bitmap.get().recycle();
+                sampleFailureEvidence(ins,error,start,samples,stampSamples,stampChanges,stampRegressions,matchingFrames);
                 throw rendererAssertion(error+("invalid".equals(current.get())?"_INVALID_SCENE":"_GPU_UNAVAILABLE"),reason.get());
             }
             if(bitmap.get()!=null){
+                matchingFrames++;
                 Frame f=new Frame(bitmap.get());
                 if(check.accept(f))return f;
                 f.bitmap.recycle();
             }
             SystemClock.sleep(80);
         }
+        sampleFailureEvidence(ins,error,start,samples,stampSamples,stampChanges,stampRegressions,matchingFrames);
         throw renderFailure(ins,view,error);
+    }
+    /** Only publish count-level facts from our synthetic TextureView. This observes,
+     * but cannot force/dequeue frames or replace the authoritative presentation gate. */
+    private static void sampleFailureEvidence(Instrumentation ins,String phase,long start,int samples,int stamped,int changed,int backwards,int frames){
+        Bundle evidence=new Bundle();evidence.putString("arrow_probe_failure_phase",phase);
+        evidence.putString("arrow_probe_elapsed_ms",Long.toString(SystemClock.elapsedRealtime()-start));
+        evidence.putString("arrow_probe_polls",Integer.toString(samples));
+        evidence.putString("arrow_probe_positive_timestamps",Integer.toString(stamped));
+        evidence.putString("arrow_probe_timestamp_changes",Integer.toString(changed));
+        evidence.putString("arrow_probe_timestamp_regressions",Integer.toString(backwards));
+        evidence.putString("arrow_probe_hardware_readbacks",Integer.toString(frames));
+        ins.sendStatus(1,evidence);
     }
     /** Only a fixed-format code from our surface, never an exception payload or scene data. */
     private static AssertionError renderFailure(Instrumentation ins,UniversalSurface view,String failure){
