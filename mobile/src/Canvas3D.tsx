@@ -5,7 +5,8 @@ import {Text,View,type GestureResponderEvent} from 'react-native';
 import {Surface} from './DrawingBoard';
 import {useArrowTheme} from './arrowTheme';
 import {TeachButton} from './TeachingControls';
-import {AssistantVoice} from './AssistantVoice';
+import {highlight,type Lesson} from './voiceScenes';
+import {AssistantVoice,type VoiceControls} from './AssistantVoice';
 import {useSketchForeground} from './SketchForeground';
 import {useIslandActivity} from './ActivityIsland';
 import {advance3D,initial3D,mechanism,step3D,modelFrame,orbit,speak3D} from './scene3d';
@@ -19,24 +20,33 @@ const subjects={
 } as const;
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:6};
 type Touch={x:number;y:number;span:number};
-export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;close():void}){
+type Start={scene:ReturnType<typeof initial3D>;assembly:Assembly|null;lesson:Lesson|null;explain:boolean};
+export function Canvas3D({active,reduced,close,draft,start}:{start?:Start;draft?:string;active:boolean;reduced:boolean;close():void}){
   const {colors:c}=useArrowTheme();
-  const [scene,set]=useState(()=>initial3D());
+  const [scene,set]=useState(()=>start?{...start.scene,playing:!reduced&&(!start.explain||mechanism(start.scene.model))}:initial3D());
+  const narrator=useRef<VoiceControls>(null);
+  const [step,selectStep]=useState(0);
+  const [reading,read]=useState(!!start?.explain);
+  const lesson=start?.lesson;
+  const lines=lesson?.steps.length??1;
   const session=useCanvasPlan();
-  const [request,ask]=useState<{text:string;source?:Assembly}|null>(null);
+  const [request,ask]=useState<{text:string;source?:Assembly}|null>(draft?{text:draft}:null);
   const [list,expand]=useState(false);
   const [saved,remember]=useState<Assembly|null>(null);
-  const [assembly,store]=useState<Assembly|null>(null);
-  const packet=useMemo(()=>assembly?encodeParts(assembly):undefined,[assembly]);
+  const [assembly,store]=useState<Assembly|null>(start?.assembly??null);
+  const packet=useMemo(()=>{
+    if(!assembly)return;
+    return encodeParts(lesson&&start?.explain?{...assembly,parts:highlight(lesson,step)}:assembly);
+  },[assembly,lesson,start?.explain,step]);
   const custom=scene.model==='custom'&&assembly;
   const [notice,say]=useState('');
   const last=useRef<Touch|null>(null);
-  const pause=()=>set(s=>({...s,playing:false}));
+  const pause=()=>{read(false);narrator.current?.stop();set(s=>({...s,playing:false}));};
   const fg=useSketchForeground(active,pause);
   const running=scene.playing&&fg.ready&&!reduced;
-  useIslandActivity(running?'drawing':null,pause);
+  useIslandActivity(reading&&fg.ready?'teaching':running?'drawing':null,pause);
   useEffect(()=>{
-    if(reduced){pause();return;}
+    if(reduced){set(s=>({...s,playing:false}));return;}
     if(!running)return;
     let previous=performance.now();
     const timer=setInterval(()=>{
@@ -66,14 +76,33 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
     if(changed){store(changed);say('');}
     else say('Choose a part number. Keep at least one part visible.');
   }
-  if(request!==null)return <ModelRequest session={session} initial={request.text} source={request.source} active={active}
-    close={()=>ask(null)} accept={load}/>;
   const [title,description]=scene.model==='custom'?['Your model',
     (assembly?.parts.length===1?'One part · Try “make part one red”.':assembly?.parts.length+' parts · Try “make part one blue”.')]:subjects[scene.model];
-  if(!Surface)return <TeachButton label="Back to sketch" onPress={close}/>;
+  const caption=lesson?.steps[step]?.[0]??description;
+  useEffect(()=>{
+    if(!fg.ready||!reading||!Surface)return;
+    let live=true;
+    let timer:ReturnType<typeof setTimeout>;
+    const voice=narrator.current;
+    function advance(){
+      if(!live||!fg.owns())return;
+      if(step+1<lines)selectStep(step+1);
+      else read(false);
+    }
+    void Promise.resolve(voice?.narrate?.(caption)).then(ok=>{
+      if(!live)return;
+      if(ok)advance();
+      else timer=setTimeout(advance,Math.max(6000,caption.length*65));
+    });
+    return ()=>{live=false;clearTimeout(timer);voice?.stop();};
+  },[fg.ready,reading,caption,step,lines]);
+  if(request!==null)return <ModelRequest session={session} initial={request.text} source={request.source} active={active}
+    close={()=>draft&&!assembly?close():ask(null)} accept={load}/>;
+  if(!Surface)return <TeachButton label={start?'Close 3D':'Back to sketch'} onPress={close}/>;
   return <View style={{gap:10}}>
+    {start?<Text accessibilityRole="header" style={{color:c.text,fontSize:22,fontWeight:'700'}}>{lesson?.title??(custom?'3D model':title)}</Text>:<>
     <View style={row}>
-      <TeachButton label="Back to sketch" onPress={close}/>
+      <TeachButton label={draft?'Close 3D':'Back to sketch'} onPress={close}/>
       {session.available&&<TeachButton label="Build with AI" primary onPress={()=>{pause();ask({text:''});}}/>}
       {session.available&&custom&&<TeachButton label="Edit with AI" onPress={()=>{pause();ask({text:'',source:custom});}}/>}
       <TeachButton label="Reset view" onPress={()=>set(initial3D(scene.model))}/>
@@ -85,12 +114,25 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
       {saved&&<TeachButton label="Previous model" onPress={()=>load(saved)}/>}
       {assembly&&!custom&&<TeachButton label="My model" onPress={()=>set(initial3D('custom'))}/>}
     </View>
+    </>}
     <View style={{width:'100%',aspectRatio:1,borderRadius:18,overflow:'hidden',backgroundColor:'#101A30'}}
-      accessible accessibilityRole="image" accessibilityLabel={title+'. '+description}
+      accessible accessibilityRole="image" accessibilityLabel={(lesson?.title??title)+'. '+(start?.explain?caption:description)}
       onResponderTerminationRequest={()=>false} onStartShouldSetResponder={()=>true} onResponderGrant={e=>{end();touch(e);}}
       onResponderMove={touch} onResponderRelease={end} onResponderTerminate={end}>
       <Surface pointerEvents="none" style={{width:'100%',height:'100%'}} modelFrame={modelFrame(scene,packet)}/>
     </View>
+    {start?<>
+
+      {start.explain&&<Text style={{color:c.text,fontSize:17,lineHeight:24}}>{lines>1?(step+1)+' / '+lines+'  ·  ':''}{caption}</Text>}
+      <View style={row}>
+        {(reading||running)&&<TeachButton label="Stop" onPress={pause}/>}
+        {start.explain&&!reading&&<TeachButton label="Replay" onPress={()=>{selectStep(0);read(true);}}/>}
+        {lines>1&&start.explain&&step+1<lines&&<TeachButton label="Next" onPress={()=>selectStep(step+1)}/>}
+        {!reduced&&!running&&!reading&&<TeachButton label="Play" onPress={()=>set(s=>({...s,playing:true}))}/>}
+        <TeachButton label="Close" onPress={close}/>
+      </View>
+      <AssistantVoice ref={narrator} active={fg.ready} hidden dictationOnly reply="" onTranscript={()=>{}}/>
+    </>:<>
     <Text style={{color:c.text}}>{description}</Text>
     {!!session.verified&&<Text style={{color:c.muted}}>Last valid ChatGPT reply · {session.verified}</Text>}
     {custom&&custom.parts.length>1&&<View style={row}>
@@ -131,5 +173,6 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
       set(s=>speak3D(s,text)??s);say('');
     }}/>
     {!!notice&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{notice}</Text>}
+    </>}
   </View>;
 }

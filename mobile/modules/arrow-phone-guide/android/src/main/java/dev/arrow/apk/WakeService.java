@@ -97,6 +97,12 @@ public final class WakeService extends Service {
    ArrowIslandSessions.stopAll();
    stop(context);
  }
+ static boolean videoTopicsEnabled(){return buddyActive() && live.buddy.videoTopics;}
+ static boolean setVideoTopics(Activity a,boolean enabled){
+   if(!visible(a)||locked(a)||!buddyActive()||!allowed(a)||(enabled&&!PhoneAgentService.buddyConnected()))return false;
+   live.buddy.videoTopics=enabled;
+   return true;
+ }
  static boolean followUpEnabled(){return buddyActive() && live.buddy.followUp;}
  static boolean setFollowUp(Activity activity,boolean enabled){
    if(!visible(activity)||locked(activity)||!buddyActive()||!allowed(activity)||(enabled&&usingSystemSpeech()))return false;

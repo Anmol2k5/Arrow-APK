@@ -482,6 +482,13 @@ object CatalogCheck {
         val heard=checkNotNull(turn)
         check(heard.ready(rev) && heard.end(rev) && heard.result(rev))
         check(!heard.result(rev))
+        val scene=checkNotNull(BuddyScene.parse("Hey Arrow, make a 3D aeroplane"))
+        check(scene=="make|airplane")
+        BuddyScene.offer(scene,SystemClock.elapsedRealtime())
+        check(BuddyScene.take(SystemClock.elapsedRealtime())==scene)
+        check(BuddyScene.take(SystemClock.elapsedRealtime())==null)
+        check(BuddyScene.parse("Explain me in 3D")=="context")
+        check(PhoneAgentService.buddyVideoTopic()==null)
         val syntheticTranscript="Settings kholo"
         val command=checkNotNull(WakeCommand.resolve(syntheticTranscript,null,false))
         check(command.target==WakeCommand.Target.SETTINGS && command.query.isEmpty())

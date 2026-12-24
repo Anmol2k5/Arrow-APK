@@ -52,6 +52,29 @@ final class WakeBuddy implements AutoCloseable {
     private final WakeConversation conversation=new WakeConversation();
     private final WakeConversation.RecentApp recentApp=new WakeConversation.RecentApp();
     boolean followUp;
+    boolean videoTopics;
+    private void openScene(String request,long ticket){
+        if(ticket!=serial||closed||!permitted())return;
+        if("context".equals(request)){
+            String topic=videoTopics?PhoneAgentService.buddyVideoTopic():null;
+            if(topic==null){
+                done(videoTopics?"No clear title · Say the topic in 3D":"Say the 3D topic or enable YouTube titles");
+                return;
+            }
+            request="explain|"+topic;
+        }
+        if("clarify".equals(request)){done("Say explain AI or electrical transformers in 3D");return;}
+        release();
+        try{
+            Intent own=service.getPackageManager().getLaunchIntentForPackage(service.getPackageName());
+            if(own==null||own.getComponent()==null||!service.getPackageName().equals(own.getComponent().getPackageName())
+                ||!permitted()||!conversation.active(SystemClock.elapsedRealtime())){done("Cannot open 3D");return;}
+            BuddyScene.offer(request,SystemClock.elapsedRealtime());
+            service.startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("arrow://buddy/3d"))
+                .setComponent(own.getComponent()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            done("Opening 3D");
+        }catch(RuntimeException e){BuddyScene.clear();done("Could not open 3D");}
+    }
     void setFollowUp(boolean enabled){
         if(!enabled)recentApp.clear();
         followUp=enabled;
@@ -512,6 +535,8 @@ final class WakeBuddy implements AutoCloseable {
                         return;
                     }
                     String phrase=WakeCommand.normalize(wordsHeard);
+                    String scene=topic?null:BuddyScene.parse(wordsHeard);
+                    if(scene!=null){openScene(scene,ticket);return;}
                     if(!topic&&BuddyPause.requested(phrase)){pauseMedia(ticket);return;}
                     if(!topic&&PhoneAgentService.proposeNavigation(phrase)){
                         done("Review on Phone Agent");return;
@@ -718,6 +743,7 @@ final class WakeBuddy implements AutoCloseable {
         },1300);
     }
     @Override public void close(){
+        BuddyScene.clear();
         if(closed)return;
         recentApp.clear();
         closed=true;BuddyShortcutShelf.forgetPending();clearRead();conversation.clear();serial++;resume=null;ui.removeCallbacksAndMessages(null);release();

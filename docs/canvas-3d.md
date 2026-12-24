@@ -1,5 +1,23 @@
 # Canvas 3D
 
+## Ask Buddy
+
+With Buddy running and hands-free listening enabled, say “Hey Arrow, make a 3D aeroplane”. With tap-to-speak, tap Buddy and say the same command without the wake phrase. Arrow opens the model in the foreground. Drag to orbit or pinch to zoom.
+
+“Explain electrical transformers in 3D” and “Explain AI transformers in 3D” start different three-step lessons. Each step highlights the relevant parts in cyan while Android reads the caption. If speech is unavailable the captions advance on a timer. Stop pauses the lesson. Replay starts it again.
+
+![Aeroplane, step-down transformer and self-attention rendered by the Android mesh code on the JVM, with the second step highlighted below](buddy-3d.png)
+
+These examples use local models. Other supported subjects include rockets, telescopes, gears, pistons, springs, cubes and water molecules. An unfamiliar model request opens a draft for review before anything is sent to ChatGPT. Speech recognition itself depends on the selected Android speech provider.
+
+### While watching YouTube
+
+On Android 13 or newer, enable Phone Agent. With Buddy running, open its options and enable **YouTube titles for 3D** for this session. With the video title visible in the official YouTube app, say “Explain this in 3D”. Only the supported title fields are checked locally. For example, “How electrical transformers work” picks the electrical lesson. A title like “Transformers” needs a more specific spoken request.
+
+This is a topic match. Arrow does not read the playback position, audio, frames or transcript. YouTube layouts vary and some expose no readable title. If recognition fails, name the subject directly. Stopping Buddy clears the permission.
+
+## Manual studio
+
 Open **Skills → Sketch Studio → Canvas 3D** in the Android build.
 
 ![Three frames from the production mesh renderer on the JVM](canvas-3d.png)

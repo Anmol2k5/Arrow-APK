@@ -22,7 +22,8 @@ import { TeachingWhiteboard } from './TeachingWhiteboard';
 import { SketchStudio } from './SketchStudio';
 import { ActivityIsland } from './ActivityIsland';
 import { AssistantControls, subscribeToAssistantStop, usePhoneAgentAvailable } from './AssistantControls';
-import { SystemShortcutOverlay, takeShortcutDestination } from './SystemShortcutOverlay';
+import {VoiceCanvas} from './VoiceCanvas';
+import { SystemShortcutOverlay, takeShortcutDestination, takeBuddyScene } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
@@ -552,6 +553,7 @@ function ArrowHome() {
 
   const [buddyLink,setBuddyLink]=useState<{destination:'settings'|'solar';id:number}>();
   const buddyLinkId=useRef(0);
+  const [voiceScene,setVoiceScene]=useState<{id:number;request:string}>();
   const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'|'Agent'>();
   const showTools=tools||shortcut==="Control"||shortcut==="Agent";
   const locating = useRef<typeof shortcut>(undefined);
@@ -592,6 +594,7 @@ function ArrowHome() {
   },[]);
 
   function go(tab: PhoneTab) {
+    setVoiceScene(undefined);
     setBuddyLink(undefined);
     locating.current=undefined;
     setShortcut(undefined);
@@ -655,6 +658,15 @@ function ArrowHome() {
     let mounted = true;
     const fromLink = (url: string) => {
       if (!mounted) return;
+      if(url==='arrow://buddy/3d'){
+        void takeBuddyScene().then(request=>{
+          if(!mounted||!request)return;
+          go('skills');
+          setVoiceScene({id:++buddyLinkId.current,request});
+          requestAnimationFrame(()=>phoneScroll.current?.scrollTo({y:0,animated:false}));
+        });
+        return;
+      }
       const buddy=buddyDestination(url);
       if(buddy){
         if(buddy==='chat'){go('chat');return;}
@@ -745,18 +757,20 @@ function ArrowHome() {
             importantForAccessibility={activePhoneTab('chat') ? 'auto' : 'no-hide-descendants'}>
             <VoiceTools active={activePhoneTab('chat')} onReveal={revealChatSection}/>
           </View>
-          {nav.tab === 'skills' && <>
+          {nav.tab==='skills'&&voiceScene&&<VoiceCanvas key={voiceScene.id} request={voiceScene.request}
+            active={activePhoneTab('skills')} close={()=>go('home')}/>}
+          {nav.tab === 'skills' && <View style={voiceScene?styles.hiddenMode:{gap:16}}>
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
-            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard solarRequest={buddyLink?.destination==='solar'?buddyLink.id:undefined} requested={shortcut==='Explain'} active={activePhoneTab('skills')} /></View>
-            <OfflineCalculator active={activePhoneTab('skills')} />
-            <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={activePhoneTab('skills')} /></View>
-            <NanoLocalText active={activePhoneTab('skills')} />
+            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard solarRequest={buddyLink?.destination==='solar'?buddyLink.id:undefined} requested={shortcut==='Explain'} active={!voiceScene&&activePhoneTab('skills')} /></View>
+            <OfflineCalculator active={!voiceScene&&activePhoneTab('skills')} />
+            <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={!voiceScene&&activePhoneTab('skills')} /></View>
+            <NanoLocalText active={!voiceScene&&activePhoneTab('skills')} />
             {phoneGuideAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Phone Guide and saved workflows</Text>
               <Text style={styles.body}>Use a selected screenshot for step-by-step guidance, or re-open a saved manual recipe.</Text>
               <Button title="Open Phone Guide" secondary onPress={openGuide} />
             </View>}
-          </>}
+          </View>}
           {nav.tab === 'activity' && <>
             <Heading eyebrow="ON THIS DEVICE" title="Activity" description="An optional, redacted list of recent Arrow activity. No raw screenshot or transcript history." />
             <AssistantLocalData active={activePhoneTab('activity')} section="activity" defaultOpen />

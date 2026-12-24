@@ -41,3 +41,19 @@ test('part edits preserve identity, reject ambiguity and allow restoration',()=>
  assert.equal(encodeParts(editParts(spread,'assemble')),original);
  assert.equal(editParts(localParts('show cone'),'hide cone'),null);
 });
+
+import {lessonFor,highlight} from '../src/voiceScenes.ts';
+test('voice lesson highlights stay within the Android mesh format and never modify the preset',()=>{
+ for(const id of ['airplane','power','attention']){
+  const lesson=lessonFor(id);
+  const original=JSON.stringify(lesson.parts);
+  const frames=new Set([encodeParts(parseParts(original))]);
+  for(const index of lesson.steps.keys()){
+   const frame=encodeParts(parseParts(JSON.stringify(highlight(lesson,index))));
+   assert(!frames.has(frame));
+   frames.add(frame);
+  }
+  assert.equal(JSON.stringify(lesson.parts),original);
+ }
+ assert.equal(lessonFor('transformers'),null);
+});

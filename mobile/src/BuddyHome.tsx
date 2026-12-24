@@ -4,8 +4,8 @@ import {requireOptionalNativeModule} from 'expo';
 import {BuddyPortrait} from './BuddyPortrait';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;screenReady?:boolean};
-type Bridge={openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
+type Status={supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
+type Bridge={setBuddyVideoTopics?(enabled:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
 export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{active:boolean;voice:()=>void;tools:boolean;toggle:()=>void;guide?:()=>void;optionsRequest?:number}){
@@ -30,13 +30,14 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
   const supported=info?.supported, running=info?.running;
   const other=info&&!running&&['listening','interrupted','detected'].includes(info.state);
   const starting=info?.state==='starting';
-  async function toggleFollowUp(){
+  async function toggleFollowUp(video=false){
     if(!active||!running||!bridge||lock.current||AppState.currentState!=='active')return;
     lock.current=true;setBusy(true);setError('');
     try{
-      if(!await bridge.setBuddyFollowUp(!info?.followUp))throw Error();
+      const ok=video?await bridge.setBuddyVideoTopics?.(!info?.videoTopics):await bridge.setBuddyFollowUp(!info?.followUp);
+      if(!ok)throw Error();
       await refresh();
-    }catch{setError('Could not change follow-up listening. Check Buddy and try again.');}
+    }catch{setError('Could not change Buddy options. Check Buddy and try again.');}
     finally{lock.current=false;setBusy(false);}
   }
   async function press(){
@@ -91,6 +92,12 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         {running||other?'Stop':!supported?'Open voice controls':info.speech?'Start':'Set up speech'}
       </Text>
     </Pressable>
+    {options&&running&&bridge?.setBuddyVideoTopics&&(info.screenReady||info.videoTopics)&&
+      <Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.videoTopics}} disabled={busy}
+        onPress={()=>void toggleFollowUp(true)} style={s.link}>
+        <Text style={[s.hint,{color:c.text}]}>YouTube titles for 3D · {info.videoTopics?'On':'Off'}</Text>
+        <Text style={{color:c.muted,textAlign:'center'}}>When you say “explain this in 3D”, match the visible video title on this phone. Ends when Buddy stops.</Text>
+      </Pressable>}
     {options&&supported&&info?.speech&&info.systemSpeech&&!!bridge?.openBuddySystemSpeechSetup&&!running&&!other&&!starting&&<Pressable accessibilityRole="button"
       testID="buddy-system-speech" disabled={busy} style={s.link} onPress={()=>void reviewSystemSpeech()}>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>Use Android speech for taps…</Text>

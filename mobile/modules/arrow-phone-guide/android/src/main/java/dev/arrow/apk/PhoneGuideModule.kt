@@ -262,6 +262,12 @@ class PhoneGuideModule : Module() {
       requireLaunchActivity()
       Build.VERSION.SDK_INT>=33 && WakeService.offerRoute(rows)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("takeBuddyScene") {
+      BuddyScene.take(android.os.SystemClock.elapsedRealtime())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("setBuddyVideoTopics") { enabled:Boolean ->
+      WakeService.setVideoTopics(requireLaunchActivity(),enabled)
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("setBuddyFollowUp") { enabled:Boolean ->
       WakeService.setFollowUp(requireLaunchActivity(),enabled)
     }.runOnQueue(Queues.MAIN)
@@ -269,7 +275,7 @@ class PhoneGuideModule : Module() {
       val c=checkNotNull(appContext.reactContext)
       val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
       mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),"handsFree" to WakeService.handsFreeEnabled(),
-        "screenReady" to PhoneAgentService.buddyConnected(),
+        "videoTopics" to WakeService.videoTopicsEnabled(),"screenReady" to PhoneAgentService.buddyConnected(),
         "canVerify" to (supported && PhoneAgentService.buddyConnected()),
         "systemSpeech" to (supported && BuddySpeechProvider.choices(c).isNotEmpty()),
         "usingSystemSpeech" to WakeService.usingSystemSpeech(),

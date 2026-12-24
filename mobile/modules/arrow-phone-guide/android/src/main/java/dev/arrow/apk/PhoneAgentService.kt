@@ -1193,6 +1193,26 @@ class PhoneAgentService : AccessibilityService() {
                 }.getOrDefault(false)
             }
         }
+        @JvmStatic fun buddyVideoTopic():String? = runCatching {
+            val owner=live ?: return null
+            val pkg=AgentBuddyProof.packageName
+            if(!WakeService.videoTopicsEnabled() || !canCheckYouTube())return null
+            val window=buddyForegroundWindow(pkg)
+            if(window<0)return null
+            val epoch=owner.readEpoch
+            val root=AgentScreen.focused(owner,pkg) ?: return null
+            fun visible(id:String,parent:android.view.accessibility.AccessibilityNodeInfo=root)=parent.findAccessibilityNodeInfosByViewId("$pkg:id/$id").filter {
+                it.isVisibleToUser && it.windowId==window && it.packageName?.toString()==pkg &&
+                    !it.isPassword && !it.isEditable && (Build.VERSION.SDK_INT<34 || !it.isAccessibilityDataSensitive)
+            }
+            val titles=visible("player_title")+visible("watch_title")+
+                visible("watch_metadata").flatMap { visible("video_title",it)+visible("title",it) }
+            val title=titles.mapNotNull { it.text?.toString()?.trim() }.distinct().singleOrNull() ?: return null
+            if(live!==owner || buddyForegroundWindow(pkg)!=window || owner.readEpoch!=epoch ||
+                !WakeService.videoTopicsEnabled())return null
+            BuddyScene.title(title)
+        }.getOrNull()
+
         @JvmStatic fun canCheckYouTube(): Boolean {
             val service = live ?: return false
             return runCatching {

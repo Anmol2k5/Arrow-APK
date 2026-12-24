@@ -21,7 +21,7 @@ type VoiceModule = {
 };
 type Pending = VoiceRequest;
 let nextVoiceId = 0;
-export type VoiceControls = { stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
+export type VoiceControls = { narrate?(text:string):Promise<boolean|undefined>; stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
 
 const voice = Platform.OS === 'android' && Number(Platform.Version) >= 33
   ? requireOptionalNativeModule<VoiceModule>('ArrowLocalAssistantVoice')
@@ -49,8 +49,8 @@ function Control({ title, onPress, disabled = false, selected }: {
   </Pressable>;
 }
 
-export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, dictationOnly = false, planVoice=false, ref }: {
-  active: boolean; sessionAllowed?: boolean; dictationOnly?: boolean; planVoice?:boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
+export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, dictationOnly = false, hidden=false, planVoice=false, ref }: {
+  active: boolean; sessionAllowed?: boolean; dictationOnly?: boolean; hidden?:boolean; planVoice?:boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
   onTranscript: (text: string) => void; onStopConversation?: () => void; ref?: Ref<VoiceControls>;
 }) {
   const [language, setLanguage] = useState<VoiceLanguage>('en-IN');
@@ -126,6 +126,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   }
 
   useImperativeHandle(ref, () => ({
+    narrate: text=>speak(text),
     stop: () => cancel(),
     closeConversation: () => closeConversation(),
     armReply: (id) => current.current.active && current.current.sessionAllowed && AppState.currentState === 'active'
@@ -231,6 +232,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         setNotice(complete
           ? (bounded.length < text.length ? 'Finished reading the first part of this long reply.' : 'Finished reading.')
           : 'Read aloud could not finish.');
+        return complete;
       }
     } catch (failure) {
       if (owns(request)) setNotice(voiceProblem(failure, 'speak'));
@@ -289,7 +291,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     } finally { finish(request); }
   }
 
-  if (!voice) return null;
+  if (!voice || hidden) return null;
   const busy = phase !== 'idle';
   return (
     <View style={styles.section}>

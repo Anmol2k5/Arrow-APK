@@ -5,6 +5,7 @@ import { useArrowTheme } from './arrowTheme';
 
 type Status = Readonly<{ available: boolean; allowed: boolean; running: boolean }>;
 type Native = {
+  takeBuddyScene?():Promise<string|null>;
   takeShortcutDestination?():Promise<string|null>;
   systemShortcutStatus(): Promise<Status>;
   openSystemShortcutPermission(): Promise<boolean>;
@@ -15,6 +16,9 @@ type Native = {
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<Native>('ArrowPhoneGuide') : null;
 const EMPTY: Status = { available: false, allowed: false, running: false };
 
+export async function takeBuddyScene(){
+  try{return await native?.takeBuddyScene?.();}catch{return null;}
+}
 export async function takeShortcutDestination() {
   try { return await native?.takeShortcutDestination?.(); } catch { return null; }
 }
