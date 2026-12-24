@@ -4,7 +4,7 @@ import {requireOptionalNativeModule} from 'expo';
 import {BuddyPortrait} from './BuddyPortrait';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
+type Status={accessHint?:string;backgroundRestricted?:boolean;supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
 type Bridge={setBuddyVideoTopics?(enabled:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
@@ -73,7 +73,8 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
     finally{lock.current=false;setBusy(false);}
   }
   const title=info?.state==='command'?info.message||'Working…':info?.state==='ready'?'Ready to talk':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running&&info.handsFree?'Listening for Hey Arrow':running?'Buddy is on':other?'Wake word is on':supported?'Arrow Buddy':'How can I help?';
-  const caption=error||(info?.state==='error'?'Microphone unavailable. Check access and try again.':
+  const caption=info?.accessHint||error||(info?.state==='error'?'Reopen Arrow, close competing recorders and tap Start. Keep Arrow visible until Buddy appears.':
+    info?.state==='interrupted'?'Close Camera or other recorders. If the microphone stays paused, restart Buddy from Arrow.':
     info?.state==='ready'?'Tap the floating face to speak. The microphone is off while Buddy waits.':
     info?.state==='command'?'Tap the face to cancel. Stop ends the session.':
     running?(info.handsFree?'Say “Hey Arrow” or tap the face. Drag Buddy to move it.':info.message||'Tap the face to talk.'):
@@ -92,6 +93,8 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         {running||other?'Stop':!supported?'Open voice controls':info.speech?'Start':'Set up speech'}
       </Text>
     </Pressable>
+    {options&&supported&&!!info?.backgroundRestricted&&
+      <Text style={[s.hint,{color:c.muted}]}>Android restricts background activity. Check Arrow → App info → Battery usage if Buddy stops when switching apps.</Text>}
     {options&&running&&bridge?.setBuddyVideoTopics&&(info.screenReady||info.videoTopics)&&
       <Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.videoTopics}} disabled={busy}
         onPress={()=>void toggleFollowUp(true)} style={s.link}>

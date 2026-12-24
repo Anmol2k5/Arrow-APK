@@ -15,6 +15,11 @@ public class BuddySessionTest {
         public void onConfirmation(String session, boolean accepted) { if (accepted) approvals++; }
     }
     public static void main(String[] args) {
+        assert BuddyAccess.check(false,false,false,true)==BuddyAccess.PERMISSION;
+        assert BuddyAccess.check(true,false,false,false)==BuddyAccess.NOTIFICATIONS;
+        assert BuddyAccess.check(true,true,false,true)==BuddyAccess.CHANNEL;
+        assert BuddyAccess.check(true,true,true,true)==BuddyAccess.MUTED;
+        assert BuddyAccess.check(true,true,true,false)==BuddyAccess.READY;
         Mock agent = new Mock();
         BuddySession session = new BuddySession(agent);
         long first = session.listen();

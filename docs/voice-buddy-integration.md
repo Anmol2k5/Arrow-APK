@@ -113,3 +113,30 @@ are pending and should record Android version, language packs and provider.
 | Repeat sessions, screen lock, revoke permission, force stop | New session ID on restart, no silent resurrection |
 | Quiet and noisy English, Hindi and Hinglish | Check first syllables, endpoint, switch latency and false wakes |
 | Drag, large fonts, reduced motion | Reachable Stop, visible response and no continuous idle animation |
+
+## OnePlus Nord CE 2 Lite 5G · Android 14 and OxygenOS 14
+
+Use the ARM64 Overlay APK. Keep Arrow visible until Buddy appears. A microphone
+foreground service must start while Arrow is in the foreground. Android may
+terminate it later. Force stop always requires a manual restart.
+
+1. In Quick Settings turn on Microphone access. Grant Arrow microphone access
+   while using the app, notifications including Arrow wake microphone, and
+   display over other apps. Start with Hands-free off. Tap the face, wait for
+   Speak now and say “Open YouTube”. Check there is no three-second wait.
+2. Turn off Microphone access and try again. Check for a privacy hint when
+   Android reports mute. Turn it back on, reopen Arrow and restart if needed.
+   Disable only the wake notification channel. Start should offer its Android
+   settings. Restore it and restart.
+3. Enable Keep talking. With media paused, ask “Open YouTube”, then “Search
+   for astronomy” after the next listening signal. Try Home, another app and
+   Camera recording. Stop the recording and tap Buddy to retry. Never accept
+   a delayed duplicate command.
+4. Leave Buddy running and switch apps for several minutes. If OxygenOS closes
+   it, long press Arrow → App info → Battery usage and look for Allow background
+   activity. Names vary across builds. This is optional and can increase battery
+   use. Reopen Arrow and tap Start. Stop via the notification and check the
+   microphone indicator clears when no other app is using it.
+
+Record which step failed, the exact Buddy message and whether the microphone
+indicator appeared. Never include API keys or personal screen contents.
