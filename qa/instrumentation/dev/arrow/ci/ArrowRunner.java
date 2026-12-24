@@ -52,15 +52,27 @@ public final class ArrowRunner extends Instrumentation {
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
             awaitSkill("Offline Calculator");
-            stage = "CANVAS_3D";
+            stage = "CANVAS_3D_OPEN";
             awaitVisible("Open Sketch Studio", true, true);
             awaitVisible("Canvas 3D", true, true);
+            stage = "CANVAS_3D_MODEL";
             awaitVisible("Water", true, true);
             awaitVisible("Two hydrogen atoms flank the red oxygen atom at an angle of 104.5°.", false, true);
+            stage = "CANVAS_3D_CAMERA";
             awaitVisible("Zoom in", true, true);
             awaitVisible("Rotate right", true, true);
-            awaitVisible("Play", true, true);
-            awaitVisible("Pause", true, true);
+            stage = "CANVAS_3D_MOTION";
+            // React Native derives Android reduced motion from the transition scale.
+            if (android.provider.Settings.Global.getFloat(target.getContentResolver(),
+                    android.provider.Settings.Global.TRANSITION_ANIMATION_SCALE, 1f) == 0f) {
+                AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+                if (root == null || find(root,"Play",0,false)!=null || find(root,"Pause",0,false)!=null)
+                    throw new AssertionError("Unexpected playback control under reduced motion");
+            } else {
+                awaitVisible("Play", true, true);
+                awaitVisible("Pause", true, true);
+            }
+            stage = "CANVAS_3D_RETURN";
             awaitVisible("Back to sketch", true, true);
             awaitVisible("Blank sketch", false, true);
             stage = "OFFLINE_SKILLS";
@@ -86,7 +98,7 @@ public final class ArrowRunner extends Instrumentation {
             } catch(java.lang.reflect.InvocationTargetException failure) {
                 throw failure.getCause();
             }
-            result.putString("arrow_result", "PASS: 3D model switch, zoom, orbit, playback and return; reviewed calculator app launch, cancel and Back; synthetic two-step Brain route, stale, duplicate and cancelled approvals; catalog private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
+            result.putString("arrow_result", "PASS: 3D model switch, zoom, orbit, motion preference and return; reviewed calculator app launch, cancel and Back; synthetic two-step Brain route, stale, duplicate and cancelled approvals; catalog private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable t) {
             result.putString("arrow_stage", stage);

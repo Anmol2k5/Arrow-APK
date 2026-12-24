@@ -81,7 +81,7 @@ if ! timeout 150 "${ad[@]}" shell am instrument -w dev.arrow.ci.instrumentation/
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/instrumentation.txt"; then
   # Dashboard annotations use only controlled fixture codes, never screen text or stack traces.
   # Preserve the underlying report for authorized diagnostics.
-  stage="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_stage=(START|FRONT_CAMERA|REVIEWED_LAUNCHER|VOICE_HOME|OFFLINE_SKILLS|CANVAS_3D|EXPORTS|REVIEWED_MEDIA|LESSON_PLAYBACK|ICON_GUIDE|REVIEWED_CATALOG)\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
+  stage="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_stage=(START|FRONT_CAMERA|REVIEWED_LAUNCHER|VOICE_HOME|OFFLINE_SKILLS|CANVAS_3D_(OPEN|MODEL|CAMERA|MOTION|RETURN)|EXPORTS|REVIEWED_MEDIA|LESSON_PLAYBACK|ICON_GUIDE|REVIEWED_CATALOG)\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
   code="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_error=[A-Za-z]+: ((DEVICE_LAUNCHER|CATALOG_BRAIN)_[A-Za-z0-9_]{1,64})\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
   echo "::error::Android instrumentation failed at ${stage:-UNKNOWN} (${code:-see instrumentation report})" >&2; failed=1
 fi
