@@ -474,6 +474,7 @@ final class WakeBuddy implements AutoCloseable {
         if(closed)return;
         if(!conversation.active(SystemClock.elapsedRealtime())){done("Conversation ended");return;}
         resume=next;
+        if(WakeService.muted(service)){done(BuddyAccess.MUTED.message);return;}
         if(!permitted()){done(WakeService.locked(service)?"Unlock to talk":"Check mic and overlay access");return;}
         if(attempt==0)voiceTurn=session.listen();
         if(voiceTurn<0){done("Paused");return;}
@@ -539,6 +540,7 @@ final class WakeBuddy implements AutoCloseable {
                 public void onError(int code){
                     if(!current())return;
                     if(!turn.fail(serial))return;
+                    if(WakeService.muted(service)){done(BuddyAccess.MUTED.message);return;}
                     if(BuddySession.retry(attempt,provider==null,heard,code)>=0){
                         recover(next,topic,attempt,code);
                     }else if(conversation.following()&&(code==SpeechRecognizer.ERROR_SPEECH_TIMEOUT||

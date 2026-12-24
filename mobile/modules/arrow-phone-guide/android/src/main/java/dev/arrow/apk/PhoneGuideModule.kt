@@ -270,6 +270,8 @@ class PhoneGuideModule : Module() {
       val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
       mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),"handsFree" to WakeService.handsFreeEnabled(),
         "screenReady" to PhoneAgentService.buddyConnected(),
+        "accessHint" to (if(supported) WakeService.access(c).message else ""),
+        "backgroundRestricted" to (supported && c.getSystemService(android.app.ActivityManager::class.java)?.isBackgroundRestricted==true),
         "canVerify" to (supported && PhoneAgentService.buddyConnected()),
         "systemSpeech" to (supported && BuddySpeechProvider.choices(c).isNotEmpty()),
         "usingSystemSpeech" to WakeService.usingSystemSpeech(),

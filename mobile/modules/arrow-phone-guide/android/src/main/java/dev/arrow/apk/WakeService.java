@@ -139,11 +139,20 @@ public final class WakeService extends Service {
  }
  private static synchronized void revoke(){owner.clear();leaseTicket=0;pending=null;pendingProvider=null;handoff.clear();}
  static boolean visible(Activity a){return a!=null&&a.hasWindowFocus()&&!a.isFinishing()&&!a.isDestroyed();}
- static boolean allowed(Context c){
-   if(Build.VERSION.SDK_INT<33||c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED||c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return false;
-   NotificationManager m=c.getSystemService(NotificationManager.class);if(m==null||!m.areNotificationsEnabled())return false;
-   NotificationChannel ch=m.getNotificationChannel(CHANNEL);return ch==null||ch.getImportance()!=NotificationManager.IMPORTANCE_NONE;
+ static boolean muted(Context c){
+   android.media.AudioManager audio=c.getSystemService(android.media.AudioManager.class);
+   return audio!=null && audio.isMicrophoneMute();
  }
+ static BuddyAccess access(Context c){
+   boolean permissions=Build.VERSION.SDK_INT>=33 &&
+     c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED &&
+     c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED;
+   NotificationManager m=c.getSystemService(NotificationManager.class);
+   NotificationChannel ch=m==null?null:m.getNotificationChannel(CHANNEL);
+   return BuddyAccess.check(permissions,m!=null&&m.areNotificationsEnabled(),
+       ch==null||ch.getImportance()!=NotificationManager.IMPORTANCE_NONE,muted(c));
+ }
+ static boolean allowed(Context c){return access(c)==BuddyAccess.READY;}
  static synchronized boolean start(Activity a,boolean continuous){
    return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),continuous));
  }
