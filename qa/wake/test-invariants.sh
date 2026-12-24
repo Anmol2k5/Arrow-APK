@@ -8,3 +8,5 @@ java -cp "$t" dev.arrow.apk.WakeInvariants
 java -cp "$t" dev.arrow.apk.WakeActivationV14Test
 "${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute}.java "$here/qa/wake/BuddyRouteTest.java"
 java -ea -cp "$t" dev.arrow.apk.BuddyRouteTest
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native/BuddySession.java" "$here/qa/wake/BuddySessionTest.java"
+java -ea -cp "$t" dev.arrow.apk.BuddySessionTest
