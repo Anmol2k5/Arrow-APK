@@ -55,14 +55,14 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   unzip -q "$work/kotlin.zip" -d "$work"
   native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
   "$work/kotlinc/bin/kotlinc" -jvm-target 17 -cp "$work/android-json.jar" -include-runtime -d "$work/native-tests.jar" \
-    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentScreenPolicy,AgentPlan,AgentActionProof,AgentTutor,AgentPointerMotion,AgentRoute,AgentChannel,AgentBrain,DeviceBrain,NavigationExchange,DeviceEngineTypes,DeviceActionPolicy,DeviceActionVerifier,DeviceScreenProjection,ChatGptProtocol,UniversalSceneGrant}.kt \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentScreenPolicy,AgentPlan,AgentActionProof,AgentTutor,AgentPointerMotion,AgentRoute,AgentChannel,AgentBrain,DeviceBrain,BuddyVoiceChoice,NavigationExchange,DeviceEngineTypes,DeviceActionPolicy,DeviceActionVerifier,DeviceScreenProjection,ChatGptProtocol,UniversalSceneGrant}.kt \
     mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/ExportCheck.kt \
-    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest,AgentTutorTest,AgentPointerMotionTest,AgentRouteTest,AgentChannelTest,AgentBrainTest,DeviceBrainTest,NavigationExchangeTest,AgentV14RecoveryTest,ChatGptProtocolTest,UniversalSceneGrantTest}.kt
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest,AgentTutorTest,AgentPointerMotionTest,AgentRouteTest,AgentChannelTest,AgentBrainTest,DeviceBrainTest,BuddyVoiceChoiceTest,NavigationExchangeTest,AgentV14RecoveryTest,ChatGptProtocolTest,UniversalSceneGrantTest}.kt
   java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -cp "$work/native-tests.jar" -d "$work/java" \
     "$native"/{VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyTaskContext}.java qa/wake/BuddyPipelineTest.java
   java -ea -cp "$work/java:$work/native-tests.jar" dev.arrow.apk.BuddyPipelineTest
   java -ea -cp "$work/native-tests.jar" dev.arrow.apk.drawing.ExportCheckTestKt
-  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest AgentTutorTest AgentPointerMotionTest AgentRouteTest AgentChannelTest AgentBrainTest DeviceBrainTest NavigationExchangeTest AgentV14RecoveryTest ChatGptProtocolTest UniversalSceneGrantTest; do
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest AgentTutorTest AgentPointerMotionTest AgentRouteTest AgentChannelTest AgentBrainTest DeviceBrainTest BuddyVoiceChoiceTest NavigationExchangeTest AgentV14RecoveryTest ChatGptProtocolTest UniversalSceneGrantTest; do
     java -ea -cp "$work/native-tests.jar:$work/android-json.jar" "dev.arrow.apk.${test}Kt"
   done
 } 2>&1 | tee "$report/native-policy.log"

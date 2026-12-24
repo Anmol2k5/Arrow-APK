@@ -4,14 +4,14 @@ The existing 2D sketch and legacy 3D canvas are not replaced. A nonempty `univer
 
 ## Why direct Filament
 
-Arrow uses [Filament](https://github.com/google/filament/tree/v1.82.0), not a screenshot, WebView, cloud renderer, or Flutter/Unity runtime. Both official Maven Central AARs are pinned to **1.82.0**, compiled against Android SDK 37. Their published metadata requires compile SDK 37. Filament's sample [ModelViewer](https://github.com/google/filament/blob/v1.82.0/android/filament-utils-android/src/main/java/com/google/android/filament/utils/ModelViewer.kt) was consulted for Android resource ownership; no sample code/assets were copied. [SceneView v2.3.0](https://github.com/SceneView/sceneview-android/blob/v2.3.0/sceneview/build.gradle) is Apache-2.0 and viable, but this version also adds Compose, Fragment/KTX, Fuel, filament-utils, and a separate Filament 1.56.0 pin. The existing Expo app needs none of these to show local editable models.
+Arrow uses [Filament](https://github.com/google/filament/tree/v1.75.0), not a screenshot, WebView, cloud renderer, or Flutter/Unity runtime. Both official Maven Central AARs are pinned to **1.75.0**, the last checked compatible Java-binding release before Filament began pulling Kotlin stdlib 2.4.0. Expo uses Kotlin compiler 2.2.0; CI caught the actual metadata mismatch at compileReleaseKotlin. Both 1.75.0 Gradle module metadata files resolve no Kotlin dependency, and their AAR metadata requires only compile SDK 1. The renderer uses the 1.75.0 ClearOptions.clearColor API. Filament's sample [ModelViewer](https://github.com/google/filament/blob/v1.82.0/android/filament-utils-android/src/main/java/com/google/android/filament/utils/ModelViewer.kt) was consulted for Android resource ownership; no sample code/assets were copied. [SceneView v2.3.0](https://github.com/SceneView/sceneview-android/blob/v2.3.0/sceneview/build.gradle) is Apache-2.0 and viable, but this version also adds Compose, Fragment/KTX, Fuel, filament-utils, and a separate Filament 1.56.0 pin. The existing Expo app needs none of these to show local editable models.
 
 | Official artifact | SHA-256 of published AAR | Uncompressed ARM64 JNI |
 | --- | --- | ---: |
-| filament-android | `37b95538688122a396d3130d21d968ddc28131b5082752c35304ba6e7972641a` | 2,873,160 bytes |
-| gltfio-android | `1ca92fce03f43b25def181c3718be194d2270fb495118222c21fbba01203b58f` | 3,254,592 bytes |
+| filament-android | `cfda4dc400147daf9d7433aee71034b644bf01e928a5bc2fe8f84f53e569d73e` | 3,147,928 bytes |
+| gltfio-android | `1db729e7e3b372eb00f09cf20a03e6a6ea539a74f640faeb15e3ecaeeba25dc3` | 2,838,848 bytes |
 
-This is the actual library payload, not an estimate of total download or installed app size. Both publish x86_64 for the GPU instrumentation gate too. The upstream [Apache 2.0 license](https://github.com/google/filament/blob/v1.82.0/LICENSE) is packaged in Android assets. [Upstream third-party components](https://github.com/google/filament/tree/v1.82.0/third_party) retain their licenses. No proprietary model or network resource is needed.
+This is the actual library payload, not an estimate of total download or installed app size. Both publish x86_64 for the GPU instrumentation gate too. The upstream [Apache 2.0 license](https://github.com/google/filament/blob/v1.75.0/LICENSE) is packaged in Android assets. [Upstream third-party components](https://github.com/google/filament/tree/v1.75.0/third_party) retain their licenses. No proprietary model or network resource is needed.
 
 ## Pipeline and guarantees
 
@@ -28,3 +28,37 @@ This is the actual library payload, not an estimate of total download or install
 `scripts/ci/test-universal-native.sh` exercises the production mesh, GLB, asset guard, motion, camera, depth, per-pixel picking and software projection. The native camera tests include aspect changes, fitting, zoom, pan and focus. The CPU pixel tests require composited parent transforms, independent scale, depth ordering, real hit ids, motion and visibility; the showcase check renders multiple full lesson recipes. Java graphics source and the test probe can be compiled directly against the actual **SDK 37** Android API jar and the two pinned AAR class jars, without replacing Filament calls with stubs.
 
 The separate Android `UniversalRenderCheck` reads the real Filament texture of an attached production view, checks two differently coloured meshes, animation, update and reattachment, and explicitly rejects software fallback. Only an actual passing emulator run and its pixel evidence qualify as an Android GPU result. Neither a host-rendered preview, a packaged JNI library nor a successful APK compile proves that. Physical-device gestures, OEM GPU/thermals, system picker storage, accessibility and battery remain device acceptance items.
+
+## Production integration: lifecycle, performance, animation and bookmarks
+
+Filament initializes only for a visible stage with a validated document or asset.
+Detaching or releasing destroys its native resources. A hidden stage stops rendering immediately;
+after a 1.2-second grace period (or earlier under background memory pressure) it drops the
+GPU instance, software buffers, and pending work. Resuming restores the validated model and camera
+but **does not trust the old texture**: a freshly timestamped frame is required. Changing documents,
+camera, projection or surface invalidates capture. An unsupported driver uses the existing software
+fallback for procedural documents, never a stand-in image for imported assets.
+
+Critical foreground memory pressure recreates the GPU with the low-tier lighting/resolution
+options without dropping existing edits. The low tier disables shadows and SSAO; medium uses a
+512-pixel shadow map, high uses 1024. FXAA is enabled on all tiers; high requests 2× MSAA (actual
+sample count is driver-dependent). Repeated opaque geometry/material candidates enable Filament's
+own automatic instancing; Filament decides which primitives can actually batch. Paused native
+transforms are not resubmitted for every camera movement. The CPU fallback reuses its private
+depth, hit and color work buffers and never shares the active hit map with a writing worker.
+
+An imported, locally vetted embedded clip can play its **first** finite, nonzero clip (up to 24h)
+with the existing explicit play/speed/pause/reduced-motion state. The gltfio animator is acquired
+before releasing the original source, and supports updating admitted skinned joints. Multi-clip
+selection, blending, skeleton authoring and arbitrary external animation files are not supported.
+
+For a visible presented exportable stage, the host can call the main-thread-only
+`UniversalSurface.cameraBookmark(exactScene)` and `restoreCamera(exactScene,json)`.
+The compact v1 bookmark contains only projection and seven bounded numeric values (target,
+focus radius, span, yaw, pitch). It contains no pixels, prompt, or model credentials. Stale or
+hidden view, bad projection, out-of-range numbers and incomplete bookmarks are rejected, without a
+partial camera move. Export to bitmap is subject to the same exact presented revision.
+
+The changed APIs compile against real Google Android API 36 and both pinned Filament 1.75.0 AAR
+class jars. Host tests cover bounded camera round trips, rejected poses, primitive reuse hints
+and fallback pixels. These do not establish Android GPU, memory, battery, or device frame timings.

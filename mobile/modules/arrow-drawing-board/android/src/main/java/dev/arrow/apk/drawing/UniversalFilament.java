@@ -13,6 +13,10 @@ final class UniversalFilament implements AutoCloseable {
     private Scene scene; private Camera camera; private IndirectLight ambient;
     private int eye,light;private SwapChain swap; private UbershaderProvider materials;
     private AssetLoader loader;private ResourceLoader resources;private FilamentAsset asset;
+    private Animator clip;
+    private float duration;
+    private double previousTime=Double.NaN;
+    private boolean skin;
     private int[] instances=new int[0]; private int width,height;
     private final double[] eyePosition=new double[3];
     private final Handler handler=new Handler(android.os.Looper.getMainLooper());
@@ -26,12 +30,17 @@ final class UniversalFilament implements AutoCloseable {
         dr.enabled=true;dr.minScale=quality==0?.55f:.72f;dr.maxScale=1;dr.homogeneousScaling=true;view.setDynamicResolutionOptions(dr);
         com.google.android.filament.View.AmbientOcclusionOptions ao=new com.google.android.filament.View.AmbientOcclusionOptions();
         ao.enabled=quality>0;view.setAmbientOcclusionOptions(ao);view.setShadowingEnabled(quality>0);
+        // FXAA remains available on all tiers; avoid an expensive multisample buffer
+        // on constrained devices. Effective MSAA count is driver-dependent.
+        com.google.android.filament.View.MultiSampleAntiAliasingOptions msaa=new com.google.android.filament.View.MultiSampleAntiAliasingOptions();
+        msaa.enabled=quality>=2;msaa.sampleCount=quality>=2?2:1;view.setMultiSampleAntiAliasingOptions(msaa);
+        LightManager.ShadowOptions shadows=new LightManager.ShadowOptions();shadows.mapSize=quality>=2?1024:512;
         light=engine.getEntityManager().create();
         new LightManager.Builder(LightManager.Type.DIRECTIONAL).color(1,.94f,.85f).intensity(92000)
-            .direction(-.55f,-.78f,-.42f).castShadows(quality>0).build(engine,light);scene.addEntity(light);
+            .direction(-.55f,-.78f,-.42f).shadowOptions(shadows).castShadows(quality>0).build(engine,light);scene.addEntity(light);
         ambient=new IndirectLight.Builder().irradiance(1,new float[]{.58f,.68f,.90f}).intensity(23000).build(engine);
         scene.setIndirectLight(ambient);
-        Renderer.ClearOptions clear=new Renderer.ClearOptions();clear.clear=true;clear.setClearColor(.014,.021,.037,1);renderer.setClearOptions(clear);
+        Renderer.ClearOptions clear=new Renderer.ClearOptions();clear.clear=true;clear.clearColor=new double[]{.014,.021,.037,1};renderer.setClearOptions(clear);
         materials=new UbershaderProvider(engine);loader=new AssetLoader(engine,materials,engine.getEntityManager());
         resources=new ResourceLoader(engine);swap=engine.createSwapChain(surface);
     }
@@ -42,6 +51,7 @@ final class UniversalFilament implements AutoCloseable {
         FilamentAsset next=loader.createAsset(buffer);
         if(next==null)throw new IllegalArgumentException("Invalid GLB");
         int[] nextInstances=new int[data.nodes.length];
+        Animator nextClip=null;float nextDuration=0;boolean nextSkin=false;
         try{
             if(next.getResourceUris().length!=0)throw new IllegalArgumentException("Embedded GLB required");
             resources.loadResources(next);
@@ -54,14 +64,28 @@ final class UniversalFilament implements AutoCloseable {
                 Box box=next.getBoundingBox();float[] c=box.getCenter(),h=box.getHalfExtent();
                 double r=Math.hypot(Math.hypot(h[0],h[1]),h[2]);
                 if(!Double.isFinite(r)||r<=0||r>1e6||!Float.isFinite(c[0]+c[1]+c[2]))throw new IllegalArgumentException("asset bounds");
-                System.arraycopy(c,0,data.center,0,3);data.radius=(float)r;
+                System.arraycopy(c,0,data.center,0,3);data.radius=(float)r;data.measuredImportBounds=true;
+                // Obtain animator before releasing the original glTF source. Only an already
+                // locally validated embedded asset can arrive here; stage never resolves URIs.
+                FilamentInstance instance=next.getInstance();
+                Animator a=instance.getAnimator();
+                if(a!=null && a.getAnimationCount()>0) {
+                    float length=a.getAnimationDuration(0);
+                    if(Float.isFinite(length)&&length>0&&length<=86400) {nextClip=a;nextDuration=length;}
+                }
+                nextSkin=instance.getSkinCount()>0;
+                if(nextClip!=null)nextClip.applyAnimation(0,0);
+                if(nextSkin&&a!=null)a.updateBoneMatrices();
             }
             next.releaseSourceData();
         }catch(RuntimeException error){loader.destroyAsset(next);throw error;}
         if(asset!=null){scene.removeEntities(asset.getEntities());loader.destroyAsset(asset);}
-        asset=next;instances=nextInstances;scene.addEntities(asset.getEntities());
+        engine.setAutomaticInstancingEnabled(data.mayInstance);
+        asset=next;instances=nextInstances;clip=nextClip;duration=nextDuration;skin=nextSkin;
+        previousTime=Double.NaN;scene.addEntities(asset.getEntities());
     }
-    boolean frame(long nanos, UniversalPrepared model, UniversalOrbit orbit, boolean ortho){
+    boolean hasImportedClip(){return clip!=null;}
+    boolean frame(long nanos, UniversalPrepared model, UniversalOrbit orbit, boolean ortho,double time){
         double aspect=(double)width/Math.max(height,1),r=model.radius,d=orbit.distance(aspect);
         // World scale is arbitrary; move the near plane in when examining interiors.
         double near=Math.max(.00005,Math.min(d*.035,r*.025));
@@ -69,13 +93,17 @@ final class UniversalFilament implements AutoCloseable {
         if(ortho){double h=orbit.span/Math.min(1,aspect);camera.setProjection(Camera.Projection.ORTHO,-h*aspect,h*aspect,-h,h,near,far);}
         else camera.setProjection(42,aspect,near,far,Camera.Fov.VERTICAL);
         orbit.eye(aspect,eyePosition);camera.lookAt(eyePosition[0],eyePosition[1],eyePosition[2],orbit.x,orbit.y,orbit.z,0,1,0);
-        if(asset!=null&&instances.length==model.nodes.length){
+        if(clip!=null && previousTime!=time){
+            clip.applyAnimation(0,(float)(time%duration));if(skin)clip.updateBoneMatrices();
+        }
+        if(asset!=null&&model.hasAnimation&&previousTime!=time&&instances.length==model.nodes.length){
             TransformManager tm=engine.getTransformManager();
             tm.openLocalTransformTransaction();
             for(int i=0;i<instances.length;i++)if(instances[i]!=0&&model.nodes[i].animated)
                 tm.setTransform(instances[i],model.nodes[i].local);
             tm.commitLocalTransformTransaction();
         }
+        previousTime=time;
         if(!renderer.beginFrame(swap,nanos))return false;
         try{renderer.setPresentationTime(nanos);renderer.render(view);}finally{renderer.endFrame();}
         return true;
@@ -90,7 +118,7 @@ final class UniversalFilament implements AutoCloseable {
         });
     }
     public void close(){
-        if(engine==null)return;
+        if(engine==null)return;clip=null;duration=0;skin=false;
         if(asset!=null){scene.removeEntities(asset.getEntities());loader.destroyAsset(asset);asset=null;}
         if(resources!=null){resources.destroy();resources=null;}
         if(loader!=null){loader.destroy();loader=null;}

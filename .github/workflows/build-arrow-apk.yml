@@ -16,7 +16,7 @@ on:
         default: false
   # Initial feature-branch run needs no change to the default branch.
   push:
-    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d, feature/arrow-3d-production]
 
 permissions:
   contents: read
@@ -113,6 +113,7 @@ jobs:
           printf "\n" >> android/app/proguard-rules.pro
           cat ../scripts/ci/apk-verification.pro >> android/app/proguard-rules.pro
       - name: Bundle release JavaScript and assemble ARM64 APK
+        id: assemble
         working-directory: mobile/android
         run: |
           nano_flags=()
@@ -120,12 +121,15 @@ jobs:
             nano_flags=(-ParrowEnableGeminiNano=true -Pandroid.minSdkVersion=26)
           fi
           printf 'APK profile: %s\n' "$ARROW_APK_PROFILE" | tee "$REPORT_DIR/apk-profile.txt"
-          ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 \
+          bash "$GITHUB_WORKSPACE/scripts/ci/run-gradle-release.sh" "$REPORT_DIR/gradle-release.log" ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 \
             -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs=-Xmx4g \
             -PreactNativeArchitectures=arm64-v8a -ParrowEnableLocalOcr=true \
             -ParrowBundleDevanagari=true -ParrowEnableSettingsInspector=true \
-            "${nano_flags[@]}" :app:assembleRelease 2>&1 | tee "$REPORT_DIR/gradle-release.log"
+            "${nano_flags[@]}" :app:assembleRelease
           grep -F ':app:createBundleReleaseJsAndAssets' "$REPORT_DIR/gradle-release.log"
+      - name: Annotate first Gradle failure without exposing raw log text
+        if: failure() && steps.assemble.outcome == 'failure'
+        run: python3 scripts/ci/gradle-diagnostic.py "$REPORT_DIR/gradle-release.log" "$REPORT_DIR/gradle-diagnostic.json"
       - name: Verify and checksum installable APK
         run: bash scripts/ci/package-arrow-apk.sh "$ARTIFACT_DIR" "$REPORT_DIR"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

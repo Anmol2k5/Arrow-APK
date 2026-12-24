@@ -12,6 +12,17 @@ public final class UniversalOrbitSelfTest {
         o.orbit(0,1e7);check(o.pitch<Math.PI/2);o.pan(8,8,500,400);check(o.x!=11);
         o.frame(1,2,3,1,true);for(int i=0;i<300;i++)o.advance(.016);
         check(!o.moving&&o.x==1&&o.y==2&&o.z==3);o.frame(Double.NaN,0,0,1,false);check(o.x==1);
-        System.out.println("UniversalOrbit camera fitting, zoom, focus and pan passed.");
+        o.orbit(18,7);o.pan(1,2,400,800);o.zoom(1.3);double[] saved=o.bookmark();
+        UniversalOrbit restored=new UniversalOrbit();check(restored.restore(saved));
+        check(java.util.Arrays.equals(saved,restored.bookmark()));check(!restored.moving);
+        check(!restored.restore(null)&&!restored.restore(new double[8]));
+        for(int i=0;i<7;i++){
+            double[] bad=saved.clone();bad[i]=Double.NaN;check(!restored.restore(bad));
+            bad[i]=Double.POSITIVE_INFINITY;check(!restored.restore(bad));
+        }
+        for(double[] bad:new double[][]{{1e11,0,0,1,1,0,0},{0,0,0,0,1,0,0},{0,0,0,1,51,0,0},
+            {0,0,0,1,.024,0,0},{0,0,0,1,1,6.28,0},{0,0,0,1,1,0,1.521}})check(!restored.restore(bad));
+        check(java.util.Arrays.equals(saved,restored.bookmark())); // rejected inputs don't partially move camera
+        System.out.println("UniversalOrbit fitting, zoom, focus, pan, safe bookmark roundtrip and transactional invalid input rejection passed.");
     }
 }

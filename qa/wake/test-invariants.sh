@@ -12,3 +12,7 @@ java -ea -cp "$t" dev.arrow.apk.BuddyPauseTest
 java -ea -cp "$t" dev.arrow.apk.BuddySceneTest
 java -ea -cp "$t" dev.arrow.apk.BuddyPipTicketTest
 java -ea -cp "$t" dev.arrow.apk.BuddyTaskContextTest
+"${jc[@]}" -source 17 -target 17 -d "$t" -cp "$t" "$native/BuddySession.java" "$here/qa/wake/BuddySessionTest.java"
+java -ea -cp "$t" dev.arrow.apk.BuddySessionTest
+"${jc[@]}" -source 17 -target 17 -d "$t" "$here/mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/UniversalCardGeometry.java" "$here/qa/wake/UniversalCardGeometryTest.java"
+java -ea -cp "$t" dev.arrow.apk.drawing.UniversalCardGeometryTest

@@ -14,10 +14,12 @@ android {
   }
 }
 
-// Keep core and gltfio ABI-compatible. SceneView/Compose and a second graphics engine are not needed.
+// Keep core and gltfio ABI-compatible. Filament 1.76+ pulls Kotlin stdlib 2.4,
+// which Expo's Kotlin 2.2 compiler cannot consume. 1.75.0 publishes Java
+// bindings without that dependency; do not suppress metadata checking.
 dependencies {
-  implementation 'com.google.android.filament:filament-android:1.82.0'
-  implementation 'com.google.android.filament:gltfio-android:1.82.0'
+  implementation 'com.google.android.filament:filament-android:1.75.0'
+  implementation 'com.google.android.filament:gltfio-android:1.75.0'
 }
 
 // Both local Expo modules may be assigned generated Gradle names by autolinking.

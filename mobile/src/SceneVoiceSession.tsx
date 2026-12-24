@@ -17,7 +17,7 @@ const voice=supported?requireOptionalNativeModule<Voice>('ArrowLocalAssistantVoi
 const guide=supported?requireOptionalNativeModule<Guide>('ArrowPhoneGuide'):null;
 type Props={
   active:boolean;busy?:boolean;onCommand:(text:string)=>void;onStop:()=>void;
-  beforeListen?:()=>void;
+  beforeListen?:()=>void|Promise<void>;
 };
 /** No microphone on mount, resume, blur recovery or incoming scene route. */
 export function SceneVoiceSession(props:Props){
@@ -61,9 +61,21 @@ export function SceneVoiceSession(props:Props){
         return;
       }
       if(!valid())return;
-      current.current.beforeListen?.();
-      // Let the active narrator acknowledge interrupt before starting a distinct native mic owner.
-      if(current.current.busy){set({phase:'ended',turn:0,notice:'Speech or generation paused. Tap Talk when ready.'});return;}
+      // This one tap may interrupt TTS; there is no hot microphone while narration runs.
+      // Wait for native voice ownership release AND the current scene's React busy flag.
+      let timeout:ReturnType<typeof setTimeout>|undefined;
+      const deadline=performance.now()+900;
+      try{
+        const stopped=await Promise.race([
+          Promise.resolve(current.current.beforeListen?.()).then(()=>true),
+          new Promise<false>(r=>{timeout=setTimeout(()=>r(false),900);}),
+        ]);
+        if(!valid())return;
+        if(!stopped){set({phase:'ended',turn:0,notice:'Narrator did not release audio in time. Tap again.'});return;}
+        while(valid()&&current.current.busy&&performance.now()<deadline)await new Promise(r=>setTimeout(r,20));
+      }finally{if(timeout!==undefined)clearTimeout(timeout);}
+      if(!valid())return;
+      if(current.current.busy){set({phase:'ended',turn:0,notice:'Voice is still busy. Tap Talk when ready.'});return;}
       loop.current!.start();
     }catch{if(valid())set({phase:'ended',turn:0,notice:'Offline voice is unavailable.'});}
     finally{if(tag===session.current){locked.current=false;if(mounted.current)check(false);}}

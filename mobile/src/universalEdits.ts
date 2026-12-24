@@ -1,5 +1,6 @@
-import {palette, publicSceneText, validateScene, sceneBudgets, universalShapes, type UniversalScene,type UniversalNode,type Vec3} from './universalScene.ts';
-type Snapshot={scene:UniversalScene;selection?:string;explodedBase?:Record<string,Vec3>};
+import {palette, publicSceneText, validateScene, sceneBudgets, universalShapes, universalFinishes, type UniversalScene,type UniversalNode,type Vec3} from './universalScene.ts';
+type PaintChange={id:string;before:string;after:string};
+type Snapshot={scene:UniversalScene;selection?:string;explodedBase?:Record<string,Vec3>;paint?:PaintChange[]};
 export type SceneHistory={budget:number;scene:UniversalScene;selection?:string;original:UniversalScene;past:Snapshot[];future:Snapshot[];explodedBase?:Record<string,Vec3>};
 export type EditResult={history:SceneHistory;kind:'edited'|'focus'|'clarify'|'unknown';message:string;targetId?:string};
 const paints:Record<string,string>={...palette,grey:palette.gray,black:'#15181C',silver:'#B9C0C8',orange:'#F38640',yellow:'#FFD84A',pink:'#EE9DCB',brown:'#A36742',neela:palette.blue,nila:palette.blue,'नीला':palette.blue,laal:palette.red,lal:palette.red,'लाल':palette.red,hara:palette.green,'हरा':palette.green};
@@ -48,11 +49,27 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
   const out=(kind:EditResult['kind'],message:string):EditResult=>({history:h,kind,message});
   if(!publicSceneText(raw,180))return out('unknown','Unrecognized scene command.');
   let command=norm(raw);const nodes=h.scene.nodes;
+  command=command.replace(/^make (.+) spin$/,'spin $1').replace(/^slow it down$/,'slow down')
+    .replace(/^show me inside$/,'show me inside it').replace(/^show all (?:components|parts) separately$/,'explode assembly')
+    .replace(/^put everything back together$/,'reassemble');
+  if(/^(?:undo|revert) (?:the |last )?(?:colour|color|paint)(?: change)?$/.test(command)){
+    // Invert only a recorded paint transaction: keep later geometry edits, visibility,
+    // teaching steps and camera. Never resurrect a deleted object or clobber a newer colour.
+    for(let i=h.past.length-1;i>=0;i--){
+      const edits=h.past[i].paint;if(!edits?.length)continue;
+      const current=new Map(nodes.map(n=>[n.id,n] as const));
+      if(edits.every(e=>current.get(e.id)?.color===e.before))continue;
+      if(edits.some(e=>current.get(e.id)?.color!==e.after))return out('clarify','That colour edit no longer matches the current parts. Nothing changed.');
+      const revert=new Map(edits.map(e=>[e.id,e.before] as const));
+      return transact(h,{...h.scene,nodes:nodes.map(n=>revert.has(n.id)?{...n,color:revert.get(n.id)!}:n)},[],'Reverted the previous colour change; later edits were kept.');
+    }
+    return out('clarify','No reversible colour change remains in this history.');
+  }
   if(/^(?:undo(?: that)?|wapas karo|वापस करो)$/.test(command)){
-    const s=h.past.at(-1);return s?{kind:'edited',message:'Undone.',history:{...h,...s,past:h.past.slice(0,-1),future:[...h.future,snap(h)]}}:out('clarify','Nothing to undo.');
+    const s=h.past.at(-1);return s?{kind:'edited',message:'Undone.',history:{...h,...s,past:h.past.slice(0,-1),future:[...h.future,{...snap(h),paint:s.paint}]}}:out('clarify','Nothing to undo.');
   }
   if(/^(?:redo(?: that)?|dobara karo|दोबारा करो)$/.test(command)){
-    const s=h.future.at(-1);return s?{kind:'edited',message:'Redone.',history:{...h,...s,past:[...h.past,snap(h)],future:h.future.slice(0,-1)}}:out('clarify','Nothing to redo.');
+    const s=h.future.at(-1);return s?{kind:'edited',message:'Redone.',history:{...h,...s,past:[...h.past,{...snap(h),paint:s.paint}],future:h.future.slice(0,-1)}}:out('clarify','Nothing to redo.');
   }
   if(/^(?:restore original(?: scene| model)?|reset (?:model|scene))$/.test(command)){
     const r=transact(h,h.original,[],'Original model restored.');if(r.kind==='edited')r.history.explodedBase=undefined;return r;
@@ -91,7 +108,9 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
       position:[x,p?(p.scale[1]+size)*.5:0,0],scale:[size,size,size],rotation:[0,0,0],...(p?{parentId:p.id}:{})};
     return transact(h,{...h.scene,nodes:[...nodes,next]},[next.id],'Added '+next.name+'.');
   }
-  if((m=/^(?:make|paint|colour|color) (.+?) (#[0-9a-f]{6}|[a-z\p{L}\p{M}]+)$/u.exec(command))){
+  if((m=/^(?:give|apply to) (.+?) (?:a |an )?(paint|alloy|copper|rubber|glass|matte) finish$/.exec(command))){q=m[1];op='finish';arg=m[2];}
+  else if((m=/^set (.+?) to (\d{1,3}) turns$/.exec(command))){q=m[1];op='turnCount';amount=Number(m[2]);}
+  else if((m=/^(?:make|paint|colour|color) (.+?) (#[0-9a-f]{6}|[a-z\p{L}\p{M}]+)$/u.exec(command))){
     q=m[1];arg=m[2];op=(paints[arg]||/^#[0-9a-f]{6}$/.test(arg))?'paint':arg==='transparent'||arg==='opaque'?'opacity':arg==='bigger'||arg==='larger'||arg==='smaller'?'resize':'';
   } else if((m=/^(?:show me inside|show inside|inspect inside) (.+)$/.exec(command))){q=m[1];op='inside';}
   else if((m=/^(?:(?:zoom in|focus|zoom) (?:on |into )?|select )(.+)$/.exec(command))){q=m[1];op='focus';}
@@ -117,6 +136,7 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
   if(res.ambiguous)return out('clarify','Which component? Choose its name in the parts list.');
   if(!res.ids.length)return out('clarify','I couldn’t find that component in this model.');
   const ids=new Set(res.ids);
+  if(op==='turnCount'&&(amount<1||amount>200||nodes.some(n=>ids.has(n.id)&&n.shape!=='spring')))return out('clarify','Choose spring geometry and 1–200 turns.');
   if((op==='focus'||op==='inside')&&ids.size!==1)return out('clarify','Choose one component to inspect.');
   if(op==='focus')return {kind:'focus',message:'Focused component.',targetId:res.ids[0],history:{...h,selection:res.ids[0]}};
   if(op==='remove'||op==='delete'){
@@ -145,6 +165,8 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
     if(op==='isolate')return {...n,visible:ids.has(n.id)};
     if(!ids.has(n.id))return n;
     switch(op){
+      case 'finish':return {...n,finish:universalFinishes.find(f=>f===arg)!};
+      case 'turnCount':return {...n,turns:amount};
       case 'paint':return {...n,color:paints[arg]??arg.toUpperCase()};
       case 'opacity':return {...n,opacity:arg==='transparent'?.25:1};
       case 'inside':return {...n,opacity:.22,visible:true};
@@ -155,14 +177,25 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
       case 'turn':{const r=[...n.rotation] as Vec3;r[axis]=(r[axis]+amount)%360;return {...n,rotation:r};}
       case 'translate':{const p=[...n.position] as Vec3;p[axis]+=amount;return {...n,position:p};}
       case 'scaleBy':return {...n,scale:n.scale.map(v=>v*amount) as Vec3};
-      case 'replace':return {...n,shape:universalShapes.find(s=>s===arg)!};
-      case 'animate':case 'spin':return {...n,spin:[0,60,0] as Vec3};
+      case 'replace':{
+        const next={...n,shape:universalShapes.find(s=>s===arg)!};
+        // The optional turn count belongs only to spring geometry (newer v1
+        // codecs). Preserve all unrelated material/semantic metadata on edits.
+        if(next.shape!=='spring'&&'turns' in next)delete next.turns;
+        return next;
+      }
+      case 'animate':case 'spin':return {...n,spin:n.spin?.some(x=>x!==0)?n.spin:[0,60,0] as Vec3};
       case 'still':case 'stop animation':return {...n,spin:[0,0,0] as Vec3};
       case 'slow down':case 'speed up':return n.spin?{...n,spin:n.spin.map(v=>Math.max(-720,Math.min(720,v*(op==='slow down'?.5:2)))) as Vec3}:n;
       default:return n;
     }
   });
   const result=transact(h,{...h.scene,nodes:changed},res.ids,'Updated model.');
+  if(op==='paint'&&result.kind==='edited'){
+    const after=new Map(result.history.scene.nodes.map(n=>[n.id,n.color] as const));
+    const diff=nodes.filter(n=>after.get(n.id)!==n.color).map(n=>({id:n.id,before:n.color,after:after.get(n.id)!}));
+    if(diff.length)result.history.past[result.history.past.length-1].paint=diff;
+  }
   if(op==='inside'&&result.kind==='edited')result.targetId=res.ids[0];
   return result;
 }

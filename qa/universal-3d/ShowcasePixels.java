@@ -46,6 +46,9 @@ public final class ShowcasePixels {
             g.drawString(scene.nodes.length+" scene parts",x,y+n+39);
             byte[] glb=UniversalGlb.encodeForExport(raw,1);
             Files.write(dest.resolve(id+".glb"),glb);
+            // Round-trip every displayed model through the exact guarded Android picker ingress.
+            UniversalAssetGuard.Verified reopened=UniversalAssetGuard.inspect(glb);
+            check(reopened.meshes>0&&reopened.triangles>0&&UniversalAssetGuard.inspect(reopened.glb).triangles==reopened.triangles,id+" export round-trip failed");
             System.out.printf("Host CPU fallback %-12s nodes=%3d coveredPixels=%5d colors=%4d exportedGlbBytes=%d%n",id,scene.nodes.length,seen,colors.size(),glb.length);
         }
         g.dispose();

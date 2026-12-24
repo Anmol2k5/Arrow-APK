@@ -13,6 +13,17 @@ public final class UniversalOrbit {
         moving=smooth;
         if(!moving){x=tx;y=ty;z=tz;span=ts;}
     }
+    /** Numbers only: never a screen, source recipe, account, or asset handle. */
+    double[] bookmark(){ return new double[]{x,y,z,radius,span,yaw,pitch}; }
+    boolean restore(double[] v){
+        if(v==null||v.length!=7)return false;
+        for(double c:v)if(!Double.isFinite(c))return false;
+        if(Math.abs(v[0])>1e7||Math.abs(v[1])>1e7||Math.abs(v[2])>1e7||
+            v[3]<.0005||v[3]>1e6||v[4]<v[3]*.025||v[4]>v[3]*50||
+            Math.abs(v[5])>Math.PI||Math.abs(v[6])>1.52)return false;
+        x=tx=v[0];y=ty=v[1];z=tz=v[2];radius=v[3];span=ts=v[4];yaw=v[5];pitch=v[6];
+        moving=false;return true;
+    }
     void orbit(double dx,double dy){yaw=Math.IEEEremainder(yaw-dx*.008,2*Math.PI);pitch=Math.max(-1.52,Math.min(1.52,pitch+dy*.008));}
     void pan(double dx,double dy,int w,int h){
         moving=false; double gain=2*span/Math.max(1,Math.min(w,h));
