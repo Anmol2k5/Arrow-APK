@@ -117,7 +117,97 @@ private class SearchNative(val alias: String, val duplicate: Boolean = false): A
     }
 }
 
+/** Unknown app layout. Only the screen and model are fixtures; policy and proof run in production code. */
+private class ListScenario(private val mode:String):AgentBrain.Model {
+    val pkg="dev.arrow.catalog"
+    val session="list-session"
+    var now=500L
+    val policy=DeviceActionPolicy { now }
+    val frame=P.Box(0,0,360,800)
+    var prompts=0
+    var reviews=0
+    var reads=0
+    var moved=false
+    var selected=false
+    lateinit var current:DeviceObservation
+    init { check(policy.startFromNativeUser(session,pkg)) }
+
+    private fun scan():DeviceObservation {
+        val list=P.Node("r/0","android.widget.ScrollView","list",frame,listOf("Private schedule"),
+            forward=true,backward=true)
+        val shift=if(!moved)0 else if(mode in setOf("wrong-way","backward"))40 else -40
+        val nodes=mutableListOf(list)
+        if(mode=="loading" && reads++==0 || mode=="stuck")
+            nodes+=P.Node("r/9","android.widget.ProgressBar","progress",frame,listOf("Loading"))
+
+        for((i,label) in listOf("Overview","Details","Hidden name").withIndex()){
+            val y=120+i*110+shift
+            nodes+=P.Node("r/0/$i","TextView","title",P.Box(10,y,320,y+80),
+                listOf(if(mode=="missing-anchor" && i==1)"Personal item" else label))
+        }
+        if(mode=="two-lists")nodes+=list.copy(path="r/1")
+        if(moved && mode!="still-hidden" || mode=="duplicate"){
+            val tab=P.Node("r/0/3","Button","photos",P.Box(10,540,320,620),listOf("फोटो"),tap=true,selected=selected)
+            nodes+=tab
+            if(mode=="duplicate")nodes+=tab.copy(path="r/0/4",labels=listOf("Photos"))
+        }
+        current=checkNotNull(DeviceScreenProjection.snapshot(P.Page(pkg,7,frame,nodes,++now)))
+        return current
+    }
+    override fun choose(prompt:String):String {
+        prompts++
+        check("Private schedule" !in prompt && "Hidden name" !in prompt && "Overview" !in prompt)
+        val options=JSONObject(prompt.substringAfter("Data:\n")).getJSONArray("choices")
+        if(moved){
+            check(options.length()==1 && options.getJSONObject(0).getString("label")=="Photos")
+            return """{"choice":1}"""
+        }
+        check(options.length()==2 && options.getJSONObject(0).getString("tool")=="FORWARD" &&
+            options.getJSONObject(1).getString("tool")=="BACKWARD")
+        if(mode=="backward") return """{"choice":2}"""
+        if(mode=="stale")moved=true
+        return """{"choice":1}"""
+    }
+    override fun cancel(){}
+    fun run():AgentBrain.Result {
+        val adapter=DeviceBrain(session,pkg,"Photos",{session to scan()}){ request->
+            reviews++
+            val before=current
+            val ticket=checkNotNull(policy.stage(request,before).ticket)
+            val fresh=scan()
+            check(policy.approveFromNativeUser(ticket,request,fresh))
+            val lease=checkNotNull(policy.consume(ticket,request,fresh))
+            val started=now
+            if(moved){
+                check(request.type==DeviceActionType.TAP && request.expected?.selectedElement=="फोटो")
+                selected=true
+            }else{
+                check(request.type==if(mode=="backward")DeviceActionType.SCROLL_BACKWARD else DeviceActionType.SCROLL_FORWARD)
+                moved=true
+            }
+            val after=scan()
+            policy.finish(lease)
+            DeviceActionVerifier.verify(request,before,after,true,started,now){false}
+        }
+        return AgentBrain(adapter,this,{now}).turn(adapter.goal)
+    }
+}
+
 fun main() {
+    check(DeviceBrain.spoken("Photos kholo")=="Photos" && DeviceBrain.spoken("संगीत खोलो")=="Music")
+    for(mode in listOf("normal","loading","stuck","backward","stale","two-lists","duplicate","missing-anchor","wrong-way","still-hidden")){
+        val list=ListScenario(mode)
+        val result=list.run()
+        when(mode){
+            "stuck" -> check(result==AgentBrain.Result.BLOCKED && list.reviews==0 && list.prompts==0)
+            "normal","loading","backward" -> check(result==AgentBrain.Result.COMPLETE && list.reviews==2 && list.selected)
+            "stale" -> check(result==AgentBrain.Result.COMPLETE && list.reviews==1 && list.selected)
+            "wrong-way" -> check(result==AgentBrain.Result.UNVERIFIED && list.reviews==1)
+            "still-hidden" -> check(result==AgentBrain.Result.CLARIFY && list.reviews==1)
+            else -> check(result==AgentBrain.Result.CLARIFY && list.reviews==0 && list.prompts==0)
+        }
+    }
+
     val memory=DeviceBrain.Destinations()
     val grant=Any()
     memory.verified("a",grant,"Library",10)

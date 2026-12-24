@@ -490,7 +490,7 @@ class PhoneAgentService : AccessibilityService() {
         val run=plan ?: return
         run.cancelReview()
         if (navigation != null) {
-            page("${navigationGoal ?: "Selected goal"} · $navigationProofs verified steps. Checking the next step. No new tap will run without approval.",
+            page("${navigationGoal ?: "Selected goal"} · $navigationProofs verified steps. Checking the next step. Each tap or scroll needs approval.",
                 ArrowIslandSessions.Phase.PLANNING)
             option("Cancel navigation"){stopNavigation();discover()}
             return
@@ -1005,7 +1005,7 @@ class PhoneAgentService : AccessibilityService() {
         if (!canNavigate() || destination !in DeviceBrain.goals) return
         val selection = PhonePlanning.selection() ?: return
         val shown = now()
-        val id = page("Find $destination with ChatGPT (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Each tap needs approval.")
+        val id = page("Find $destination with ChatGPT (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Approve each tap or scroll. Up to one list scroll.")
         option("Allow this goal"){
             if(now()-shown !in 0L until 12_000L) discover("Consent expired. ")
             else startNavigation(destination,selection)

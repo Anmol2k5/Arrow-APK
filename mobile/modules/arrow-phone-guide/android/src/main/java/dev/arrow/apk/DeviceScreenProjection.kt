@@ -19,7 +19,7 @@ internal object DeviceScreenProjection {
         "Navigate up|Menu|Open menu|More options|Next|Previous|Play|Pause|Library|Gallery|Albums|"+
         "Photos|Videos|Camera|Switch camera|Filters|Browse|Browse books|Explore|History|List|Scroll|"+
         "Settings|Profile|Books|Catalog|Details|Overview|Downloads|Trending|Music|Playing|Paused|Loading|Playback|"+
-        "खोज|खोजें|सर्च|होम|वापस|मेन्यू|आगे|पीछे|लाइब्रेरी|प्ले|पॉज़").split('|').associateBy { it.lowercase(Locale.ROOT) }
+        "खोज|खोजें|सर्च|होम|वापस|मेन्यू|आगे|पीछे|लाइब्रेरी|वीडियो|एल्बम|फ़ोटो|फोटो|संगीत|एक्सप्लोर|ट्रेंडिंग|प्ले|पॉज़").split('|').associateBy { it.lowercase(Locale.ROOT) }
     private val idParts=("search box field bar input query action btn button home back up menu more options next previous play pause library "+
         "gallery albums photos videos camera switch filters browse books explore history list scroll settings profile tab toolbar "+
         "icon item result results container recycler view dropdown checkbox toggle title header details overview catalog music playback media player state status seek progress control").split(' ').toSet()

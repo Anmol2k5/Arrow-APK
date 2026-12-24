@@ -27,3 +27,11 @@ Reviewed navigation keeps the last two distinct verified public destination name
 ## Integration notes
 
 The change builds on main c580823. When combining the Voice Buddy branch, keep the new task routing after the final transcript and permission checks, before the generic multi-app parser. Preserve the session cleanup, BuddyTaskContextTest in the wake suite and BuddyPipelineTest in the native policy suite. The universal renderer and its build configuration are unchanged.
+
+## Reviewed list navigation
+
+In a selected app's Assist discovery session, try “Open Photos tab”, “Explore kholo” or “संगीत खोलो”. The planner can also propose Trending. The normal model selection and goal approval still apply.
+
+If the tab is off screen, Arrow can offer one scroll in a single accessible list. At least two distinct, recognizable rows must be available as reference points. Their text stays local. Each proposed action goes through native review. A scroll is verified only when two rows move together in the requested direction. The planner reads the result again before selecting any revealed tab. Ambiguous lists, protected views, wrong-way movement and repeated scrolling are not accepted.
+
+Arrow waits briefly for explicit loading indicators. It stops if loading persists, the app changes or the screen becomes unsafe. Changing direction, browsing long lists, choosing arbitrary controls and icon-only navigation remain manual.

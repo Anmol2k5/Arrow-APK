@@ -42,13 +42,15 @@ internal class DeviceBrain(
     }
 
     companion object {
-        val goals = listOf("Search","Library","Videos","Albums","Downloads")
         private val intermediate = setOf("Menu","Open menu","More options","Browse","Browse books","Explore","Library","Gallery")
         // Only exact public vocabulary. Never map arbitrary user text or observed private strings.
-        private val keywords = mapOf(
+        private val keywords = linkedMapOf(
             "Search" to listOf("search","search field","search box","सर्च","खोज"),
             "Library" to listOf("library","लाइब्रेरी"), "Videos" to listOf("videos","वीडियो"),
-            "Albums" to listOf("albums","एल्बम"), "Downloads" to listOf("downloads","डाउनलोड"))
+            "Albums" to listOf("albums","एल्बम"), "Downloads" to listOf("downloads","डाउनलोड"),
+            "Photos" to listOf("photos","फ़ोटो","फोटो"), "Music" to listOf("music","संगीत"),
+            "Explore" to listOf("explore","एक्सप्लोर"), "Trending" to listOf("trending","ट्रेंडिंग"))
+        val goals = keywords.keys.toList()
         fun spoken(phrase: String): String? {
             if (phrase.length !in 1..80 || phrase.any(Char::isISOControl)) return null
             val s = phrase.trim().lowercase(java.util.Locale.ROOT).replace(Regex(" +"), " ")
@@ -59,9 +61,8 @@ internal class DeviceBrain(
         }
         private fun meaning(label: String) = when(label) {
             "Search button", "Search field", "Search box", "Search bar", "सर्च", "खोज", "खोजें" -> "Search"
-            "लाइब्रेरी" -> "Library"
             "मेन्यू", "Open menu" -> "Menu"
-            else -> label
+            else -> keywords.entries.firstOrNull { label.lowercase(java.util.Locale.ROOT) in it.value }?.key ?: label
         }
     }
 
@@ -72,11 +73,30 @@ internal class DeviceBrain(
     private var last: DeviceObservation? = null
     private var lastVerified: AgentBrain.Request? = null
     private var attempts = 0
+    private var scrolled = false
     private val liveReads = mutableSetOf<String>() // bounded by the short goal budget; receipt IDs never leave native
     private var newestRead = -1L
 
     override fun cancel(session: String) { cancelled = true }
+    // Runs on the planner worker. A visible loading indicator can leave stale controls
+    // underneath it. Spend at most four short waits per goal without sending a model request.
+    private var waits=0
     private fun current(): DeviceObservation? {
+        val first=sample() ?: return null
+        var page=first
+        while(page.elements.any { it.visible && (it.role=="progress" || it.className=="android.widget.ProgressBar") &&
+                (it.label=="Loading" || it.description=="Loading") }){
+            if(cancelled || waits++>=4)return null
+            try { Thread.sleep(200) } catch(_:InterruptedException){
+                Thread.currentThread().interrupt()
+                return null
+            }
+            page=sample() ?: return null
+            if(page.windowId!=first.windowId || page.bounds!=first.bounds || page.rotation!=first.rotation)return null
+        }
+        return page
+    }
+    private fun sample(): DeviceObservation? {
         if (cancelled) return null
         val (session, page) = read() ?: return null
         if (cancelled || session != engineSession || page.packageName != pkg || page.protected ||
@@ -102,14 +122,37 @@ internal class DeviceBrain(
             else matching.singleOrNull()?.takeIf { it.selected && !it.editable && it.checked == null && it.role == "button" }
     }
     private fun reached(page: DeviceObservation) = achievedTarget(page) != null
-    private fun buttons(page: DeviceObservation): List<DeviceElement> {
+    private data class Candidate(val element:DeviceElement, val type:DeviceActionType,
+                                 val tool:AgentBrain.Tool, val label:String) {
+        val key get() = element.id + "/" + type.name
+    }
+
+    private fun candidates(page: DeviceObservation): List<Candidate> {
         if (page.keyboardVisible || reached(page)) return emptyList()
         val controls = eligible(page)
+        val direct = controls.any { meaning(it.label) == destination }
         val taps = controls.filter { it.clickable && !it.selected && !it.editable && it.checked == null &&
-            "TAP" in it.actions && it.label.isNotBlank() && it.id.startsWith(page.id+":") &&
-            controls.count { other -> meaning(other.label) == meaning(it.label) } == 1 }
-        return if (controls.any { meaning(it.label) == destination }) taps.filter { meaning(it.label) == destination }
-            else taps.filter { meaning(it.label) in intermediate }
+            "TAP" in it.actions && it.label.isNotBlank() &&
+            (if (direct) meaning(it.label)==destination else meaning(it.label) in intermediate) &&
+            controls.count { other -> meaning(other.label) == meaning(it.label) } == 1
+        }.map { Candidate(it,DeviceActionType.TAP,AgentBrain.Tool.TAP,meaning(it.label)) }
+        // Never scroll away from a visible or ambiguous goal. Reserve one decision for its selection.
+        if (direct || scrolled || attempts>=2) return taps
+        val list=controls.singleOrNull { it.scrollable } ?: return taps
+        if (list.editable || list.checked!=null || list.clickable || list.role!="list" ||
+            list.className=="android.widget.HorizontalScrollView") return taps
+        // Mirror the directional verifier's minimum evidence. Row text stays on the device.
+        val rows=controls.filter { it.parentId==list.id && it.id in list.childIds &&
+            !it.editable && !it.scrollable && it.bounds.overlaps(list.bounds) && it.label.isNotBlank() }
+        val unique=rows.filter { row -> rows.count { it.label==row.label }==1 }
+        if (unique.none { top -> unique.any { bottom -> top.bounds.bottom<=bottom.bounds.top } }) return taps
+        return buildList {
+            addAll(taps)
+            if ("SCROLL_FORWARD" in list.actions)
+                add(Candidate(list,DeviceActionType.SCROLL_FORWARD,AgentBrain.Tool.FORWARD,"Scroll list down"))
+            if ("SCROLL_BACKWARD" in list.actions)
+                add(Candidate(list,DeviceActionType.SCROLL_BACKWARD,AgentBrain.Tool.BACKWARD,"Scroll list up"))
+        }
     }
     override fun observe(session: String, goal: String): AgentBrain.Frame? {
         if (goal != this.goal || owner?.let { it != session } == true) return null
@@ -117,8 +160,8 @@ internal class DeviceBrain(
         val page = current() ?: return null
         if (attempts >= 3 && !reached(page)) return null
         last = page
-        return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,buttons(page).map {
-            AgentBrain.Option(it.id,AgentBrain.Tool.TAP,meaning(it.label))
+        return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,candidates(page).map {
+            AgentBrain.Option(it.key,it.tool,it.label)
         }, destinationObserved = reached(page))
     }
 
@@ -129,21 +172,23 @@ internal class DeviceBrain(
         lastVerified = null
         if (cancelled || request.session != owner || request.observation != old.id || ++attempts > 3)
             return receipt(AgentBrain.Outcome.BLOCKED)
-        val selected = buttons(old).singleOrNull { it.id == request.key } ?: return receipt(AgentBrain.Outcome.BLOCKED)
+        val choice = candidates(old).singleOrNull { it.key == request.key } ?: return receipt(AgentBrain.Outcome.BLOCKED)
+        val selected = choice.element
         // Inference can outlive the native review TTL. Bind to a fresh equivalent control or replan.
         val fresh = current() ?: return receipt(AgentBrain.Outcome.BLOCKED)
-        val button = buttons(fresh).singleOrNull { it.label == selected.label }
+        val button = candidates(fresh).singleOrNull { it.type == choice.type && it.element.label == selected.label }?.element
         if (button == null || old.windowId != fresh.windowId || old.fingerprint != fresh.fingerprint ||
             old.rotation != fresh.rotation || old.bounds != fresh.bounds || button.bounds != selected.bounds ||
             button.resourceId != selected.resourceId || button.role != selected.role)
             return receipt(AgentBrain.Outcome.STALE_OBSERVATION)
         val expected = when {
+            choice.type!=DeviceActionType.TAP -> DeviceExpected(screenChanged=true)
             meaning(button.label) != destination -> DeviceExpected(elementLabel=destination)
             destination == "Search" -> DeviceExpected(keyboardVisible=true)
             else -> DeviceExpected(selectedElement=button.label)
         }
         val action = DeviceActionRequest(sessionId=engineSession,actionId=request.action,observationId=fresh.id,
-            targetPackage=pkg,type=DeviceActionType.TAP,targetElementId=button.id,expected=expected)
+            targetPackage=pkg,type=choice.type,targetElementId=button.id,expected=expected)
         val result = review(action) ?: return receipt(AgentBrain.Outcome.BLOCKED)
         if (cancelled) return receipt(AgentBrain.Outcome.CANCELLED)
         if (result.sessionId != engineSession || result.actionId != request.action ||
@@ -163,6 +208,7 @@ internal class DeviceBrain(
         if (result.beforeObservationId != fresh.id || !result.executed || !result.verified ||
             result.status != DeviceStatus.VERIFIED || afterId.isNullOrBlank() || !liveReads.add(afterId))
             return receipt(AgentBrain.Outcome.EXECUTED_UNVERIFIED)
+        if(choice.type!=DeviceActionType.TAP)scrolled=true
         lastVerified = request
         return receipt(AgentBrain.Outcome.VERIFIED)
     }
