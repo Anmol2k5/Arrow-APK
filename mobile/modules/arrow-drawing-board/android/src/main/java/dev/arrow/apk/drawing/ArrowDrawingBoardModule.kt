@@ -109,7 +109,7 @@ class ArrowDrawingBoardView(context: Context, appContext: AppContext) : ExpoView
       val frame = pending ?: return
       pending = null
       val fields = frame.split(',')
-      if (fields.size != 5 || fields[0] !in listOf("cube","water","piston")) return
+      if (fields.size != 5 || fields[0] !in listOf("cube","water","piston","gears","spring")) return
       val values = fields.drop(1).map { it.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return }
       running = true
       worker.execute {

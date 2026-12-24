@@ -6,10 +6,12 @@ import {TeachButton} from './TeachingControls';
 import {AssistantVoice} from './AssistantVoice';
 import {useSketchForeground} from './SketchForeground';
 import {useIslandActivity} from './ActivityIsland';
-import {advance3D,initial3D,modelFrame,orbit,speak3D} from './scene3d';
+import {advance3D,initial3D,mechanism,step3D,modelFrame,orbit,speak3D} from './scene3d';
 
 const subjects={
   piston:['Piston','The crank turns. The connecting rod keeps its length as the piston slides up and down.'],
+  gears:['Gears','Follow the white dots. The gold gear has 12 teeth. The blue one has 24 and turns half as fast in the opposite direction.'],
+  spring:['Spring','The top plate compresses the spring. Watch the gaps between the six coils shrink and expand.'],
   water:['Water','Two hydrogen atoms flank the red oxygen atom at an angle of 104.5°.'],
   cube:['Cube','Six square faces meet along twelve edges. Three faces share each corner.']
 } as const;
@@ -54,7 +56,7 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
       <TeachButton label="Reset view" onPress={()=>set(initial3D(scene.model))}/>
     </View>
     <View style={row}>
-      {(['piston','water','cube'] as const).map(id=><TeachButton key={id} label={subjects[id][0]}
+      {(['piston','gears','spring','water','cube'] as const).map(id=><TeachButton key={id} label={subjects[id][0]}
         selected={scene.model===id} onPress={()=>{set(initial3D(id));say('');}}/>)}
     </View>
     <View style={{width:'100%',aspectRatio:1,borderRadius:18,overflow:'hidden',backgroundColor:'#101A30'}}
@@ -67,12 +69,13 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
     <Text style={{color:c.muted}}>Drag to rotate · Pinch to zoom</Text>
     <View style={row}>
       {!reduced&&<TeachButton primary label={running?'Pause':'Play'} onPress={()=>set(s=>({...s,playing:!s.playing}))}/>}
+      {mechanism(scene.model)&&<TeachButton label="Next step" onPress={()=>set(step3D)}/>}
       <TeachButton label="Rotate left" onPress={()=>set(s=>orbit(s,-Math.PI/4,0))}/>
       <TeachButton label="Rotate right" onPress={()=>set(s=>orbit(s,Math.PI/4,0))}/>
       <TeachButton label="Zoom in" onPress={()=>set(s=>orbit(s,0,0,1.25))}/>
       <TeachButton label="Zoom out" onPress={()=>set(s=>orbit(s,0,0,.8))}/>
     </View>
-    <Text style={{color:c.muted}}>Try “show water molecule” or “बड़ा करो”.</Text>
+    <Text style={{color:c.muted}}>Try “show gears”, “next step” or “स्प्रिंग दिखाओ”.</Text>
     <AssistantVoice active={fg.ready} reply="" dictationOnly onTranscript={text=>{
       if(!fg.owns())return;
       const next=speak3D(scene,text);

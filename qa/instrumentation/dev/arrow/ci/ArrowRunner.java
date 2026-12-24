@@ -56,6 +56,10 @@ public final class ArrowRunner extends Instrumentation {
             awaitVisible("Open Sketch Studio", true, true);
             awaitVisible("Canvas 3D", true, true);
             stage = "CANVAS_3D_MODEL";
+            awaitVisible("Gears", true, true);
+            awaitVisible("Next step", true, true);
+            awaitVisible("Spring", true, true);
+            awaitVisible("The top plate compresses the spring. Watch the gaps between the six coils shrink and expand.", false, true);
             awaitVisible("Water", true, true);
             awaitVisible("Two hydrogen atoms flank the red oxygen atom at an angle of 104.5°.", false, true);
             stage = "CANVAS_3D_CAMERA";

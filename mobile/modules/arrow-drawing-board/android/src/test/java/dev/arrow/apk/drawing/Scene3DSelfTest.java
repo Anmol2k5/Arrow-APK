@@ -10,16 +10,18 @@ public class Scene3DSelfTest {
         Scene3D engine=new Scene3D();
         for(int i=0;i<=360;i++){
             double a=Math.toRadians(i);
+            assert Math.abs(Scene3D.drivenAngle(a)-Scene3D.drivenAngle(0)+a/2)<1e-9;
+            assert Scene3D.springHeight(a)>6*.19;
             double dx=Scene3D.R*Math.sin(a),dy=Scene3D.pistonHeight(a)-Scene3D.BASE-Scene3D.R*Math.cos(a);
             assert Math.abs(Math.hypot(dx,dy)-Scene3D.L)<1e-9;
         }
-        for(String model:new String[]{"cube","piston","water"}){
+        for(String model:new String[]{"cube","piston","water","spring","gears"}){
             int[] frame=engine.render(model,-.54,.32,1,.9).clone();
             assert coverage(frame)>12000;
             assert coverage(engine.render(model,-.54,.32,.6,.9))<coverage(frame);
             assert !Arrays.equals(frame,engine.render(model,.32,.72,1,.9));
             assert Arrays.equals(frame,engine.render(model,-.54,.32,1,.9));
-            if(model.equals("piston"))assert !Arrays.equals(frame,engine.render(model,-.54,.32,1,3));
+            if(!model.equals("water")&&!model.equals("cube"))assert !Arrays.equals(frame,engine.render(model,-.54,.32,1,3));
             assert coverage(engine.render(model,Double.NaN,0,1,0))==0;
             for(int i=0;i<12;i++)engine.render(model,i*.5,1.5,2.3,i*.5);
         }

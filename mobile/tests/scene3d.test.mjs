@@ -13,13 +13,25 @@ test('3D camera limits, reset, English and Hindi local commands',()=>{
  assert.equal(orbit(cube,NaN,0),cube);
  assert.deepEqual(speak3D(orbit(cube,2,1),'reset view'),cube);
 });
-test('3D motion pauses, piston drives crank and other models orbit',()=>{
- for(const model of ['piston','water','cube']){
+test('3D motion pauses, mechanisms advance and static models orbit',()=>{
+ for(const model of ['piston','water','cube','spring','gears']){
   const s=initial3D(model);
   const next=advance3D(speak3D(s,'play'),.1);
   assert.notEqual(modelFrame(next),modelFrame(s));
-  assert.equal(next.yaw===s.yaw,model==='piston');
+  assert.equal(next.yaw===s.yaw,!['cube','water'].includes(model));
   const paused=speak3D(next,'रुको');
   assert.equal(advance3D(paused,1),paused);
  }
+});
+
+test('OpenClicky mechanisms step while paused and retain phase after a full driver turn',()=>{
+ const gears=speak3D(initial3D(),'Show gears');
+ assert.equal(gears.model,'gears');
+ const step=speak3D(speak3D(gears,'play'),'next step');
+ assert.equal(step.playing,false);
+ assert.ok(Math.abs(step.phase-gears.phase-Math.PI/6)<1e-9);
+ const full=advance3D(speak3D(gears,'play'),Math.PI);
+ assert.ok(Math.abs(full.phase-gears.phase-2*Math.PI)<1e-9);
+ assert.equal(speak3D(gears,'स्प्रिंग दिखाओ').model,'spring');
+ assert.equal(speak3D(initial3D('cube'),'next step'),null);
 });

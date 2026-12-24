@@ -126,6 +126,63 @@ public final class Scene3D {
             cylinder(new V(0,h+dy,0),new V(0,h+dy+.038,0),.52,DARK);
         shaft(0,h,-.52,.52,.11,GOLD);
     }
+    // Tooth corners and helical centerline adapted from OpenClicky figure3d.js
+    // (3893bf7d, MIT, see assets/licenses/OpenClicky-MIT.txt). Native triangles
+    // replace Three.js extrusion and tubes. Both wheels share a tooth pitch.
+    private static final double[] CORNER={0,.15,.45,.60};
+    private void gear(double center,int teeth,double angle,int color){
+        double pitch=teeth*.05, bore=pitch*.25;
+        V outer=null,inner=null,backOuter=null,backInner=null;
+        for(int i=0;i<=teeth*4;i++){
+            int k=i%4;
+            double a=angle+(i/4+CORNER[k]-.30)*2*PI/teeth;
+            double r=pitch+((k==1||k==2)?.075:-.09);
+            double x=cos(a),y=sin(a);
+            V p=view(new V(center+r*x,r*y,.13)),q=view(new V(center+bore*x,bore*y,.13));
+            V u=view(new V(center+r*x,r*y,-.13)),v=view(new V(center+bore*x,bore*y,-.13));
+            if(i>0){
+                quad(outer,p,q,inner,color);
+                quad(backOuter,u,v,backInner,color);
+                quad(outer,p,u,backOuter,color);
+                quad(inner,q,v,backInner,DARK);
+            }
+            outer=p;inner=q;backOuter=u;backInner=v;
+        }
+        shaft(center+pitch*.65*cos(angle),pitch*.65*sin(angle),.129,.145,.065,0xF3F7FF);
+    }
+    static double drivenAngle(double phase){return PI/24-phase/2;}
+    private void gears(double phase){
+        gear(-1.2,12,phase,GOLD);
+        gear(.6,24,drivenAngle(phase),BLUE);
+    }
+
+    static double springHeight(double phase){return 2.28+.65*cos(phase);}
+    private void spring(double phase){
+        final int coils=6,steps=coils*24,sides=10;
+        double height=springHeight(phase),radius=.61,wire=.095;
+        double low=-1.46,high=low+height;
+        cylinder(new V(0,low-.17,0),new V(0,low-wire,0),.87,DARK);
+        cylinder(new V(0,high+wire,0),new V(0,high+.19,0),.87,BLUE);
+        V[] previous=new V[sides+1];
+        for(int i=0;i<=steps;i++){
+            double t=(double)i/steps,a=t*coils*2*PI;
+            V radial=new V(cos(a),0,sin(a));
+            V center=radial.times(radius).plus(new V(0,low+t*height,0));
+            // Tilt the wire section to stay perpendicular to the changing helix.
+            V tangent=new V(-radius*sin(a),height/(coils*2*PI),radius*cos(a));
+            V cross=tangent.cross(radial).unit();
+            V left=null,aboveLeft=null;
+            for(int j=0;j<=sides;j++){
+                double theta=j*2*PI/sides;
+                V p=view(center.plus(radial.times(wire*cos(theta))).plus(cross.times(wire*sin(theta))));
+                if(j>0){
+                    if(i>0)quad(aboveLeft,previous[j],p,left,GOLD);
+                    if(i==0||i==steps)face(view(center),left,p,GOLD);
+                }
+                aboveLeft=previous[j];previous[j]=p;left=p;
+            }
+        }
+    }
     int[] pixels(){return pixels;}
     public int[] render(String model,double yaw,double pitch,double zoom,double phase){
         java.util.Arrays.fill(depth,0);
@@ -137,6 +194,8 @@ public final class Scene3D {
             case "water":water();break;
             case "piston":piston(phase);break;
             case "cube":cube();break;
+            case "gears":gears(phase);break;
+            case "spring":spring(phase);break;
         }
         return pixels;
     }
