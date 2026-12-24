@@ -1,13 +1,18 @@
 import {useEffect,useRef,useState} from 'react';
 import {AppState,Platform,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
+import {PhoneAgentPanel} from './PhoneAgentPanel';
 import {HandsFree} from './HandsFree';
 import {TeachButton} from './TeachingControls';
 import {useArrowTheme} from './arrowTheme';
 
+type GrantReview=Readonly<{model:string;expiresAt:number}>;
+const GRANT_REVIEW_MS=30_000;
+
 type PlanBridge={
   available():Promise<boolean>;
   login(change:boolean):Promise<string[]>;
+  navigation?(model:string):Promise<boolean>;
   askConversation(model:string,history:string):Promise<string>;
   ask(model:string,question:string):Promise<string>;
   stop():Promise<void>;
@@ -22,6 +27,9 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
   const [models,setModels]=useState<string[]>([]),[selected,setSelected]=useState(0);
   const [note,setNote]=useState('');
   const [busy,setBusy]=useState(''),[change,setChange]=useState(false);
+  const [navigation,setNavigation]=useState(false),[grant,setGrant]=useState<GrantReview|null>(null);
+  const grantReview=useRef<GrantReview|null>(null);
+  function dismissGrantReview(){grantReview.current=null;setGrant(null);}
   const [talk,setTalk]=useState(false);
   const revision=useRef(0),pending=useRef(false);
   useEffect(()=>{
@@ -29,10 +37,23 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
     void plan?.available().then(value=>{if(alive)setEnabled(value);}).catch(()=>{});
     return ()=>{alive=false;revision.current++;void plan?.clear().catch(()=>{});};
   },[]);
+  useEffect(()=>{
+    if(!active)dismissGrantReview();
+  },[active]);
+  useEffect(()=>{
+    const blur=AppState.addEventListener('blur',dismissGrantReview);
+    const background=AppState.addEventListener('change',s=>{if(s!=='active')dismissGrantReview();});
+    return ()=>{blur.remove();background.remove();};
+  },[]);
+  useEffect(()=>{
+    if(!grant)return;
+    const timer=setTimeout(()=>{if(grantReview.current===grant)dismissGrantReview();},Math.max(0,grant.expiresAt-performance.now()));
+    return ()=>clearTimeout(timer);
+  },[grant]);
   if(!plan||!enabled)return null;
   const model=models[selected];
   function clear(){
-    setTalk(false);setModels([]);setSelected(0);setNote('');setChange(false);
+    dismissGrantReview();setNavigation(false);setTalk(false);setModels([]);setSelected(0);setNote('');setChange(false);
   }
   async function run(op:'login'|'logout'){
     if(!plan||pending.current||AppState.currentState!=='active')return;
@@ -41,7 +62,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
     try{
       if(op==='login'){
         const list=await plan.login(change);
-        if(revision.current===id){setModels(list);setSelected(0);setNote('Select a model and tap Talk to ChatGPT.');}
+        if(revision.current===id){setModels(list);setSelected(0);setNote(list.length?'Choose a model for voice or reviewed navigation.':'Sign-in returned no eligible models.');}
       }else{
         clear();
         const revoked=await plan.signOut();
@@ -51,6 +72,21 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
       if(revision.current===id)setNote(op==='login'?'Sign-in or model access could not be verified. Check eligibility and return to Arrow after browser approval.':
         'Local session cleared. Check connected apps in ChatGPT to revoke access.');
     }finally{if(revision.current===id){pending.current=false;setBusy('');}}
+  }
+  async function toggleNavigation(ticket?:GrantReview){
+    if(!plan?.navigation||pending.current||!active||AppState.currentState!=='active')return;
+    if(!navigation && (!ticket || ticket!==grantReview.current || ticket.model!==model || performance.now()>=ticket.expiresAt))return;
+    dismissGrantReview();
+    const id=++revision.current;
+    pending.current=true;setBusy('navigation');setNote('');
+    try{
+      const enabled=await plan.navigation(navigation?'':model);
+      if(id===revision.current){setNavigation(enabled);if(!enabled)setNote(navigation?'AI navigation is off. Use Stop in the overlay to end any local phone session.':'Model access was not enabled. Sign in again.');}
+    }catch{
+      if(id===revision.current)setNote('Navigation unavailable. Sign in again.');
+    }finally{
+      if(id===revision.current){pending.current=false;setBusy('');}
+    }
   }
   function stop(){
     revision.current++;pending.current=false;setBusy('');
@@ -64,20 +100,38 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
   if(!open)return <TeachButton label="ChatGPT plan · experimental" onPress={()=>setOpen(true)}/>;
   return <View style={{gap:8,paddingVertical:8}}>
     <Text style={{color:c.text}}>Personal session · OpenAI</Text>
-    <Text style={{color:c.muted}}>Sign in through your browser and return to Arrow. OpenAI decides eligibility. Your plan limits apply. Leaving Settings clears the local session. A device registration ID stays on this phone.</Text>
+    <Text style={{color:c.muted}}>Sign in through your browser and return to Arrow. OpenAI decides eligibility. Model access is not guaranteed. Leaving Settings clears the local session. A device registration ID stays on this phone.</Text>
     {!model&&!busy&&<>
       <TeachButton label={change?'Use existing registration':'Register for a different account'} onPress={()=>setChange(!change)}/>
       <TeachButton primary label={change?'Register with ChatGPT':'Continue with ChatGPT'} onPress={()=>void run('login')}/>
     </>}
     {!!model&&<>
       <Text style={{color:c.muted}}>Spoken questions and recent replies go to OpenAI after voice setup.</Text>
-      <TeachButton label={'Model · '+model} disabled={!!busy||models.length<2} onPress={()=>setSelected((selected+1)%models.length)}/>
-      {Number(Platform.Version)>=33&&typeof plan.askConversation==='function'&&
+      <TeachButton label={'Model · '+model} disabled={navigation||!!busy||models.length<2} onPress={()=>{dismissGrantReview();setSelected((selected+1)%models.length);}}/>
+      {Number(Platform.Version)>=33&&plan.navigation&&<>
+        {!navigation&&grant?.model!==model&&<TeachButton label="Use for phone navigation" disabled={!!busy} onPress={()=>{
+          if(!active||!model||pending.current||AppState.currentState!=='active')return;
+          const ticket={model,expiresAt:performance.now()+GRANT_REVIEW_MS};grantReview.current=ticket;setGrant(ticket);
+        }}/>}
+        {!navigation&&grant&&grant.model===model&&<View style={{gap:8}}>
+          <Text accessibilityRole="header" style={{color:c.text}}>Review model access</Text>
+          <Text style={{color:c.muted}}>Make {model} available for reviewed navigation. This alone does not open an app, send a goal or approve an action. For each new goal you choose whether to share the destination, public control names and step outcomes with OpenAI. Screenshots, text fields and the app package stay on this phone.</Text>
+          <TeachButton primary label="Enable this model for reviewed navigation" disabled={!!busy} onPress={()=>void toggleNavigation(grant)}/>
+          <TeachButton label="Not now" disabled={!!busy} onPress={dismissGrantReview}/>
+        </View>}
+        {navigation&&<TeachButton label="Turn off AI navigation" disabled={!!busy} onPress={()=>void toggleNavigation()}/>}
+        {navigation&&<>
+          <Text style={{color:c.muted}}>Supported destinations: Search, Library, Videos, Albums and Downloads. In the selected app, choose AI navigation in the overlay. With Buddy already started, you can also say “Open Videos” or “Search kholo”. Stop cancels future actions; it cannot undo a tap.</Text>
+          <PhoneAgentPanel key={model} active={active} discoveryModel={model}/>
+          <HandsFree active={active} relay={null} beforeStart={()=>setNote('')}/>
+        </>}
+      </>}
+      {!navigation&&Number(Platform.Version)>=33&&typeof plan.askConversation==='function'&&
         <TeachButton label="Talk to ChatGPT" disabled={!!busy} onPress={()=>setTalk(true)}/>}
       <TeachButton label="Sign out" disabled={!!busy} onPress={()=>void run('logout')}/>
     </>}
-    {!!busy&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{busy==='login'?'Waiting for browser sign-in…':'Signing out…'}</Text>}
-    {busy&&busy!=='logout'?<TeachButton label="Cancel request" onPress={stop}/>:null}
+    {!!busy&&busy!=='navigation'&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{busy==='login'?'Waiting for browser sign-in…':'Signing out…'}</Text>}
+    {busy==='login'?<TeachButton label="Cancel request" onPress={stop}/>:null}
     {!!note&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{note}</Text>}
     <TeachButton label="Close and clear session" disabled={!!busy} onPress={()=>{clear();setOpen(false);void plan.clear().catch(()=>{});}}/>
   </View>;

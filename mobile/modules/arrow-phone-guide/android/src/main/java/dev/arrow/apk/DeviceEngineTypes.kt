@@ -1,0 +1,52 @@
+package dev.arrow.apk
+
+/** Device Engine v1: closed vocabulary, native-local DTOs. Never accepts model authorization. */
+internal const val DEVICE_ENGINE_VERSION = 1
+internal enum class DeviceActionType {
+    OPEN_APP, TAP, LONG_PRESS, DOUBLE_TAP, SCROLL_FORWARD, SCROLL_BACKWARD, SCROLL_LEFT, SCROLL_RIGHT,
+    TYPE_TEXT, REPLACE_TEXT, CLEAR_TEXT, SUBMIT_SEARCH, BACK, HOME, RECENTS, DISMISS_KEYBOARD,
+    WAIT_SCREEN, WAIT_ELEMENT, READ_SCREEN, PLAY_MEDIA, PAUSE_MEDIA, PREPARE_DIAL, PREPARE_SMS,
+    PREPARE_SHARE, OPEN_MAPS, OPEN_CAMERA, OPEN_SETTINGS, VISUAL_TAP
+}
+internal enum class DeviceStatus {
+    VERIFIED, EXECUTED_UNVERIFIED, NO_CHANGE, TARGET_NOT_FOUND, STALE_OBSERVATION, APP_CHANGED,
+    PERMISSION_REQUIRED, CONFIRMATION_REQUIRED, BLOCKED, TIMEOUT, CANCELLED, UNSUPPORTED, FAILED
+}
+internal enum class DeviceRisk { LOW_RISK, REQUIRES_CONFIRMATION, BLOCKED, REQUIRES_MANUAL_USER_ACTION }
+internal data class DeviceBounds(val left:Int,val top:Int,val right:Int,val bottom:Int) {
+    val valid:Boolean get()=right>left && bottom>top
+    fun overlaps(b:DeviceBounds)=valid && b.valid && left<b.right && b.left<right && top<b.bottom && b.top<bottom
+}
+internal data class DeviceElement(
+    val id:String, val packageName:String, val windowId:Int, val role:String, val bounds:DeviceBounds,
+    val label:String="", val resourceId:String="", val className:String="", val description:String="", val hint:String="",
+    val visible:Boolean=true, val enabled:Boolean=true, val clickable:Boolean=false, val longClickable:Boolean=false,
+    val editable:Boolean=false, val scrollable:Boolean=false, val selected:Boolean=false, val checked:Boolean?=null,
+    val focused:Boolean=false, val parentId:String?=null, val childIds:List<String> = emptyList(),
+    val actions:Set<String> = emptySet(), val sensitive:Boolean=false, val source:String="accessibility",
+    val confidence:Double=1.0
+)
+internal data class DeviceObservation(
+    val id:String, val packageName:String,val windowId:Int,val bounds:DeviceBounds,val createdAtMs:Long,
+    val fingerprint:String,val elements:List<DeviceElement>,val rotation:Int=0,val widthPx:Int=0,val heightPx:Int=0,
+    val keyboardVisible:Boolean=false,val multiWindow:Boolean=false,val protected:Boolean=false,
+    val summary:String=""
+)
+internal data class DeviceExpected(val packageName:String?=null,val elementLabel:String?=null,
+    val elementGone:String?=null,val selectedElement:String?=null,val screenChanged:Boolean=false,
+    val keyboardVisible:Boolean?=null,val textEquals:String?=null)
+internal data class DeviceActionRequest(val schemaVersion:Int=DEVICE_ENGINE_VERSION,val sessionId:String,
+    val actionId:String,val observationId:String?,val targetPackage:String,val type:DeviceActionType,
+    val targetElementId:String?=null,val arguments:Map<String,String> = emptyMap(),
+    val expected:DeviceExpected?=null,val timeoutMs:Long=5000)
+internal data class DeviceActionResult(val sessionId:String,val actionId:String,val status:DeviceStatus,
+    val executed:Boolean=false,val verified:Boolean=false,val beforeObservationId:String?=null,
+    val afterObservationId:String?=null,val evidence:List<String> = emptyList(),val reason:String="",
+    val retryable:Boolean=false,val alternatives:List<String> = emptyList(),val durationMs:Long=0)
+internal data class DeviceInstalledApp(val packageName:String,val label:String,val component:String, val matched:Boolean=true)
+internal data class DeviceContact(val id:String,val label:String,val maskedNumber:String)
+internal data class DeviceCapability(val name:String,val supported:Boolean,val reason:String="")
+internal data class DeviceVisualRequest(val sessionId:String,val observationId:String,val packageName:String,
+    val crop:DeviceBounds?=null,val maximumSide:Int=720)
+internal data class DeviceVisualResult(val status:DeviceStatus,val observationId:String,val reason:String,
+    val candidates:List<DeviceElement> = emptyList(),val localPreview:ByteArray?=null)

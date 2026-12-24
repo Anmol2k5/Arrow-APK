@@ -2,6 +2,32 @@ package dev.arrow.apk;
 
 public final class VoiceLaunchPolicyTest {
   public static void main(String[] args) {
+    WakeConversation.RecentApp hint=new WakeConversation.RecentApp();
+    WakeCommand youtube=WakeCommand.resolve("Open YouTube",null,false);
+    hint.dispatched(youtube,100);
+    WakeCommand follow=hint.takeSearch("Search Ronnie Gaming",5000);
+    assert follow.target==WakeCommand.Target.YOUTUBE && follow.query.equals("Ronnie Gaming");
+    assert hint.takeSearch("search again",5100)==null;
+    hint.dispatched(follow,100);
+    assert hint.takeSearch("ab Ronnie Gaming search karo",60099).query.equals("Ronnie Gaming");
+    for(String bad:new String[]{"repeat search","last search","now Hindi films","Search Spotify for jazz",
+            "open the channel","Stop","search OTP 123456","search cats and send it","search me@example.com"}){
+        hint.dispatched(youtube,100);
+        assert hint.takeSearch(bad,200)==null : bad;
+    }
+    for(long invalid:new long[]{99,60100}){
+        hint.dispatched(youtube,100);
+        assert hint.takeSearch("search cricket",invalid)==null;
+    }
+    hint.dispatched(WakeCommand.resolve("Open Maps",null,false),100);
+    assert hint.takeSearch("search Delhi",200).target==WakeCommand.Target.MAPS;
+    hint.dispatched(youtube,100);
+    hint.dispatched(WakeCommand.resolve("Open Camera",null,false),200);
+    assert hint.takeSearch("search cricket",300)==null;
+    hint.dispatched(youtube,100);
+    hint.clear();
+    assert hint.takeSearch("search cricket",300)==null;
+
     WakeConversation chat=new WakeConversation();
     chat.start(10);
     assert chat.advance(chat.resolve("Open YouTube",false),20);

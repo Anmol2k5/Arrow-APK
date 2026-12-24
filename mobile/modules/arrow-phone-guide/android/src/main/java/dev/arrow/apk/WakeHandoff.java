@@ -5,9 +5,9 @@ final class WakeHandoff {
   static final long OFFER_MS=15_000, RETURN_MS=180_000;
   static String speechError(int code){
     switch(code){
-      case 3: case 8:return "Mic busy · close other voice apps";
+      case 3: case 8:return "Mic busy · close Camera or recorders";
       case 6: case 7:return "No speech heard";
-      case 9:return "Allow microphone access";
+      case 9:return "Allow microphone in Arrow settings";
       case 12: case 13:return "Install offline speech for your language";
       default:return "Speech unavailable ("+code+")";
     }
@@ -20,7 +20,7 @@ final class WakeHandoff {
   }
   static final class Window {
     private final long start;
-    final boolean continuous,buddy,verifySearch,followUp,handsFree;
+    final boolean continuous,buddy,verifySearch,followUp,handsFree,immediate;
     Window(long now,boolean continuous){this(now,continuous,false);}
     Window(long now,boolean continuous,boolean buddy){
       this(now,continuous,buddy,false,false);
@@ -29,10 +29,14 @@ final class WakeHandoff {
       this(now,continuous,buddy,verifySearch,followUp,false);
     }
     Window(long now,boolean continuous,boolean buddy,boolean verifySearch,boolean followUp,boolean handsFree){
+      this(now,continuous,buddy,verifySearch,followUp,handsFree,false);
+    }
+    Window(long now,boolean continuous,boolean buddy,boolean verifySearch,boolean followUp,boolean handsFree,boolean immediate){
       this.start=now;this.continuous=continuous;this.buddy=buddy&&continuous;
       this.verifySearch=this.buddy&&verifySearch;
       this.followUp=this.buddy&&followUp;
       this.handsFree=this.buddy&&handsFree;
+      this.immediate=this.buddy&&!handsFree&&immediate;
     }
     boolean requiresWakeModel(){return !buddy||handsFree;}
     long remaining(long now){

@@ -23,6 +23,11 @@ final class WakeBuddy implements AutoCloseable {
     private final LinearLayout bar,menu;
     private final WakeFace face;
     private final WakeDock dock;
+    // Private until the Phone Agent owner agrees to a shared adapter.
+    private final BuddySession session=new BuddySession(new BuddySession.Events(){});
+    private long voiceTurn;
+    private final BuddyPreferences preferences;
+    private final BuddyCues cues;
     private SpeechRecognizer speech;
     private AudioFocusRequest focus;
     private boolean audioFocus(long ticket){
@@ -50,8 +55,10 @@ final class WakeBuddy implements AutoCloseable {
     };
     private long serial;
     private final WakeConversation conversation=new WakeConversation();
+    private final WakeConversation.RecentApp recentApp=new WakeConversation.RecentApp();
     boolean followUp;
     void setFollowUp(boolean enabled){
+        if(!enabled)recentApp.clear();
         followUp=enabled;
         if(!enabled&&conversation.following())done("Conversation off");
     }
@@ -62,6 +69,7 @@ final class WakeBuddy implements AutoCloseable {
         this.provider=provider;
         this.verifySearch=verifySearch;
         service=owner;
+        preferences=new BuddyPreferences(owner);
         BuddyShortcutShelf.warm(owner);
         Display display=owner.getSystemService(android.hardware.display.DisplayManager.class)
             .getDisplay(Display.DEFAULT_DISPLAY);
@@ -87,6 +95,7 @@ final class WakeBuddy implements AutoCloseable {
         LinearLayout top=new LinearLayout(overlay),bottom=new LinearLayout(overlay);
         menu.addView(top);menu.addView(bottom);
         menuItem(top,"Talk",()->owner.exitBuddyControls(true,false));
+        menuItem(top,"Resume",owner::resumeBuddyControls);
         menuItem(bottom,"Pause",()->owner.exitBuddyControls(false,true));
         menuItem(bottom,"Settings",()->openArrow());
         menu.setVisibility(View.GONE);bar.addView(menu);
@@ -112,6 +121,7 @@ final class WakeBuddy implements AutoCloseable {
         dock=new WakeDock(wm,lp,bar,face,chip,stop);
         idle("Starting");
         wm.addView(bar,lp);
+        cues=new BuddyCues(owner,new Handler(Looper.getMainLooper()),preferences);
         try{
             service.registerReceiver(screenOff,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);
         }catch(RuntimeException failure){
@@ -127,12 +137,15 @@ final class WakeBuddy implements AutoCloseable {
         row.addView(button);
     }
     void showControls(){
+        session.pause();cues.interrupt();
+        recentApp.clear();
         serial++;resume=null;ui.removeCallbacksAndMessages(null);clearRead();conversation.clear();release();
         face.phase(WakeFace.Phase.PAUSED);
         face.setContentDescription("Arrow Buddy controls. Tap to talk, hold to collapse");
         chip.setVisibility(View.GONE);menu.setVisibility(View.VISIBLE);
         ui.postDelayed(()->{if(!closed&&menu.getVisibility()==View.VISIBLE)service.exitBuddyControls(false,false);},15000);
     }
+    void resumed(){session.resume();}
     void hideControls(){ui.removeCallbacksAndMessages(null);menu.setVisibility(View.GONE);}
     private void openArrow(){
         if(closed||!menu.isShown()||!bar.isAttachedToWindow()||WakeService.locked(service))return;
@@ -149,7 +162,10 @@ final class WakeBuddy implements AutoCloseable {
     void idle(String label){
         if(closed||resume!=null)return;
         boolean compact="Hey Arrow".equals(label);
-        face.phase(compact||"Tap to talk".equals(label)?WakeFace.Phase.IDLE:"Mic paused".equals(label)?
+        boolean failed=label.matches("(?is).*(busy|unavailable|timed out|interrupted|blocked|not ready|cannot|unable|no speech|allow mic|install offline).*");
+        boolean success=label.contains(" is open")||label.contains("YouTube results found");
+        face.phase(failed?WakeFace.Phase.ERROR:success?WakeFace.Phase.SUCCESS:
+            compact||"Tap to talk".equals(label)?WakeFace.Phase.IDLE:label.contains("Paused")||"Mic paused".equals(label)?
             WakeFace.Phase.PAUSED:WakeFace.Phase.RESULT);
         face.setContentDescription("Arrow Buddy. Tap to speak, hold for controls, drag to move");
         chip.setText(compact?"":label);
@@ -180,7 +196,9 @@ final class WakeBuddy implements AutoCloseable {
         }catch(RuntimeException ignored){}
         WakeMic.releaseExternal(this);
     }
+    private AgentBrain pendingVoice;
     private void clearRead(){
+        if(pendingVoice!=null){pendingVoice.cancel();pendingVoice=null;}
         routeTap=null;
         awaitingRead=false;
         chip.setEnabled(true);
@@ -189,6 +207,7 @@ final class WakeBuddy implements AutoCloseable {
     private Runnable routeTap;
     boolean acceptsRoute(){return verifySearch && !closed && PhoneAgentService.buddyConnected();}
     void reviewRoute(BuddyRoute route,Runnable next){
+        recentApp.clear();
         resume=next;
         ui.removeCallbacksAndMessages(null);
         clearRead();release();conversation.clear();
@@ -218,7 +237,11 @@ final class WakeBuddy implements AutoCloseable {
         }else routePrompt(route.preview(),()->dispatch(route,0));
     }
     private void routePrompt(String text,Runnable accepted){
+        reviewPrompt(text,true,accepted);
+    }
+    private void reviewPrompt(String text,boolean needsAgent,Runnable accepted){
         long ticket=serial,offered=SystemClock.elapsedRealtime();
+        session.update(session.id,voiceTurn,BuddySession.State.AWAITING_CONFIRMATION);
         show(WakeFace.Phase.RESULT,text);
         chip.cancelPendingInputEvents();
         chip.setEnabled(false);
@@ -229,14 +252,15 @@ final class WakeBuddy implements AutoCloseable {
                 routeTap=null;
                 ui.removeCallbacksAndMessages(null);
                 long age=SystemClock.elapsedRealtime()-offered;
-                if(age<650||age>=12000||!permitted()||!acceptsRoute()||chip.getLayout()==null||
+                if(age<650||age>=12000||!permitted()||(needsAgent&&!acceptsRoute())||chip.getLayout()==null||
                     chip.getLayout().getHeight()>chip.getHeight()-chip.getCompoundPaddingTop()-chip.getCompoundPaddingBottom()){
                     done("Review unavailable");return;
                 }
+                session.confirm(true);
                 accepted.run();
             };
         },650);
-        ui.postDelayed(()->done("Plan expired"),12000);
+        ui.postDelayed(()->done(needsAgent?"Plan expired":"Review expired"),12000);
     }
     private void dispatch(BuddyRoute route,int index){
         WakeCommand step=route.step(index);
@@ -282,12 +306,102 @@ final class WakeBuddy implements AutoCloseable {
                 break;
         }
     }
+    private void pauseMedia(long ticket){
+        ui.removeCallbacksAndMessages(null);
+        release();
+        recentApp.clear();
+        show(WakeFace.Phase.COUNTDOWN,"Pause active media · Tap to cancel");
+        service.buddyPhase("Pause active media",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        samplePlayback(ticket,new BuddyPause(SystemClock.elapsedRealtime()));
+    }
+    private void samplePlayback(long ticket,BuddyPause pause){
+        if(closed||ticket!=serial)return;
+        try{
+            AudioManager audio=service.getSystemService(AudioManager.class);
+            if(audio==null||audio.getMode()!=AudioManager.MODE_NORMAL){done("Media unavailable");return;}
+            long now=SystemClock.elapsedRealtime();
+            switch(pause.sample(now,permitted()&&conversation.active(now),audio.isMusicActive())){
+                case SEND:
+                    service.buddyPhase("Pausing media",ArrowIslandSessions.Phase.EXECUTING);
+                    if(closed||ticket!=serial||!permitted()||!audio.isMusicActive()||
+                        audio.getMode()!=AudioManager.MODE_NORMAL){done("Pause cancelled");return;}
+                    long at=SystemClock.uptimeMillis();
+                    // Android routes this to the active media session. A toggle could restart a paused player.
+                    audio.dispatchMediaKeyEvent(new KeyEvent(at,at,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PAUSE,0));
+                    audio.dispatchMediaKeyEvent(new KeyEvent(at,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,KeyEvent.KEYCODE_MEDIA_PAUSE,0));
+                    show(WakeFace.Phase.THINKING,"Checking audio…");
+                    break;
+                case WAIT: break;
+                case QUIET: done("Pause sent · audio stopped");return;
+                case NO_MEDIA: done("No active media detected");return;
+                case UNVERIFIED: done("Pause sent · check player");return;
+                case CANCELLED: done("Pause cancelled");return;
+            }
+            ui.postDelayed(()->samplePlayback(ticket,pause),250);
+        }catch(RuntimeException unavailable){done("Pause unverified · check player");}
+    }
+    private void offerChannel(long ticket,boolean video){
+        ui.removeCallbacksAndMessages(null);
+        release();
+        if(!acceptsRoute()){done("Enable Phone Agent and restart Buddy with verification");return;}
+        int window=PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE);
+        if(window<0||!PhoneAgentService.canCheckYouTube()){done(video?"Show YouTube Videos · Latest":"Show YouTube results and hide keyboard");return;}
+        service.buddyPhase("Review local screen access",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt(video?"Read YouTube channel locally? Tap to review each step":"Tap here to read YouTube results locally",()->{
+            if(ticket!=serial||!permitted())return;
+            PhoneAgentService.ChannelReview review=PhoneAgentService.reviewChannel(window,video);
+            if(review==null){done(video?"Show Videos · Latest, scrolled to top":"No unique channel matching the search");return;}
+            reviewChannelStep(review,ticket);
+        });
+    }
+    private void reviewChannelStep(PhoneAgentService.ChannelReview review,long ticket){
+        if(ticket!=serial||closed)return;
+        if(!permitted()||!acceptsRoute()||!conversation.active(SystemClock.elapsedRealtime())){
+            done("Review expired");return;
+        }
+        String prompt=switch(review.getStage()){
+            case CHANNEL -> "Tap to open and verify channel";
+            case VIDEOS -> "Tap to open Videos";
+            case LATEST -> "Tap to select Latest";
+            case PLAY -> "Tap to play and verify";
+        };
+        service.buddyPhase("Review YouTube action",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt(prompt+"\n"+review.getName(),()->{
+            if(ticket!=serial||closed)return;
+            service.buddyPhase("YouTube action",ArrowIslandSessions.Phase.EXECUTING);
+            if(!review.approve(()->ticket==serial&&permitted()&&acceptsRoute()&&
+                    conversation.active(SystemClock.elapsedRealtime()))){
+                done("Not verified · check YouTube");return;
+            }
+            show(WakeFace.Phase.THINKING,"Checking YouTube…");
+            service.buddyPhase("Checking YouTube",ArrowIslandSessions.Phase.VERIFYING);
+            checkChannel(review,ticket,SystemClock.elapsedRealtime());
+        });
+    }
+    private void checkChannel(PhoneAgentService.ChannelReview review,long ticket,long started){
+        ui.postDelayed(()->{
+            if(closed||ticket!=serial)return;
+            if(!permitted()||!acceptsRoute()||SystemClock.elapsedRealtime()-started>4000){
+                done("Tap sent · check YouTube");return;
+            }
+            if(!review.verified()){checkChannel(review,ticket,started);return;}
+            switch(review.getStage()){
+                case VIDEOS, LATEST -> {
+                    PhoneAgentService.ChannelReview next=review.nextReview();
+                    if(next==null)done("Check YouTube");else reviewChannelStep(next,ticket);
+                }
+                case CHANNEL -> done("Channel opened · "+review.getName());
+                case PLAY -> done("Player shows this video playing");
+            }
+        },600);
+    }
     private void offerRead(AgentBuddyScreen.Question question){
         ui.removeCallbacksAndMessages(null);
         release();
         if(!PhoneAgentService.buddyConnected()){done("Enable Phone Agent in Arrow");return;}
         reader=PhoneAgentService.offerBuddyRead(question);
         if(reader==null){done("Screen unavailable or restricted");return;}
+        session.update(session.id,voiceTurn,BuddySession.State.AWAITING_CONFIRMATION);
         show(WakeFace.Phase.RESULT,reader.getPkg()+"\nRead controls locally for 10s?\nTap here to allow");
         // A pending tap on the former Cancel caption cannot grant access.
         chip.cancelPendingInputEvents();
@@ -300,6 +414,7 @@ final class WakeBuddy implements AutoCloseable {
         final AgentBuddyRead request=reader;
         if(request==null||!permitted()||bar.getDisplay()==null){done("Screen request cancelled");return;}
         ui.removeCallbacksAndMessages(null);
+        session.confirm(true);
         show(WakeFace.Phase.THINKING,"Reading · Tap to end");
         request.start(bar.getDisplay(),()->reader==request && permitted(),
             answer->show(WakeFace.Phase.RESULT,answer+"\nLive · Tap to end"),
@@ -314,12 +429,16 @@ final class WakeBuddy implements AutoCloseable {
         serial++;ui.removeCallbacksAndMessages(null);clearRead();release();
         Runnable next=resume;resume=null;
         conversation.clear();
+        session.confirm(false);
+        if("Cancelled".equals(message))session.cancel();
+        else session.finishTurn();
         service.reportBuddy(message);
         idle(message);
         // A visible retry label must accept a tap immediately; never require another wake match.
         next.run();
     }
     void listen(Runnable next){
+        session.resume();cues.interrupt();
         conversation.start(SystemClock.elapsedRealtime());
         resume=next;
         show(WakeFace.Phase.PREPARING,"Getting ready…");
@@ -328,43 +447,75 @@ final class WakeBuddy implements AutoCloseable {
         if(firstTurn){
             firstTurn=false;
             // Handle failed attachment explicitly rather than enqueueing an unbounded View.post.
-            if(!bar.isAttachedToWindow()){done("Buddy not visible · open Arrow");return;}
-            ui.post(()->{if(!closed&&resume==next)recognize(next,false);});
+            long deadline=SystemClock.elapsedRealtime()+1200;
+            ui.post(new Runnable(){
+                public void run(){
+                    if(closed||resume!=next)return;
+                    if(bar.isAttachedToWindow()&&chip.isShown())recognize(next,false);
+                    else if(SystemClock.elapsedRealtime()<deadline)ui.postDelayed(this,50);
+                    else done("Buddy not visible · open Arrow");
+                }
+            });
         }else ui.postDelayed(()->{if(!closed&&resume==next)recognize(next,false);},300);
     }
-    private void recognize(Runnable next,boolean topic){recognize(next,topic,false);}
-    private void recognize(Runnable next,boolean topic,boolean retried){
+    private void recover(Runnable next,boolean topic,int attempt,int code){
+        int delay=BuddySession.retry(attempt,provider==null,false,code);
+        if(delay<0){done(WakeHandoff.speechError(code));return;}
+        long epoch=++serial;
+        ui.removeCallbacksAndMessages(null);
+        release();
+        show(WakeFace.Phase.PREPARING,"Retrying mic…");
+        ui.postDelayed(()->{
+            if(!closed&&serial==epoch&&resume==next)recognize(next,topic,attempt+1);
+        },delay);
+    }
+    private void recognize(Runnable next,boolean topic){recognize(next,topic,0);}
+    private void recognize(Runnable next,boolean topic,int attempt){
         if(closed)return;
         if(!conversation.active(SystemClock.elapsedRealtime())){done("Conversation ended");return;}
         resume=next;
+        if(WakeService.muted(service)){done(BuddyAccess.MUTED.message);return;}
         if(!permitted()){done(WakeService.locked(service)?"Unlock to talk":"Check mic and overlay access");return;}
-        if(!WakeMic.claimExternal(this)){done("Mic busy");return;}
+        if(attempt==0)voiceTurn=session.listen();
+        if(voiceTurn<0){done("Paused");return;}
+        if(!WakeMic.claimExternal(this)){recover(next,topic,attempt,SpeechRecognizer.ERROR_AUDIO);return;}
         final long ticket=++serial;
         final WakeSpeechTurn turn=new WakeSpeechTurn(ticket);
         show(WakeFace.Phase.PREPARING,"Getting ready…");
-        ui.postDelayed(()->done("Speech timed out"),12000);
+
         try{
-            if(!audioFocus(ticket)){done("Audio busy · close other voice apps");return;}
+            if(!audioFocus(ticket)){recover(next,topic,attempt,SpeechRecognizer.ERROR_AUDIO);return;}
             service.buddyPhase("Starting microphone…",ArrowIslandSessions.Phase.STARTING);
             // Notification failure may synchronously close this session.
             if(closed||resume!=next||ticket!=serial){release();return;}
             if(provider!=null&&!BuddySpeechProvider.available(service,provider)){done("Speech provider changed · restart from Arrow");return;}
             speech=provider==null?SpeechRecognizer.createOnDeviceSpeechRecognizer(service):SpeechRecognizer.createSpeechRecognizer(service,provider);
             speech.setRecognitionListener(new RecognitionListener(){
+                private boolean heard;
+                private final Runnable endpoint=()->{
+                    if(!current()||!turn.listening(serial))return;
+                    if(!heard){done("No speech heard");return;}
+                    onEndOfSpeech();
+                    if(current())try{speech.stopListening();}catch(RuntimeException e){done("Mic interrupted · tap to retry");}
+                };
                 private boolean current(){return ticket==serial&&!closed&&speech!=null;}
                 {
                     ui.postDelayed(()->{
-                        if(current()&&turn.waiting(serial))done(provider==null?"Mic not ready · check offline speech":"Mic not ready · check selected speech service");
+                        if(current()&&turn.waiting(serial)){
+                            if(provider==null&&attempt<2)recover(next,topic,attempt,SpeechRecognizer.ERROR_AUDIO);
+                            else done("Mic not ready · check speech settings");
+                        }
                     },4000);
                 }
                 private void prompt(){
                     if(!current()||!turn.ready(serial))return;
+                    ui.postDelayed(endpoint,preferences.timeout());
                     service.buddyPhase("Speak now",ArrowIslandSessions.Phase.LISTENING);
                     chip.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     show(WakeFace.Phase.LISTENING,topic?"Say YouTube topic":conversation.following()?"Listening again":"Speak now");
                 }
                 public void onReadyForSpeech(Bundle b){prompt();}
-                public void onBeginningOfSpeech(){prompt();}
+                public void onBeginningOfSpeech(){heard=true;prompt();}
                 public void onRmsChanged(float level){
                     if(current()&&turn.listening(serial)&&Float.isFinite(level))
                         face.amplitude(level);
@@ -372,6 +523,8 @@ final class WakeBuddy implements AutoCloseable {
                 public void onBufferReceived(byte[] data){}
                 public void onEndOfSpeech(){
                     if(!current()||!turn.end(serial))return;
+                    ui.removeCallbacks(endpoint);
+                    ui.postDelayed(()->{if(current()&&turn.fail(serial))done("Speech timed out");},4000);
                     service.buddyPhase("Processing speech…",ArrowIslandSessions.Phase.THINKING);
                     show(WakeFace.Phase.THINKING,"Processing…");
                 }
@@ -379,20 +532,17 @@ final class WakeBuddy implements AutoCloseable {
                     if(!current() || !(turn.waiting(serial)||turn.listening(serial)) || b==null)return;
                     ArrayList<String> words=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     if(words==null||words.isEmpty()||words.get(0)==null)return;
-                    prompt();
+                    heard=true;prompt();
                     // Never dispatch partial speech or expose raw speech over another application.
                     chip.setText("Hearing you… · Cancel");
                 }
                 public void onEvent(int event,Bundle b){}
                 public void onError(int code){
                     if(!current())return;
-                    boolean wasStarting=turn.waiting(serial);
                     if(!turn.fail(serial))return;
-                    if(provider==null&&wasStarting&&!retried&&code==SpeechRecognizer.ERROR_RECOGNIZER_BUSY){
-                        ui.removeCallbacksAndMessages(null);
-                        release();
-                        show(WakeFace.Phase.PREPARING,"Retrying mic…");
-                        ui.postDelayed(()->recognize(next,topic,true),750);
+                    if(WakeService.muted(service)){done(BuddyAccess.MUTED.message);return;}
+                    if(BuddySession.retry(attempt,provider==null,heard,code)>=0){
+                        recover(next,topic,attempt,code);
                     }else if(conversation.following()&&(code==SpeechRecognizer.ERROR_SPEECH_TIMEOUT||
                             code==SpeechRecognizer.ERROR_NO_MATCH))done("Conversation paused");
                     else done(WakeHandoff.speechError(code));
@@ -408,11 +558,27 @@ final class WakeBuddy implements AutoCloseable {
                     if((topic||conversation.following())&&mediaPlaying()){
                         done("Media playing · Tap to speak");return;
                     }
+                    if(BuddySession.cancelWord(wordsHeard)||WakeCommand.cancelled(wordsHeard)){recentApp.clear();done("Cancelled");return;}
+                    if(!session.submit(voiceTurn,wordsHeard)){done("No speech heard");return;}
+                    if(!topic && BuddyDraft.matches(wordsHeard.trim())){
+                        recentApp.clear();
+                        offerDraft(wordsHeard.trim(),ticket);return;
+                    }
+                    WakeCommand inferred=recentApp.takeSearch(wordsHeard,SystemClock.elapsedRealtime());
                     if(!topic && BuddyRoute.compound(wordsHeard)){
                         BuddyRoute route=BuddyRoute.spoken(wordsHeard);
-                        if(route==null)done("Try Open Chrome then open Maps");
+                        if(route==null)done("Heard you · try one action at a time");
                         else reviewRoute(route,next);
                         return;
+                    }
+                    String phrase=WakeCommand.normalize(wordsHeard);
+                    if(!topic&&BuddyPause.requested(phrase)){pauseMedia(ticket);return;}
+                    if(!topic&&PhoneAgentService.proposeNavigation(phrase)){
+                        done("Review on Phone Agent");return;
+                    }
+                    boolean video=AgentChannel.playRequested(phrase);
+                    if(!topic&&(video||AgentChannel.requested(phrase))){
+                        offerChannel(ticket,video);return;
                     }
                     AgentBuddyScreen.Question question=topic?null:AgentBuddyScreen.parse(wordsHeard);
                     if(question!=null){offerRead(question);return;}
@@ -423,7 +589,7 @@ final class WakeBuddy implements AutoCloseable {
                         ui.postDelayed(()->recognize(next,true),600);
                         return;
                     }
-                    if(WakeCommand.cancelled(wordsHeard)){done("Cancelled");return;}
+
                     String answer=topic||!followUp?null:conversation.answer(wordsHeard);
                     if(answer!=null){
                         ui.removeCallbacksAndMessages(null);
@@ -434,16 +600,30 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     WakeCommand saved=topic?null:BuddyShortcutShelf.spoken(service,wordsHeard);
                     WakeCommand command=saved!=null?saved:conversation.resolve(wordsHeard,topic);
-                    if(command==null||!permitted()){done("Try “Open YouTube”");return;}
+                    if(!permitted()){done("Cancelled");return;}
+                    if(command==null && (topic || inferred==null)){
+                        if(topic)done("Search not supported · try another topic");
+                        else offerVoiceNavigation(phrase,ticket);
+                        return;
+                    }
                     ui.removeCallbacksAndMessages(null);release();
-                    long start=SystemClock.elapsedRealtime();
-                    service.buddyPhase("Review command · tap to cancel",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-                    countdown(command,ticket,3);
-                    ui.postDelayed(()->{
-                        if(ticket!=serial||closed)return;
-                        if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||SystemClock.elapsedRealtime()-start>4500){done("Cancelled");return;}
-                        launch(command);
-                    },3000);
+
+                    WakeCommand selected=command!=null?command:inferred;
+                    // Both forms of remembered context (another manual tap or an opted-in
+                    // conversational turn) must use the same destination review boundary.
+                    boolean contextual=BuddyRoute.usesSearchContext(selected,wordsHeard,topic,saved!=null);
+                    int window=contextual&&verifySearch?PhoneAgentService.buddyForegroundWindow(selected.target.pkg):-1;
+                    switch(BuddyRoute.searchGate(contextual,verifySearch,window)){
+                        case CANCEL -> done("App changed or unavailable · search cancelled");
+                        case CURRENT_WINDOW -> launchNow(selected,ticket,window);
+                        case EXPLICIT -> launchNow(selected,ticket,-1);
+                        case REVIEW -> {
+                            service.buddyPhase("Review search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                            reviewPrompt("Tap here to search "+selected.target.label+"\n"+selected.query,false,()->{
+                                launchNow(selected,ticket,-1);
+                            });
+                        }
+                    }
                 }
             });
             // Android enforces microphone permissions; proactively end this turn if our
@@ -453,30 +633,105 @@ final class WakeBuddy implements AutoCloseable {
                 if(!permitted()){done("Listening stopped · Buddy no longer available");return;}
                 ui.postDelayed(this,250);
             }},250);
-            Locale device=Locale.getDefault();
-            String locale="hi".equals(device.getLanguage())?"hi-IN":"en".equals(device.getLanguage())?device.toLanguageTag():"en-US";
-            speech.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            Intent request=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE,locale)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,provider==null)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)
-                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1));
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1);
+            preferences.configure(request,provider==null);
+            speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
+    }
+    private void offerDraft(String words,long ticket){
+        ui.removeCallbacksAndMessages(null);release();
+        String body=BuddyDraft.body(words);
+        if(body==null){done("Use a short draft without sensitive details");return;}
+        service.buddyPhase("Review draft",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        reviewPrompt("WhatsApp draft\n“"+body+"”\nTap to choose recipient",false,()->{
+            if(ticket!=serial||!conversation.active(SystemClock.elapsedRealtime())||!permitted()){
+                done("Draft expired");return;
+            }
+            try{
+                String pkg="com.whatsapp";
+                android.content.pm.verify.domain.DomainVerificationManager domains=
+                    service.getSystemService(android.content.pm.verify.domain.DomainVerificationManager.class);
+                android.content.pm.verify.domain.DomainVerificationUserState app=domains.getDomainVerificationUserState(pkg);
+                if(app==null || !Integer.valueOf(android.content.pm.verify.domain.DomainVerificationUserState.DOMAIN_STATE_VERIFIED)
+                        .equals(app.getHostToStateMap().get("wa.me"))){
+                    done("Cannot verify WhatsApp");return;
+                }
+                Intent draft=new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(pkg)
+                    .putExtra(Intent.EXTRA_TEXT,body).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                service.startActivity(draft);
+                done("Choose recipient and send in WhatsApp");
+            }catch(Exception unavailable){done("WhatsApp unavailable");}
+        });
+    }
+    private void offerVoiceNavigation(String phrase,long ticket){
+        ui.removeCallbacksAndMessages(null);
+        release();
+        if(!BuddyVoiceChoice.eligible(phrase)){
+            done("Heard you · only public navigation is supported");return;
+        }
+        BuddyPlanning.Selection selection=BuddyPlanning.INSTANCE.selection();
+        if(selection==null){done("Heard you · set up Gemini in Buddy or ChatGPT in Settings");return;}
+        if(!PhoneAgentService.buddyConnected()){done("Heard you · enable Phone Agent");return;}
+        service.buddyPhase("Review AI request",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        reviewPrompt("Send once to "+selection.getProvider()+" ("+selection.getModel()+") for navigation?\n“"+phrase+"”\nTap to send",false,()->{
+            if(!conversation.active(SystemClock.elapsedRealtime())||!PhoneAgentService.buddyConnected()){
+                done("Navigation expired");return;
+            }
+            BuddyVoiceChoice choice=new BuddyVoiceChoice();
+            AgentBrain brain=BuddyPlanning.INSTANCE.brain(choice,selection);
+            if(brain==null){done("Reconnect your model");return;}
+            pendingVoice=brain;
+            show(WakeFace.Phase.THINKING,"Asking "+selection.getProvider()+" · Tap to cancel");
+            service.buddyPhase("Understanding request",ArrowIslandSessions.Phase.THINKING);
+            ui.postDelayed(()->{if(pendingVoice==brain)done("AI request timed out");},20000);
+            new Thread(()->{
+                AgentBrain.Result result=brain.turn(phrase);
+                String label=choice.proposed(result);
+                ui.post(()->{
+                    if(closed||ticket!=serial||pendingVoice!=brain)return;
+                    if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
+                        selection!=BuddyPlanning.INSTANCE.selection()){done("Navigation expired");return;}
+                    if(label==null){
+                        done(result==AgentBrain.Result.FAILED?"AI unavailable · check key, model or quota":
+                            "Try Search, Videos, Library, Albums or Downloads");return;
+                    }
+                    // The phone service checks its own scope and asks separately before any action.
+                    if(PhoneAgentService.reviewVoiceControl(label)||PhoneAgentService.proposeNavigation("Open "+label))done("Review "+label+" in Phone Agent");
+                    else done("Show "+label+" in reviewed discovery");
+                });
+            },"BuddyVoiceChoice").start();
+        });
+    }
+    private void launchNow(WakeCommand command,long ticket,int expectedWindow){
+        if(ticket!=serial||closed)return;
+        if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())){done("Cancelled");return;}
+        if(expectedWindow>=0&&PhoneAgentService.buddyForegroundWindow(command.target.pkg)!=expectedWindow){
+            done("App changed · search cancelled");return;
+        }
+        launch(command);
     }
     private void launch(WakeCommand command){
         try{
             if(!BuddyShortcutShelf.current(command)){done("Shortcut changed · cancelled");return;}
             Intent action=VoiceLaunchController.buddyIntent(service,command);
             if(action==null||!permitted()){done("Cannot open "+command.target.label);return;}
+            session.update(session.id,voiceTurn,BuddySession.State.EXECUTING);
+            show(WakeFace.Phase.EXECUTING,"Opening…");
             service.buddyPhase("Opening app…",ArrowIslandSessions.Phase.EXECUTING);
             if(!permitted()){done("Cannot open app safely");return;}
             service.startActivity(action.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             long sent=SystemClock.elapsedRealtime();
+            recentApp.dispatched(command,sent);
             if(verifySearch && command.target==WakeCommand.Target.YOUTUBE && !command.query.isEmpty()){
                 service.buddyPhase("Checking result…",ArrowIslandSessions.Phase.VERIFYING);
                 show(WakeFace.Phase.THINKING,"Checking YouTube…");
                 long ticket=serial;
-                ui.postDelayed(()->checkSearch(command,sent,ticket,0),1050);
+                BuddyWindowProof proof=new BuddyWindowProof(sent);
+                ui.postDelayed(()->checkSearch(command,ticket,proof),800);
             }else if(verifySearch && command.query.isEmpty()){
                 // Compare the package Android was actually asked to launch. Never
                 // inspect text here; an app opening is not proof of an in-app task.
@@ -501,26 +756,33 @@ final class WakeBuddy implements AutoCloseable {
             continueAfterTurn(command,command.target.label+" is open");
         }else ui.postDelayed(()->checkOpened(command,pkg,ticket,proof),350);
     }
-    private void countdown(WakeCommand command,long ticket,int seconds){
+    private void checkSearch(WakeCommand command,long ticket,BuddyWindowProof proof){
         if(ticket!=serial||closed)return;
-        show(WakeFace.Phase.COUNTDOWN,command.preview()+"\nTap to cancel · "+seconds+"s");
-        if(seconds>1)ui.postDelayed(()->countdown(command,ticket,seconds-1),1000);
-    }
-    private void checkSearch(WakeCommand command,long sent,long ticket,int attempt){
-        if(ticket!=serial||closed)return;
-        if(!permitted()||SystemClock.elapsedRealtime()-sent>4500){done("Search sent · unverified");return;}
-        if(command.target==WakeCommand.Target.YOUTUBE && PhoneAgentService.checkBuddySearch(command.query,verifySearch)){
+        long now=SystemClock.elapsedRealtime();
+        if(!permitted()||!conversation.active(now)||proof.expired(now)){done("Search sent · unverified");return;}
+        int window=PhoneAgentService.buddyForegroundWindow(command.target.pkg);
+        // Require two observations of this query in the same foreground window.
+        // A missing result, window transition or intervening lost permission resets proof.
+        boolean matched=window>=0 && command.target==WakeCommand.Target.YOUTUBE &&
+            PhoneAgentService.checkBuddySearch(command.query,verifySearch) &&
+            PhoneAgentService.buddyForegroundWindow(command.target.pkg)==window;
+        now=SystemClock.elapsedRealtime();
+        if(!permitted()||!conversation.active(now)){done("Search sent · unverified");return;}
+        if(proof.sample(now,matched?window:-1)){
             BuddyShortcutShelf.verified(service,command);
             continueAfterTurn(command,"YouTube results found");
-        }else if(attempt<2){
-            ui.postDelayed(()->checkSearch(command,sent,ticket,attempt+1),850);
-        }else continueAfterTurn(command,"Search sent · unverified");
+        }else ui.postDelayed(()->checkSearch(command,ticket,proof),450);
     }
     private void continueAfterTurn(WakeCommand command,String result){
+        boolean verified=result.endsWith(" is open")||result.equals("YouTube results found");
+        session.update(session.id,voiceTurn,BuddySession.State.SUCCESS);
+        if(command!=null&&!followUp&&!WakeService.handsFreeEnabled()&&!mediaPlaying()
+                && command.target!=WakeCommand.Target.CAMERA && (verified||result.contains("sent")))
+            cues.result(verified);
         if(provider!=null||!followUp||!conversation.advance(command,SystemClock.elapsedRealtime())){
             done(result);return;
         }
-        show(WakeFace.Phase.RESULT,result+"\nListening again soon · Cancel");
+        show(verified?WakeFace.Phase.SUCCESS:WakeFace.Phase.RESULT,result+"\nListening again soon · Cancel");
         long sent=SystemClock.elapsedRealtime();
         ui.postDelayed(()->{
             if(!followUp||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
@@ -533,6 +795,8 @@ final class WakeBuddy implements AutoCloseable {
     }
     @Override public void close(){
         if(closed)return;
+        session.stop();cues.close();
+        recentApp.clear();
         closed=true;BuddyShortcutShelf.forgetPending();clearRead();conversation.clear();serial++;resume=null;ui.removeCallbacksAndMessages(null);release();
         try{service.unregisterReceiver(screenOff);}catch(IllegalArgumentException ignored){}
         dock.close();

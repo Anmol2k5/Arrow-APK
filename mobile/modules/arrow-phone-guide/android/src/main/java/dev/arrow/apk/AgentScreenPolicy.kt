@@ -35,9 +35,9 @@ internal object AgentScreenPolicy {
     fun className(s:String):String=s.takeIf { it.matches(Regex("[A-Za-z_$][A-Za-z0-9_.$]{0,119}")) }.orEmpty()
     fun sensitive(s: String) = secret.containsMatchIn(words(s))
     fun searchField(metadata: List<String>) = metadata.any { search.containsMatchIn(normalized(it)) }
-    fun clean(s: String): String? = s.trim().takeIf {
-        it.length in 1..80 && !invalid.containsMatchIn(s) && !privateText.containsMatchIn(normalized(it)) && !sensitive(it)
-    }
+    fun safeText(s: String) =
+        !invalid.containsMatchIn(s) && !privateText.containsMatchIn(normalized(s)) && !sensitive(s)
+    fun clean(s: String): String? = s.trim().takeIf { it.length in 1..80 && safeText(s) }
     fun permittedLabel(s: String) = clean(s) == s && !restrictedAction.containsMatchIn(words(s))
     fun permittedQuery(s: String) = query.matches(s) && clean(s) == s &&
         !Regex("""\p{L}+\.\p{L}{2,}""").containsMatchIn(s)

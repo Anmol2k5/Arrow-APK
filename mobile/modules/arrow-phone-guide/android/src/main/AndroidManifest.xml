@@ -10,6 +10,12 @@
        No QUERY_ALL_PACKAGES; no package list is returned to JavaScript or sent off-device. -->
   <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
   <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
+  <!-- Reviewed visible device-tool intents; no phone or contacts permission. -->
+  <intent><action android:name="android.intent.action.DIAL"/><data android:scheme="tel"/></intent>
+  <intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="smsto"/></intent>
+  <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="geo"/></intent>
+  <intent><action android:name="android.intent.action.PICK"/><data android:mimeType="vnd.android.cursor.dir/phone_v2"/></intent>
+
   <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA"/></intent>
   <intent><action android:name="android.media.action.VIDEO_CAMERA"/></intent>
   <intent><action android:name="android.settings.SETTINGS"/></intent>

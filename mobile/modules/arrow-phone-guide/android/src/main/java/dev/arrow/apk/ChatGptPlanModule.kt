@@ -15,53 +15,18 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.URL
 import java.util.UUID
-import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.thread
 
 private class PlanRequest(
     val promise: Promise, val signingIn:Boolean=false,
-) {
-    @Volatile var closed=false
+) : PlanningHttp() {
     @Volatile var socket:ServerSocket?=null
-    @Volatile var connection:HttpsURLConnection?=null
-
-    fun cancel(){
-        closed=true
+    override fun cancel(){
+        super.cancel()
         runCatching{socket?.close()}
-        connection?.let { thread { runCatching { it.disconnect() } } }
-    }
-
-    fun <T> request(endpoint:String,body:String?=null,session:P.Session?=null,read:(InputStream)->T):T{
-        check(!closed)
-        val http=URL(endpoint).openConnection() as HttpsURLConnection
-        connection=http
-        try{
-            val chat=endpoint==P.resource+"/responses"
-            http.instanceFollowRedirects=false
-            http.useCaches=false
-            http.connectTimeout=10000
-            http.readTimeout=if(chat)45000 else 14000
-            http.setRequestProperty("Accept",if(chat)"text/event-stream" else "application/json")
-            if(session!=null){
-                require(endpoint==P.resource+"/models" || chat)
-                http.setRequestProperty("Authorization","Bearer "+session.access)
-            }
-            check(!closed)
-            if(body!=null){
-                val bytes=body.toByteArray()
-                http.doOutput=true
-                http.setFixedLengthStreamingMode(bytes.size)
-                http.setRequestProperty("Content-Type",if(chat)"application/json" else "application/x-www-form-urlencoded")
-                http.outputStream.use { check(!closed);it.write(bytes) }
-            }
-            check(http.responseCode==200 && !closed)
-            return http.inputStream.use(read)
-        }finally{http.disconnect();connection=null}
     }
     fun json(endpoint:String, body:String?=null, session:P.Session?=null):JSONObject =
         request(endpoint,body,session){ stream->
@@ -116,6 +81,10 @@ class ChatGptPlanModule:Module(){
     private val main=Handler(Looper.getMainLooper())
     private var active:PlanRequest?=null
     private var session:P.Session?=null
+        set(value) {
+            PhonePlanning.revoke(field)
+            field=value
+        }
     private var models:List<String> = emptyList()
 
     private fun cancel(){
@@ -206,7 +175,20 @@ class ChatGptPlanModule:Module(){
             appContext.currentActivity?.let{ArrowShortcutOverlayService.available(it)}==true
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("login"){change:Boolean,promise:Promise->
+            PhonePlanning.revoke(session)
             launch(promise,true){request,activity->login(request,activity,change)}
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("navigation"){model:String ->
+            if(model.isEmpty()) {
+                PhonePlanning.revoke(session)
+                false
+            } else {
+                val grant=checkNotNull(session)
+                check(appContext.currentActivity?.hasWindowFocus()==true && model in models &&
+                    active==null && grant.expires>System.currentTimeMillis()/1000+30)
+                PhonePlanning.register(grant,model)
+                true
+            }
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("ask"){model:String,question:String,promise:Promise->
             submit(model,promise){P.question(model,question)}

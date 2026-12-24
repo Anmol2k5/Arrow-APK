@@ -17,6 +17,29 @@ public class BuddyRouteTest {
     assert BuddyRoute.spoken("Open YouTube then open YouTube")==null;
     assert BuddyRoute.spoken("Search Chrome for jazz then open Maps")==null;
     assert BuddyRoute.spoken("Open Chrome then delete messages")==null;
+    // The production path can obtain the same relative query from two different
+    // state holders. Neither should convert the remembered destination into consent.
+    WakeConversation talk=new WakeConversation();
+    WakeConversation.RecentApp hint=new WakeConversation.RecentApp();
+    WakeCommand yt=WakeCommand.resolve("YouTube kholo",null,false);
+    talk.start(500); assert talk.advance(yt,600); hint.dispatched(yt,600);
+    for(WakeCommand inferred: List.of(talk.resolve("search Ronnie Gaming",false),
+                                      hint.takeSearch("search Ronnie Gaming",700))){
+        assert inferred.target==WakeCommand.Target.YOUTUBE && inferred.query.equals("Ronnie Gaming");
+        assert BuddyRoute.usesSearchContext(inferred,"search Ronnie Gaming",false,false);
+    }
+    assert hint.takeSearch("search privately",800)==null; // one-shot across manual turns
+    WakeCommand search=WakeCommand.search(WakeCommand.Target.YOUTUBE,"Ronnie Gaming");
+    assert BuddyRoute.usesSearchContext(search,"search Ronnie Gaming",false,false);
+    assert BuddyRoute.usesSearchContext(search,"now in Hindi",false,false);
+    assert BuddyRoute.usesSearchContext(search,"previous search",false,false);
+    assert !BuddyRoute.usesSearchContext(search,"YouTube par Ronnie Gaming search karo",false,false);
+    assert !BuddyRoute.usesSearchContext(search,"Ronnie Gaming",true,false);
+    assert !BuddyRoute.usesSearchContext(search,"a saved search",false,true);
+    assert BuddyRoute.searchGate(true,true,-1)==BuddyRoute.SearchGate.CANCEL;
+    assert BuddyRoute.searchGate(true,true,5)==BuddyRoute.SearchGate.CURRENT_WINDOW;
+    assert BuddyRoute.searchGate(true,false,5)==BuddyRoute.SearchGate.REVIEW;
+    assert BuddyRoute.searchGate(false,true,-1)==BuddyRoute.SearchGate.EXPLICIT;
     BuddyRoute.Watch w=new BuddyRoute.Watch(plan.step(0),100);
     assert w.sample(300,5,false)==WAIT;
     assert w.sample(950,5,false)==WAIT;
@@ -25,7 +48,9 @@ public class BuddyRouteTest {
     assert w.sample(2100,9,true)==VERIFIED;
     assert w.sample(2110,9,true)==END;
     w=new BuddyRoute.Watch(plan.step(1),0);
-    assert w.sample(100,8,false)==WAIT && w.sample(800,8,false)==WAIT && w.sample(1300,8,true)==VERIFIED;
+    assert w.sample(100,8,false)==WAIT && w.sample(800,8,false)==WAIT && w.sample(1300,8,true)==WAIT;
+    assert w.sample(1500,8,false)==WAIT && w.sample(1700,8,true)==WAIT &&
+           w.sample(1800,8,true)==WAIT && w.sample(2010,8,true)==VERIFIED;
     w=new BuddyRoute.Watch(BuddyRoute.proposed(List.of("MAPS:London","CHROME:London")).step(1),0);
     assert w.sample(100,8,true)==WAIT && w.sample(800,8,true)==UNVERIFIED;
     w=new BuddyRoute.Watch(plan.step(0),0);

@@ -79,8 +79,11 @@ failed=0
 if ! timeout 150 "${ad[@]}" shell am instrument -w dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
    ! grep -q 'arrow_result=PASS:' "$report/instrumentation.txt" ||
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/instrumentation.txt"; then
-  reason="$(grep -oE 'Could not (activate|find|verify) [A-Za-z ]+' "$report/instrumentation.txt" | head -1 || true)"
-  echo "::error::Android instrumentation failed. ${reason:-See instrumentation report}" >&2; failed=1
+  # Dashboard annotations use only controlled fixture codes, never screen text or stack traces.
+  # Preserve the underlying report for authorized diagnostics.
+  stage="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_stage=(START|FRONT_CAMERA|REVIEWED_LAUNCHER|VOICE_HOME|OFFLINE_SKILLS|EXPORTS|REVIEWED_MEDIA|LESSON_PLAYBACK|ICON_GUIDE|REVIEWED_CATALOG)\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
+  code="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_error=[A-Za-z]+: ((DEVICE_LAUNCHER|CATALOG_BRAIN)_[A-Za-z_]{1,48})\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
+  echo "::error::Android instrumentation failed at ${stage:-UNKNOWN} (${code:-see instrumentation report})" >&2; failed=1
 fi
 cat "$report/instrumentation.txt"
 # Run real Camera2 against the AVD's synthetic lenses, separately from the
