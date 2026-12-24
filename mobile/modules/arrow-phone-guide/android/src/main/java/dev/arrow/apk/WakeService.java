@@ -13,7 +13,7 @@ public final class WakeService extends Service {
  private final Object io=new Object();private WakeMic mic;private ArrowIslandSessions.Lease island;
  private volatile WakeHandoff.Window window;private WakeAcoustic.Model model;private int sensitivity,lastStart;
  private WakeBuddy buddy;
- private boolean wakePaused;
+ private boolean wakePaused,restoreFollowUp;
  private static ComponentName pendingProvider;
  private ComponentName speechProvider;
  static boolean usingSystemSpeech(){return buddyActive()&&live.speechProvider!=null;}
@@ -58,11 +58,20 @@ public final class WakeService extends Service {
    buddyPhase("Buddy controls · microphone idle",ArrowIslandSessions.Phase.PAUSED);
    return true;
  }
+ void resumeBuddyControls(){
+   if(live!=this||buddy==null||!"controls".equals(status)||locked(this)||!allowed(this))return;
+   if(wakePaused)buddy.setFollowUp(restoreFollowUp);
+   wakePaused=false;
+   exitBuddyControls(!window.handsFree,false);
+ }
  void exitBuddyControls(boolean talk,boolean pause){
    if(live!=this||buddy==null||!"controls".equals(status))return;
    if(locked(this)||!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
    buddy.hideControls();lastMessage="";
-   if(pause){wakePaused=true;buddy.setFollowUp(false);lastMessage="Paused";}
+   if(pause){
+     if(!wakePaused)restoreFollowUp=buddy.followUp;
+     wakePaused=true;buddy.setFollowUp(false);lastMessage="Paused";
+   }else if(!wakePaused||talk)buddy.resumed();
    if(talk){status="ready";tapToSpeak();}else returnToIdle();
  }
  boolean commandActive(WakeBuddy who){return live==this&&buddy==who&&"command".equals(status);}

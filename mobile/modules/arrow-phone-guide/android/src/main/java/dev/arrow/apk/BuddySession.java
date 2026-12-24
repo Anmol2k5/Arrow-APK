@@ -49,6 +49,13 @@ final class BuddySession {
         events.onConfirmation(id, approved);
     }
 
+    void finishTurn() {
+        if (state != State.STOPPED) {
+            ++turn;
+            state = State.IDLE;
+        }
+    }
+
     void cancel() {
         if (state == State.STOPPED || state == State.IDLE) return;
         ++turn;
