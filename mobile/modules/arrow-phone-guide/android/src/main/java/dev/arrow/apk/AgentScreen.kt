@@ -70,7 +70,7 @@ internal object AgentScreen {
             if(Policy.sensitive(full) || "suggestion" in id ||
                 cls in setOf("dialog","alertdialog","popupwindow") ||
                 ((n.isEditable || isGuideField(cls,id,n.inputType)) && !AgentBuddyProof.header(id)))return false
-            if(n.isVisibleToUser && n.isEnabled && (AgentBuddyProof.header(id) || AgentBuddyProof.result(id))){
+            if(n.isVisibleToUser && n.isEnabled && (AgentBuddyProof.header(id) || AgentBuddyProof.searchRow(id))){
                 val box=Rect().also(n::getBoundsInScreen)
                 if(box.intersect(frame) && box.width()>1 && box.height()>1){
                     if(AgentBuddyProof.header(id)){

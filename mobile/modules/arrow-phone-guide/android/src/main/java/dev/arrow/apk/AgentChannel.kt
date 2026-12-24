@@ -63,7 +63,7 @@ internal class AgentChannel private constructor(
         private val pauseLabels = setOf("pause","pause video","रोकें")
         private val videoTabs = setOf("videos","वीडियो")
         private val commands = setOf("open channel","open his channel","open her channel","open their channel",
-            "open the channel","open this channel","open that channel","channel kholo","uska channel kholo",
+            "open the channel","go to his channel","go to her channel","go to their channel","open this channel","open that channel","channel kholo","uska channel kholo",
             "iska channel kholo","चैनल खोलो","उसका चैनल खोलो","इसका चैनल खोलो")
         // Voice normalizes punctuation separately. Allow one conversational prefix,
         // but never accept substrings or instructions tagged onto a reviewed command.
@@ -74,9 +74,45 @@ internal class AgentChannel private constructor(
         @JvmStatic fun requested(text: String) = followup(text) in commands
 
         private val playCommands = setOf("play latest video","play his latest video","play her latest video",
-            "play their latest video","play the latest video","latest video chalao","uska latest video chalao",
+            "play their latest video","play the latest video","latest video chalao","uska latest video chalao","uski latest video chalao","latest video play karo","uski latest video play karo",
             "uska sabse naya video chalao","लेटेस्ट वीडियो चलाओ","उसका लेटेस्ट वीडियो चलाओ","उसका सबसे नया वीडियो चलाओ")
         @JvmStatic fun playRequested(text: String) = followup(text) in playCommands
+
+        // Consume only complete navigation clauses at the end. The launcher separately
+        // checks that the remaining words are a single valid YouTube search.
+        class Sequence(val prefix:String,val play:Boolean)
+        private val join=Regex("""(?iu)(?: *, *| +(?:(?:and )?then|and|aur phir|phir|aur|और फिर|फिर|और) +)(?:(?:and then|then|and|aur|phir|और|फिर) +)?""")
+        @JvmStatic fun sequence(text:String):Sequence? {
+            if(text.length !in 1..160)return null
+            val cuts=join.findAll(text).toList()
+            val last=cuts.lastOrNull() ?: return null
+            val tail=text.substring(last.range.last+1)
+            val play=playRequested(tail)
+            if(!play && !requested(tail))return null
+            var prefix=text.take(last.range.first)
+            if(play){
+                if(requested(prefix))return Sequence("",true)
+                val before=cuts.dropLast(1).lastOrNull()
+                if(before!=null && requested(prefix.substring(before.range.last+1)))
+                    prefix=prefix.take(before.range.first)
+            }
+            if(prefix.isBlank())return null
+            val clauses=join.split(prefix)
+            val search=if(clauses.size==2 && clauses[0].matches(Regex(
+                """(?iu)(?:(?:open|launch|start) (?:you ?tube|यूट्यूब)|(?:you ?tube|यूट्यूब) (?:kholo|खोलो))""")))
+                clauses.joinToString(" ") else prefix
+            return Sequence(search,play)
+        }
+
+        // A validated subject is a constraint, never permission to pick a similar channel.
+        fun plan(page:Policy.Page,video:Boolean,expected:String?):AgentChannel? {
+            // A user may already have opened the requested channel between voice turns.
+            // Only a known subject permits expanding a play request into a channel visit.
+            if(!video || (expected!=null && page.nodes.any { AgentBuddyProof.header(it.id) }))
+                return match(page)?.takeIf { expected==null || expected.equals(it.name,true) }
+            if(expected!=null && !expected.equals(channelName(page),true))return null
+            return planLatest(page)
+        }
 
         private fun channelName(page: Policy.Page) = page.nodes.singleOrNull {
             !it.unsafe && it.enabled && it.id in titles

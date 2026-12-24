@@ -51,6 +51,24 @@ final class WakeBuddy implements AutoCloseable {
     };
     private long serial;
     private final WakeConversation conversation=new WakeConversation();
+    private final BuddyTaskContext task=new BuddyTaskContext();
+    private final Handler expiry=new Handler(Looper.getMainLooper());
+    private final Runnable forget=task::clear;
+    private boolean openAfterSearch,playAfterChannel;
+    private void resetGoal(){
+        openAfterSearch=false;
+        playAfterChannel=false;
+    }
+    private void forgetTask(){
+        resetGoal();
+        expiry.removeCallbacks(forget);
+        task.clear();
+    }
+    private void remember(WakeCommand search,int window,boolean channel){
+        task.verified(search,window,SystemClock.elapsedRealtime(),channel);
+        expiry.removeCallbacks(forget);
+        expiry.postDelayed(forget,BuddyTaskContext.TTL);
+    }
     private final WakeConversation.RecentApp recentApp=new WakeConversation.RecentApp();
     boolean followUp;
     boolean videoTopics;
@@ -78,7 +96,7 @@ final class WakeBuddy implements AutoCloseable {
         }catch(RuntimeException e){BuddyScene.clear();done("Could not open 3D");}
     }
     void setFollowUp(boolean enabled){
-        if(!enabled)recentApp.clear();
+        if(!enabled){recentApp.clear();forgetTask();}
         followUp=enabled;
         if(!enabled&&conversation.following())done("Conversation off");
     }
@@ -131,7 +149,7 @@ final class WakeBuddy implements AutoCloseable {
         stop.setContentDescription("Stop Arrow Buddy");
         stop.setOnClickListener(v->WakeService.stopBuddyAndTasks(owner));
         bar.addView(stop);
-        View.OnClickListener activate=v->{if(closed)return;if(menu.getVisibility()==View.VISIBLE)owner.exitBuddyControls(true,false);else if(resume!=null)done("Cancelled");else owner.tapToSpeak();};
+        View.OnClickListener activate=v->{if(closed)return;if(menu.getVisibility()==View.VISIBLE)owner.exitBuddyControls(true,false);else if(resume!=null){forgetTask();done("Cancelled");}else owner.tapToSpeak();};
         chip.setOnClickListener(v->{
             if(routeTap!=null)routeTap.run();
             else if(awaitingRead)approveRead();
@@ -162,7 +180,7 @@ final class WakeBuddy implements AutoCloseable {
     }
     void showControls(){
         floatModel.setVisibility(BuddyScenePip.ready()?View.VISIBLE:View.GONE);
-        recentApp.clear();
+        forgetTask();recentApp.clear();
         serial++;resume=null;ui.removeCallbacksAndMessages(null);clearRead();conversation.clear();release();
         face.phase(WakeFace.Phase.PAUSED);
         face.setContentDescription("Arrow Buddy controls. Tap to talk, hold to collapse");
@@ -225,7 +243,7 @@ final class WakeBuddy implements AutoCloseable {
     private Runnable routeTap;
     boolean acceptsRoute(){return verifySearch && !closed && PhoneAgentService.buddyConnected();}
     void reviewRoute(BuddyRoute route,Runnable next){
-        recentApp.clear();
+        forgetTask();recentApp.clear();
         resume=next;
         ui.removeCallbacksAndMessages(null);
         clearRead();release();conversation.clear();
@@ -325,7 +343,7 @@ final class WakeBuddy implements AutoCloseable {
     private void pauseMedia(long ticket){
         ui.removeCallbacksAndMessages(null);
         release();
-        recentApp.clear();
+        forgetTask();recentApp.clear();
         show(WakeFace.Phase.COUNTDOWN,"Pause active media · Tap to cancel");
         service.buddyPhase("Pause active media",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
         samplePlayback(ticket,new BuddyPause(SystemClock.elapsedRealtime()));
@@ -356,17 +374,70 @@ final class WakeBuddy implements AutoCloseable {
             ui.postDelayed(()->samplePlayback(ticket,pause),250);
         }catch(RuntimeException unavailable){done("Pause unverified · check player");}
     }
+    // Route only exact supported requests. A chain is never sent as literal search text.
+    private boolean routeTask(String phrase,long ticket){
+        long now=SystemClock.elapsedRealtime();
+        if(BuddyTaskContext.repeats(phrase)){
+            int source=acceptsRoute()?PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE):-1;
+            WakeCommand forward=task.forward(phrase,now);
+            if(forward==null||!task.matches(source,now)){
+                forgetTask();done("Say the app and search words");return true;
+            }
+            ui.removeCallbacksAndMessages(null);release();
+            service.buddyPhase("Review search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+            routePrompt("Tap to search "+forward.target.label+"\n"+forward.query,()->{
+                long time=SystemClock.elapsedRealtime();
+                if(ticket!=serial||!conversation.active(time)||!task.matches(source,time)||
+                        PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE)!=source){
+                    forgetTask();done("Source changed · cancelled");return;
+                }
+                forgetTask();launch(forward);
+            });
+            return true;
+        }
+        var sequence=AgentChannel.sequence(phrase);
+        boolean video=AgentChannel.playRequested(phrase);
+        boolean channel=AgentChannel.requested(phrase);
+        if(sequence==null&&!video&&!channel)return false;
+        if(!acceptsRoute()){done("Enable Phone Agent and Buddy verification");return true;}
+        if(sequence!=null&&!sequence.getPrefix().isEmpty()){
+            String prefix=sequence.getPrefix();
+            boolean contextual=WakeCommand.resolve(prefix,null,false)==null;
+            int window=contextual?PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE):-1;
+            WakeCommand search=BuddyTaskContext.videoSearch(prefix,window>=0);
+            if(search==null){
+                done("Say Search YouTube for a channel, then play latest video");return true;
+            }
+            ui.removeCallbacksAndMessages(null);release();
+            forgetTask();openAfterSearch=true;playAfterChannel=sequence.getPlay();
+            service.buddyPhase("Review YouTube search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+            scheduleLaunch(search,ticket,window);
+            return true;
+        }
+        playAfterChannel=sequence!=null;
+        offerChannel(ticket,video);
+        return true;
+    }
     private void offerChannel(long ticket,boolean video){
         ui.removeCallbacksAndMessages(null);
         release();
         if(!acceptsRoute()){done("Enable Phone Agent and restart Buddy with verification");return;}
         int window=PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE);
         if(window<0||!PhoneAgentService.canCheckYouTube()){done(video?"Show YouTube Videos · Latest":"Show YouTube results and hide keyboard");return;}
+        long observed=SystemClock.elapsedRealtime();
+        String subject=task.subject(observed);
+        if(subject!=null&&!task.matches(window,observed)){
+            forgetTask();done("YouTube window changed · repeat search");return;
+        }
         service.buddyPhase("Review local screen access",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-        routePrompt(video?"Read YouTube channel locally? Tap to review each step":"Tap here to read YouTube results locally",()->{
+        String prompt=video?(task.onChannel(observed)?"Read channel locally? Review latest video":"Read YouTube locally? Tap to review each step")
+                :"Tap here to read YouTube results locally";
+        routePrompt(prompt,()->{
             if(ticket!=serial||!permitted())return;
-            PhoneAgentService.ChannelReview review=PhoneAgentService.reviewChannel(window,video);
+            if(subject!=null&&!task.matches(window,SystemClock.elapsedRealtime())){done("Search context expired");return;}
+            PhoneAgentService.ChannelReview review=PhoneAgentService.reviewChannel(window,video,subject);
             if(review==null){done(video?"Show Videos · Latest, scrolled to top":"No unique channel matching the search");return;}
+            playAfterChannel=(playAfterChannel||video)&&review.getStage()==AgentChannel.Stage.CHANNEL;
             reviewChannelStep(review,ticket);
         });
     }
@@ -406,7 +477,19 @@ final class WakeBuddy implements AutoCloseable {
                     PhoneAgentService.ChannelReview next=review.nextReview();
                     if(next==null)done("Check YouTube");else reviewChannelStep(next,ticket);
                 }
-                case CHANNEL -> done("Channel opened · "+review.getName());
+                case CHANNEL -> {
+                    int window=review.getWindow();
+                    // Only keep words the user supplied, never copy the scanned title into memory.
+                    String subject=task.subject(SystemClock.elapsedRealtime());
+                    if(subject!=null&&subject.equalsIgnoreCase(review.getName()))
+                        remember(WakeCommand.search(WakeCommand.Target.YOUTUBE,subject),window,true);
+                    if(playAfterChannel){
+                        playAfterChannel=false;
+                        PhoneAgentService.ChannelReview next=review.latestReview();
+                        if(next==null)done("Channel opened · cannot identify latest video");
+                        else reviewChannelStep(next,ticket);
+                    }else continueAfterTurn(null,"Channel opened · "+review.getName());
+                }
                 case PLAY -> done("Player shows this video playing");
             }
         },600);
@@ -440,6 +523,7 @@ final class WakeBuddy implements AutoCloseable {
     }
     private void done(String message){
         if(closed||resume==null)return;
+        resetGoal();
         serial++;ui.removeCallbacksAndMessages(null);clearRead();release();
         Runnable next=resume;resume=null;
         conversation.clear();
@@ -537,23 +621,27 @@ final class WakeBuddy implements AutoCloseable {
                     if((topic||conversation.following())&&mediaPlaying()){
                         done("Media playing · Tap to speak");return;
                     }
+                    String phrase=WakeCommand.normalize(wordsHeard);
                     WakeCommand inferred=recentApp.takeSearch(wordsHeard,SystemClock.elapsedRealtime());
+                    if(!topic&&routeTask(phrase,ticket))return;
+                    forgetTask();
+                    WakeCommand combined=topic?null:BuddyTaskContext.combinedSearch(phrase);
+                    if(combined!=null){
+                        ui.removeCallbacksAndMessages(null);release();
+                        service.buddyPhase("Review search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                        scheduleLaunch(combined,ticket,-1);return;
+                    }
                     if(!topic && BuddyRoute.compound(wordsHeard)){
                         BuddyRoute route=BuddyRoute.spoken(wordsHeard);
                         if(route==null)done("Try Open Chrome then open Maps");
                         else reviewRoute(route,next);
                         return;
                     }
-                    String phrase=WakeCommand.normalize(wordsHeard);
                     String scene=topic?null:BuddyScene.parse(wordsHeard);
                     if(scene!=null){openScene(scene,ticket);return;}
                     if(!topic&&BuddyPause.requested(phrase)){pauseMedia(ticket);return;}
                     if(!topic&&PhoneAgentService.proposeNavigation(phrase)){
                         done("Review on Phone Agent");return;
-                    }
-                    boolean video=AgentChannel.playRequested(phrase);
-                    if(!topic&&(video||AgentChannel.requested(phrase))){
-                        offerChannel(ticket,video);return;
                     }
                     AgentBuddyScreen.Question question=topic?null:AgentBuddyScreen.parse(wordsHeard);
                     if(question!=null){offerRead(question);return;}
@@ -575,12 +663,17 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     WakeCommand saved=topic?null:BuddyShortcutShelf.spoken(service,wordsHeard);
                     WakeCommand command=saved!=null?saved:conversation.resolve(wordsHeard,topic);
+                    if(command==null&&inferred==null&&!topic&&WakeCommand.isSearchPhrase(phrase)&&
+                            acceptsRoute()&&PhoneAgentService.canCheckYouTube()&&
+                            PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE)>=0){
+                        inferred=WakeCommand.resolve(phrase,WakeCommand.Target.YOUTUBE,false);
+                    }
                     if(!permitted()){done("Cancelled");return;}
                     if(command==null && (topic || inferred==null)){
                         if(!topic && DeviceVoiceLaunch.query(phrase)!=null){
                             ui.removeCallbacksAndMessages(null);
                             release();
-                            recentApp.clear();
+                            forgetTask();recentApp.clear();
                             lookupApp(ticket,phrase,null);
                             return;
                         }
@@ -734,7 +827,11 @@ final class WakeBuddy implements AutoCloseable {
         if(!permitted()||!conversation.active(now)){done("Search sent · unverified");return;}
         if(proof.sample(now,matched?window:-1)){
             BuddyShortcutShelf.verified(service,command);
-            continueAfterTurn(command,"YouTube results found");
+            remember(command,window,false);
+            if(openAfterSearch){
+                openAfterSearch=false;
+                offerChannel(ticket,false);
+            }else continueAfterTurn(command,"YouTube results found");
         }else ui.postDelayed(()->checkSearch(command,ticket,proof),450);
     }
     private void continueAfterTurn(WakeCommand command,String result){
@@ -755,7 +852,7 @@ final class WakeBuddy implements AutoCloseable {
     @Override public void close(){
         BuddyScenePip.clear();BuddyScene.clear();
         if(closed)return;
-        recentApp.clear();
+        forgetTask();recentApp.clear();
         closed=true;BuddyShortcutShelf.forgetPending();clearRead();conversation.clear();serial++;resume=null;ui.removeCallbacksAndMessages(null);release();
         try{service.unregisterReceiver(screenOff);}catch(IllegalArgumentException ignored){}
         dock.close();

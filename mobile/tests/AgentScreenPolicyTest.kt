@@ -41,6 +41,8 @@ fun main(){
         !accepts(query="password"))
     check(proof.header("search_box") && !proof.header("user_email") &&
         proof.result("video_renderer") && !proof.result("suggestion"))
+    check(proof.searchRow("channel_renderer") && !proof.result("channel_renderer"))
+    check(!proof.searchRow("channel_avatar") && !proof.searchRow("suggestion"))
     val receipt=AgentBuddyProof.Receipt()
     check(!receipt.complete())
     receipt.row(90); check(!receipt.complete())

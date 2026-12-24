@@ -15,6 +15,24 @@ fun main() {
     check(AgentChannel.requested("Open His Channel") && AgentChannel.requested("uska channel kholo"))
     check(!AgentChannel.requested("open channel and subscribe") && !AgentChannel.requested("subscribe"))
     check(AgentChannel.match(page(search.copy(edit=true,value=query,labels=listOf("Search")),result)) != null)
+    for (request in listOf(
+        "Open YouTube and search Ronnie Gaming then open his channel then play his latest video",
+        "YouTube kholo, Ronnie Gaming search karo, uska channel kholo aur uski latest video chalao",
+        "YouTube kholo aur Ronnie Gaming search karo aur phir uski latest video play karo",
+        "Open YouTube, search Ronnie Gaming, play the latest video"
+    )) {
+        val plan=checkNotNull(AgentChannel.sequence(request)){request}
+        check(plan.play && "Ronnie Gaming" in plan.prefix && "channel" !in plan.prefix){plan.prefix}
+    }
+    check(AgentChannel.sequence("open his channel and play latest video")?.prefix=="")
+    check(AgentChannel.sequence("search Ronnie Gaming then open his channel")?.play==false)
+    for(bad in listOf("search Ronnie Gaming","open channel and subscribe","play his latest video and share","open the channel"))
+        check(AgentChannel.sequence(bad)==null)
+    check(AgentChannel.plan(original,false,"ronnie gaming")?.stage==AgentChannel.Stage.CHANNEL)
+    check(AgentChannel.plan(original,false,"Different")==null)
+    check(AgentChannel.plan(original,true,query)?.stage==AgentChannel.Stage.CHANNEL)
+    check(AgentChannel.plan(original,true,null)==null)
+    check(AgentChannel.plan(original,true,"Other")==null)
     val described = result.copy(id="",labels=listOf("Go to channel, Ronnie Gaming"))
     val action = checkNotNull(AgentChannel.match(page(search,described)))
     check(action.actionLabel == described.labels.single() && action.name == query)
@@ -79,6 +97,8 @@ fun main() {
     check(AgentChannel.planLatest(page(title,tab,idleSort,idleSort.copy(path="r/5")))==null)
     check(AgentChannel.planLatest(page(title,tab,sort,list,first.copy(row=2)))==null)
     check(AgentChannel.planLatest(page(title,tab,sort,list,first))?.video==true)
+    check(AgentChannel.plan(page(title,tab,sort,list,first),true,"Wrong creator")==null)
+    check(AgentChannel.plan(page(title,tab,sort,list,first),true,query)?.name=="Gaming highlights")
     val play = checkNotNull(AgentChannel.latest(page(title,tab,sort,list,first)))
     check(play.video && play.name=="Gaming highlights" && play.claim(1100))
     for (bad in listOf(page(title,tab,sort,list,first.copy(row=1)),

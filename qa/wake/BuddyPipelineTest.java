@@ -1,0 +1,36 @@
+package dev.arrow.apk;
+
+/** Real Kotlin clause parser -> Java launch grammar -> short-lived verified history. */
+public final class BuddyPipelineTest {
+    public static void main(String[] args) {
+        for(String speech:new String[]{
+            "Hey Arrow, open YouTube and search Ronnie Gaming then open his channel then play his latest video.",
+            "YouTube kholo, Ronnie Gaming search karo, uska channel kholo aur uski latest video chalao",
+            "Open YouTube, search Ronnie Gaming, play the latest video",
+            "YouTube kholo aur Ronnie Gaming search karo aur phir uski latest video play karo",
+            "Search YouTube for Ronnie Gaming then play his latest video"
+        }){
+            var plan=AgentChannel.sequence(WakeCommand.normalize(speech));
+            assert plan!=null && plan.getPlay():speech;
+            var command=BuddyTaskContext.videoSearch(plan.getPrefix(),false);
+            assert command!=null && command.query.equals("Ronnie Gaming"):plan.getPrefix();
+            var memory=new BuddyTaskContext();
+            assert memory.subject(0)==null;
+            memory.verified(command,10,1,false);
+            assert memory.matches(10,10)&&!memory.matches(11,10);
+            assert memory.forward("search the same on Spotify",20).query.equals("Ronnie Gaming");
+            memory.clear();
+            assert !memory.matches(10,21);
+        }
+        for(String invalid:new String[]{
+            "Search YouTube for OTP then open his channel",
+            "Open Maps then search YouTube for Ronnie Gaming then play latest video",
+            "Search YouTube for Ronnie Gaming then send a message then open his channel",
+            "Search YouTube for Ronnie Gaming then open his channel and subscribe"
+        }){
+            var plan=AgentChannel.sequence(invalid);
+            assert plan==null||BuddyTaskContext.videoSearch(plan.getPrefix(),true)==null:invalid;
+        }
+        System.out.println("PASS mixed English/Hinglish Buddy plan and verified query handoff");
+    }
+}

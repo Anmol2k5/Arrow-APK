@@ -19,6 +19,7 @@ import dev.arrow.apk.AgentScreenPolicy as Policy
 /** One visible local session. Screen contents never cross the JS boundary. */
 class PhoneAgentService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
+    private val destinations=DeviceBrain.Destinations()
     private var navigation: AgentBrain? = null
     private var navigationExchange: NavigationExchange? = null
     private var navigationGoal: String? = null // Only the consented, public destination label.
@@ -141,6 +142,7 @@ class PhoneAgentService : AccessibilityService() {
         serviceInfo=info
     }
     private fun end(reason:String){
+        destinations.clear()
         stopNavigation()
         deviceEngine.stop();engineProof=null
         cancelDeviceOffer("Session stopped. Earlier actions are not undone.")
@@ -235,6 +237,7 @@ class PhoneAgentService : AccessibilityService() {
         }else{
             if(inFlight){end("Stopped during verification; check the app before retrying");return}
             run.cancelReview()
+            destinations.clear()
             stopNavigation()
             cancelDeviceOffer("Paused before further action")
             deviceEngine.invalidateObservation()
@@ -958,6 +961,11 @@ class PhoneAgentService : AccessibilityService() {
     ) {
         private val pkg = AgentBuddyProof.packageName
         val name get() = match.name
+        val window get() = match.before.window
+        fun latestReview():ChannelReview? {
+            if(match.stage!=AgentChannel.Stage.CHANNEL || !current())return null
+            return reviewChannel(window,true,match.name)?.takeIf { current() && it.stage!=AgentChannel.Stage.CHANNEL }
+        }
         val stage get() = match.stage
         fun nextReview(): ChannelReview? = match.next?.let { ChannelReview(owner,it,epoch,generation) }
         private var acceptedAt: Long? = null
@@ -1039,7 +1047,10 @@ class PhoneAgentService : AccessibilityService() {
             val result = brain.turn(adapter.goal)
             main.post {
                 finish(when (result) {
-                    AgentBrain.Result.COMPLETE -> if (current()) "$destination verified."
+                    AgentBrain.Result.COMPLETE -> if (current() && PhonePlanning.selection()===selection) {
+                        destinations.verified(session,selection,destination,now())
+                        "$destination verified."
+                    }
                         else "Goal ended or access changed. Check the current screen."
                     AgentBrain.Result.CANCELLED -> "Navigation cancelled."
                     AgentBrain.Result.CLARIFY -> "No clear route. Choose a control."
@@ -1133,8 +1144,10 @@ class PhoneAgentService : AccessibilityService() {
         // In-process native API; no screen tree, coordinates or approval tokens exported through Expo.
         @JvmStatic fun proposeNavigation(phrase: String): Boolean {
             val service = live ?: return false
-            val destination = DeviceBrain.spoken(phrase) ?: return false
             if (Looper.myLooper()!=Looper.getMainLooper() || !service.canNavigate()) return false
+            val destination = DeviceBrain.spoken(phrase) ?: service.destinations.resolve(
+                phrase,service.deviceEngine.session() ?: return false,PhonePlanning.selection() ?: return false,service.now()
+            ) ?: return false
             service.guard { service.previewNavigation(destination) }
             return true
         }
@@ -1266,14 +1279,14 @@ class PhoneAgentService : AccessibilityService() {
         }
 
         @JvmStatic @JvmName("reviewChannel")
-        internal fun reviewChannel(window: Int, video: Boolean): ChannelReview? = runCatching {
+        internal fun reviewChannel(window: Int, video: Boolean, expected:String?): ChannelReview? = runCatching {
             val owner = live ?: return null
             val pkg = AgentBuddyProof.packageName
             if (window < 0 || buddyForegroundWindow(pkg) != window || !canCheckYouTube()) return null
             val epoch = owner.readEpoch
             val generation = owner.generation
             val page = AgentScreen.scan(owner,pkg) ?: return null
-            val match = (if (video) AgentChannel.planLatest(page) else AgentChannel.match(page)) ?: return null
+            val match = AgentChannel.plan(page,video,expected) ?: return null
             if (page.window != window || live !== owner || owner.readEpoch != epoch ||
                 owner.generation != generation || buddyForegroundWindow(pkg) != window) return null
             ChannelReview(owner,match,epoch,generation)

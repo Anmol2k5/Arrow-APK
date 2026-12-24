@@ -118,6 +118,23 @@ private class SearchNative(val alias: String, val duplicate: Boolean = false): A
 }
 
 fun main() {
+    val memory=DeviceBrain.Destinations()
+    val grant=Any()
+    memory.verified("a",grant,"Library",10)
+    memory.verified("a",grant,"Videos",20)
+    memory.verified("a",grant,"Videos",30)
+    check(memory.resolve("open the previous tab","a",grant,40)=="Library")
+    check(memory.resolve("वही टैब खोलो","a",grant,41)=="Videos")
+    check(memory.resolve("open it again and send","a",grant,42)==null)
+    check(memory.resolve("open it again","a",Any(),43)==null)
+    check(memory.resolve("open it again","a",grant,44)==null)
+    memory.verified("a",grant,"Videos",50)
+    check(memory.resolve("same tab","b",grant,55)==null)
+    memory.verified("a",grant,"Videos",60)
+    check(memory.resolve("same tab","a",grant,90060)==null)
+    memory.verified("a",grant,"private text",100000)
+    check(memory.resolve("same tab","a",grant,100001)==null)
+
     val normal=Scenario()
     check(normal.run()==AgentBrain.Result.COMPLETE)
     check(normal.prompts==2 && normal.offers==2 && normal.dispatches==2)

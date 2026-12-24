@@ -11,6 +11,36 @@ internal class DeviceBrain(
     private val read: () -> Pair<String,DeviceObservation>?,
     private val review: (DeviceActionRequest) -> DeviceActionResult?,
 ) : AgentBrain.Device {
+    /** Main-thread history of verified public goals. Holds no model prompts, screen data or actions. */
+    class Destinations {
+        private var session=""
+        private var selection:Any?=null
+        private var at=-1L
+        private var latest:String?=null
+        private var previous:String?=null
+
+        fun clear(){
+            latest=null; previous=null; selection=null; session=""; at=-1L
+        }
+        private fun checkScope(owner:String,grant:Any,now:Long){
+            if(owner!=session || grant!==selection || at<0 || now-at !in 0L until 90_000L)clear()
+        }
+        fun verified(owner:String,grant:Any,destination:String,now:Long){
+            checkScope(owner,grant,now)
+            if(owner.isBlank() || destination !in goals || now<0)return
+            if(destination!=latest){previous=latest;latest=destination}
+            at=now; session=owner; selection=grant
+        }
+        fun resolve(phrase:String,owner:String,grant:Any,now:Long):String? {
+            checkScope(owner,grant,now)
+            return when(phrase.lowercase(java.util.Locale.ROOT)){
+                "open the previous tab","go back to the previous tab","previous tab","pichla tab kholo","पिछला टैब खोलो" -> previous
+                "open that tab again","open it again","same tab","wahi tab kholo","वही टैब खोलो" -> latest
+                else -> null
+            }
+        }
+    }
+
     companion object {
         val goals = listOf("Search","Library","Videos","Albums","Downloads")
         private val intermediate = setOf("Menu","Open menu","More options","Browse","Browse books","Explore","Library","Gallery")
