@@ -255,6 +255,8 @@ internal class DeviceAppTools(
                 .setMessage(first.preview+"\n\nDestination: "+first.packageName+"\nActivity: "+first.component)
                 .setNegativeButton("Cancel") { _,_ -> finish(DeviceStatus.CANCELLED,"Cancelled before handoff") }
                 .setPositiveButton("Continue") { d,_ ->
+                    // AlertDialog posts button callbacks. Stop/dismiss can win that race.
+                    if (done || activeDialog !== d || !d.isShowing) return@setPositiveButton
                     val w = (d as AlertDialog).window
                     val fresh = runCatching { make(r) }.getOrNull()
                     if (clock() >= deadline || w?.decorView?.hasWindowFocus() != true || fresh == null || fresh.review != first ||
@@ -272,7 +274,14 @@ internal class DeviceAppTools(
             dialog.setOnDismissListener { if(activeDialog === dialog) activeDialog = null; finish(DeviceStatus.CANCELLED,"Review closed") }
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             dialog.show()
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+            val confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            confirm.filterTouchesWhenObscured = true
+            // Android can expose a visible accessibility node before the dialog gets input focus.
+            // Keep the independent focus and destination checks at dispatch time as well.
+            confirm.isEnabled = confirm.hasWindowFocus()
+            confirm.viewTreeObserver.addOnWindowFocusChangeListener { focused ->
+                confirm.isEnabled = focused && !done && activeDialog === dialog && dialog.isShowing
+            }
         } catch (_: RuntimeException) { activeDialog=null; finish(DeviceStatus.FAILED,"Native review unavailable") }
     }
 }

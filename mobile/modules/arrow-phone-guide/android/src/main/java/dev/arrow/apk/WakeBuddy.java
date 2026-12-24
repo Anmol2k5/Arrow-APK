@@ -727,6 +727,7 @@ final class WakeBuddy implements AutoCloseable {
                             ui.removeCallbacksAndMessages(null);
                             release();
                             forgetTask();recentApp.clear();
+                            conversation.forgetDestination();
                             lookupApp(ticket,phrase,null);
                             return;
                         }
@@ -894,10 +895,11 @@ final class WakeBuddy implements AutoCloseable {
                 return;
             }
             if(command!=null)BuddyShortcutShelf.verified(service,command);
-            if(command==null)done(label+" is open");
-            else continueAfterTurn(command,label+" is open");
-        }else if(command==null)done("Open request sent · unverified");
-        else continueAfterTurn(command,"Open request sent · unverified");
+            continueAfterTurn(command,label+" is open");
+        }else {
+            recentApp.clear();
+            done("Couldn’t verify app · Tap to retry");
+        }
     }
     private void checkSearch(WakeCommand command,long ticket,BuddyWindowProof proof){
         if(ticket!=serial||closed)return;

@@ -68,6 +68,13 @@ public class BuddySessionTest {
             WakeCommand search = conversation.resolve("now search for cricket", false);
             assert search.target == WakeCommand.Target.YOUTUBE && search.query.equals("cricket");
             assert conversation.advance(search, 300);
+            conversation.forgetDestination();
+            assert conversation.advance(null, 310);
+            assert conversation.following();
+            assert conversation.resolve("search for football", false) == null;
+            assert conversation.answer("last search").equals("No recent search.");
+            assert conversation.resolve("Open YouTube", false).target == WakeCommand.Target.YOUTUBE;
+            assert !conversation.active(310 + WakeConversation.WINDOW_MS);
             assert !conversation.advance(conversation.resolve("open camera", false), 400);
             assert !conversation.active(401);
             owner.finishTurn();

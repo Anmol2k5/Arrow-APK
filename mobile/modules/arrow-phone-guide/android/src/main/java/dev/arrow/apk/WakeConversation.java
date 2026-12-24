@@ -41,8 +41,7 @@ final class WakeConversation {
     void clear() {
         started = -1;
         turns = 0;
-        last = null;
-        earlier = "";
+        forgetDestination();
     }
 
     boolean active(long now) {
@@ -50,6 +49,13 @@ final class WakeConversation {
     }
 
     boolean following() { return turns != 0; }
+
+    // An installed app outside the built-in routes has no implicit search destination.
+    // Keep the turn budget and original deadline, but never reuse the previous app's query.
+    void forgetDestination() {
+        last = null;
+        earlier = "";
+    }
 
     boolean advance(WakeCommand sent, long now) {
         if (!active(now) || (sent != null && sent.target == WakeCommand.Target.CAMERA)

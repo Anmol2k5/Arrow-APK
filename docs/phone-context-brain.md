@@ -43,3 +43,11 @@ With Phone Agent in Discover for a selected app, ask Buddy “Where is the searc
 On Android 14 and newer, a missing label and one to twelve eligible unnamed buttons can trigger an offer to read one app window. Inspect the window first. **Read this window once** permits a single local lookup using text recognition and icon templates. No image is saved or sent to the model. A visual hint cannot tap, type or become a planner action. Check the mark yourself and choose **Rescan**. Outside Discover, Buddy's standalone screen question stays limited to accessible controls.
 
 For device testing, compare a labelled button, two identically labelled buttons and an unnamed search icon. Expect a mark, ambiguity and a consent prompt respectively. Cancel the prompt, switch apps during lookup and try Stop during lookup. Check that none of these cases produces a stale mark or a tap.
+
+## Installed app handoff
+
+With local verification and Keep Talking enabled, try “Notion app open karo” using an installed app with a unique launcher label. Review the displayed package before tapping. The exact title wins over removing a trailing “app” or “ऐप”. Duplicate candidates require clarification. A verified open can continue the existing voice session if the microphone is available and media is quiet. Try “Open YouTube” next.
+
+Switching to an arbitrary launcher clears the previous search destination. After a YouTube search and a reviewed switch to another app, check that “search for football” does not silently target the old YouTube session. Stop during lookup and during verification should prevent any later listening turn. An accepted launch without foreground proof ends the attempt without an automatic retry.
+
+The emulator calculator check records the native handoff status separately from foreground arrival. An accepted request alone cannot satisfy the arrival check.

@@ -25,6 +25,12 @@ fun main(){
         "open 123", "open Gmail send email", "open OTP", "open Gmail\n")) {
         check(DeviceVoiceLaunch.query(phrase) == null) { phrase }
     }
+    check(DeviceVoiceLaunch.query("Notion app open karo") == "Notion app")
+    check(DeviceVoiceLaunch.query("फोटो गैलरी ऐप ओपन करो") == "फोटो गैलरी ऐप")
+    check(DeviceVoiceLaunch.matches(apps, "फोटो गैलरी ऐप") == listOf(hindi))
+    check(DeviceVoiceLaunch.matches(apps, "Browser app").size == 2)
+    val literalApp=worker.copy(label="Browser App")
+    check(DeviceVoiceLaunch.matches(apps+literalApp, "Browser app")==listOf(literalApp))
     check(DeviceVoiceLaunch.matches(apps, "Browser").size == 2)
     check(DeviceVoiceLaunch.matches(apps, "Gallery").isEmpty())
     check(DeviceVoiceLaunch.matches(apps, "गैलरी").isEmpty())

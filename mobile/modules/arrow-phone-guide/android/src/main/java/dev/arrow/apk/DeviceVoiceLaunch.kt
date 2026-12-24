@@ -8,7 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** One local, explicit launcher request. It never grants access to the destination's UI. */
 internal object DeviceVoiceLaunch {
     private val prefix = Regex("(?i)^(?:open|launch|start|ओपन) (.+)$")
-    private val suffix = Regex("(?i)^(.+) (?:kholo|khol do|खोलो|खोल दो)$")
+    private val suffix = Regex("(?i)^(.+) (?:kholo|khol do|kholna|open karo|खोलो|खोल दो|ओपन करो)$")
     private val name = Regex("""[\p{L}\p{M}\p{N} -]{1,60}""")
     private val operation = Regex("(?i)(?:^|[ -])(?:and|then|search|find|play|tap|click|channel|open|launch|start|aur|phir|और|फिर|खोजो)(?:[ -]|$)")
 
@@ -21,10 +21,17 @@ internal object DeviceVoiceLaunch {
     }
 
     fun matches(apps: List<DeviceInstalledApp>, query: String): List<DeviceInstalledApp> {
-        val key = DeviceAppMatch.key(query).replace(" ", "")
-        if (key.isEmpty()) return emptyList()
-        return apps.filter { DeviceAppMatch.key(it.label).replace(" ", "") == key }
-            .distinctBy { it.component }
+        fun exact(label: String): List<DeviceInstalledApp> {
+            val key = DeviceAppMatch.key(label).replace(" ", "")
+            if (key.isEmpty()) return emptyList()
+            return apps.filter { DeviceAppMatch.key(it.label).replace(" ", "") == key }
+                .distinctBy { it.component }
+        }
+        // Keep literal titles (including duplicates) ahead of spoken "app" qualifiers.
+        val literal = exact(query)
+        if (literal.isNotEmpty()) return literal
+        val short = query.replaceFirst(Regex("(?i) (?:app|ऐप)$"), "")
+        return if (short == query) emptyList() else exact(short)
     }
 
     data class Target(val app: DeviceInstalledApp, val updated: Long, val uid: Int)
