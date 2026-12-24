@@ -1,0 +1,34 @@
+package dev.arrow.apk.drawing;
+
+import java.util.Arrays;
+
+public class Scene3DSelfTest {
+    static long coverage(int[] data){
+        return Arrays.stream(data).filter(pixel -> pixel!=0xff101A30).count();
+    }
+    public static void main(String[] args){
+        Scene3D engine=new Scene3D();
+        for(int i=0;i<=360;i++){
+            double a=Math.toRadians(i);
+            double dx=Scene3D.R*Math.sin(a),dy=Scene3D.pistonHeight(a)-Scene3D.BASE-Scene3D.R*Math.cos(a);
+            assert Math.abs(Math.hypot(dx,dy)-Scene3D.L)<1e-9;
+        }
+        for(String model:new String[]{"cube","piston","water"}){
+            int[] frame=engine.render(model,-.54,.32,1,.9).clone();
+            assert coverage(frame)>12000;
+            assert coverage(engine.render(model,-.54,.32,.6,.9))<coverage(frame);
+            assert !Arrays.equals(frame,engine.render(model,.32,.72,1,.9));
+            assert Arrays.equals(frame,engine.render(model,-.54,.32,1,.9));
+            if(model.equals("piston"))assert !Arrays.equals(frame,engine.render(model,-.54,.32,1,3));
+            assert coverage(engine.render(model,Double.NaN,0,1,0))==0;
+            for(int i=0;i<12;i++)engine.render(model,i*.5,1.5,2.3,i*.5);
+        }
+        engine.render("unknown",0,0,1,0);
+        assert coverage(engine.pixels())==0;
+        for(double z:new double[]{.1,.5,.2}){
+            engine.raster(new Scene3D.V(-2,-2,z),new Scene3D.V(100,0,z),new Scene3D.V(0,100,z),(int)(100*z));
+        }
+        assert engine.pixels()[Scene3D.SIZE*20+20]==50;
+        System.out.println("PASS 3D depth, clipping, projection, orbit, zoom and fixed rod length");
+    }
+}

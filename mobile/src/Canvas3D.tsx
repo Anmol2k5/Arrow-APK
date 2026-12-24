@@ -1,0 +1,85 @@
+import {useEffect,useRef,useState} from 'react';
+import {Text,View,type GestureResponderEvent} from 'react-native';
+import {Surface} from './DrawingBoard';
+import {useArrowTheme} from './arrowTheme';
+import {TeachButton} from './TeachingControls';
+import {AssistantVoice} from './AssistantVoice';
+import {useSketchForeground} from './SketchForeground';
+import {useIslandActivity} from './ActivityIsland';
+import {advance3D,initial3D,modelFrame,orbit,speak3D} from './scene3d';
+
+const subjects={
+  piston:['Piston','The crank turns. The connecting rod keeps its length as the piston slides up and down.'],
+  water:['Water','Two hydrogen atoms flank the red oxygen atom at an angle of 104.5°.'],
+  cube:['Cube','Six square faces meet along twelve edges. Three faces share each corner.']
+} as const;
+const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:6};
+type Touch={x:number;y:number;span:number};
+export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;close():void}){
+  const {colors:c}=useArrowTheme();
+  const [scene,set]=useState(()=>initial3D());
+  const [notice,say]=useState('');
+  const last=useRef<Touch|null>(null);
+  const pause=()=>set(s=>({...s,playing:false}));
+  const fg=useSketchForeground(active,pause);
+  const running=scene.playing&&fg.ready&&!reduced;
+  useIslandActivity(running?'drawing':null,pause);
+  useEffect(()=>{
+    if(reduced){pause();return;}
+    if(!running)return;
+    let previous=performance.now();
+    const timer=setInterval(()=>{
+      const now=performance.now(),elapsed=Math.min(.1,(now-previous)/1000);
+      previous=now;
+      if(fg.owns())set(s=>advance3D(s,elapsed));
+    },40);
+    return ()=>clearInterval(timer);
+  },[running,reduced]);
+  function touch(event:GestureResponderEvent){
+    const [a,b]=event.nativeEvent.touches;
+    if(!a||!fg.owns())return;
+    const next={x:a.pageX,y:a.pageY,span:b?Math.hypot(a.pageX-b.pageX,a.pageY-b.pageY):0};
+    const prev=last.current;
+    last.current=next;
+    if(!prev)return;
+    if(next.span>1&&prev.span>1)set(s=>orbit(s,0,0,next.span/prev.span));
+    else if(!next.span&&!prev.span)set(s=>orbit(s,(next.x-prev.x)*.012,(next.y-prev.y)*.012));
+  }
+  const end=()=>{last.current=null;};
+  const [title,description]=subjects[scene.model];
+  if(!Surface)return <TeachButton label="Back to sketch" onPress={close}/>;
+  return <View style={{gap:10}}>
+    <View style={row}>
+      <TeachButton label="Back to sketch" onPress={close}/>
+      <TeachButton label="Reset view" onPress={()=>set(initial3D(scene.model))}/>
+    </View>
+    <View style={row}>
+      {(['piston','water','cube'] as const).map(id=><TeachButton key={id} label={subjects[id][0]}
+        selected={scene.model===id} onPress={()=>{set(initial3D(id));say('');}}/>)}
+    </View>
+    <View style={{width:'100%',aspectRatio:1,borderRadius:18,overflow:'hidden',backgroundColor:'#101A30'}}
+      accessible accessibilityRole="image" accessibilityLabel={title+'. '+description}
+      onResponderTerminationRequest={()=>false} onStartShouldSetResponder={()=>true} onResponderGrant={e=>{end();touch(e);}}
+      onResponderMove={touch} onResponderRelease={end} onResponderTerminate={end}>
+      <Surface pointerEvents="none" style={{width:'100%',height:'100%'}} modelFrame={modelFrame(scene)}/>
+    </View>
+    <Text style={{color:c.text}}>{description}</Text>
+    <Text style={{color:c.muted}}>Drag to rotate · Pinch to zoom</Text>
+    <View style={row}>
+      {!reduced&&<TeachButton primary label={running?'Pause':'Play'} onPress={()=>set(s=>({...s,playing:!s.playing}))}/>}
+      <TeachButton label="Rotate left" onPress={()=>set(s=>orbit(s,-Math.PI/4,0))}/>
+      <TeachButton label="Rotate right" onPress={()=>set(s=>orbit(s,Math.PI/4,0))}/>
+      <TeachButton label="Zoom in" onPress={()=>set(s=>orbit(s,0,0,1.25))}/>
+      <TeachButton label="Zoom out" onPress={()=>set(s=>orbit(s,0,0,.8))}/>
+    </View>
+    <Text style={{color:c.muted}}>Try “show water molecule” or “बड़ा करो”.</Text>
+    <AssistantVoice active={fg.ready} reply="" dictationOnly onTranscript={text=>{
+      if(!fg.owns())return;
+      const next=speak3D(scene,text);
+      if(!next){say('Try “show cube”, “rotate right” or “reset view”.');return;}
+      if(reduced&&next.playing){say('Playback is off with reduced motion.');return;}
+      set(s=>speak3D(s,text)??s);say('');
+    }}/>
+    {!!notice&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{notice}</Text>}
+  </View>;
+}

@@ -1,3 +1,4 @@
+import {Canvas3D} from './Canvas3D';
 import { useIslandActivity } from './ActivityIsland';
 import { requireOptionalNativeModule } from 'expo';
 import { useEffect,useMemo,useRef,useState } from 'react';
@@ -39,7 +40,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   const [state,setState]=useState(editor),[preview,setPreview]=useState<Point[]>([]),[brush,setBrush]=useState<DrawingColor>('ink');
   const [tool,setTool]=useState<StudioTool>('pen'),[width,setWidth]=useState(4),[label,setLabel]=useState(''),[selected,setSelected]=useState<string|null>(null);
   const [name,setName]=useState(''),[saveId,setSaveId]=useState<number|undefined>(),[shelf,setShelf]=useState<SketchShelf|null>(null);
-  const [mode,setMode]=useState<'edit'|'generate'|'diagrams'|'explain'>('edit'),[replacement,setReplacement]=useState<DrawingScene|null>(null);
+  const [mode,setMode]=useState<'edit'|'generate'|'diagrams'|'explain'|'3d'>('edit'),[replacement,setReplacement]=useState<DrawingScene|null>(null);
   const [language,setLanguage]=useState<LessonLocale>('en-IN');
   const [explanation,setExplanation]=useState<TeachingLesson|null>(null);
   const [oneMark,setOneMark]=useState(false),[viewport,setViewport]=useState(fullBoard);
@@ -208,6 +209,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   }
   const header={color:c.text,fontWeight:'700' as const,fontSize:18}, body={color:c.muted,lineHeight:20};
   const input={color:c.text,borderColor:c.border,borderWidth:1,borderRadius:10,padding:10,minHeight:44};
+  if(mode==='3d')return <Canvas3D active={active} reduced={reduced} close={()=>setMode('edit')}/>;
   if(mode==='explain'){
     const back=()=>{setExplanation(null);setMode('edit');};
     if(explanation)return <BoardSession active={active} initial={explanation} locale={language} onClose={back}/>;
@@ -223,7 +225,11 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     </View>;
   }
   return <View style={{gap:10}}>
-    <Text accessibilityRole="header" style={header}>{mode==='edit'?scene.title:mode==='generate'?'Generate an animated sketch':'Graphs & diagrams'}</Text>
+    <View style={{...row,alignItems:'center',justifyContent:'space-between'}}>
+    <Text accessibilityRole="header" style={[header,{flexShrink:1}]}>{mode==='edit'?scene.title:mode==='generate'?'Generate an animated sketch':'Graphs & diagrams'}</Text>
+    {mode==='edit'&&!replacement&&<TeachButton label="Canvas 3D" disabled={busy||playing}
+      onPress={()=>{if(current()){cancelStroke();setVoice(false);setMode('3d');}}}/>}
+    </View>
     {replacement?<><DrawingBoard scene={replacement} timeMs={drawingDurationMs(replacement)} />
       <Text style={body}>Replace the current board with this drawing? Undo will restore your current board.</Text>
       <View style={row}><TeachButton primary label="Replace current sketch" onPress={()=>useReplacement(replacement)}/>
