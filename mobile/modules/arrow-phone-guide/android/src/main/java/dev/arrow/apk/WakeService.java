@@ -117,9 +117,12 @@ public final class WakeService extends Service {
    return startBuddy(a,verify,followUp,false);
  }
  static synchronized boolean startBuddy(Activity a,boolean verify,boolean followUp,boolean handsFree){
+   return startLocalBuddy(a,verify,followUp,handsFree,false);
+ }
+ static synchronized boolean startLocalBuddy(Activity a,boolean verify,boolean followUp,boolean handsFree,boolean immediate){
    if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
        ||a.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false)||live!=null)return false;
-   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp,handsFree));
+   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp,handsFree,immediate));
  }
  public static String state(){return status;}
  static String durationLabel(){
@@ -240,6 +243,13 @@ public final class WakeService extends Service {
        // Show a clickable idle Buddy before acquiring any speech input. Tap is
        // the user activation; an enrolled wake listener is a separate opt-in.
        returnToIdle();
+       if(window.immediate && live==this && buddy!=null){
+         WakeBuddy owner=buddy;
+         long startGeneration=generation;
+         main.post(()->{
+           if(owner==buddy && live==this && startGeneration==generation && "ready".equals(status))tapToSpeak();
+         });
+       }
      }else beginListening();
    }catch(Exception e){finish("error");}return START_NOT_STICKY;
  }

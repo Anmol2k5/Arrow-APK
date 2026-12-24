@@ -9,10 +9,11 @@ import java.util.Locale;
 /** Never synthesize transcripts, agent content or screen text. */
 final class BuddyCues {
     private TextToSpeech engine;
-    private boolean ready;
+    private boolean ready, hindi;
     BuddyCues(Context context, Handler main, BuddyPreferences preferences) {
         if (!preferences.spoken()) return;
         Locale language=Locale.forLanguageTag(preferences.language());
+        hindi="hi".equals(language.getLanguage());
         try {
             engine=new TextToSpeech(context,status->main.post(()->{
                 if (engine==null || status!=TextToSpeech.SUCCESS) return;
@@ -26,8 +27,18 @@ final class BuddyCues {
         } catch (RuntimeException unavailable) { ready=false; }
     }
     void result(boolean verified){
-        if (ready) engine.speak(verified?"Done":"Request sent",TextToSpeech.QUEUE_FLUSH,null,"buddy-status");
+        if (!ready) return;
+        String cue=hindi?(verified?"हो गया":"अनुरोध भेजा"):(verified?"Done":"Request sent");
+        try { engine.speak(cue,TextToSpeech.QUEUE_FLUSH,null,"buddy-status"); }
+        catch (RuntimeException unavailable) { ready=false; }
     }
-    void interrupt(){ if (ready) engine.stop(); }
-    void close(){ready=false;if(engine!=null){engine.stop();engine.shutdown();engine=null;}}
+    void interrupt(){
+        if (engine!=null) try { engine.stop(); } catch (RuntimeException ignored) {}
+    }
+    void close(){
+        interrupt();
+        ready=false;
+        if (engine!=null) try { engine.shutdown(); } catch (RuntimeException ignored) {}
+        engine=null;
+    }
 }

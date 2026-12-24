@@ -52,7 +52,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         const result=bridge.startBuddySession
           ? await bridge.startBuddySession(!!info.canVerify&&verify,nextTurn,handsFree)
           : await bridge.startBuddy(!!info.canVerify&&verify,nextTurn);
-        if(result==='blocked')setError('Check microphone access and turn off Bluetooth-only mode in voice settings.');
+        if(result==='blocked')setError('Close Camera or other recorders. Allow microphone and notifications in Android Settings → Apps → Arrow, check Bluetooth-only mode, then reopen Arrow and tap Start.');
         else if(result==='setup'||result==='started'){setVerify(false);setNextTurn(false);setHandsFree(false);setOptions(false);}
         else setError('Buddy did not start. Check microphone access.');
       }
@@ -124,7 +124,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Keep talking · On':'Keep talking · Off'}</Text>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>{info.followUp?'Turn off':'Turn on for this session'}</Text>
     </Pressable>}
-    {options&&supported&&<Text style={[s.hint,{color:c.muted}]}>Tap the floating face to talk. Hold it for voice controls. Stop ends this session.</Text>}
+    {options&&supported&&<Text style={[s.hint,{color:c.muted}]}>Tap the floating face to talk. Hold it for Pause or Resume. Stop ends this session.</Text>}
     {!!supported&&<>
       <Pressable accessibilityRole="button" accessibilityState={{expanded:help}} style={s.link} onPress={()=>setHelp(!help)}>
         <Text style={{color:c.accent,fontWeight:'600'}}>Screen help</Text>

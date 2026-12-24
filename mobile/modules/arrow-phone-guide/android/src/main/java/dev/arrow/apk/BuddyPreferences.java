@@ -13,6 +13,7 @@ final class BuddyPreferences {
     BuddyPreferences(Context context){ prefs=context.getSharedPreferences("wake-local",0); }
 
     int timeout(){return BuddySession.timeout(prefs.getInt("turnSeconds",12));}
+    boolean interrupts(){return prefs.getBoolean("voiceCancel",false);}
     boolean spoken(){return prefs.getBoolean("spokenStatus",false);}
     String language(){
         String code=prefs.getString("buddyLocale","auto");
@@ -61,6 +62,11 @@ final class BuddyPreferences {
             button.setChecked(timeout()==seconds*1000);
             button.setOnCheckedChangeListener((v,on)->{if(on)prefs.edit().putInt("turnSeconds",seconds).apply();});
         }
+        CheckBox interrupt=new CheckBox(context);
+        interrupt.setText("Listen locally for Stop or Cancel during single-command countdowns");
+        interrupt.setChecked(interrupts());
+        interrupt.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("voiceCancel",on).apply());
+        parent.addView(interrupt);
         CheckBox voice=new CheckBox(context);
         voice.setText("Speak brief status cues offline (next start)");
         voice.setChecked(spoken());

@@ -303,6 +303,7 @@ final class WakeBuddy implements AutoCloseable {
         if(!PhoneAgentService.buddyConnected()){done("Enable Phone Agent in Arrow");return;}
         reader=PhoneAgentService.offerBuddyRead(question);
         if(reader==null){done("Screen unavailable or restricted");return;}
+        session.update(session.id,voiceTurn,BuddySession.State.AWAITING_CONFIRMATION);
         show(WakeFace.Phase.RESULT,reader.getPkg()+"\nRead controls locally for 10s?\nTap here to allow");
         // A pending tap on the former Cancel caption cannot grant access.
         chip.cancelPendingInputEvents();
@@ -315,6 +316,7 @@ final class WakeBuddy implements AutoCloseable {
         final AgentBuddyRead request=reader;
         if(request==null||!permitted()||bar.getDisplay()==null){done("Screen request cancelled");return;}
         ui.removeCallbacksAndMessages(null);
+        session.confirm(true);
         show(WakeFace.Phase.THINKING,"Reading · Tap to end");
         request.start(bar.getDisplay(),()->reader==request && permitted(),
             answer->show(WakeFace.Phase.RESULT,answer+"\nLive · Tap to end"),
@@ -329,7 +331,8 @@ final class WakeBuddy implements AutoCloseable {
         serial++;ui.removeCallbacksAndMessages(null);clearRead();release();
         Runnable next=resume;resume=null;
         conversation.clear();
-        if(message.equals("Cancelled"))session.cancel();
+        session.confirm(false);
+        if("Cancelled".equals(message))session.cancel();
         else session.finishTurn();
         service.reportBuddy(message);
         idle(message);
@@ -346,8 +349,15 @@ final class WakeBuddy implements AutoCloseable {
         if(firstTurn){
             firstTurn=false;
             // Handle failed attachment explicitly rather than enqueueing an unbounded View.post.
-            if(!bar.isAttachedToWindow()){done("Buddy not visible · open Arrow");return;}
-            ui.post(()->{if(!closed&&resume==next)recognize(next,false);});
+            long deadline=SystemClock.elapsedRealtime()+1200;
+            ui.post(new Runnable(){
+                public void run(){
+                    if(closed||resume!=next)return;
+                    if(bar.isAttachedToWindow()&&chip.isShown())recognize(next,false);
+                    else if(SystemClock.elapsedRealtime()<deadline)ui.postDelayed(this,50);
+                    else done("Buddy not visible · open Arrow");
+                }
+            });
         }else ui.postDelayed(()->{if(!closed&&resume==next)recognize(next,false);},300);
     }
     private void recover(Runnable next,boolean topic,int attempt,int code){
@@ -481,9 +491,13 @@ final class WakeBuddy implements AutoCloseable {
                     long start=SystemClock.elapsedRealtime();
                     service.buddyPhase("Review command · tap to cancel",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
                     countdown(command,ticket,3);
+                    if(provider==null && preferences.interrupts() && !mediaPlaying()){
+                        ui.postDelayed(()->listenForCancel(ticket),300);
+                    }
                     ui.postDelayed(()->{
                         if(ticket!=serial||closed)return;
                         if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||SystemClock.elapsedRealtime()-start>4500){done("Cancelled");return;}
+                        release();
                         launch(command);
                     },3000);
                 }
@@ -503,6 +517,45 @@ final class WakeBuddy implements AutoCloseable {
             preferences.configure(request,provider==null);
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
+    }
+    // Separate opt-in control channel. Recognition can veto a pending launch only.
+    private void listenForCancel(long ticket){
+        if(ticket!=serial||closed||!permitted()||!WakeMic.claimExternal(this))return;
+        try{
+            SpeechRecognizer control=SpeechRecognizer.createOnDeviceSpeechRecognizer(service);
+            speech=control;
+            control.setRecognitionListener(new RecognitionListener(){
+                private boolean current(){return !closed && serial==ticket && speech==control;}
+                private void check(Bundle bundle){
+                    if(!current()||bundle==null)return;
+                    ArrayList<String> words=bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    if(words==null||words.isEmpty())return;
+                    String first=words.get(0);
+                    if(WakeConversation.stop(first))WakeService.stopBuddyAndTasks(service);
+                    else if(BuddySession.cancelWord(first)||WakeCommand.cancelled(first))done("Cancelled");
+                }
+                private void finished(){
+                    if(!current())return;
+                    release();
+                    face.phase(WakeFace.Phase.COUNTDOWN);
+                }
+                public void onResults(Bundle b){check(b);finished();}
+                public void onPartialResults(Bundle b){check(b);}
+                public void onError(int code){finished();}
+                public void onReadyForSpeech(Bundle b){if(current())face.phase(WakeFace.Phase.LISTENING);}
+                public void onRmsChanged(float level){if(current())face.amplitude(level);}
+                public void onBeginningOfSpeech(){}
+                public void onEndOfSpeech(){}
+                public void onBufferReceived(byte[] data){}
+                public void onEvent(int event,Bundle b){}
+            });
+            Intent intent=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true);
+            preferences.configure(intent,true);
+            control.startListening(intent);
+        }catch(RuntimeException unavailable){release();}
     }
     private void launch(WakeCommand command){
         try{
@@ -546,7 +599,7 @@ final class WakeBuddy implements AutoCloseable {
     }
     private void countdown(WakeCommand command,long ticket,int seconds){
         if(ticket!=serial||closed)return;
-        show(WakeFace.Phase.COUNTDOWN,command.preview()+"\nTap to cancel · "+seconds+"s");
+        show(speech!=null?WakeFace.Phase.LISTENING:WakeFace.Phase.COUNTDOWN,command.preview()+"\nTap to cancel · "+seconds+"s");
         if(seconds>1)ui.postDelayed(()->countdown(command,ticket,seconds-1),1000);
     }
     private void checkSearch(WakeCommand command,long sent,long ticket,int attempt){
@@ -568,7 +621,7 @@ final class WakeBuddy implements AutoCloseable {
         if(provider!=null||!followUp||!conversation.advance(command,SystemClock.elapsedRealtime())){
             done(result);return;
         }
-        show(WakeFace.Phase.RESULT,result+"\nListening again soon · Cancel");
+        show(verified?WakeFace.Phase.SUCCESS:WakeFace.Phase.RESULT,result+"\nListening again soon · Cancel");
         long sent=SystemClock.elapsedRealtime();
         ui.postDelayed(()->{
             if(!followUp||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
