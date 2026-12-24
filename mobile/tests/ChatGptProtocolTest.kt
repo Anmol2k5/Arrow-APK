@@ -16,6 +16,13 @@ fun main() {
     }
     val catalog = JSONObject("""{"models":[{"visibility":"list","slug":"gpt-test"},{"visibility":"hidden","slug":"hidden"}]}""")
     check(protocol.catalog(catalog) == listOf("gpt-test"))
+    val listed=JSONObject("""{"object":"list","data":[{"object":"model","id":"gpt-test"},{"object":"model","id":"bad/value"},{"object":"model","visibility":"hidden","id":"hidden"}]}""")
+    check(protocol.catalog(listed)==listOf("gpt-test"))
+    check(runCatching {protocol.catalog(listed.put("models",org.json.JSONArray()))}.isFailure)
+    check(protocol.failureCode(ChatGptProtocol.HttpFailure(403),false)=="PLAN_DENIED")
+    check(protocol.failureCode(ChatGptProtocol.HttpFailure(429),false)=="PLAN_LIMIT")
+    check(protocol.failureCode(java.net.SocketTimeoutException("secret"),false)=="PLAN_TIMEOUT")
+    check(protocol.failureCode(java.io.IOException("secret"),false)=="PLAN_NETWORK")
     val chat="""[{"role":"user","content":"Moon"},{"role":"assistant","content":"Satellite"},{"role":"user","content":"Why?"}]"""
     val body=JSONObject(protocol.conversation("gpt-test",chat))
     check(!body.getBoolean("store") && body.getJSONArray("input").length()==3 && !body.has("tools"))

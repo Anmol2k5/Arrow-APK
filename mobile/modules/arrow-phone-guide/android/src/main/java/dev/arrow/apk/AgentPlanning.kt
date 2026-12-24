@@ -40,7 +40,9 @@ internal open class PlanningHttp {
                 http.setRequestProperty("Content-Type",if(chat)"application/json" else "application/x-www-form-urlencoded")
                 http.outputStream.use { check(!closed);it.write(bytes) }
             }
-            check(http.responseCode==200 && !closed)
+            val status=http.responseCode
+            check(!closed)
+            if(status!=200)throw P.HttpFailure(status)
             return http.inputStream.use(read)
         }finally{http.disconnect();connection=null}
     }

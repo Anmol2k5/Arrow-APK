@@ -23,7 +23,7 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
   const {colors:c}=useArrowTheme();
   const [scene,set]=useState(()=>initial3D());
   const session=useCanvasPlan();
-  const [request,ask]=useState<string|null>(null);
+  const [request,ask]=useState<{text:string;source?:Assembly}|null>(null);
   const [list,expand]=useState(false);
   const [saved,remember]=useState<Assembly|null>(null);
   const [assembly,store]=useState<Assembly|null>(null);
@@ -66,7 +66,7 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
     if(changed){store(changed);say('');}
     else say('Choose a part number. Keep at least one part visible.');
   }
-  if(request!==null)return <ModelRequest session={session} initial={request} active={active}
+  if(request!==null)return <ModelRequest session={session} initial={request.text} source={request.source} active={active}
     close={()=>ask(null)} accept={load}/>;
   const [title,description]=scene.model==='custom'?['Your model',
     (assembly?.parts.length===1?'One part · Try “make part one red”.':assembly?.parts.length+' parts · Try “make part one blue”.')]:subjects[scene.model];
@@ -74,7 +74,8 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
   return <View style={{gap:10}}>
     <View style={row}>
       <TeachButton label="Back to sketch" onPress={close}/>
-      {session.available&&<TeachButton label="Build with AI" primary onPress={()=>{pause();ask('');}}/>}
+      {session.available&&<TeachButton label="Build with AI" primary onPress={()=>{pause();ask({text:''});}}/>}
+      {session.available&&custom&&<TeachButton label="Edit with AI" onPress={()=>{pause();ask({text:'',source:custom});}}/>}
       <TeachButton label="Reset view" onPress={()=>set(initial3D(scene.model))}/>
     </View>
     <View style={row}>
@@ -91,6 +92,7 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
       <Surface pointerEvents="none" style={{width:'100%',height:'100%'}} modelFrame={modelFrame(scene,packet)}/>
     </View>
     <Text style={{color:c.text}}>{description}</Text>
+    {!!session.verified&&<Text style={{color:c.muted}}>Last valid ChatGPT reply · {session.verified}</Text>}
     {custom&&custom.parts.length>1&&<View style={row}>
       <TeachButton label={custom.spread?'Assemble':'Separate parts'} onPress={()=>update(custom.spread?'assemble':'explode')}/>
       <TeachButton label={list?'Close parts':'Inspect parts'} onPress={()=>expand(!list)}/>
@@ -117,8 +119,11 @@ export function Canvas3D({active,reduced,close}:{active:boolean;reduced:boolean;
         }
         const local=localParts(text);
         if(local){load(local);return;}
+        if(session.available&&custom&&text.length<=320&&/^(?:add|change|edit|replace|attach|extend|remove) /i.test(text.trim())){
+          pause();ask({text,source:custom});return;
+        }
         if(session.available&&text.length<=320&&/^(?:draw|build|create|show|make) /i.test(text.trim())){
-          pause();ask(text);return;
+          pause();ask({text});return;
         }
         say('Try “show rocket”, “rotate right” or “reset view”.');return;
       }

@@ -32,7 +32,7 @@ const reply={
 };
 const modelRequests=[];
 let modelStops=0;
-const plan={available:async()=>true,login:async()=>['test-model'],
+const plan={available:async()=>true,login:async()=>['test-model','alternative'],
   ask:(model,text)=>new Promise(resolve=>modelRequests.push({model,text,resolve})),
   stop:async()=>{modelStops++},clear:async()=>{}};
 const fixtureSends=[],dictations=[],stopped=[];
@@ -103,6 +103,28 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
   await Renderer.act(async()=>modelRequests[2].resolve(reply3d));
   assert.match(frame(),/^parts;3:1:/);
   await tap('Previous model');assert.equal(frame(),rocket);
+  await tap('Inspect parts');await tap('Hide 2 cone');
+  await tap('Edit with AI');
+  await input('3D description','Add a fin');
+  await tap('Model · test-model');
+  await tap('Test 3D connection');
+  assert.equal(modelRequests[3].model,'alternative');
+  assert.ok(!modelRequests[3].text.includes('Add a fin'));
+  assert.ok(!modelRequests[3].text.includes('cylinder'));
+  await Renderer.act(async()=>modelRequests[3].resolve(reply3d));
+  assert.match(allText(ui.root),/test shape did not match/);
+  await tap('Test 3D connection');
+  await Renderer.act(async()=>modelRequests[4].resolve('[["sphere","red",0,0,0,60,60,60,0,0,0]]'));
+  assert.match(allText(ui.root),/Live check passed/);
+  assert.match(frame(),/^parts;1:1:/);
+  await tap('Review 3D request');
+  assert.match(allText(ui.root),/7 visible parts/);
+  await tap('Send and build');
+  assert.ok(modelRequests[5].text.includes('Existing parts'));
+  assert.ok(!modelRequests[5].text.split('Existing parts: ')[1].includes('"cone","red"'));
+  await Renderer.act(async()=>modelRequests[5].resolve('invalid response'));
+  assert.match(allText(ui.root),/3D data was invalid/);
+  await tap('Back to model');await tap('Show all');assert.equal(frame(),rocket);
   await tap('Back to sketch');
   await tap('Arrow');
   await Renderer.act(async()=>drawingTarget().props.onLayout({nativeEvent:{layout:{width:320,height:180}}}));

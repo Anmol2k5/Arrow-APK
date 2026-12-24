@@ -32,8 +32,16 @@ The tooth profile and helix centerline are adapted from [OpenClicky figure3d.js]
 
 Try **Rocket → Separate parts → Inspect parts**. Dictate “hide part two”, “show all”, “make part one blue” or “assemble”. Say “show telescope”, “draw a gold torus” or “draw a red saddle” for another local model. Previous model swaps the latest two assemblies. Separation shrinks pieces around their centers. Parts sharing the same center can still overlap.
 
-On Android Overlay, **Build with AI** uses the experimental ChatGPT plan connection. Connect from Canvas, dictate or enter an idea, review it, then tap **Send and build**. The first eligible model returned at sign-in receives the description and fixed shape instructions. The request excludes screenshots, microphone recordings, the prior model and 2D drawings. Dictation uses Android's configured recognizer. Stop discards late replies. Leaving Canvas clears the Canvas sign-in session.
+On Android Overlay, **Build with AI** uses the experimental ChatGPT plan connection. Connect from Canvas, dictate or enter an idea, review it, then tap **Send and build**. The selected model receives your description and fixed shape instructions. Tap the model name to cycle through the returned models. New builds exclude prior model geometry. Neither request includes screenshots, microphone recordings or 2D drawings. Dictation uses Android's configured recognizer. Stop discards late replies. Leaving Canvas clears the Canvas sign-in session.
 
 The native renderer accepts up to 18 parts from a fixed vocabulary of ten shapes and eight colors. Size, position and rotations are bounded integers. Invalid replies leave the previous model intact. The renderer builds indexed geometry locally, caches the last assembly and fits the camera on the visible bounds. It runs no provider-generated code. The uploaded desktop scripts and Windows binaries are excluded from the app and repository.
 
 Local tests exercise the mesh and mock the ChatGPT exchange. The Android emulator covers the offline assembly controls. Testing a live account and real phone dictation is separate.
+
+## Checking account access
+
+Sign in from Canvas. Leaving Settings clears its separate in-memory session. After connecting, tap **Test 3D connection**. This uses a real request with a fixed public prompt, independent of drafts or drawings. A pass requires a complete reply containing the requested red sphere. The sphere preview uses the native renderer. A pass applies only to that request and model. A sign-in or model list alone cannot verify generation.
+
+## Revising models
+
+Open an assembly, choose **Edit with AI**, or dictate “add a second stage”. Review the visible parts and the instruction. **Send and build** shares only the visible geometry at its original size, alongside your edit request and format instructions. Check **Previous model** to restore the prior version including hidden parts. Stop or leaving the foreground discards pending results. It cannot retract an already sent request.

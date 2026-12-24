@@ -76,12 +76,13 @@ activity="$("${ad[@]}" shell cmd package resolve-activity --brief -a android.int
 "${ad[@]}" shell am start -W -S -n "$activity" > "$report/emulator-cold-launch.txt"
 grep -q 'Status: ok' "$report/emulator-cold-launch.txt"
 failed=0
-if ! timeout 150 "${ad[@]}" shell am instrument -w dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
+profile="${ARROW_APK_PROFILE:-base}"
+if ! timeout 150 "${ad[@]}" shell am instrument -w -e profile "$profile" dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
    ! grep -q 'arrow_result=PASS:' "$report/instrumentation.txt" ||
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/instrumentation.txt"; then
   # Dashboard annotations use only controlled fixture codes, never screen text or stack traces.
   # Preserve the underlying report for authorized diagnostics.
-  stage="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_stage=(START|FRONT_CAMERA|REVIEWED_LAUNCHER|VOICE_HOME|OFFLINE_SKILLS|CANVAS_3D_(OPEN|PARTS|MODEL|CAMERA|MOTION|RETURN)|EXPORTS|REVIEWED_MEDIA|LESSON_PLAYBACK|ICON_GUIDE|REVIEWED_CATALOG)\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
+  stage="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_stage=(START|FRONT_CAMERA|REVIEWED_LAUNCHER|VOICE_HOME|OFFLINE_SKILLS|CANVAS_3D_(OPEN|PARTS|ACCOUNT|MODEL|CAMERA|MOTION|RETURN)|EXPORTS|REVIEWED_MEDIA|LESSON_PLAYBACK|ICON_GUIDE|REVIEWED_CATALOG)\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
   code="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_error=[A-Za-z]+: ((DEVICE_LAUNCHER|CATALOG_BRAIN)_[A-Za-z0-9_]{1,64})\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
   echo "::error::Android instrumentation failed at ${stage:-UNKNOWN} (${code:-see instrumentation report})" >&2; failed=1
 fi
@@ -110,7 +111,6 @@ if ((camera_profile_failed)); then failed=1; fi
 export ANDROID_SERIAL="$serial"
 # Run every committed flow, not just smoke tests added in this lane.
 shopt -s nullglob
-profile="${ARROW_APK_PROFILE:-base}"
 case "$profile" in
   base) flows=(.maestro/*.yaml); (( ${#flows[@]} >= 3 )) ;;
   overlay) flows=(.maestro/overlay/*.yaml); (( ${#flows[@]} >= 1 )) ;;

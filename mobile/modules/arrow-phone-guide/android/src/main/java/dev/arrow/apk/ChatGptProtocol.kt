@@ -97,13 +97,34 @@ internal object ChatGptProtocol {
         }
     }
     fun catalog(json:JSONObject):List<String>{
-        val models=json.getJSONArray("models")
+        // Plan catalogs use visible slugs. The list envelope uses typed model IDs.
+        // Never fall back to data when an explicit plan list is empty or hidden.
+        val planCatalog=json.has("models")
+        if(!planCatalog)require(json.optString("object")=="list")
+        val models=json.getJSONArray(if(planCatalog)"models" else "data")
         require(models.length()<=4096)
+        val name=Regex("[A-Za-z0-9_.-]{1,128}")
         return (0 until models.length()).mapNotNull {
-            val model=models.getJSONObject(it)
-            if(model.optString("visibility")!="list")null else model.optString("slug")
-                .takeIf { slug->slug.matches(Regex("[A-Za-z0-9_.-]{1,128}")) }
+            val entry=models.getJSONObject(it)
+            if((planCatalog || entry.has("visibility")) && entry.opt("visibility")!="list")return@mapNotNull null
+            if(!planCatalog && entry.opt("object")!="model")return@mapNotNull null
+            val id=entry.opt(if(planCatalog)"slug" else "id") as? String
+            id?.takeIf(name::matches)
         }.distinct().take(40).also{require(it.isNotEmpty())}
+    }
+
+    class HttpFailure(val status:Int):Exception()
+    fun failureCode(error:Throwable?,signingIn:Boolean):String = when(error){
+        is HttpFailure -> when(error.status){
+            401 -> "PLAN_LOGIN"
+            403 -> "PLAN_DENIED"
+            429 -> "PLAN_LIMIT"
+            in 500..599 -> "PLAN_SERVICE"
+            else -> if(signingIn)"PLAN_SIGNIN" else "PLAN_REJECTED"
+        }
+        is java.net.SocketTimeoutException -> "PLAN_TIMEOUT"
+        is java.io.IOException -> "PLAN_NETWORK"
+        else -> if(signingIn)"PLAN_SIGNIN" else "PLAN_REQUEST"
     }
     /** One current question with at most three completed exchanges. No tools or system input. */
     fun conversation(model:String,raw:String):String {

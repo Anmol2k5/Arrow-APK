@@ -87,12 +87,12 @@ class ChatGptPlanModule:Module(){
         }
     private var models:List<String> = emptyList()
 
-    private fun cancel(){
+    private fun cancel(timedOut:Boolean=false){
         val request=active?:return
         active=null
         main.removeCallbacksAndMessages(request)
         request.cancel()
-        request.promise.reject("PLAN_STOP","Request stopped.",null)
+        request.promise.reject(if(timedOut)"PLAN_TIMEOUT" else "PLAN_STOP","Request stopped.",null)
     }
 
     private fun launch(promise:Promise,signingIn:Boolean=false,run:(PlanRequest,Activity)->Any){
@@ -103,7 +103,7 @@ class ChatGptPlanModule:Module(){
         }
         val request=PlanRequest(promise,signingIn)
         active=request
-        main.postAtTime({if(active===request)cancel()},request,SystemClock.uptimeMillis()+if(signingIn)180000L else 65000L)
+        main.postAtTime({if(active===request)cancel(timedOut=true)},request,SystemClock.uptimeMillis()+if(signingIn)180000L else 65000L)
         thread(name="Arrow plan"){
             val result=runCatching{run(request,activity)}
             main.post{
@@ -111,7 +111,7 @@ class ChatGptPlanModule:Module(){
                 main.removeCallbacksAndMessages(request)
                 active=null
                 val value=result.getOrNull()
-                if(value==null)promise.reject("PLAN_REQUEST","Request could not be verified.",null)
+                if(value==null)promise.reject(P.failureCode(result.exceptionOrNull(),signingIn),"Request could not be verified.",null)
                 else promise.resolve(value)
             }
         }

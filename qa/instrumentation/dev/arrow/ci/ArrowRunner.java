@@ -13,9 +13,10 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public final class ArrowRunner extends Instrumentation {
     private static final String APP = "com.arrowcompanion.apk";
 
-    private boolean frontCameraOnly;
+    private boolean frontCameraOnly, overlay;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        overlay=arguments!=null && "overlay".equals(arguments.getString("profile"));
         frontCameraOnly=arguments!=null && "true".equals(arguments.getString("frontCameraOnly"));
         start();
     }
@@ -63,6 +64,17 @@ public final class ArrowRunner extends Instrumentation {
             awaitVisible("Hide 2 cone", true, true);
             awaitVisible("Show all", true, true);
             awaitVisible("Close parts", true, true);
+            if (overlay) {
+                // Verify account entry points offline. Never click Connect or transmit a prompt.
+                stage = "CANVAS_3D_ACCOUNT";
+                awaitVisible("Edit with AI", true, true);
+                awaitVisible("Edit this model", false, true);
+                awaitVisible("Connect ChatGPT", false, true);
+                awaitVisible("Back to model", true, true);
+                awaitVisible("Build with AI", true, true);
+                awaitVisible("Build a 3D model", false, true);
+                awaitVisible("Back to model", true, true);
+            }
             stage = "CANVAS_3D_MODEL";
             awaitVisible("Gears", true, true);
             awaitVisible("Next step", true, true);
