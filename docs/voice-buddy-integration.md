@@ -1,8 +1,9 @@
 # Voice Buddy integration and validation
 
 Use the **Overlay** ARM64 test APK on Android 13+. Standard and Nano omit the
-microphone service. A rebuild is required. This branch leaves Phone Agent,
-the planner, execution, accessibility and model code untouched.
+microphone service. A rebuild is required. This branch includes the existing Phone Agent integration from
+`integration/brain-device` at f4df8c9. Voice calls its existing interfaces.
+The planner, execution, accessibility and model sources match that checkpoint.
 
 ## Operation
 
@@ -35,15 +36,41 @@ the planner, execution, accessibility and model code untouched.
   turn and disarms wake listening. Resume restores the previously selected
   mode. Stop remains accessible on the capsule and in the notification.
   Notification Pause terminates the service and requires a visible restart.
-- Say Stop to end Buddy or Cancel to discard a turn. Optional local countdown
-  listening only accepts vetoes while reviewing a single command. It never
-  grants approval or forwards partial text. It is best effort. Use the
-  visible Stop button if media, language or microphone availability interferes.
-  No always-on voice interrupt during arbitrary agent execution is implied.
+- Say Stop to end Buddy or Cancel to discard a listening turn. Direct app
+  and search commands dispatch immediately after the final result and local
+  checks. There is no undo window. Context, multi-step plans and Phone Agent
+  actions still have separate review rules. Stop cannot undo dispatched work.
 - Optional brief offline status cues are for eligible single-turn results only.
   No prompts while wake or follow-up listening is armed, during media playback,
   or on camera transitions. Tap to interrupt playback. No raw speech is saved
   by the new session code.
+
+## Local commands and reviewed ChatGPT requests
+
+Android transcribes speech. Direct launches, supported searches, media pause,
+screen questions and YouTube channel actions have local routes. Enable verification
+and connect Phone Agent to try “Open YouTube”, “Search for astronomy”, then
+“Open the channel” on supported results. Review each proposed screen interaction.
+A recognized but unsupported command is different from no speech.
+
+1. Start Buddy, then in Settings sign into ChatGPT and select **Use for phone
+   navigation**. Keep Settings mounted. A general chat API key does not grant
+   phone navigation access.
+2. In Phone Agent choose an app for discovery, review the selected app, start
+   reviewed discovery and switch to that app. See [the Phone Agent
+   contract](INTEGRATION_CONTRACT.md) for the exact scope.
+3. Try “Open Videos” for direct goal review or “Where can I see my saved
+   videos?” for natural-language matching. On an eligible unmatched final,
+   Buddy displays the normalized transcript and model. Tap to send that text
+   and five public destinations to OpenAI once. Tap the face to cancel. A
+   request already sent cannot be recalled. No audio, app package, screen
+   contents or conversation history are included in this choice request.
+4. BuddyVoiceChoice uses a fresh AgentBrain to propose Search, Library, Videos,
+   Albums or Downloads. It cannot act, approve or report completion. The existing
+   Phone Agent checks discovery scope and requests separate approval for the
+   destination and each action. A new choice is discarded on cancellation,
+   lock, turn expiry, model revocation or timeout. Messaging, purchases and
+   arbitrary in-app tasks are outside this interface.
 
 ## Proposed handoff for Phone Agent review
 
@@ -54,7 +81,7 @@ changing turn ticket. Drop callbacks from old IDs or tickets.
 
 The Events seam has onVoiceCommand(sessionId, transcript), onCancel(sessionId),
 onPause(sessionId), onResume(sessionId), onConfirmation(sessionId, approved).
-The current production sink is intentionally inert. The test mock exercises
+This optional event sink is inert. The live navigation path above calls Phone Agent directly. The test mock exercises
 the events. No second executor receives a copy of the existing local route.
 Before binding, agree on exclusive routing, who owns an active task after
 handoff, and binding approval to a specific pending request. Do not forward
@@ -81,7 +108,7 @@ are pending and should record Android version, language packs and provider.
 | Switch apps, Home, rotate and restore Arrow | Single capsule, single mic owner, no duplicate submission |
 | Open YouTube, ask a follow-up | Same session while quiet, no automatic mic over media |
 | Start Camera recording before a turn | Bounded retries, no replay, release Camera and retry |
-| Interrupt a pending launch | Cancel by tap or opt-in voice during countdown, no late launch |
+| Direct launch and interrupt | No three-second delay after final. Cancel during AI review and check for no late action |
 | Pause, resume, stop while listening | Mic released, Stop wins over callbacks and retry timers |
 | Repeat sessions, screen lock, revoke permission, force stop | New session ID on restart, no silent resurrection |
 | Quiet and noisy English, Hindi and Hinglish | Check first syllables, endpoint, switch latency and false wakes |
