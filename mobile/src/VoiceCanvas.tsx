@@ -1,6 +1,8 @@
 import {useEffect,useState} from 'react';
-import {AccessibilityInfo} from 'react-native';
+import {AccessibilityInfo,Text,View} from 'react-native';
+import {scienceLessonIds} from './universalScience';
 import {Canvas3D} from './Canvas3D';
+import {UniversalCanvas,universalCanvasAvailable} from './UniversalCanvas';
 import {localParts} from './parts3d';
 import {lessonFor} from './voiceScenes';
 import {speak3D,initial3D} from './scene3d';
@@ -18,10 +20,14 @@ export function VoiceCanvas({request,active,close}:{request:string;active:boolea
   },[]);
   if(!opened||reduced===undefined)return null;
   const [mode,id]=request.split('|');
+  const universalIds=['airplane','jetEngine','power','attention','solar','fourStroke','heart','motor',...scienceLessonIds];
+  if(universalCanvasAvailable && (mode==='draft'||universalIds.includes(id)))
+    return <UniversalCanvas request={request} active={active} close={close}/>;
   const lesson=lessonFor(id);
   const assembly=lesson?{parts:lesson.parts,hidden:[],spread:false}:localParts('show '+id);
   const scene=assembly?initial3D('custom'):speak3D(initial3D(),'show '+id);
   if(!scene)return <Canvas3D active={active} reduced={reduced} close={close} draft={id}/>;
-  return <Canvas3D active={active} reduced={reduced} close={close}
-    start={{scene,assembly,lesson,explain:mode==='explain'}}/>;
+  const canvas=<Canvas3D active={active} reduced={reduced} close={close}
+    start={{scene,assembly,lesson,explain:mode==='explain'||mode==='topic'}}/>;
+  return mode==='topic'?<View><Text accessibilityLiveRegion="polite">Topic from visible video title, not the current video moment.</Text>{canvas}</View>:canvas;
 }

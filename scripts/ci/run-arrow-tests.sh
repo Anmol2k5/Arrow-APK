@@ -55,11 +55,11 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   unzip -q "$work/kotlin.zip" -d "$work"
   native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
   "$work/kotlinc/bin/kotlinc" -jvm-target 17 -cp "$work/android-json.jar" -include-runtime -d "$work/native-tests.jar" \
-    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentScreenPolicy,AgentPlan,AgentActionProof,AgentTutor,AgentPointerMotion,AgentRoute,AgentChannel,AgentBrain,DeviceBrain,NavigationExchange,DeviceEngineTypes,DeviceActionPolicy,DeviceActionVerifier,DeviceScreenProjection,ChatGptProtocol}.kt \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentScreenPolicy,AgentPlan,AgentActionProof,AgentTutor,AgentPointerMotion,AgentRoute,AgentChannel,AgentBrain,DeviceBrain,NavigationExchange,DeviceEngineTypes,DeviceActionPolicy,DeviceActionVerifier,DeviceScreenProjection,ChatGptProtocol,UniversalSceneGrant}.kt \
     mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/ExportCheck.kt \
-    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest,AgentTutorTest,AgentPointerMotionTest,AgentRouteTest,AgentChannelTest,AgentBrainTest,DeviceBrainTest,NavigationExchangeTest,AgentV14RecoveryTest,ChatGptProtocolTest}.kt
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest,AgentTutorTest,AgentPointerMotionTest,AgentRouteTest,AgentChannelTest,AgentBrainTest,DeviceBrainTest,NavigationExchangeTest,AgentV14RecoveryTest,ChatGptProtocolTest,UniversalSceneGrantTest}.kt
   java -ea -cp "$work/native-tests.jar" dev.arrow.apk.drawing.ExportCheckTestKt
-  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest AgentTutorTest AgentPointerMotionTest AgentRouteTest AgentChannelTest AgentBrainTest DeviceBrainTest NavigationExchangeTest AgentV14RecoveryTest ChatGptProtocolTest; do
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest AgentTutorTest AgentPointerMotionTest AgentRouteTest AgentChannelTest AgentBrainTest DeviceBrainTest NavigationExchangeTest AgentV14RecoveryTest ChatGptProtocolTest UniversalSceneGrantTest; do
     java -ea -cp "$work/native-tests.jar:$work/android-json.jar" "dev.arrow.apk.${test}Kt"
   done
 } 2>&1 | tee "$report/native-policy.log"
@@ -84,6 +84,8 @@ bash phone-guide/tests/voice-launch/run.sh 2>&1 | tee "$report/voice-launch-poli
 } 2>&1 | tee "$report/board-geometry.log"
 
 
+bash scripts/ci/test-universal-native.sh "$work/android-json.jar" "$report/universal-cpu-showcases" 2>&1 | tee "$report/universal-geometry.log"
+
 # Test actual production components, in addition to the app test runner.
 # These Ubuntu packages are public fixture tooling only; none enters the APK.
 if [[ "${GITHUB_ACTIONS:-}" == true ]] &&
@@ -106,6 +108,9 @@ node qa/teaching-component/check-buddy.cjs 2>&1 | tee "$report/buddy-home.log"
 node qa/teaching-component/check-public-search.cjs 2>&1 | tee "$report/public-search-ui.log"
 node qa/teaching-component/check.cjs 2>&1 | tee "$report/teaching-product-ui.log"
 node qa/teaching-component/check-sketch.cjs 2>&1 | tee "$report/studio-product-ui.log"
+node qa/teaching-component/check-universal.cjs 2>&1 | tee "$report/universal-canvas-component.log"
+node qa/teaching-component/check-scene-voice.cjs 2>&1 | tee "$report/universal-scene-voice.log"
+node qa/teaching-component/check-universal-planner.cjs 2>&1 | tee "$report/universal-planner-component.log"
 node qa/teaching-component/sketch-check.cjs 2>&1 | tee "$report/studio-voice-ui.log"
 node qa/teaching-component/check-settings.cjs 2>&1 | tee "$report/settings-product-ui.log"
 

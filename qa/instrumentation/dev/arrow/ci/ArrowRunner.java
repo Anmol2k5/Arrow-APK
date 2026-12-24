@@ -13,11 +13,12 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public final class ArrowRunner extends Instrumentation {
     private static final String APP = "com.arrowcompanion.apk";
 
-    private boolean frontCameraOnly, overlay;
+    private boolean frontCameraOnly, universalOnly, overlay;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         overlay=arguments!=null && "overlay".equals(arguments.getString("profile"));
         frontCameraOnly=arguments!=null && "true".equals(arguments.getString("frontCameraOnly"));
+        universalOnly=arguments!=null && "true".equals(arguments.getString("universalOnly"));
         start();
     }
 
@@ -40,6 +41,34 @@ public final class ArrowRunner extends Instrumentation {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             Activity homeActivity=startActivitySync(launch);
             awaitVisible("Home", false);
+            if(universalOnly) {
+                stage = "UNIVERSAL_RENDER";
+                try {
+                    Bundle evidence=(Bundle)target.getClassLoader().loadClass("dev.arrow.apk.drawing.UniversalRenderCheck")
+                        .getMethod("run", Instrumentation.class, Activity.class).invoke(null,this,homeActivity);
+                    result.putAll(evidence);
+                } catch(java.lang.reflect.InvocationTargetException failure) {
+                    throw failure.getCause();
+                }
+                if(overlay) {
+                    stage="UNIVERSAL_BUDDY";
+                    Class<?> probe=target.getClassLoader().loadClass("dev.arrow.apk.UniversalVoiceCheck");
+                    try { probe.getMethod("open",Activity.class).invoke(null,homeActivity); }
+                    catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
+                    awaitVisible("Passenger aeroplane",false,true);
+                    awaitVisible("Hardware 3D",false,true);
+                    try{
+                        String png=(String)target.getClassLoader().loadClass("dev.arrow.apk.drawing.UniversalRenderCheck")
+                            .getMethod("showcasePng",Instrumentation.class,Activity.class).invoke(null,this,homeActivity);
+                        result.putString("arrow_showcase_png",png);
+                    }catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
+                    awaitVisible("Close 3D",true,true);
+                    assertNeverGranted(target,"android.permission.RECORD_AUDIO");
+                    result.putString("arrow_buddy","PASS: synthetic transcript to production native scene; no microphone");
+                }
+                result.putString("arrow_result","PASS: actual Filament pixels, scene and playback updates, surface recreation");
+                finish(Activity.RESULT_OK,result); return;
+            }
             stage = "REVIEWED_LAUNCHER";
             DeviceAppToolsCheck.run(this,homeActivity);
             awaitVisible("Home", false);

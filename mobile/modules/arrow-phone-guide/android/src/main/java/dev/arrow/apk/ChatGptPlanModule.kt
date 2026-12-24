@@ -21,7 +21,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 private class PlanRequest(
-    val promise: Promise, val signingIn:Boolean=false,
+    val promise: Promise, val signingIn:Boolean=false, val sceneOwner:String?=null,
 ) : PlanningHttp() {
     @Volatile var socket:ServerSocket?=null
     override fun cancel(){
@@ -80,8 +80,12 @@ private class PlanRequest(
 class ChatGptPlanModule:Module(){
     private val main=Handler(Looper.getMainLooper())
     private var active:PlanRequest?=null
+    // Foreground only. This opaque handle names exactly one account grant + model,
+    // and cannot be used for conversation, navigation, tokens or arbitrary endpoints.
+    private val sceneGrants=UniversalSceneGrant<P.Session>()
     private var session:P.Session?=null
         set(value) {
+            sceneGrants.invalidate()
             PhonePlanning.revoke(field)
             field=value
         }
@@ -95,13 +99,13 @@ class ChatGptPlanModule:Module(){
         request.promise.reject(if(timedOut)"PLAN_TIMEOUT" else "PLAN_STOP","Request stopped.",null)
     }
 
-    private fun launch(promise:Promise,signingIn:Boolean=false,run:(PlanRequest,Activity)->Any){
+    private fun launch(promise:Promise,signingIn:Boolean=false,sceneOwner:String?=null,run:(PlanRequest,Activity)->Any){
         val activity=appContext.currentActivity
         if(activity==null || !activity.hasWindowFocus() || !ArrowShortcutOverlayService.available(activity) || active!=null){
             promise.reject("PLAN_UNAVAILABLE","Open Arrow Overlay first.",null)
             return
         }
-        val request=PlanRequest(promise,signingIn)
+        val request=PlanRequest(promise,signingIn,sceneOwner)
         active=request
         main.postAtTime({if(active===request)cancel(timedOut=true)},request,SystemClock.uptimeMillis()+if(signingIn)180000L else 65000L)
         thread(name="Arrow plan"){
@@ -169,6 +173,11 @@ class ChatGptPlanModule:Module(){
         }
     }
 
+    private fun currentSceneGrant(handle:String):UniversalSceneGrant.Permit<P.Session>?{
+        val a=session?:return null
+        return sceneGrants.resolve(handle,a,SystemClock.elapsedRealtime(),System.currentTimeMillis()/1000,
+            a.expires,appContext.currentActivity?.hasWindowFocus()==true)
+    }
     override fun definition()=ModuleDefinition{
         Name("ArrowChatGptPlan")
         AsyncFunction("available"){
@@ -176,6 +185,7 @@ class ChatGptPlanModule:Module(){
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("login"){change:Boolean,promise:Promise->
             PhonePlanning.revoke(session)
+            sceneGrants.invalidate()
             launch(promise,true){request,activity->login(request,activity,change)}
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("navigation"){model:String ->
@@ -189,6 +199,46 @@ class ChatGptPlanModule:Module(){
                 PhonePlanning.register(grant,model)
                 true
             }
+        }.runOnQueue(Queues.MAIN)
+        // These are only used by the foreground Universal 3D interface. It
+        // first explains the data sent and obtains the user's opt-in.
+        AsyncFunction("loginScene"){handle:String,promise:Promise->
+            if(!handle.matches(Regex("scene-login:[a-z0-9-]{1,48}"))){
+                promise.reject("PLAN_LOGIN","Invalid sign-in request.",null)
+            }else{
+                sceneGrants.invalidate()
+                PhonePlanning.revoke(session)
+                launch(promise,true,sceneOwner=handle){request,activity->login(request,activity,false)}
+            }
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("sceneModels"){
+            if(appContext.currentActivity?.hasWindowFocus()==true &&
+                session?.canInvoke==true && (session?.expires?:0)>System.currentTimeMillis()/1000+90) models else emptyList<String>()
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("sceneConsent"){model:String->
+            val account=checkNotNull(session)
+            check(active==null)
+            sceneGrants.grant(UUID.randomUUID().toString(),account,model,SystemClock.elapsedRealtime(),
+                System.currentTimeMillis()/1000,account.expires,account.canInvoke,
+                appContext.currentActivity?.hasWindowFocus()==true,models)
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("sceneConsentValid"){handle:String->
+            currentSceneGrant(handle)!=null
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("askScene"){handle:String,prompt:String,promise:Promise->
+            val grant=currentSceneGrant(handle)
+            if(grant==null){
+                promise.reject("PLAN_LOGIN","Enable 3D generation for the current model again.",null)
+            }else launch(promise,sceneOwner=handle){request,_->
+                request.request(P.resource+"/responses",P.question(grant.model,prompt),grant.account,P::answer)
+            }
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("stopScene"){handle:String->
+            if(active?.sceneOwner==handle)cancel()
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("revokeScene"){handle:String->
+            sceneGrants.revoke(handle)
+            if(active?.sceneOwner==handle)cancel()
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("ask"){model:String,question:String,promise:Promise->
             submit(model,promise){P.question(model,question)}
@@ -213,7 +263,7 @@ class ChatGptPlanModule:Module(){
                     "token_type_hint" to "refresh_token","token" to old.refresh)){true}
             }
         }.runOnQueue(Queues.MAIN)
-        OnActivityEntersBackground {main.post{if(active?.signingIn==false)cancel()}}
+        OnActivityEntersBackground {main.post{sceneGrants.invalidate();if(active?.signingIn==false)cancel()}}
         OnActivityDestroys {main.post{cancel();session=null;models=emptyList()}}
         OnDestroy {main.post{cancel();session=null;models=emptyList()}}
     }

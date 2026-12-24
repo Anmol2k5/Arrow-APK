@@ -1193,6 +1193,49 @@ class PhoneAgentService : AccessibilityService() {
                 }.getOrDefault(false)
             }
         }
+        /** Metadata only, for a short user-staged Android system PiP handoff. Never
+         * infers the video subject, reads node text, takes a screenshot or injects a surface.
+         * Unknown/private layouts, keyboards, dialogs and other windows reject the handoff. */
+        @JvmStatic fun buddyPipWatchWindow(ownPipWindow: Int): Int = runCatching {
+            val owner=live ?: return -1
+            val pkg=AgentBuddyProof.packageName
+            if(Build.VERSION.SDK_INT<34 || Looper.myLooper()!=Looper.getMainLooper() ||
+                owner.plan!=null || !owner.allowed() || !WakeService.videoTopicsEnabled()) return -1
+            owner.clearCache()
+            val root=AgentScreen.focused(owner,pkg) ?: return -1
+            val win=root.window ?: return -1
+            val windows=owner.windows.filter { it.displayId==Display.DEFAULT_DISPLAY }
+            if(windows.isEmpty() || windows.size>30 || windows.none{it.id==win.id} ||
+                windows.any{ other ->
+                    other.id!=win.id && when(other.type){
+                        android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION ->
+                            !(other.isInPictureInPictureMode && ownPipWindow>=0 && other.id==ownPipWindow)
+                        android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD -> true
+                        else -> other.isActive || other.isFocused
+                    }
+                }) return -1
+            // Reject obscuring same-window forms or sensitive nodes without looking at their contents.
+            val scanStarted=SystemClock.elapsedRealtime()
+            var player=false; var metadata=false
+            val visited=java.util.HashSet<android.view.accessibility.AccessibilityNodeInfo>()
+            val q=java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>();q.add(root)
+            while(q.isNotEmpty()){
+                val n=q.removeFirst()
+                if(!visited.add(n) || visited.size>240 || n.windowId!=win.id || SystemClock.elapsedRealtime()-scanStarted>350L) return -1
+                if(!n.isVisibleToUser)continue
+                if(n.packageName?.toString()!=pkg || n.isPassword || n.isEditable || n.isAccessibilityDataSensitive) return -1
+                val id=n.viewIdResourceName ?: ""
+                if(id=="$pkg:id/player_view" || id=="$pkg:id/watch_player" || id=="$pkg:id/player_container")player=true
+                if(id=="$pkg:id/watch_metadata" || id=="$pkg:id/watch_title" || id=="$pkg:id/player_title")metadata=true
+                if(id.contains("sign_in",true) || id.contains("purchase",true) || id.contains("payment",true) ||
+                    id.contains("dialog",true) || id.contains("checkout",true) || id.contains("credit_card",true))return -1
+                val count=n.childCount
+                if(count>80 || q.size+visited.size+count>240)return -1
+                for(i in 0 until count){ val child=n.getChild(i) ?: return -1; q.add(child) }
+            }
+            if(player && metadata && live===owner && AgentScreen.focused(owner,pkg)?.windowId==win.id)win.id else -1
+        }.getOrDefault(-1)
+
         @JvmStatic fun buddyVideoTopic():String? = runCatching {
             val owner=live ?: return null
             val pkg=AgentBuddyProof.packageName

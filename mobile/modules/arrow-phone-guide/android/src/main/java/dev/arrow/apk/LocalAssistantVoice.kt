@@ -37,6 +37,7 @@ class LocalAssistantVoice : Module() {
     var timeout: Runnable? = null
     var island: ArrowIslandSessions.Lease? = null
     var audioClaim = false
+    var sceneTurn = false
   }
 
   override fun definition() = ModuleDefinition {
@@ -52,6 +53,16 @@ class LocalAssistantVoice : Module() {
 
     AsyncFunction("dictate") { locale: String, id: Int, promise: Promise ->
       startDictation(locale, id, promise)
+    }.runOnQueue(Queues.MAIN)
+
+    // Scene follow-ups never preempt a chat, lesson or another scene's active request.
+    AsyncFunction("dictateScene") { locale: String, id: Int, promise: Promise ->
+      if (active != null) promise.reject("VOICE_BUSY", "Another Arrow voice operation is active.", null)
+      else startDictation(locale, id, promise, silenceMs = 1600, sceneTurn = true)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopSceneRequest") { id: Int ->
+      val work = active
+      if (work != null && work.sceneTurn && work.id == id) cancelActive()
     }.runOnQueue(Queues.MAIN)
 
     // Recognizer services may ignore silence hints; voice UIs must still offer Stop.
@@ -207,7 +218,7 @@ class LocalAssistantVoice : Module() {
     }
   }
 
-  private fun startDictation(tag: String, id: Int, promise: Promise, silenceMs: Int? = null) {
+  private fun startDictation(tag: String, id: Int, promise: Promise, silenceMs: Int? = null, sceneTurn: Boolean = false) {
     val activity = initialCheck(tag, promise) ?: return
     if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       promise.reject("VOICE_MIC_PERMISSION", "Allow microphone access for dictation, or type your message.", null)
@@ -218,6 +229,7 @@ class LocalAssistantVoice : Module() {
       return
     }
     val work = begin(promise, activity, id, 22_000L)
+    work.sceneTurn = sceneTurn
     if (!claimAudio(work, ArrowIslandSessions.Phase.LISTENING)) return
     val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)

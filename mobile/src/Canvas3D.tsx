@@ -3,6 +3,7 @@ import {ModelRequest,useCanvasPlan} from './ModelRequest';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {Text,View,type GestureResponderEvent} from 'react-native';
 import {Surface} from './DrawingBoard';
+import {UniversalCanvas,universalCanvasAvailable} from './UniversalCanvas';
 import {useArrowTheme} from './arrowTheme';
 import {TeachButton} from './TeachingControls';
 import {highlight,type Lesson} from './voiceScenes';
@@ -23,6 +24,7 @@ type Touch={x:number;y:number;span:number};
 type Start={scene:ReturnType<typeof initial3D>;assembly:Assembly|null;lesson:Lesson|null;explain:boolean};
 export function Canvas3D({active,reduced,close,draft,start}:{start?:Start;draft?:string;active:boolean;reduced:boolean;close():void}){
   const {colors:c}=useArrowTheme();
+  const [advanced,openAdvanced]=useState(false);
   const [scene,set]=useState(()=>start?{...start.scene,playing:!reduced&&(!start.explain||mechanism(start.scene.model))}:initial3D());
   const narrator=useRef<VoiceControls>(null);
   const [step,selectStep]=useState(0);
@@ -96,6 +98,7 @@ export function Canvas3D({active,reduced,close,draft,start}:{start?:Start;draft?
     });
     return ()=>{live=false;clearTimeout(timer);voice?.stop();};
   },[fg.ready,reading,caption,step,lines]);
+  if(advanced)return <UniversalCanvas request="make|airplane" active={active} close={()=>openAdvanced(false)}/>;
   if(request!==null)return <ModelRequest session={session} initial={request.text} source={request.source} active={active}
     close={()=>draft&&!assembly?close():ask(null)} accept={load}/>;
   if(!Surface)return <TeachButton label={start?'Close 3D':'Back to sketch'} onPress={close}/>;
@@ -103,6 +106,7 @@ export function Canvas3D({active,reduced,close,draft,start}:{start?:Start;draft?
     {start?<Text accessibilityRole="header" style={{color:c.text,fontSize:22,fontWeight:'700'}}>{lesson?.title??(custom?'3D model':title)}</Text>:<>
     <View style={row}>
       <TeachButton label={draft?'Close 3D':'Back to sketch'} onPress={close}/>
+      {universalCanvasAvailable&&<TeachButton label="Interactive 3D" onPress={()=>{pause();openAdvanced(true);}}/>}
       {session.available&&<TeachButton label="Build with AI" primary onPress={()=>{pause();ask({text:''});}}/>}
       {session.available&&custom&&<TeachButton label="Edit with AI" onPress={()=>{pause();ask({text:'',source:custom});}}/>}
       <TeachButton label="Reset view" onPress={()=>set(initial3D(scene.model))}/>

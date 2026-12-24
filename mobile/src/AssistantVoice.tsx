@@ -21,7 +21,7 @@ type VoiceModule = {
 };
 type Pending = VoiceRequest;
 let nextVoiceId = 0;
-export type VoiceControls = { narrate?(text:string):Promise<boolean|undefined>; stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
+export type VoiceControls = { narrate?(text:string,locale?:VoiceLanguage,narrationRate?:SpeechRate):Promise<boolean|undefined>; stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
 
 const voice = Platform.OS === 'android' && Number(Platform.Version) >= 33
   ? requireOptionalNativeModule<VoiceModule>('ArrowLocalAssistantVoice')
@@ -126,7 +126,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   }
 
   useImperativeHandle(ref, () => ({
-    narrate: text=>speak(text),
+    narrate: (text,locale,narrationRate)=>speak(text,locale,narrationRate),
     stop: () => cancel(),
     closeConversation: () => closeConversation(),
     armReply: (id) => current.current.active && current.current.sessionAllowed && AppState.currentState === 'active'
@@ -218,7 +218,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     }
   }
 
-  async function speak(source = reply) {
+  async function speak(source = reply,narrationLocale?:VoiceLanguage,narrationRate?:SpeechRate) {
     const text = source.trim();
     if (!text) return;
     const bounded = text.slice(0, MAX_SPEAK_CHARS).replace(/[\uD800-\uDBFF]$/u, '');
@@ -227,7 +227,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     try {
       await stopped.current;
       if (!owns(request)) return;
-      const complete = await voice.speak(bounded, language, rate, voiceName, request.id);
+      const complete = await voice.speak(bounded, narrationLocale??language, narrationRate??rate, narrationLocale&&narrationLocale!==language?null:voiceName, request.id);
       if (owns(request)) {
         setNotice(complete
           ? (bounded.length < text.length ? 'Finished reading the first part of this long reply.' : 'Finished reading.')

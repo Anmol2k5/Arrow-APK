@@ -5,7 +5,7 @@ import {compileDrawingScene, drawingDurationMs, parseDrawingScene, type DrawingS
 import {drawingDescription} from './drawingDescription';
 import {useArrowTheme} from './arrowTheme';
 
-type NativeProps = ViewProps & {scenePacket?:string;cursorMs?:number;modelFrame?:string};
+type NativeProps = ViewProps & {scenePacket?:string;cursorMs?:number;modelFrame?:string;universalScene?:string;universalAsset?:string;universalState?:string;onUniversalPick?:(event:{nativeEvent:{id:string;revision?:number}})=>void;onUniversalStatus?:(event:{nativeEvent:{status:string;revision?:number}})=>void};
 export const Surface = Platform.OS==='android' ? requireNativeView<NativeProps>('ArrowDrawingBoard') : null;
 export type DrawingBoardProps = {scene:DrawingScene;timeMs:number;aspectRatio?:number};
 export function DrawingBoard({scene,timeMs,aspectRatio=16/9}:DrawingBoardProps){

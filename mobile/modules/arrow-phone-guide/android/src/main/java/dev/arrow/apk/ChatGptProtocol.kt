@@ -87,6 +87,7 @@ internal object ChatGptProtocol {
         return digest(sub)
     }
     class Session(val client:String, reply:JSONObject, oldRefresh:String=""){
+        val canInvoke="resource.invoke" in reply.getString("scope").split(' ')
         val access=reply.get("access_token") as String
         val refresh=if(reply.has("refresh_token"))reply.get("refresh_token") as String else oldRefresh
         val expires=System.currentTimeMillis()/1000+reply.getLong("expires_in")

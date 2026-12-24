@@ -15,8 +15,8 @@ internal class SketchDocumentContract : AppContextActivityResultContract<String,
   override fun createIntent(context:Context, input:String):Intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
     addCategory(Intent.CATEGORY_OPENABLE)
     putExtra(Intent.EXTRA_LOCAL_ONLY,true)
-    putExtra(Intent.EXTRA_TITLE,if(input=="svg")"Arrow-sketch.svg" else "Arrow-sketch.png")
-    type=if(input=="svg")"image/svg+xml" else "image/png"
+    putExtra(Intent.EXTRA_TITLE,when(input){"glb"->"Arrow-scene.glb";"json"->"Arrow-scene.json";"scene-png"->"Arrow-scene.png";"svg"->"Arrow-sketch.svg";else->"Arrow-sketch.png"})
+    type=when(input){"glb"->"model/gltf-binary";"json"->"application/json";"svg"->"image/svg+xml";else->"image/png"}
   }
   override fun parseResult(input:String,resultCode:Int,intent:Intent?):Uri?=
     if(resultCode==Activity.RESULT_OK && intent?.clipData==null) intent?.data else null

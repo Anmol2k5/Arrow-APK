@@ -9,11 +9,11 @@ class FixtureIsolationTests(unittest.TestCase):
             with self.subTest(marker=marker), self.assertRaises(ValueError):
                 verify_fixture_isolation([b'production', marker], 'arm64-v8a')
 
-    def test_emulator_requires_both_drivers(self):
+    def test_emulator_requires_every_driver(self):
         verify_fixture_isolation(list(DRIVERS), 'x86_64')
         for marker in DRIVERS:
             with self.subTest(marker=marker), self.assertRaises(ValueError):
-                verify_fixture_isolation([marker], 'x86_64')
+                verify_fixture_isolation([d for d in DRIVERS if d != marker], 'x86_64')
 
     def test_unknown_abi_rejected(self):
         with self.assertRaises(ValueError):

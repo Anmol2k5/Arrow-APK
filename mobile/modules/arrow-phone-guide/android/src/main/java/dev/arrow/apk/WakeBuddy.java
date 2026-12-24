@@ -21,6 +21,7 @@ final class WakeBuddy implements AutoCloseable {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final TextView chip;
     private final LinearLayout bar,menu;
+    private final TextView floatModel;
     private final WakeFace face;
     private final WakeDock dock;
     private SpeechRecognizer speech;
@@ -61,7 +62,8 @@ final class WakeBuddy implements AutoCloseable {
                 done(videoTopics?"No clear title · Say the topic in 3D":"Say the 3D topic or enable YouTube titles");
                 return;
             }
-            request="explain|"+topic;
+            // A title match is evidence of topic, not the current video moment.
+            request="topic|"+topic;
         }
         if("clarify".equals(request)){done("Say explain AI or electrical transformers in 3D");return;}
         release();
@@ -112,6 +114,13 @@ final class WakeBuddy implements AutoCloseable {
         LinearLayout top=new LinearLayout(overlay),bottom=new LinearLayout(overlay);
         menu.addView(top);menu.addView(bottom);
         menuItem(top,"Talk",()->owner.exitBuddyControls(true,false));
+        floatModel=menuItem(top,"Float 3D",()->{
+            if(closed || !menu.isShown() || !bar.isAttachedToWindow() || WakeService.locked(service))return;
+            boolean opened=BuddyScenePip.launchFromBuddy(owner);
+            owner.exitBuddyControls(false,false);
+            if(!opened)idle("Open a supported YouTube watch page");
+        });
+        floatModel.setVisibility(View.GONE);
         menuItem(bottom,"Pause",()->owner.exitBuddyControls(false,true));
         menuItem(bottom,"Settings",()->openArrow());
         menu.setVisibility(View.GONE);bar.addView(menu);
@@ -144,14 +153,15 @@ final class WakeBuddy implements AutoCloseable {
             throw failure;
         }
     }
-    private void menuItem(LinearLayout row,String label,Runnable click){
+    private TextView menuItem(LinearLayout row,String label,Runnable click){
         TextView button=new TextView(row.getContext());
         button.setText(label);button.setTextColor(0xffe8e0ff);button.setTextSize(14);
         button.setGravity(Gravity.CENTER);button.setMinHeight(dp(48));button.setMinWidth(dp(56));
         button.setFilterTouchesWhenObscured(true);button.setOnClickListener(v->click.run());
-        row.addView(button);
+        row.addView(button);return button;
     }
     void showControls(){
+        floatModel.setVisibility(BuddyScenePip.ready()?View.VISIBLE:View.GONE);
         recentApp.clear();
         serial++;resume=null;ui.removeCallbacksAndMessages(null);clearRead();conversation.clear();release();
         face.phase(WakeFace.Phase.PAUSED);
@@ -743,7 +753,7 @@ final class WakeBuddy implements AutoCloseable {
         },1300);
     }
     @Override public void close(){
-        BuddyScene.clear();
+        BuddyScenePip.clear();BuddyScene.clear();
         if(closed)return;
         recentApp.clear();
         closed=true;BuddyShortcutShelf.forgetPending();clearRead();conversation.clear();serial++;resume=null;ui.removeCallbacksAndMessages(null);release();

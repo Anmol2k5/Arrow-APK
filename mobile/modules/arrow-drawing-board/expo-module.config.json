@@ -1,1 +1,1 @@
-{"platforms":["android"],"android":{"modules":["dev.arrow.apk.drawing.ArrowDrawingBoardModule"]}}
+{"platforms":["android"],"android":{"modules":["dev.arrow.apk.drawing.ArrowDrawingBoardModule","dev.arrow.apk.drawing.UniversalShelfModule","dev.arrow.apk.drawing.ArrowUniversalAssetModule","dev.arrow.apk.drawing.UniversalPipModule"]}}

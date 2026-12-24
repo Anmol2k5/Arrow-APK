@@ -16,7 +16,7 @@ on:
         default: false
   # Initial feature-branch run needs no change to the default branch.
   push:
-    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d]
 
 permissions:
   contents: read
@@ -104,7 +104,7 @@ jobs:
         run: |
           ./node_modules/.bin/expo prebuild --platform android --no-install 2>&1 | tee "$REPORT_DIR/expo-prebuild.log"
           ./node_modules/.bin/expo-modules-autolinking resolve --platform android > "$REPORT_DIR/autolinking.txt"
-          for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule dev.arrow.apk.drawing.ArrowDrawingBoardModule; do
+          for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule dev.arrow.apk.drawing.ArrowDrawingBoardModule dev.arrow.apk.drawing.UniversalShelfModule dev.arrow.apk.drawing.ArrowUniversalAssetModule dev.arrow.apk.drawing.UniversalPipModule; do
             grep -Fq "$module" "$REPORT_DIR/autolinking.txt"
           done
           git diff --exit-code -- package.json package-lock.json

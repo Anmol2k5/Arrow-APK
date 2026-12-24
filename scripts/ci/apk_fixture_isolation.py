@@ -1,5 +1,6 @@
 """Verify minified DEX membership of non-exported, emulator-only test drivers."""
-DRIVERS = (b'Ldev/arrow/apk/CatalogCheck;', b'Ldev/arrow/apk/DeviceLauncherCheck;')
+DRIVERS = (b'Ldev/arrow/apk/CatalogCheck;', b'Ldev/arrow/apk/DeviceLauncherCheck;',
+           b'Ldev/arrow/apk/drawing/UniversalRenderCheck;', b'Ldev/arrow/apk/UniversalVoiceCheck;')
 
 
 def verify_fixture_isolation(dex, abi):

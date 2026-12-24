@@ -1,4 +1,5 @@
 """Fail closed on an unexpected ABI, package, component, permission or missing release payload."""
+import hashlib
 import re
 import sys
 import zipfile
@@ -72,6 +73,12 @@ if mode == 'overlay':
 else:
     assert not any(m.get(ns+'name') == 'dev.arrow.apk.PhoneAgentService' for m in app.findall('service'))
 assert sorted(accessibility) == sorted(expected)
+# System PiP is separate from SYSTEM_ALERT_WINDOW. It must not become an exported
+# arbitrary-scene entry point in any build profile.
+scene_pip = component('activity', 'dev.arrow.apk.drawing.UniversalPipActivity')
+assert scene_pip.get(ns+'exported') == 'false' and not scene_pip.findall('intent-filter')
+assert scene_pip.get(ns+'supportsPictureInPicture') == 'true'
+assert scene_pip.get(ns+'excludeFromRecents') == 'true'
 assert component('activity','dev.arrow.apk.AgentMediaActivity').get(ns+'exported') == 'false'
 media = component('provider','dev.arrow.apk.AgentMediaProvider')
 assert media.get(ns+'exported') == 'false' and media.get(ns+'grantUriPermissions') == 'true'
@@ -128,11 +135,16 @@ with zipfile.ZipFile(apk) as archive:
     notice = 'assets/licenses/Freedive-MIT.txt'
     source = Path(__file__).resolve().parents[2] / 'mobile/modules/arrow-drawing-board/android/src/main' / notice
     assert archive.read(notice) == source.read_bytes(), 'Missing or modified Freedive MIT notice'
+    filament_notice = 'assets/licenses/Filament-Apache-2.0.txt'
+    assert archive.read(filament_notice) == (source.parent / 'Filament-Apache-2.0.txt').read_bytes(), 'Missing or modified Filament license notice'
+    axes_license = 'assets/licenses/Rotation-Axes-CC-BY-4.0.txt'
+    assert archive.read(axes_license) == (source.parent / 'Rotation-Axes-CC-BY-4.0.txt').read_bytes(), 'Missing or modified rotation axes attribution'
+    assert hashlib.sha256(archive.read('assets/catalog/rotation-axes.gltf')).hexdigest() == 'e03c667bb6c00f44d3172d5219adb3e406c4428fa5aaf275e8b45e6589795427', 'Missing or modified bundled rotation axes'
     with archive.open('assets/index.android.bundle') as bundle:
         assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
     libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]
     assert {n.split('/')[1] for n in libraries} == {abi}
-    assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so'} <= {Path(n).name for n in libraries}
+    assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so', 'libfilament-jni.so', 'libgltfio-jni.so'} <= {Path(n).name for n in libraries}
     for name in libraries:
         with archive.open(name) as lib:
             elf = lib.read(20)
@@ -142,6 +154,8 @@ with zipfile.ZipFile(apk) as archive:
     for marker in (
         b'Ldev/arrow/apk/PhoneGuideModule;',
         b'Ldev/arrow/apk/drawing/ArrowDrawingBoardModule;',
+        b'ArrowUniversalShelf', b'ArrowUniversalAsset', b'ArrowUniversalPip',
+        b'universalScene', b'universalState', b'onUniversalPick', b'onUniversalStatus',
         b'previewVoiceLaunch', b'confirmVoiceLaunch', b'cancelVoiceLaunch',
         b'Ldev/arrow/calccheck/ArrowCalculatorCheckModule;',
         b'Ldev/arrow/apk/LocalAssistantVoice;',

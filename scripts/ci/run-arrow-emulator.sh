@@ -77,6 +77,19 @@ activity="$("${ad[@]}" shell cmd package resolve-activity --brief -a android.int
 grep -q 'Status: ok' "$report/emulator-cold-launch.txt"
 failed=0
 profile="${ARROW_APK_PROFILE:-base}"
+# Independent GPU probe gets its own outcome even if a later, unrelated fixture fails.
+# The only exported bitmap is the controlled 128x128 TextureView (not a screenshot).
+if ! timeout 100 "${ad[@]}" shell am instrument -w -e profile "$profile" -e universalOnly true dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$work/renderer-result.txt" ||
+   ! grep -q 'arrow_result=PASS: actual Filament pixels' "$work/renderer-result.txt" ||
+   ! grep -q 'INSTRUMENTATION_CODE: -1' "$work/renderer-result.txt"; then
+  code="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_error=AssertionError: (U3D_[A-Z0-9_]{1,64})\r?$/\1/p' "$work/renderer-result.txt" | head -1)"
+  echo "::error::Universal 3D instrumentation failed: ${code:-see renderer report}" >&2; failed=1
+else
+  if ! python3 scripts/ci/save-render-evidence.py "$work/renderer-result.txt" "$report" "$profile"; then
+    echo '::error::Synthetic render evidence missing or invalid' >&2; failed=1
+  fi
+fi
+sed -e '/arrow_synthetic_png=/d' -e '/arrow_showcase_png=/d' "$work/renderer-result.txt" | tee "$report/universal-renderer.txt"
 if ! timeout 150 "${ad[@]}" shell am instrument -w -e profile "$profile" dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
    ! grep -q 'arrow_result=PASS:' "$report/instrumentation.txt" ||
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/instrumentation.txt"; then
