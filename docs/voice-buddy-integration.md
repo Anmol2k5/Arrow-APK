@@ -3,7 +3,9 @@
 Use the **Overlay** ARM64 test APK on Android 13+. Standard and Nano omit the
 microphone service. A rebuild is required. This branch includes the existing Phone Agent integration from
 `integration/brain-device` at f4df8c9. Voice calls its existing interfaces.
-The planner, execution, accessibility and model sources match that checkpoint.
+The shared planner and executor contracts are unchanged. PhoneAgentService now
+selects the reviewed provider and can propose an existing native review for an
+exact public control. The voice setup bridge is additive.
 
 ## Operation
 
@@ -45,32 +47,50 @@ The planner, execution, accessibility and model sources match that checkpoint.
   or on camera transitions. Tap to interrupt playback. No raw speech is saved
   by the new session code.
 
-## Local commands and reviewed ChatGPT requests
+## Local commands and reviewed cloud navigation
 
 Android transcribes speech. Direct launches, supported searches, media pause,
 screen questions and YouTube channel actions have local routes. Enable verification
 and connect Phone Agent to try “Open YouTube”, “Search for astronomy”, then
 “Open the channel” on supported results. Review each proposed screen interaction.
-A recognized but unsupported command is different from no speech.
 
-1. Start Buddy, then in Settings sign into ChatGPT and select **Use for phone
-   navigation**. Keep Settings mounted. A general chat API key does not grant
-   phone navigation access.
-2. In Phone Agent choose an app for discovery, review the selected app, start
-   reviewed discovery and switch to that app. See [the Phone Agent
-   contract](INTEGRATION_CONTRACT.md) for the exact scope.
-3. Try “Open Videos” for direct goal review or “Where can I see my saved
-   videos?” for natural-language matching. On an eligible unmatched final,
-   Buddy displays the normalized transcript and model. Tap to send that text
-   and five public destinations to OpenAI once. Tap the face to cancel. A
-   request already sent cannot be recalled. No audio, app package, screen
-   contents or conversation history are included in this choice request.
-4. BuddyVoiceChoice uses a fresh AgentBrain to propose Search, Library, Videos,
-   Albums or Downloads. It cannot act, approve or report completion. The existing
-   Phone Agent checks discovery scope and requests separate approval for the
-   destination and each action. A new choice is discarded on cancellation,
-   lock, turn expiry, model revocation or timeout. Messaging, purchases and
-   arbitrary in-app tasks are outside this interface.
+1. On Android 13 or later, install the Overlay APK. With Buddy stopped, open
+   **Voice options → Gemini phone navigation**. Enter your own Google Gemini
+   API key and an available model ID that supports structured JSON output.
+   The initial value is `gemini-2.5-flash`. Availability and free quotas depend
+   on the account. Enabling checks format only. Google checks the key and quota
+   on the first approved request. Never put a key in the repository or an APK.
+2. Tap **Enable**, then start Buddy. The grant is held in native process memory
+   for up to ten minutes. Service destruction, process death, or **Forget key**
+   clears it. No JS key transfer or disk persistence. Expired or replaced
+   credentials cannot approve old prompts. A separately enabled ChatGPT account
+   remains available for new requests when Gemini is off. For ChatGPT, start
+   Buddy first, sign in via Settings, select **Use for phone navigation** and
+   leave Settings mounted.
+3. Enable the Phone Agent accessibility service. In Phone Agent, choose an app
+   for discovery, review it, start reviewed discovery and switch to the app.
+   Try “Where can I see my saved videos?” Buddy shows the normalized text
+   and provider. Tap to share it with the displayed provider once. The fixed
+   public choices contain no screen text, screenshots or app identity. Avoid
+   private speech. Free-tier data may be used for product improvement.
+4. For Search, Library, Videos, Albums and Downloads the Phone Agent can plan
+   up to three decisions after separate goal approval, using public labels and
+   step outcomes. “Open Videos” goes directly to goal review. For 20 other
+   destinations such as History, Playlists and Favorites, the model can propose
+   one tap if the exact unique eligible control is visible in the selected app.
+   Review every tap. Cancel via the face during inference or Stop in the agent.
+   A transmitted request cannot be recalled. The existing separate relay for
+   prewritten Assist plans retains its own settings.
+5. To dictate locally, say “WhatsApp draft I will be late”. Check the preview
+   and tap to hand text to the verified WhatsApp app. Select the recipient
+   and send there. Drafts are capped at 80 characters and filtered for
+   sensitive data. No model call is made for this route. A chosen system
+   speech service may still process audio online. If Android cannot verify
+   the wa.me domain for WhatsApp, handoff stops.
+
+These paths do not provide arbitrary app automation, contact selection,
+automatic message sending or purchases. The other developer's device adapter
+retains native approval and proof ownership.
 
 ## Proposed handoff for Phone Agent review
 
