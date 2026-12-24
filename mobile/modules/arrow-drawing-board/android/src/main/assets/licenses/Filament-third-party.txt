@@ -1,14 +1,14 @@
 Third-party notices for the Google Filament Android runtime
 ========================================================
 
-Arrow uses published com.google.android.filament:filament-android and gltfio-android 1.82.0. Their project license is adjacent in Filament-Apache-2.0.txt. Upstream retains original copyright and component licenses. These additional upstream notices relate to components referenced by the native runtime; this is not a list of Arrow features or permissions.
+Arrow uses published com.google.android.filament:filament-android and gltfio-android 1.75.0. Their project license is adjacent in Filament-Apache-2.0.txt. Upstream retains original copyright and component licenses. These additional upstream notices relate to components referenced by the native runtime; this is not a list of Arrow features or permissions.
 
-Exact upstream source and component license inventory: https://github.com/google/filament/tree/v1.82.0/third_party
-Build metadata: https://github.com/google/filament/blob/v1.82.0/libs/gltfio/CMakeLists.txt
+Exact upstream source and component license inventory: https://github.com/google/filament/tree/v1.75.0/third_party
+Build metadata: https://github.com/google/filament/blob/v1.75.0/libs/gltfio/CMakeLists.txt
 
 cgltf
 =====
-https://raw.githubusercontent.com/google/filament/v1.82.0/third_party/cgltf/cgltf.h
+https://raw.githubusercontent.com/google/filament/v1.75.0/third_party/cgltf/cgltf.h
 
 cgltf is distributed under MIT license:
  *
@@ -34,7 +34,7 @@ cgltf is distributed under MIT license:
 
 meshoptimizer
 =============
-https://raw.githubusercontent.com/google/filament/v1.82.0/third_party/meshoptimizer/LICENSE
+https://raw.githubusercontent.com/google/filament/v1.75.0/third_party/meshoptimizer/LICENSE
 
 MIT License
 
@@ -60,7 +60,7 @@ SOFTWARE.
 
 vkmemalloc
 ==========
-https://raw.githubusercontent.com/google/filament/v1.82.0/third_party/vkmemalloc/LICENSE.txt
+https://raw.githubusercontent.com/google/filament/v1.75.0/third_party/vkmemalloc/LICENSE.txt
 
 Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 
@@ -84,7 +84,7 @@ THE SOFTWARE.
 
 zstd
 ====
-https://raw.githubusercontent.com/google/filament/v1.82.0/third_party/zstd/LICENSE
+https://raw.githubusercontent.com/google/filament/v1.75.0/third_party/zstd/LICENSE
 
 BSD License
 
@@ -119,7 +119,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 jsmn
 ====
-https://raw.githubusercontent.com/google/filament/v1.82.0/third_party/jsmn/LICENSE
+https://raw.githubusercontent.com/google/filament/v1.75.0/third_party/jsmn/LICENSE
 
 Copyright (c) 2010 Serge A. Zaitsev
 
@@ -143,7 +143,7 @@ THE SOFTWARE.
 
 libwebp-patents
 ===============
-https://raw.githubusercontent.com/google/filament/v1.82.0/third_party/libwebp/PATENTS
+https://raw.githubusercontent.com/google/filament/v1.75.0/third_party/libwebp/PATENTS
 
 Additional IP Rights Grant (Patents)
 ------------------------------------

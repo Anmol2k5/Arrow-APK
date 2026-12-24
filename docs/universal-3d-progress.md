@@ -7,7 +7,7 @@ All six specialists completed local commits. The integrated host suite passed 36
 | Phase | Status | Evidence and remaining limits |
 |---|---|---|
 | Audit | Tested locally | existing baseline and source reviewed; preserved branches |
-| Native renderer | Tested locally | actual Filament 1.82.0/gltfio native APIs compile, real software fallback pixels; GPU creation/presentation requires Android CI, physical FPS unmeasured |
+| Native renderer | Tested locally | actual Filament 1.75.0/gltfio native APIs compile, real software fallback pixels; GPU creation/presentation requires Android CI, physical FPS unmeasured |
 | Scene format | Tested locally | v1 strict validator, bounded native graph, stable IDs and parent transforms; 96/256/512 node device profiles |
 | Procedural geometry | Tested locally | 14 shape types, 42 shape/LOD pairs, 30,622 triangles tested; data-only generation; no arbitrary CAD/mesh editor |
 | Asset system | Tested locally | offline local GLB/glTF subset with embedded PNG PBR texture validation, hash/LRU cache and attributed offline rotation-axes model; no external URLs/JPEG/Draco/KTX/rig editing |

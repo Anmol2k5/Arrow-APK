@@ -31,7 +31,7 @@ final class UniversalFilament implements AutoCloseable {
             .direction(-.55f,-.78f,-.42f).castShadows(quality>0).build(engine,light);scene.addEntity(light);
         ambient=new IndirectLight.Builder().irradiance(1,new float[]{.58f,.68f,.90f}).intensity(23000).build(engine);
         scene.setIndirectLight(ambient);
-        Renderer.ClearOptions clear=new Renderer.ClearOptions();clear.clear=true;clear.setClearColor(.014,.021,.037,1);renderer.setClearOptions(clear);
+        Renderer.ClearOptions clear=new Renderer.ClearOptions();clear.clear=true;clear.clearColor=new double[]{.014,.021,.037,1};renderer.setClearOptions(clear);
         materials=new UbershaderProvider(engine);loader=new AssetLoader(engine,materials,engine.getEntityManager());
         resources=new ResourceLoader(engine);swap=engine.createSwapChain(surface);
     }

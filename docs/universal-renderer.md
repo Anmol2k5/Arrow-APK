@@ -4,14 +4,14 @@ The existing 2D sketch and legacy 3D canvas are not replaced. A nonempty `univer
 
 ## Why direct Filament
 
-Arrow uses [Filament](https://github.com/google/filament/tree/v1.82.0), not a screenshot, WebView, cloud renderer, or Flutter/Unity runtime. Both official Maven Central AARs are pinned to **1.82.0**, compiled against Android SDK 37. Their published metadata requires compile SDK 37. Filament's sample [ModelViewer](https://github.com/google/filament/blob/v1.82.0/android/filament-utils-android/src/main/java/com/google/android/filament/utils/ModelViewer.kt) was consulted for Android resource ownership; no sample code/assets were copied. [SceneView v2.3.0](https://github.com/SceneView/sceneview-android/blob/v2.3.0/sceneview/build.gradle) is Apache-2.0 and viable, but this version also adds Compose, Fragment/KTX, Fuel, filament-utils, and a separate Filament 1.56.0 pin. The existing Expo app needs none of these to show local editable models.
+Arrow uses [Filament](https://github.com/google/filament/tree/v1.75.0), not a screenshot, WebView, cloud renderer, or Flutter/Unity runtime. Both official Maven Central AARs are pinned to **1.75.0**, the last checked compatible Java-binding release before Filament began pulling Kotlin stdlib 2.4.0. Expo uses Kotlin compiler 2.2.0; CI caught the actual metadata mismatch at compileReleaseKotlin. Both 1.75.0 Gradle module metadata files resolve no Kotlin dependency, and their AAR metadata requires only compile SDK 1. The renderer uses the 1.75.0 ClearOptions.clearColor API. Filament's sample [ModelViewer](https://github.com/google/filament/blob/v1.82.0/android/filament-utils-android/src/main/java/com/google/android/filament/utils/ModelViewer.kt) was consulted for Android resource ownership; no sample code/assets were copied. [SceneView v2.3.0](https://github.com/SceneView/sceneview-android/blob/v2.3.0/sceneview/build.gradle) is Apache-2.0 and viable, but this version also adds Compose, Fragment/KTX, Fuel, filament-utils, and a separate Filament 1.56.0 pin. The existing Expo app needs none of these to show local editable models.
 
 | Official artifact | SHA-256 of published AAR | Uncompressed ARM64 JNI |
 | --- | --- | ---: |
-| filament-android | `37b95538688122a396d3130d21d968ddc28131b5082752c35304ba6e7972641a` | 2,873,160 bytes |
-| gltfio-android | `1ca92fce03f43b25def181c3718be194d2270fb495118222c21fbba01203b58f` | 3,254,592 bytes |
+| filament-android | `cfda4dc400147daf9d7433aee71034b644bf01e928a5bc2fe8f84f53e569d73e` | 3,147,928 bytes |
+| gltfio-android | `1db729e7e3b372eb00f09cf20a03e6a6ea539a74f640faeb15e3ecaeeba25dc3` | 2,838,848 bytes |
 
-This is the actual library payload, not an estimate of total download or installed app size. Both publish x86_64 for the GPU instrumentation gate too. The upstream [Apache 2.0 license](https://github.com/google/filament/blob/v1.82.0/LICENSE) is packaged in Android assets. [Upstream third-party components](https://github.com/google/filament/tree/v1.82.0/third_party) retain their licenses. No proprietary model or network resource is needed.
+This is the actual library payload, not an estimate of total download or installed app size. Both publish x86_64 for the GPU instrumentation gate too. The upstream [Apache 2.0 license](https://github.com/google/filament/blob/v1.75.0/LICENSE) is packaged in Android assets. [Upstream third-party components](https://github.com/google/filament/tree/v1.75.0/third_party) retain their licenses. No proprietary model or network resource is needed.
 
 ## Pipeline and guarantees
 
