@@ -48,6 +48,33 @@ public class BuddySessionTest {
         assert BuddySession.cancelWord("Cancel karo!") && BuddySession.cancelWord("रद्द करो");
         assert !BuddySession.cancelWord("search for cancel");
         assert BuddySession.timeout(-1)==12000 && BuddySession.timeout(20)==20000;
+        // Exercise actual turn and conversation policies across mock app handoffs.
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (int i=0; i<100; i++) {
+            Mock next = new Mock();
+            BuddySession owner = new BuddySession(next);
+            assert ids.add(owner.id);
+            WakeConversation conversation = new WakeConversation();
+            conversation.start(100);
+            long initial = owner.listen();
+            WakeSpeechTurn turn = new WakeSpeechTurn(initial);
+            assert turn.ready(initial) && turn.end(initial) && turn.result(initial);
+            assert owner.submit(initial, "Open YouTube");
+            assert conversation.advance(conversation.resolve("Open YouTube", false), 200);
+            owner.finishTurn();
+            long followUp = owner.listen();
+            assert !owner.update(owner.id, initial, BuddySession.State.ERROR);
+            assert owner.submit(followUp, "now search for cricket");
+            WakeCommand search = conversation.resolve("now search for cricket", false);
+            assert search.target == WakeCommand.Target.YOUTUBE && search.query.equals("cricket");
+            assert conversation.advance(search, 300);
+            assert !conversation.advance(conversation.resolve("open camera", false), 400);
+            assert !conversation.active(401);
+            owner.finishTurn();
+            long recording = owner.listen();
+            owner.stop();
+            assert !owner.submit(recording, "late speech") && next.commands==2 && next.cancels==1;
+        }
         System.out.println("Voice session mock, interruptions, consent, timeout and recovery passed");
     }
 }
