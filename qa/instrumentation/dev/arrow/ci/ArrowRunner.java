@@ -22,10 +22,12 @@ public final class ArrowRunner extends Instrumentation {
 
     @Override public void onStart() {
         Bundle result = new Bundle();
+        String stage = "START";
         try {
             Context target = getTargetContext();
             if (!APP.equals(target.getPackageName())) throw new AssertionError("Wrong target package");
             if (frontCameraOnly) {
+                stage = "FRONT_CAMERA";
                 assertNeverGranted(target, "android.permission.CAMERA");
                 MediaReviewCheck.runFrontCamera(this,target);
                 result.putString("arrow_result","PASS: real emulated front camera");
@@ -35,26 +37,36 @@ public final class ArrowRunner extends Instrumentation {
             Intent launch = target.getPackageManager().getLaunchIntentForPackage(APP);
             if (launch == null) throw new AssertionError("Missing launcher");
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            startActivitySync(launch);
+            Activity homeActivity=startActivitySync(launch);
             awaitVisible("Home", false);
+            stage = "REVIEWED_LAUNCHER";
+            DeviceAppToolsCheck.run(this,homeActivity);
+            awaitVisible("Home", false);
+            stage = "VOICE_HOME";
             awaitVisible("Voice", true);
             awaitVisible("Go to phone tasks", false);
             AccessibilityNodeInfo voiceRoot = getUiAutomation().getRootInActiveWindow();
             if (find(voiceRoot,"Chat",0)!=null || find(voiceRoot,"Message for Arrow",0)!=null)
                 throw new AssertionError("Unexpected chat UI in voice mode");
+            stage = "OFFLINE_SKILLS";
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
             awaitSkill("Offline Calculator");
             awaitVisible("Settings", true);
             awaitVisible("Appearance", false);
+            stage = "EXPORTS";
             verifyExports(target);
+            stage = "REVIEWED_MEDIA";
             MediaReviewCheck.run(this,target);
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
+            stage = "LESSON_PLAYBACK";
             verifyPlayback();
+            stage = "ICON_GUIDE";
             IconGuideCheck.verify(this,target);
             assertNeverGranted(target, "android.permission.CAMERA");
             assertNeverGranted(target, "android.permission.RECORD_AUDIO");
+            stage = "REVIEWED_CATALOG";
             try {
                 target.getClassLoader().loadClass("dev.arrow.apk.CatalogCheck")
                     .getMethod("run",Context.class,android.app.UiAutomation.class)
@@ -62,10 +74,24 @@ public final class ArrowRunner extends Instrumentation {
             } catch(java.lang.reflect.InvocationTargetException failure) {
                 throw failure.getCause();
             }
-            result.putString("arrow_result", "PASS: synthetic catalog ambiguity, stale target, private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
+            result.putString("arrow_result", "PASS: reviewed calculator app launch, cancel and Back; synthetic two-step Brain route, stale, duplicate and cancelled approvals; catalog private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable t) {
+            result.putString("arrow_stage", stage);
             result.putString("arrow_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+            // Bounded diagnostic type and source frames only, with no exception causes' messages
+            // or live screen text. Useful for initialization/R8/platform failures in this fixture.
+            Throwable cause = t;
+            StringBuilder trace = new StringBuilder();
+            for(int level=0; cause!=null && level<4; level++, cause=cause.getCause()) {
+                if(level>0) trace.append(" <- ");
+                trace.append(cause.getClass().getName());
+                StackTraceElement[] frames = cause.getStackTrace();
+                for(int i=0;i<Math.min(frames.length,4);i++) {
+                    trace.append(" | ").append(frames[i].getClassName()).append('.').append(frames[i].getMethodName()).append(':').append(frames[i].getLineNumber());
+                }
+            }
+            result.putString("arrow_diagnostic", trace.toString());
             finish(Activity.RESULT_CANCELED, result);
         }
     }

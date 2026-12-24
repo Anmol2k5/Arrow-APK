@@ -11,7 +11,8 @@ import android.widget.*;
 public final class LibraryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        openLobby(false);
+        if (getIntent().getBooleanExtra("brain_fixture", false)) brainMenu(false);
+        else openLobby(false);
     }
     private Button button(String text, Runnable onClick) {
         Button b = new Button(this);
@@ -20,6 +21,30 @@ public final class LibraryActivity extends Activity {
         b.setOnClickListener(v -> onClick.run());
         return b;
     }
+    // Separate offline fixture screen: both goal steps are actual Android button clicks.
+    // Duplicate Menu deliberately leads to a different destination; neither may be guessed.
+    private void brainMenu(boolean ambiguous) {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.addView(button("Menu", this::brainVideos));
+        if (ambiguous) view.addView(button("Menu", () -> {
+            TextView wrong = new TextView(this);
+            wrong.setText("Wrong fixture destination");
+            setContentView(wrong);
+        }));
+        view.addView(button("Switch layout", () -> brainMenu(!ambiguous)));
+        setContentView(view);
+    }
+    private void brainVideos() {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        Button videos = button("Videos", () -> {});
+        videos.setOnClickListener(v -> videos.setSelected(true));
+        view.addView(videos);
+        view.addView(button("Open sample catalog", () -> openLobby(false)));
+        setContentView(view);
+    }
+
     private void openLobby(boolean duplicate) {
         LinearLayout lobby = new LinearLayout(this);
         lobby.setOrientation(LinearLayout.VERTICAL);
