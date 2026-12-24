@@ -95,10 +95,8 @@ internal object AgentVisualPerception {
     private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,want:IconPerception.Glyph):AgentVisualHint.Evidence? {
         val frame=page.frame
         if(bmp.width!=frame.right-frame.left||bmp.height!=frame.bottom-frame.top)return null
-        val nodes=page.nodes.filter{n -> n.tap && !n.edit && !n.unsafe && n.labels.isEmpty() &&
-            page.nodes.none{it.path.startsWith(n.path+"/") && (it.unsafe||it.edit||it.tap||it.labels.isNotEmpty())}}
-        // Refuse rather than pick only the first few. Duplicate hypotheses must abstain.
-        if(nodes.size !in 1..12)return null
+        val nodes=AgentBuddyScreen.iconNodes(page)
+        if(nodes.isEmpty())return null
         var match:AgentVisualHint.Evidence?=null
         for(n in nodes){
             val b=n.box;val x=b.left-frame.left;val y=b.top-frame.top

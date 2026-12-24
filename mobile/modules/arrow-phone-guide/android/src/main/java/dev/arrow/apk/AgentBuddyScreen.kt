@@ -15,6 +15,11 @@ internal object AgentBuddyScreen {
         "Search" to setOf("search","search box","search field","search bar","search icon","search button","magnifying glass",
             "magnifier","khojne wala","khojne wala button","खोज","सर्च","खोजें","खोजने वाला","आवर्धक काँच"),
         "Menu" to setOf("menu","open menu","more options","मेन्यू","मेनू"),
+        "Camera" to setOf("camera","कैमरा"),
+        "Gallery" to setOf("gallery","photos","गैलरी","फ़ोटो","फोटो"),
+        "Microphone" to setOf("microphone","mic","माइक","माइक्रोफ़ोन"),
+        "Refresh" to setOf("refresh","reload","रीफ़्रेश"),
+        "Fullscreen" to setOf("fullscreen","full screen","फुल स्क्रीन"),
         "Home" to setOf("home","होम"),
         "Back" to setOf("back","navigate up","वापस","बैक"),
         "Settings" to setOf("settings","सेटिंग","सेटिंग्स"),
@@ -38,6 +43,9 @@ internal object AgentBuddyScreen {
         "menu" to "Menu","overflow_menu" to "Menu","more_options" to "Menu",
         "profile_tab" to "Profile","profile_button" to "Profile","home_tab" to "Home",
         "nav_back" to "Back","back_button" to "Back","settings_button" to "Settings",
+        "camera_button" to "Camera","camera_icon" to "Camera","gallery_button" to "Gallery",
+        "microphone_button" to "Microphone","mic_button" to "Microphone","refresh_button" to "Refresh",
+        "play_button" to "Play","pause_button" to "Pause","fullscreen_button" to "Fullscreen",
         "download" to "Download","download_button" to "Download","download_icon" to "Download","action_download" to "Download"
     )
     private fun idKey(id:String)=id.replace(Regex("(?<=[a-z0-9])(?=[A-Z])"),"_").lowercase(Locale.ROOT)
@@ -49,19 +57,51 @@ internal object AgentBuddyScreen {
             raw.all { Policy.clean(it.trim())!=null && category(clean(it))==name } }
     }
     data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null)
-    data class Answer(val text:String, val box:Policy.Box?=null)
+    data class Answer(val text:String, val box:Policy.Box?=null,val missing:Boolean=false)
+
+    // Only these public locator names can enter the one-window visual fallback.
+    private val visualNames=setOf("Search","Menu","Home","Back","Settings","Next","Play","Pause",
+        "Camera","Gallery","Microphone","Refresh","Fullscreen")
+    fun visualName(question:Question):String? {
+        if(question.region!=null)return null
+        val name=question.target?.let(::clean) ?: return null
+        if(name=="more options")return "More options"
+        return category(name)?.takeIf { it in visualNames }
+    }
+
+    // Keep this decision in the local guide. No inferred shape is ever an executable target.
+    fun iconNodes(page:Policy.Page):List<Policy.Node> {
+        if(page.context.multiWindow || page.context.keyboardVisible || !Policy.allowedPackage(page.pkg) ||
+            page.nodes.any { it.unsafe || it.kind in setOf(Policy.Role.DIALOG,Policy.Role.WEB_CONTENT,Policy.Role.OTHER_FIELD) })
+            return emptyList()
+        return page.nodes.filter { n ->
+            n.tap && n.enabled && n.kind==Policy.Role.BUTTON && n.labels.isEmpty() && n.guideOnlyName==null &&
+                ids[idKey(n.id)]==null && n.box.overlaps(page.frame) &&
+                page.nodes.none { child -> child.path.startsWith(n.path+"/") &&
+                    (child.edit || child.tap || child.labels.isNotEmpty()) }
+        }.takeIf { it.size in 1..12 }.orEmpty()
+    }
+
+    fun fallback(page:Policy.Page,question:Question):String? {
+        val name=visualName(question) ?: return null
+        if(answer(page,question)?.missing!=true || iconNodes(page).isEmpty())return null
+        return name
+    }
 
     @JvmStatic fun parse(raw:String?):Question? {
         if(raw==null || raw.length>120 || raw.any { it.isISOControl() })return null
         val text=clean(raw).trimEnd('.','?','!','।').replaceFirst(Regex("^(hey arrow|हे एरो)[, ]+"),"")
         if(text in overview)return Question(null)
         val scoped=text.removePrefix("is screen par ").removePrefix("is screen pe ").removePrefix("इस स्क्रीन पर ")
-        val mark=parseMark(scoped.removeSuffix(" button"),::guideLabel)
-        val label=mark?.label ?: (where.matchEntire(scoped) ?: kahan.matchEntire(scoped))?.groupValues?.get(1) ?: return null
+        val locator=scoped.replaceFirst(Regex("^find (?!the )(?=.+ (?:icon|आइकन)$)"),"find the ")
+        val mark=parseMark(locator.removeSuffix(" button"),::guideLabel)
+        val label=mark?.label ?: (where.matchEntire(locator) ?: kahan.matchEntire(locator))?.groupValues?.get(1) ?: return null
         val positions=mapOf("top right " to "upper right","top left " to "upper left",
             "bottom right " to "lower right","bottom left " to "lower left")
         val position=positions.keys.firstOrNull { label.startsWith(it) }
-        val target=label.removePrefix(position.orEmpty())
+        val rawTarget=label.removePrefix(position.orEmpty())
+        val base=rawTarget.removeSuffix(" icon").removeSuffix(" आइकन").removeSuffix(" आइकॉन")
+        val target=if(category(base) in visualNames)base else rawTarget
         if(guideLabel(target)==null || target.length !in 2..48 ||
             !Policy.permittedLabel(target) && category(target)!="Download")return null
         return Question(target,mark?.shape ?: InkShape.POINT,position?.let(positions::get))
@@ -100,7 +140,7 @@ internal object AgentBuddyScreen {
                 val field=key=="Search" && node.kind==Policy.Role.SEARCH_FIELD
                 if((!node.unsafe && known.size<=1 && (exact || semanticId || field)) || readOnly)node else null
             }
-            val hit=matches.singleOrNull() ?: return Answer(if(matches.size>1)"Several controls match" else "No unique visible match")
+            val hit=matches.singleOrNull() ?: return Answer(if(matches.size>1)"Several controls match" else "No unique visible match",missing=matches.isEmpty())
             val position=AgentGuidePosition.describe(hit.box,page.frame)
             return Answer((key?:"Control")+" · "+position,hit.box)
         }

@@ -35,3 +35,11 @@ In a selected app's Assist discovery session, try “Open Photos tab”, “Expl
 If the tab is off screen, Arrow can offer one scroll in a single accessible list. At least two distinct, recognizable rows must be available as reference points. Their text stays local. Each proposed action goes through native review. A scroll is verified only when two rows move together in the requested direction. The planner reads the result again before selecting any revealed tab. Ambiguous lists, protected views, wrong-way movement and repeated scrolling are not accepted.
 
 Arrow waits briefly for explicit loading indicators. It stops if loading persists, the app changes or the screen becomes unsafe. Changing direction, browsing long lists, choosing arbitrary controls and icon-only navigation remain manual.
+
+## Finding an icon by voice
+
+With Phone Agent in Discover for a selected app, ask Buddy “Where is the search icon?”, “search icon kahan hai?” or “सर्च आइकन कहाँ है?” A single accessible match can be marked immediately. If AI navigation asks for clarification on a Search or Photos goal, the panel can also offer a local lookup. This does not resume the plan or mark the goal complete.
+
+On Android 14 and newer, a missing label and one to twelve eligible unnamed buttons can trigger an offer to read one app window. Inspect the window first. **Read this window once** permits a single local lookup using text recognition and icon templates. No image is saved or sent to the model. A visual hint cannot tap, type or become a planner action. Check the mark yourself and choose **Rescan**. Outside Discover, Buddy's standalone screen question stays limited to accessible controls.
+
+For device testing, compare a labelled button, two identically labelled buttons and an unnamed search icon. Expect a mark, ambiguity and a consent prompt respectively. Cancel the prompt, switch apps during lookup and try Stop during lookup. Check that none of these cases produces a stale mark or a tap.

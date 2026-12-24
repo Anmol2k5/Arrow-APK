@@ -514,6 +514,7 @@ final class WakeBuddy implements AutoCloseable {
         ui.removeCallbacksAndMessages(null);
         release();
         if(!PhoneAgentService.buddyConnected()){done("Enable Phone Agent in Arrow");return;}
+        if(PhoneAgentService.offerBuddyLocator(question)){done("Check Phone Agent");return;}
         reader=PhoneAgentService.offerBuddyRead(question);
         if(reader==null){done("Screen unavailable or restricted");return;}
         session.update(session.id,voiceTurn,BuddySession.State.AWAITING_CONFIRMATION);

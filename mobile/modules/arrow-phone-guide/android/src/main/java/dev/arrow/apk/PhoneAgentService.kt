@@ -486,7 +486,7 @@ class PhoneAgentService : AccessibilityService() {
         main.postDelayed({tick()},500)
     }
 
-    private fun discover(note:String="",replanFrom:Policy.Page?=null){
+    private fun discover(note:String="",replanFrom:Policy.Page?=null,locator:AgentBuddyScreen.Question?=null){
         val run=plan ?: return
         run.cancelReview()
         if (navigation != null) {
@@ -538,6 +538,11 @@ class PhoneAgentService : AccessibilityService() {
             val step=run.current
             if(step==null){
                 page(note+p.compactSummary()+". Choose a control for review. Search entry needs a plan.")
+                if(locator!=null && Build.VERSION.SDK_INT>=34){
+                    AgentBuddyScreen.fallback(p,locator)?.let { name ->
+                        option("Locate $name locally"){showLocator(locator)}
+                    }
+                }
                 if (canNavigate()) option("AI navigation") {
                     page("Choose a destination in this app.")
                     DeviceBrain.goals.forEach { destination ->
@@ -636,7 +641,7 @@ class PhoneAgentService : AccessibilityService() {
                 if(suggestion?.advances!=true && !run.alreadyMet(p))
                     option("Wait up to 8s for the control"){waitForControl(p,step)}
                 if(step.verb=="tap" && suggestion?.advances!=true && Build.VERSION.SDK_INT>=34){
-                    option("Find text visually"){confirmVision(p,step)}
+                    option("Find text visually"){confirmVision(p,step.label)}
                 }
             }
         }
@@ -709,11 +714,33 @@ class PhoneAgentService : AccessibilityService() {
         main.postDelayed({poll()},100L)
     }
 
-    private fun confirmVision(before:Policy.Page,step:AgentStep){
+    private fun locatorReady() = assistDiscoveryActive() && !inFlight && navigation==null &&
+        pendingDeviceOffer==null && !visualRevision.active(generation)
+
+    private fun showLocator(question:AgentBuddyScreen.Question){
+        if(!locatorReady())return
+        val p=AgentScreen.scan(this,pkg) ?: run {discover();return}
+        val answer=AgentBuddyScreen.answer(p,question)
+        if(Build.VERSION.SDK_INT>=34 && answer?.missing==true){
+            AgentBuddyScreen.fallback(p,question)?.let { confirmVision(p,it,question.shape);return }
+        }
+        val id=page(answer?.text ?: "Screen unavailable or protected.")
+        val box=answer?.box
+        val display=panel?.display
+        if(box!=null && display!=null){
+            marker.show(this,display,BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom),
+                true,windowId=p.window,shape=question.shape){
+                id==generation && locatorReady() && samePage(p)
+            }
+        }
+        option("Rescan"){discover()}
+    }
+
+    private fun confirmVision(before:Policy.Page,query:String,shape:InkShape?=null){
         val observation=DeviceScreenObservation.fromPage(before)
         val scope=deviceEngine.session()
         if(observation==null || scope==null){page("Local visual context unavailable on this screen.");option("Rescan"){discover()};return}
-        val id=page("Read one image of this app window to locate “"+step.label+"”? Check for private content first. Local text and icon recognition. No save, upload or tap.")
+        val id=page("Read one image of this app window to locate “"+query+"”? Check for private content first. Local text and icon recognition. No save, upload or tap.")
         option("Read this window once"){
             if(Build.VERSION.SDK_INT<34 || !samePage(before)){discover("Screen changed. ");return@option}
             val requestGeneration=page("Looking for the text or a supported icon on this phone…",ArrowIslandSessions.Phase.READING_SCREEN)
@@ -725,20 +752,23 @@ class PhoneAgentService : AccessibilityService() {
                 if(generation!=requestGeneration)return
                 guard {
                     val fresh=stillCurrent()
-                    val candidate=result.candidates.singleOrNull()
+                    val candidate=result.candidates.singleOrNull()?.takeIf {
+                        result.status==DeviceStatus.VERIFIED && result.observationId==observation.id &&
+                            it.source=="local_visual_guide" && !it.enabled && it.actions.isEmpty() &&
+                            it.packageName==pkg && it.windowId==before.window
+                    }
                     val markerId=page(if(!fresh)"Screen changed. Result discarded."
                         else if(candidate!=null)result.reason+" If you confirm it visually, perform the step yourself and rescan."
                         else result.reason)
-                    if(fresh && candidate!=null && candidate.packageName==pkg &&
-                        candidate.windowId==before.window && candidate.actions.isEmpty()){
+                    if(fresh && candidate!=null){
                         val display=panel?.display
                         val box=candidate.bounds
                         val frame=before.frame
                         if(display!=null && box.valid && box.left>=frame.left && box.top>=frame.top &&
                             box.right<=frame.right && box.bottom<=frame.bottom){
                             visualRevision.begin(markerId,before.window)
-                            marker.show(this,display,BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom),true){
-                                markerId==generation && visualRevision.fresh(markerId) && !paused && allowed() && samePage(before)
+                            marker.show(this,display,BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom),true,windowId=before.window,shape=shape){
+                                markerId==generation && visualRevision.fresh(markerId) && !paused && allowed() && now()<deadline && samePage(before)
                             }
                         }
                     }
@@ -747,7 +777,7 @@ class PhoneAgentService : AccessibilityService() {
             }
             option("Cancel visual lookup"){discover()}
             main.postDelayed({finish(DeviceVisualResult(DeviceStatus.TIMEOUT,observation.id,"Visual lookup timed out."))},10000)
-            deviceEngine.captureVisualContext(request,observation,step.label,::stillCurrent,::finish)
+            deviceEngine.captureVisualContext(request,observation,query,::stillCurrent,::finish)
         }
         option("Cancel"){discover()}
         main.postDelayed({if(id==generation)guard {discover("Visual approval expired. ")}},12000)
@@ -1035,12 +1065,15 @@ class PhoneAgentService : AccessibilityService() {
         navigationExchange = exchange
         navigation = brain
         discover()
-        fun finish(message: String) {
+        fun finish(message: String, suggestLocator:Boolean=false) {
             if (navigation !== brain) return
             stopNavigation()
             if (inFlight) { end("Navigation ended during verification");return }
             cancelDeviceOffer("Navigation ended")
-            if (plan!=null && !paused) guard { discover(message+" ") }
+            if (plan!=null && !paused) guard {
+                val locator=if(suggestLocator)AgentBuddyScreen.Question(destination.lowercase()) else null
+                discover(message+" ",locator=locator)
+            }
         }
         main.postDelayed({finish("Navigation timed out.")}, until-now())
         kotlin.concurrent.thread(name="Arrow device planner",isDaemon=true) {
@@ -1056,7 +1089,7 @@ class PhoneAgentService : AccessibilityService() {
                     AgentBrain.Result.CLARIFY -> "No clear route. Choose a control."
                     AgentBrain.Result.LIMIT -> "Navigation limit reached."
                     else -> "Could not verify $destination. Check the app."
-                })
+                },result==AgentBrain.Result.CLARIFY && current())
             }
         }
     }
@@ -1324,6 +1357,13 @@ class PhoneAgentService : AccessibilityService() {
         }
         fun stop(){live?.apply { readEpoch++;end("Stopped") }}
         @JvmStatic fun buddyConnected()=live!=null
+        @JvmStatic @JvmName("offerBuddyLocator") internal fun offerBuddyLocator(question:AgentBuddyScreen.Question):Boolean {
+            val service=live ?: return false
+            if(Looper.myLooper()!=Looper.getMainLooper() || AgentBuddyScreen.visualName(question)==null ||
+                !service.locatorReady())return false
+            service.guard { service.showLocator(question) }
+            return true
+        }
         @JvmStatic @JvmName("offerBuddyRead") internal fun offerBuddyRead(question:AgentBuddyScreen.Question):AgentBuddyRead? {
             val service=live ?: return null
             return runCatching {

@@ -9,6 +9,27 @@ fun main(){
     val row=P.Node("r/2/0","label","",box.copy(top=150),listOf("Moon"))
     fun page(vararg nodes:P.Node,time:Long=10L)=P.Page("dev.arrow.catalog",1,box,nodes.toList(),time)
     val guide=AgentBuddyScreen
+    val blankIcon=button.copy(id="",labels=emptyList(),box=P.Box(30,30,120,120))
+    val iconQuestion=checkNotNull(guide.parse("Find search icon"))
+    val anonymous=page(blankIcon)
+    check(anonymous.targets.isEmpty())
+    for(phrase in listOf("Where is the search icon?","search icon kahan hai","सर्च आइकन कहाँ है?")){
+        check(guide.fallback(anonymous,checkNotNull(guide.parse(phrase)))=="Search")
+    }
+    check(guide.fallback(anonymous,checkNotNull(guide.parse("Where is the top right search icon?")))==null)
+    check(guide.fallback(anonymous,AgentBuddyScreen.Question("send"))==null)
+    val namedIcon=blankIcon.copy(path="r/1",id="search_button")
+    check(guide.answer(page(blankIcon,namedIcon),iconQuestion)?.box==namedIcon.box)
+    check(guide.fallback(page(blankIcon,namedIcon),iconQuestion)==null)
+    check(guide.fallback(page(blankIcon,namedIcon,namedIcon.copy(path="r/2")),iconQuestion)==null)
+    for(blocked in listOf(page(blankIcon.copy(enabled=false)),page(blankIcon.copy(unsafe=true)),
+        page(blankIcon.copy(id="camera_button")),page(blankIcon,field.copy(path="r/0/0")),
+        page(blankIcon,button.copy(path="r/0/1")),page(blankIcon,scroll.copy(role="WebView",forward=false)),
+        P.Page(anonymous.pkg,1,box,anonymous.nodes,10,P.WindowContext(keyboard=box)),
+        P.Page(anonymous.pkg,1,box,anonymous.nodes,10,P.WindowContext(multiWindow=true)),
+        page(*(0..12).map { blankIcon.copy(path="r/$it") }.toTypedArray()))){
+        check(guide.fallback(blocked,iconQuestion)==null)
+    }
     val overview=checkNotNull(guide.parse("Is screen pe kya hai?"))
     val find=checkNotNull(guide.parse("Where is Browse books?"))
     val searchQuestion=checkNotNull(guide.parse("सर्च कहाँ है"))
