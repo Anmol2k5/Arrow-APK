@@ -24,6 +24,28 @@ class ArrowDrawingBoardModule : Module() {
       a.getSystemService(KeyguardManager::class.java)?.isDeviceLocked==false)
     return a
   }
+  private suspend fun sceneBytes(a:Activity,json:String,format:String):ByteArray {
+    require(format in listOf("json","glb","png") && json.length in 2..512_000)
+    val out=when(format) {
+          "png" -> {
+            val bitmap=withContext(Dispatchers.Main.immediate){
+              check(foreground()===a)
+              checkNotNull(UniversalSurface.presentedBitmap(json)) { "Render this scene before exporting its image." }
+            }
+            withContext(Dispatchers.Default){
+              try { java.io.ByteArrayOutputStream().use { buf ->
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,buf));buf.toByteArray()
+              } } finally {bitmap.recycle()}
+            }
+          }
+          else -> withContext(Dispatchers.Default) {
+            val glb=if(format=="glb")UniversalGlb.encodeForExport(json,1) else UniversalGlb.encode(json,1)
+            if(format=="glb")glb else json.toByteArray(Charsets.UTF_8)
+          }
+        }
+        require(out.size in 1..5_000_000)
+    return out
+  }
   override fun definition() = ModuleDefinition {
     RegisterActivityContracts { document=registerForActivityResult(SketchDocumentContract()) }
     OnDestroy { sketchFiles.invalidate() }
@@ -67,24 +89,7 @@ class ArrowDrawingBoardModule : Module() {
       val a=withContext(Dispatchers.Main.immediate){foreground()}
       val token=sketchFiles.begin()
       try {
-        val out=when(format) {
-          "png" -> {
-            val bitmap=withContext(Dispatchers.Main.immediate){
-              check(foreground()===a)
-              checkNotNull(UniversalSurface.presentedBitmap(json)) { "Render this scene before exporting its image." }
-            }
-            withContext(Dispatchers.Default){
-              try { java.io.ByteArrayOutputStream().use { buf ->
-                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,buf));buf.toByteArray()
-              } } finally {bitmap.recycle()}
-            }
-          }
-          else -> withContext(Dispatchers.Default) {
-            val glb=if(format=="glb")UniversalGlb.encodeForExport(json,1) else UniversalGlb.encode(json,1)
-            if(format=="glb")glb else json.toByteArray(Charsets.UTF_8)
-          }
-        }
-        require(out.size in 1..5_000_000)
+        val out=sceneBytes(a,json,format)
         val uri=withContext(Dispatchers.Main.immediate){
           check(foreground()===a && sketchFiles.owns(token))
           document.launch(if(format=="png")"scene-png" else format)
@@ -95,6 +100,20 @@ class ArrowDrawingBoardModule : Module() {
         }
       } finally {sketchFiles.end(token)}
     }
+    AsyncFunction("shareUniversalScene") Coroutine { json:String, format:String ->
+      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      val token=sketchFiles.begin()
+      try {
+        val bytes=sceneBytes(a,json,format)
+        val intent=withContext(Dispatchers.IO){UniversalShare.prepare(a,format,bytes)}
+        withContext(Dispatchers.Main.immediate) {
+          check(foreground()===a && sketchFiles.owns(token))
+          a.startActivity(android.content.Intent.createChooser(intent,"Share scene"))
+          true // chooser opened, not a delivery receipt
+        }
+      } finally {sketchFiles.end(token)}
+    }
+
     AsyncFunction("captureUniversalPreview") Coroutine { json:String ->
       require(json.length in 2..512_000)
       val captured=withContext(Dispatchers.Main.immediate){

@@ -1,10 +1,12 @@
 // Small reusable scientific-visualization grammar: line segments, vectors, bounded curves,
 // analytic rays and small-angle pendulum. No formula evaluation from user/model text.
+import {labLessonIds,labEntries,buildLabLesson,isLabLesson} from './universalTeachingLab.ts';
 import {validateScene,type UniversalScene,type UniversalNode,type UniversalShape,type Vec3} from './universalScene.ts';
-type SceneId='parabola'|'wave'|'pendulum'|'refraction'|'vectors'|'lattice'|'molecule'|'surface';
-export const scienceLessonIds=['parabola','wave','pendulum','refraction','vectors','lattice','molecule','surface'] as const;
+type SceneId='parabola'|'wave'|'pendulum'|'refraction'|'vectors'|'lattice'|'molecule'|'surface'|typeof labLessonIds[number];
+export const scienceLessonIds=['parabola','wave','pendulum','refraction','vectors','lattice','molecule','surface',...labLessonIds] as const;
 type Entry={aliases:string[];title:[string,string]};
 const entries:Record<SceneId,Entry>={
+ ...labEntries,
  parabola:{aliases:['parabola','parabola tangent','quadratic function','derivative','tangent line','परवलय'],title:['Parabola and tangent','परवलय और स्पर्शरेखा']},
  wave:{aliases:['wave','sine wave','wave propagation','तरंग'],title:['A travelling sine wave','गतिमान साइन तरंग']},
  pendulum:{aliases:['pendulum','simple pendulum','small angle pendulum','लोलक'],title:['A simple pendulum','सरल लोलक']},
@@ -15,8 +17,8 @@ const entries:Record<SceneId,Entry>={
  surface:{aliases:['surface','surface plot','saddle surface','hyperbolic paraboloid','तल का ग्राफ'],title:['Saddle surface','काठी के आकार का पृष्ठ']},
 };
 const zero=():Vec3=>[0,0,0];
-type Opt={position?:Vec3;scale?:Vec3;rotation?:Vec3;parentId?:string;opacity?:number};
-class Diagram{
+type Opt={spin?:Vec3;turns?:number;position?:Vec3;scale?:Vec3;rotation?:Vec3;parentId?:string;opacity?:number};
+export class Diagram{
  nodes:UniversalNode[]=[];steps:{caption:string;targets:string[]}[]=[];id:SceneId;hi:boolean;
  constructor(id:SceneId,hi:boolean){this.id=id;this.hi=hi;}
  n(id:string,name:string,shape:UniversalShape,color:string,opt:Opt={}){
@@ -63,9 +65,10 @@ export function refractionAngle(n1:number,n2:number,angleDeg:number){
 }
 export function getScienceLesson(subject:string,language:'en'|'hi'='en'):UniversalScene|null{
  if(typeof subject!=='string'||subject.length>150)return null;
- const s=subject.normalize('NFKC').toLowerCase().replace(/[.!?।]+$/u,'').trim().replace(/^(?:make|show|draw|create|explain) (?:me )?(?:(?:a|an|the) )?(?:3d )?/,'').replace(/ in 3d$/,'');
- const id=scienceLessonIds.find(k=>entries[k].aliases.includes(s));if(!id)return null;
+ const s=subject.normalize('NFKC').toLowerCase().replace(/[.!?।]+$/u,'').trim().replace(/^(?:make|show|draw|create|explain) (?:me )?(?:(?:a|an|the) )?(?:3d )?/,'').replace(/[-‐‑–—]/gu,' ').replace(/^(?:ek |एक )?(?:3d )/u,'').replace(/ (?:in 3d|banao|dikhao|samjhao|बनाओ|दिखाओ|समझाओ)$/u,'').trim();
+ const id=scienceLessonIds.find(k=>k.toLowerCase()===s||entries[k].aliases.includes(s));if(!id)return null;
  const d=new Diagram(id,language==='hi'),blue='#5DBAE9',gold='#F8BB53',red='#C95A61',mint='#63CEAE';
+ if(isLabLesson(id)){buildLabLesson(d,id);return d.finish();}
  switch(id){
   case 'parabola': {
    d.axes(3.7,4);

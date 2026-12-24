@@ -38,6 +38,35 @@ public final class UniversalMotionSelfTest {
     yes(UniversalMotion.pose("power","fluxSign",0,p,r));near(r[2],0);
     yes(UniversalMotion.pose("power","fluxSign",3,p,r));near(r[2],180);
     yes(UniversalMotion.pose("power","fluxSign",6,p,r));near(r[2],0);
+    for(double t=0;t<=6;t+=.125){
+      double phase=t*Math.PI/3;
+      float[] magnet=position("induction","movingMagnet",t);
+      near(magnet[0],.74*(1-Math.cos(phase)));near(magnet[1],0);
+      yes(UniversalMotion.pose("induction","needle",t,p,r));near(r[2],-36*Math.sin(phase));
+      float[] left=position("pulley","load",t),right=position("pulley","handle",t);near(left[1],-right[1]);
+      yes(UniversalMotion.pose("pulley","wheel",t,p,r));near(Math.toRadians(r[2])*.88,-left[1]);
+      float[] ramp=position("inclinedPlane","block",t);near(ramp[0]*3,ramp[1]*4);
+      yes(UniversalMotion.pose("flightControls","leftAileron",t,p,r));float angle=r[2];
+      yes(UniversalMotion.pose("flightControls","rightAileron",t,p,r));near(r[2],-angle);
+      yes(UniversalMotion.pose("flightControls","leftElevator",t,p,r));angle=r[2];
+      yes(UniversalMotion.pose("flightControls","rightElevator",t,p,r));near(r[2],angle);
+      yes(UniversalMotion.pose("flightControls","rudder",t,p,r));near(r[2],0);near(r[1],angle);
+      float[] delta=position("circuit","chargeMarker",t);double x=delta[0]-2,y=delta[1]+.35;
+      boolean onRail=Math.abs(Math.abs(x)-2)<.0001||Math.abs(Math.abs(y)-1.45)<.0001;
+      yes(onRail&&Math.abs(x)<=2.0001&&Math.abs(y)<=1.4501);
+      if(x< -1.9999)yes(Math.abs(y)>.3499);
+    }
+    for(int base:new int[]{0,90,270,690})for(int step=0;step<4;step++)
+      for(double speechElapsed:new double[]{0,.05,.99,1.97,2,12,120}){
+        String scene="fourStrokeP"+base*1000;
+        double pose=UniversalMotion.lessonTime(scene,step,speechElapsed,35);
+        double deg=(base+pose*90)%720;yes((int)(deg/180)==step);
+      }
+    near(UniversalMotion.lessonTime("heart",2,9,0),12.0*12/19);
+    near(UniversalMotion.lessonTime("water",1,90,38),38);
+    near(UniversalMotion.lessonTime("fourStroke",4,90,38),38);
+    near(UniversalMotion.lessonTime("fourStroke",-1,90,38),38);
+    System.out.println("Verified generator/lesson motion policy: 49 phase samples each for induction, fixed pulley, ramp, current and flight controls.");
     System.out.println("Verified native kinematics at 1,305 crank poses, valve timing, airflow and blood tracers, pendulum period, wave and AC phase.");
   }
 }

@@ -25,17 +25,7 @@ public final class UniversalRenderCheck {
     private static final int N=128;
     private static final long TIMEOUT=12_000;
     private static final String STATE="{\"playing\":false,\"projection\":\"perspective\"}";
-    private static String scene(String firstColor) {
-        return "{\"version\":1,\"id\":\"probe\",\"title\":\"Probe\",\"nodes\":["
-            +node("strip",firstColor,"[-1,0,0]","[1.5,.38,.58]","[0,0,100]")
-            +","+node("box","#00F858","[1,0,0]","[.55,.9,.7]","[0,0,0]")+"]}";
-    }
-    private static String node(String id,String color,String position,String scale,String spin) {
-        // JSON has no leading-dot number notation.
-        return ("{\"id\":\""+id+"\",\"name\":\""+id+"\",\"shape\":\"box\",\"color\":\""+color+
-            "\",\"position\":"+position+",\"rotation\":[0,0,0],\"scale\":"+scale+
-            ",\"visible\":true,\"opacity\":1,\"spin\":"+spin+"}").replace("[.","[0.").replace(",.",",0.");
-    }
+    private static String scene(String firstColor) { return UniversalRenderProbeScene.scene(firstColor); }
     private static TextureView texture(View view) {
         if(view instanceof TextureView) return (TextureView)view;
         if(view instanceof ViewGroup) {
@@ -72,16 +62,28 @@ public final class UniversalRenderCheck {
         return Base64.encodeToString(png.toByteArray(),Base64.NO_WRAP);
     }
     private interface Check { boolean accept(Frame frame); }
-    private static Frame sample(Instrumentation ins,UniversalSurface view,AtomicReference<String> status,
-                                Check check,String error) {
+    private static Frame sample(Instrumentation ins,UniversalSurface view,Check check,String error) {
         long end=SystemClock.elapsedRealtime()+TIMEOUT;
         while(SystemClock.elapsedRealtime()<end) {
-            if("software".equals(status.get())||"invalid".equals(status.get()))throw new AssertionError("U3D_GPU_UNAVAILABLE");
             AtomicReference<Bitmap> bitmap=new AtomicReference<>();
+            AtomicReference<String> current=new AtomicReference<>("pending");
+            AtomicReference<String> reason=new AtomicReference<>("NONE");
             ins.runOnMainSync(()->{
+                // Observe the real surface on the same UI turn as the readback.
+                // The status listener is useful to the synthetic probe but the actual
+                // product showcase has its own existing listener that we must not replace.
+                current.set(view.rendererStatus());reason.set(view.failureCode());
                 TextureView t=texture(view);
-                if(t!=null && t.isAvailable() && t.getWidth()>8 && t.getHeight()>8)bitmap.set(t.getBitmap(N,N));
+                if(view.isHardwareFramePresented()&&t!=null&&t.isAvailable()&&t.getWidth()>8&&t.getHeight()>8)
+                    bitmap.set(t.getBitmap(N,N));
             });
+            // A failed parse/import and a software renderer are different regressions.
+            // Neither can satisfy the mandatory GPU pixel gate, even if a previous
+            // revision's TextureView pixels are still accessible.
+            if("invalid".equals(current.get())||"software".equals(current.get())||"unavailable".equals(current.get())){
+                if(bitmap.get()!=null)bitmap.get().recycle();
+                throw rendererAssertion(error+("invalid".equals(current.get())?"_INVALID_SCENE":"_GPU_UNAVAILABLE"),reason.get());
+            }
             if(bitmap.get()!=null){
                 Frame f=new Frame(bitmap.get());
                 if(check.accept(f))return f;
@@ -89,7 +91,18 @@ public final class UniversalRenderCheck {
             }
             SystemClock.sleep(80);
         }
-        throw new AssertionError("U3D_"+error);
+        throw renderFailure(ins,view,error);
+    }
+    /** Only a fixed-format code from our surface, never an exception payload or scene data. */
+    private static AssertionError renderFailure(Instrumentation ins,UniversalSurface view,String failure){
+        AtomicReference<String> reason=new AtomicReference<>("NONE");
+        ins.runOnMainSync(()->reason.set(view.failureCode()));
+        return rendererAssertion(failure,reason.get());
+    }
+    private static AssertionError rendererAssertion(String failure,String code){
+        if(code!=null&&!"NONE".equals(code)&&code.matches("[A-Z0-9_]{1,48}")&&failure.length()+1+code.length()<=96)
+            return new AssertionError("U3D_"+failure+"_"+code);
+        return new AssertionError("U3D_"+failure);
     }
     private static int processPssKb() {
         android.os.Debug.MemoryInfo m=new android.os.Debug.MemoryInfo();
@@ -98,22 +111,41 @@ public final class UniversalRenderCheck {
     /** Observe presentation timestamps from this TextureView only. Polling can miss frames;
      * these are observed intervals from a synthetic animated AVD scene, not hardware FPS. */
     private static void sampleCadence(Instrumentation ins,UniversalSurface view,Bundle out) {
-        long end=SystemClock.elapsedRealtime()+1600,last=0;
+        long start=SystemClock.elapsedRealtime(),end=start+6000,firstStamp=0,last=0;
+        int sampleMaxPss=processPssKb(); long nextMemSample=start+400;
         java.util.ArrayList<Long> gaps=new java.util.ArrayList<>();
         while(SystemClock.elapsedRealtime()<end) {
             final long[] now={0};
             ins.runOnMainSync(()->{TextureView t=texture(view);
                 if(t!=null && t.isAvailable() && t.getSurfaceTexture()!=null)
                     now[0]=t.getSurfaceTexture().getTimestamp();});
-            if(now[0]>last){if(last>0)gaps.add((now[0]-last)/1_000_000);last=now[0];}
+            if(now[0]>last){
+                if(last>0)gaps.add((now[0]-last)/1_000_000);
+                else firstStamp=now[0];
+                last=now[0];
+            }
+            long elapsed=SystemClock.elapsedRealtime();
+            if(elapsed>=nextMemSample){sampleMaxPss=Math.max(sampleMaxPss,processPssKb());nextMemSample=elapsed+400;}
+            if(elapsed-start>=1800 && gaps.size()>=2)break;
             SystemClock.sleep(8);
         }
+        if(gaps.size()<2||last<=firstStamp)throw new AssertionError("U3D_ANIMATION_NO_SUSTAINED_PRESENTATION");
+        out.putString("arrow_cadence_window_ms",Long.toString((last-firstStamp)/1_000_000));
+        out.putString("arrow_animation_max_sample_pss_kib",Integer.toString(sampleMaxPss));
         java.util.Collections.sort(gaps);
         out.putString("arrow_sampled_intervals",Integer.toString(gaps.size()));
         if(!gaps.isEmpty()){
             out.putString("arrow_sampled_p50_ms",Long.toString(gaps.get((gaps.size()-1)/2)));
             out.putString("arrow_sampled_p95_ms",Long.toString(gaps.get((int)Math.ceil(.95*gaps.size())-1)));
         }
+    }
+    /** Independent, non-final checkpoints retain bounded numeric evidence when a later stage fails.
+     * No screenshots, free text, or fake "PASS" return. The final instrumentation result still governs. */
+    private static void checkpoint(Instrumentation ins,String name,Bundle source,String... keys){
+        Bundle mini=new Bundle();mini.putString("arrow_render_checkpoint",name);
+        for(String key:keys){String value=source.getString(key);
+            if(value!=null&&value.matches("[0-9]{1,9}"))mini.putString(key,value);}
+        ins.sendStatus(1,mini);
     }
     private interface UiCheck { boolean test(); }
     private static void awaitUi(Instrumentation ins,UiCheck check,String code) {
@@ -169,6 +201,31 @@ public final class UniversalRenderCheck {
             restored[0]=UniversalSurface.restoreCamera(raw,valid);});
         if(wrong[0]||noise[0]||!restored[0])throw new AssertionError("U3D_BOOKMARK_SCOPE_OR_RESTORE");
     }
+    /** Rotate alone can preserve a square TextureView. Change its real layout width
+     * explicitly to exercise the native swap-chain size callback and a second aspect. */
+    private static void resizeAndReturn(Instrumentation ins,UniversalSurface view,Frame original,String raw){
+        int[] before={0,0};
+        ins.runOnMainSync(()->{before[0]=view.getWidth();before[1]=view.getHeight();});
+        if(before[0]<96||before[1]<96)throw new AssertionError("U3D_RESIZE_INITIAL_DIMENSIONS");
+        int narrower=Math.max(64,before[0]*3/4);
+        if(narrower>=before[0])throw new AssertionError("U3D_RESIZE_UNCHANGED");
+        try{
+            ins.runOnMainSync(()->view.setLayoutParams(new FrameLayout.LayoutParams(narrower,before[1],Gravity.CENTER)));
+            awaitUi(ins,()->matchesDimensions(view,narrower,before[1]),"RESIZE_NOT_APPLIED");
+            sample(ins,view,f->f.reds>=18&&f.greens>=18,"RESIZED_PIXELS").bitmap.recycle();
+            assertExport(ins,raw,true);
+        }finally{
+            ins.runOnMainSync(()->view.setLayoutParams(new FrameLayout.LayoutParams(before[0],before[1],Gravity.CENTER)));
+        }
+        awaitUi(ins,()->matchesDimensions(view,before[0],before[1]),"RESIZE_RESTORE_DIMENSIONS");
+        sample(ins,view,f->f.reds>=18&&f.greens>=18&&original.changed(f)<Math.max(20,original.reds/6),
+                "RESIZE_RESTORED_PIXELS").bitmap.recycle();
+        assertExport(ins,raw,true);
+    }
+    private static boolean matchesDimensions(UniversalSurface view,int w,int h){
+        TextureView t=texture(view);
+        return view.getWidth()==w&&view.getHeight()==h&&t!=null&&t.isAvailable()&&t.getWidth()==w&&t.getHeight()==h;
+    }
     private static void rotateAndReturn(Instrumentation ins,Activity home,UniversalSurface view,
                                         AtomicReference<String> status) {
         UiAutomation ui=ins.getUiAutomation();
@@ -178,7 +235,7 @@ public final class UniversalRenderCheck {
             if(!ui.setRotation(next))throw new AssertionError("U3D_ROTATION_REQUEST");
             awaitUi(ins,()->home.getWindowManager().getDefaultDisplay().getRotation()==next &&
                     view.isAttachedToWindow()&&view.isShown(),"ROTATION_NOT_APPLIED");
-            sample(ins,view,status,f->f.reds>=18&&f.greens>=18,"ROTATION_PIXELS").bitmap.recycle();
+            sample(ins,view,f->f.reds>=18&&f.greens>=18,"ROTATION_PIXELS").bitmap.recycle();
         }finally{
             if(!ui.setRotation(old))throw new AssertionError("U3D_ROTATION_RESTORE");
             awaitUi(ins,()->home.getWindowManager().getDefaultDisplay().getRotation()==old,"ROTATION_RESTORE");
@@ -209,12 +266,20 @@ public final class UniversalRenderCheck {
             byte[] buf=new byte[512];for(int total=0,n;total<8192&&(n=input.read(buf))>0;total+=n){ }
         }catch(java.io.IOException e){throw new AssertionError("U3D_FOREGROUND_LAUNCH",e);}
         awaitUi(ins,()->view.isAttachedToWindow()&&view.isShown()&&view.getWindowVisibility()==View.VISIBLE,"FOREGROUND_NOT_RESTORED");
-        sample(ins,view,status,f->f.reds>=18&&f.greens>=18,"FOREGROUND_PIXELS").bitmap.recycle();
+        sample(ins,view,f->f.reds>=18&&f.greens>=18,"FOREGROUND_PIXELS").bitmap.recycle();
         awaitUi(ins,()->"ready".equals(status.get()),"FOREGROUND_NOT_PRESENTED");
         assertExport(ins,raw,true);
     }
     public static Bundle run(Instrumentation ins,Activity home) {
+        // Validate exactly the probe data against the *device* parser first. The real
+        // TextureView still must independently produce and present the expected pixels.
+        UniversalAssetGuard.Verified fixture;
+        try{fixture=UniversalRenderProbeScene.verify("#FF2118",UniversalSurface.quality(home));}
+        catch(Exception invalid){throw new AssertionError("U3D_FIXTURE_ANDROID_PARSE",invalid);}
         Bundle out=new Bundle();out.putString("arrow_before_pss_kib",Integer.toString(processPssKb()));
+        out.putString("arrow_fixture_meshes",Integer.toString(fixture.meshes));
+        out.putString("arrow_fixture_triangles",Integer.toString(fixture.triangles));
+        out.putString("arrow_fixture_glb_bytes",Integer.toString(fixture.glb.length));
         for(int cycle=0;cycle<2;cycle++) {
             AtomicReference<UniversalSurface> attached=new AtomicReference<>();
             AtomicReference<String> status=new AtomicReference<>("pending");
@@ -233,9 +298,10 @@ public final class UniversalRenderCheck {
                     view.setScene(scene("#FF2118"));view.setState(STATE);
                 });
                 UniversalSurface view=attached.get();
-                Frame first=sample(ins,view,status,f->f.reds>=18&&f.greens>=18,"FIRST_COLOR_PIXELS");
+                Frame first=sample(ins,view,f->f.reds>=18&&f.greens>=18,"FIRST_COLOR_PIXELS");
                 if(cycle==0) {
                     out.putString("arrow_first_pixel_ms",Long.toString(SystemClock.elapsedRealtime()-start));
+                    checkpoint(ins,"INITIAL_TWO_COLOR_FRAME",out,"arrow_first_pixel_ms","arrow_before_pss_kib","arrow_fixture_meshes","arrow_fixture_triangles","arrow_fixture_glb_bytes");
                     out.putString("arrow_synthetic_png",evidencePng(first));
                     awaitUi(ins,()->"ready".equals(status.get()),"FIRST_PRESENTATION");
                     assertExport(ins,scene("#FF2118"),true);
@@ -243,31 +309,35 @@ public final class UniversalRenderCheck {
                     String originalCamera=bookmark(ins,scene("#FF2118"),"perspective");
                     // Static scene, motion disabled: only a changed camera can move its silhouette.
                     ins.runOnMainSync(()->view.setState("{\"playing\":false,\"projection\":\"orthographic\",\"reducedMotion\":true,\"focus\":\"strip\"}"));
-                    Frame focus=sample(ins,view,status,f->f.reds>=18 && first.changed(f)>Math.max(20,first.reds/5),"CAMERA_FOCUS_PIXELS");
+                    Frame focus=sample(ins,view,f->f.reds>=18 && first.changed(f)>Math.max(20,first.reds/5),"CAMERA_FOCUS_PIXELS");
                     out.putString("arrow_focused_png",evidencePng(focus));
                     String focusedCamera=bookmark(ins,scene("#FF2118"),"orthographic");
                     ins.runOnMainSync(()->view.setState("{\"playing\":false,\"projection\":\"perspective\",\"reducedMotion\":true,\"reset\":1}"));
-                    Frame reset=sample(ins,view,status,f->f.reds>=18 && f.greens>=18 && first.changed(f)<Math.max(20,first.reds/6),"CAMERA_RESTORE_PIXELS");
+                    Frame reset=sample(ins,view,f->f.reds>=18 && f.greens>=18 && first.changed(f)<Math.max(20,first.reds/6),"CAMERA_RESTORE_PIXELS");
                     reset.bitmap.recycle();
                     bookmark(ins,scene("#FF2118"),"perspective"); // guard exact presentation after reset
                     restoreBookmark(ins,scene("#FF2118"),focusedCamera);
-                    sample(ins,view,status,f->f.reds>=18 && first.changed(f)>Math.max(20,first.reds/5)
+                    sample(ins,view,f->f.reds>=18 && first.changed(f)>Math.max(20,first.reds/5)
                         && focus.changed(f)<Math.max(12,focus.reds/12),"BOOKMARK_RESTORED_PIXELS").bitmap.recycle();
                     bookmark(ins,scene("#FF2118"),"orthographic");
                     restoreBookmark(ins,scene("#FF2118"),originalCamera);
-                    sample(ins,view,status,f->f.reds>=18 && f.greens>=18 && first.changed(f)<Math.max(20,first.reds/6),
+                    sample(ins,view,f->f.reds>=18 && f.greens>=18 && first.changed(f)<Math.max(20,first.reds/6),
                             "BOOKMARK_ORIGINAL_PIXELS").bitmap.recycle();
                     focus.bitmap.recycle();out.putString("arrow_bookmark_pixels","PASS");
+                    resizeAndReturn(ins,view,first,scene("#FF2118"));
+                    out.putString("arrow_surface_resize","PASS");
+                    checkpoint(ins,"RESIZE_AND_CAMERA_VERIFIED",out);
                     rotateAndReturn(ins,home,view,status);
                     backgroundAndReturn(ins,home,view,status,scene("#FF2118"));
                     out.putString("arrow_rotation_background","PASS");
                     // Per-node euler velocity changes the shape silhouette, not just rendered text/status.
                     ins.runOnMainSync(()->view.setState("{\"playing\":true,\"projection\":\"perspective\",\"speed\":1}"));
-                    Frame moving=sample(ins,view,status,f->f.reds>=18 && first.changed(f)>Math.max(12,first.reds/6),"ANIMATION_PIXELS");
+                    Frame moving=sample(ins,view,f->f.reds>=18 && first.changed(f)>Math.max(12,first.reds/6),"ANIMATION_PIXELS");
                     moving.bitmap.recycle();sampleCadence(ins,view,out);
                     out.putString("arrow_during_pss_kib",Integer.toString(processPssKb()));
+                    checkpoint(ins,"SUSTAINED_ANIMATION",out,"arrow_during_pss_kib","arrow_sampled_intervals","arrow_cadence_window_ms","arrow_sampled_p50_ms","arrow_sampled_p95_ms","arrow_animation_max_sample_pss_kib");
                     ins.runOnMainSync(()->{view.setState(STATE);view.setScene(scene("#0BEE54"));});
-                    Frame edited=sample(ins,view,status,f->f.reds<first.reds/4 && f.greens>first.greens,"RECOLOR_PIXELS");
+                    Frame edited=sample(ins,view,f->f.reds<first.reds/4 && f.greens>first.greens,"RECOLOR_PIXELS");
                     out.putString("arrow_recolored_png",evidencePng(edited));edited.bitmap.recycle();
                     awaitUi(ins,()->"ready".equals(status.get()),"REVISION_PRESENTATION");
                     assertExport(ins,scene("#FF2118"),false);
@@ -283,7 +353,7 @@ public final class UniversalRenderCheck {
                         if(!java.util.Arrays.equals(UniversalAssetFiles.read(home,handle),asset.glb))throw new AssertionError("U3D_CACHE_ROUNDTRIP");
                     }catch(java.io.IOException e){throw new AssertionError("U3D_CACHE_READ",e);}
                     ins.runOnMainSync(()->view.setAsset(handle));
-                    Frame reopen=sample(ins,view,status,f->f.reds>=18&&f.greens>=18,"GLB_REOPEN_PIXELS");
+                    Frame reopen=sample(ins,view,f->f.reds>=18&&f.greens>=18,"GLB_REOPEN_PIXELS");
                     out.putString("arrow_reopened_png",evidencePng(reopen));reopen.bitmap.recycle();
                     awaitUi(ins,()->"ready".equals(status.get()),"IMPORTED_ASSET_NOT_PRESENTED");
                     assertExport(ins,"asset:"+handle,true);
@@ -297,15 +367,15 @@ public final class UniversalRenderCheck {
                     }catch(java.io.IOException e){throw new AssertionError("U3D_RIG_LOAD",e);}
                     // Controlled attributed CC0 two-joint ribbon: no morphs, scripts or remote media.
                     ins.runOnMainSync(()->{view.setAsset(rig);view.setState(STATE);});
-                    Frame straight=sample(ins,view,status,f->f.reds<3&&f.greens>=48,"RIG_FIRST");
+                    Frame straight=sample(ins,view,f->f.reds<3&&f.greens>=48,"RIG_FIRST");
                     ins.runOnMainSync(()->view.setState("{\"playing\":true,\"projection\":\"perspective\",\"speed\":1}"));
-                    Frame bent=sample(ins,view,status,f->f.reds<3&&f.greens>=48&&straight.greenShift(f)>Math.max(24,straight.greens/16),"RIG_ANIMATION");
+                    Frame bent=sample(ins,view,f->f.reds<3&&f.greens>=48&&straight.greenShift(f)>Math.max(24,straight.greens/16),"RIG_ANIMATION");
                     out.putString("arrow_straight_png",evidencePng(straight));out.putString("arrow_bent_png",evidencePng(bent));
                     straight.bitmap.recycle();bent.bitmap.recycle();
                     ins.runOnMainSync(()->view.setState(STATE));SystemClock.sleep(300);
-                    Frame held=sample(ins,view,status,f->f.reds<3&&f.greens>=48,"RIG_PAUSE");
+                    Frame held=sample(ins,view,f->f.reds<3&&f.greens>=48,"RIG_PAUSE");
                     SystemClock.sleep(550);
-                    Frame later=sample(ins,view,status,f->f.reds<3&&f.greens>=48,"RIG_HELD");
+                    Frame later=sample(ins,view,f->f.reds<3&&f.greens>=48,"RIG_HELD");
                     if(held.greenShift(later)>Math.max(8,held.greens/100))throw new AssertionError("U3D_RIG_MOVED_AFTER_PAUSE");
                     held.bitmap.recycle();later.bitmap.recycle();out.putString("arrow_rig_pause","PASS");
                     // A prepared model arriving late cannot revive a cleared stage.
@@ -339,7 +409,7 @@ public final class UniversalRenderCheck {
         AtomicReference<UniversalSurface> stage=new AtomicReference<>();
         ins.runOnMainSync(()->stage.set(findUniversal(home.findViewById(android.R.id.content))));
         if(stage.get()==null)throw new AssertionError("U3D_SHOWCASE_SURFACE");
-        Frame img=sample(ins,stage.get(),new AtomicReference<>("pending"),f->{
+        Frame img=sample(ins,stage.get(),f->{
             java.util.HashSet<Integer> colors=new java.util.HashSet<>();int changed=0;
             int bg=f.bitmap.getPixel(0,0);
             for(int y=0;y<N;y++)for(int x=0;x<N;x++){

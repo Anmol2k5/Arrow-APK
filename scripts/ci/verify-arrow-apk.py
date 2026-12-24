@@ -76,6 +76,10 @@ else:
 assert sorted(accessibility) == sorted(expected)
 # System PiP is separate from SYSTEM_ALERT_WINDOW. It must not become an exported
 # arbitrary-scene entry point in any build profile.
+scene_share = component('provider', 'dev.arrow.apk.drawing.UniversalSceneShareProvider')
+assert scene_share.get(ns+'authorities') == 'com.arrowcompanion.apk.universal-scene-share'
+assert scene_share.get(ns+'exported') == 'false' and scene_share.get(ns+'grantUriPermissions') == 'true'
+assert any(m.get(ns+'name') == 'android.support.FILE_PROVIDER_PATHS' for m in scene_share.findall('meta-data'))
 scene_pip = component('activity', 'dev.arrow.apk.drawing.UniversalPipActivity')
 assert scene_pip.get(ns+'exported') == 'false' and not scene_pip.findall('intent-filter')
 assert scene_pip.get(ns+'supportsPictureInPicture') == 'true'

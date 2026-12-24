@@ -16,7 +16,7 @@ on:
         default: false
   # Initial feature-branch run needs no change to the default branch.
   push:
-    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d, feature/arrow-3d-production]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d, feature/arrow-3d-production, feature/arrow-3d-complete]
 
 permissions:
   contents: read

@@ -11,7 +11,7 @@ import static java.lang.Math.*;
 public final class UniversalGeometry {
     private UniversalGeometry() {}
     public static final String[] SHAPES = {"box","sphere","cylinder","cone","torus","tube","pyramid",
-        "capsule","saddle","elbow","spring","gear","airfoil","ring","fairing","splitCollar"};
+        "capsule","saddle","elbow","spring","gear","airfoil","ring","fairing","splitCollar","lens","tire","gable","cutBox","cutSphere","cutCylinder","lathe","extrusion"};
     public static final class Mesh {
         public final float[] positions, normals, uv;
         public final short[] indices;
@@ -27,9 +27,13 @@ public final class UniversalGeometry {
     public static synchronized void clearCache(){CACHE.clear();bytes=0;}
     public static synchronized int cacheBytes(){return bytes;}
     public static Mesh mesh(String shape,int quality){return mesh(shape,quality,5);}
-    public static synchronized Mesh mesh(String shape,int quality,int turns) {
+    public static Mesh mesh(String shape,int quality,int turns){return mesh(shape,quality,turns,null);}
+    public static synchronized Mesh mesh(String shape,int quality,int turns,double[][] profile) {
         if(quality<0||quality>2||shape==null||shape.length()>16||turns<1||turns>200||(!"spring".equals(shape)&&turns!=5))throw new IllegalArgumentException("Unsupported mesh");
-        String key=shape+"/"+quality+"/"+turns;
+        boolean turned="lathe".equals(shape),extruded="extrusion".equals(shape);
+        if((turned||extruded)&&profile==null)profile=turned?new double[][]{{.3,-.5},{.5,0},{.2,.5}}:new double[][]{{-.45,-.5},{.45,-.5},{0,.5}};
+        if(profile!=null)checkProfile(shape,profile);
+        String key=shape+"/"+quality+"/"+turns+(profile==null?"":Arrays.deepToString(profile));
         Mesh hit=CACHE.get(key); if(hit!=null)return hit;
         int n=new int[]{12,24,40}[quality];
         Builder b=new Builder();
@@ -55,6 +59,18 @@ public final class UniversalGeometry {
           case "fairing":fairing(b,n);break;
           case "splitCollar":splitCollar(b,n);break;
           case "elbow":elbow(b,n);break;
+          case "lens": // Closed biconvex section, including its short cylindrical rim.
+              lathe(b,n,new double[][]{{0,-.5},{.21,-.45},{.35,-.34},{.44,-.20},{.5,-.055},{.5,.055},{.44,.20},{.35,.34},{.21,.45},{0,.5}});break;
+          case "tire": // Hollow annular tire: rounded shoulder, flat tread and a real through bore.
+              lathe(b,n,new double[][]{{.31,-.45},{.40,-.5},{.47,-.42},{.5,-.25},{.5,.25},{.47,.42},{.40,.5},{.31,.45},{.30,.30},{.30,-.30},{.31,-.45}});break;
+          case "lathe":lathe(b,n,profile);
+              if(profile[0][0]>0)cap(b,n,profile[0][0],profile[0][1],false);
+              if(profile[profile.length-1][0]>0)cap(b,n,profile[profile.length-1][0],profile[profile.length-1][1],true);break;
+          case "extrusion":extrude(b,profile);break;
+          case "cutBox":quarterBox(b);break;
+          case "cutSphere":quarterRound(b,n,true);break;
+          case "cutCylinder":quarterRound(b,n,false);break;
+          case "gable":gable(b);break;
           case "saddle":saddle(b,n);break;
           default:throw new IllegalArgumentException("Unknown mesh");
         }
@@ -92,6 +108,72 @@ public final class UniversalGeometry {
         grid(b,n,1,(u,v)->{double a=2*PI*u,r=r0+(r1-r0)*v,c=cos(a),s=sin(a);
             return new double[]{r*c,y0+(y1-y0)*v,r*s,c*(y1-y0),r0-r1,s*(y1-y0)};
         });
+    }
+    static void checkProfile(String shape,double[][] p){
+        boolean turn="lathe".equals(shape);if((!turn&&!"extrusion".equals(shape))||p.length<(turn?2:3)||p.length>16)throw new IllegalArgumentException("Profile size");
+        double maxR=0;
+        for(int i=0;i<p.length;i++){
+            double[] a=p[i];if(a==null||a.length!=2||!Double.isFinite(a[0])||!Double.isFinite(a[1])||a[0]<(turn?0:-.5)||a[0]>.5||Math.abs(a[1])>.5)throw new IllegalArgumentException("Profile coordinates");
+            if(turn&&i>0&&(a[1]-p[i-1][1]<.001||(i<p.length-1&&a[0]==0)))throw new IllegalArgumentException("Profile height");
+            maxR=max(maxR,a[0]);
+        }
+        if(turn){if(maxR<.01||p[p.length-1][1]-p[0][1]<.01)throw new IllegalArgumentException("Empty profile");}
+        else for(int i=0;i<p.length;i++){int j=(i+1)%p.length;double[] a=p[i],c=p[j];
+            for(int k=0;k<p.length;k++)if(k!=i&&k!=j&&((c[0]-a[0])*(p[k][1]-a[1])-(c[1]-a[1])*(p[k][0]-a[0]))<.0001)throw new IllegalArgumentException("Nonconvex profile");
+        }
+    }
+    private static void extrude(Builder b,double[][] p){
+        for(int i=0;i<p.length;i++){
+            double[] a=p[i],c=p[(i+1)%p.length];
+            grid(b,1,1,(u,v)->new double[]{a[0]+u*(c[0]-a[0]),a[1]+u*(c[1]-a[1]),v-.5,c[1]-a[1],a[0]-c[0],0});
+        }
+        for(int e:new int[]{-1,1})for(int i=1;i<p.length-1;i++)
+            flat(b,new double[]{p[0][0],p[0][1],e*.5},new double[]{p[i][0],p[i][1],e*.5},new double[]{p[i+1][0],p[i+1][1],e*.5},new double[]{0,0,e});
+    }
+    /** Revolve an ordered radial/height section with explicit seams. Sign of the height
+     * derivative flips the normals on inner barrel walls. Profiles are bounded, app-owned data. */
+    private static void lathe(Builder b,int n,double[][] profile){
+        for(int i=1;i<profile.length;i++){double[] a=profile[i-1],z=profile[i];
+            if(a[1]==z[1])annulus(b,n,min(a[0],z[0]),max(a[0],z[0]),a[1],a[0]>z[0]);
+            else side(b,n,a[0],a[1],z[0],z[1]);
+        }
+    }
+    // A genuine local cutaway. Full extents and pivot stay unchanged; the absent +X/+Z
+    // quadrant is bounded by newly generated solid cross-section faces, not translucency.
+    private static void quarterRound(Builder b,int n,boolean sphere){
+        int around=3*n/4,vert=sphere?n/2:1;
+        grid(b,around,vert,(u,v)->{
+            double a=(.5+1.5*u)*PI, p=(v-.5)*PI, r=sphere?.5*cos(p):.5, y=sphere?.5*sin(p):v-.5;
+            return new double[]{r*cos(a),y,r*sin(a),(sphere?cos(p):1)*cos(a),sphere?sin(p):0,(sphere?cos(p):1)*sin(a)};
+        });
+        if(!sphere)for(int e:new int[]{-1,1}){
+            grid(b,around,1,(u,v)->{double a=(.5+1.5*u)*PI;
+                return new double[]{.5*v*cos(a),e*.5,.5*v*sin(a),0,e,0};});
+        }
+        for(int e=0;e<2;e++){final boolean xFace=e==0;
+            grid(b,1,vert,(u,v)->{double p=(v-.5)*PI,r=sphere?.5*cos(p):.5,y=sphere?.5*sin(p):v-.5;
+                return new double[]{xFace?0:u*r,y,xFace?u*r:0,xFace?1:0,0,xFace?0:1};});
+        }
+    }
+    private static void quarterBox(Builder b){
+        double[][] loop={{-.5,-.5},{.5,-.5},{.5,0},{0,0},{0,.5},{-.5,.5}};
+        for(int i=0;i<6;i++){double[] a=loop[i],c=loop[(i+1)%6];
+            grid(b,1,1,(u,v)->new double[]{a[0]+u*(c[0]-a[0]),v-.5,a[1]+u*(c[1]-a[1]),c[1]-a[1],0,a[0]-c[0]});
+        }
+        for(int e:new int[]{-1,1})for(int half=0;half<2;half++){
+            final boolean lower=half==0;
+            grid(b,1,1,(u,v)->new double[]{-.5+u*(lower?1:.5),e*.5,(lower?-.5:0)+.5*v,0,e,0});
+        }
+    }
+    /** Closed triangular roof cross section extruded along the ridge (Z). */
+    private static void gable(Builder b){
+        double[][] edge={{-.5,-.5},{.5,-.5},{0,.5}};
+        for(int i=0;i<3;i++){double[] a=edge[i],c=edge[(i+1)%3];
+            grid(b,1,1,(u,v)->new double[]{a[0]+u*(c[0]-a[0]),a[1]+u*(c[1]-a[1]),v-.5,c[1]-a[1],a[0]-c[0],0});
+        }
+        for(int sign:new int[]{-1,1}){
+            double z=.5*sign;flat(b,new double[]{-.5,-.5,z},new double[]{.5,-.5,z},new double[]{0,.5,z},new double[]{0,0,sign});
+        }
     }
     private static void cap(Builder b,int n,double r,double y,boolean top){annulus(b,n,0,r,y,top);}
     private static void annulus(Builder b,int n,double r0,double r1,double y,boolean top){

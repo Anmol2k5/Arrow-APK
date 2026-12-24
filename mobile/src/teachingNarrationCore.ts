@@ -15,7 +15,7 @@ type Cue = {
 let lastId=0;
 function newId(){ if(lastId<=-2_000_000_000)lastId=0; return --lastId; }
 export function lessonSpeechSession(native:NativeLessonSpeech|null,foreground:()=>boolean) {
-  let pending:Cue|null=null,disposed=false;
+  let pending:Cue|null=null,disposed=false,released:Promise<void>=Promise.resolve();
   const subscription=native?.addListener('onVoiceProgress',event=>{
     if(!foreground()||!pending||!event||typeof event!=='object')return;
     const cue=pending, ev=event as Record<string,unknown>;
@@ -32,7 +32,7 @@ export function lessonSpeechSession(native:NativeLessonSpeech|null,foreground:()
     const prior=pending;
     if(!prior)return;
     finish(prior,'stopped'); // invalidate ownership before native cleanup
-    try { void native?.stopLessonSpeech(prior.id).catch(()=>{}); } catch { /* app shutting down */ }
+    try { released=native?.stopLessonSpeech(prior.id).catch(()=>{})??Promise.resolve(); } catch { released=Promise.resolve(); }
   };
   return {
     available:!!native,
@@ -53,6 +53,7 @@ export function lessonSpeechSession(native:NativeLessonSpeech|null,foreground:()
       });
     },
     stop,
+    stopAndWait(){stop();return released;},
     dispose(){disposed=true;stop();subscription?.remove();}
   };
 }

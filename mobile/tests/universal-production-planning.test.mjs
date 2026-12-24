@@ -144,3 +144,15 @@ test('replacing a mounted capability actually cancels the existing owner’s pen
  const p=f.session.invoke(f.req('createScene',{instruction:'a flow diagram'}));f.session.revoke();
  assert.equal(aborted,true);assert.equal(f.stops,1);finish({status:'accepted'});assert.equal((await p).status,'cancelled');
 });
+
+
+test('typed central operation requests reject invalid axes, stale scopes and duplicate edits',async()=>{
+ const f=setup(),view=await f.inspect(),scope={sceneId:view.summary.sceneId,expectedRevision:view.summary.revision};
+ assert.equal((await f.session.invoke(f.req('rotateObject',{...scope,targetObjectId:'deck',vector:[0,Infinity,0]}))).status,'failed');
+ assert.equal((await f.session.invoke(f.req('scaleObject',{...scope,targetObjectId:'deck',vector:[1,0,1]}))).status,'failed');
+ assert.equal((await f.session.invoke(f.req('changeMaterial',{...scope,targetObjectId:'deck',finish:'arbitraryShader'}))).status,'failed');
+ const req=f.req('rotateObject',{...scope,targetObjectId:'deck',vector:[0,90,0]});const receipt=await f.session.invoke(req);assert.equal(receipt.status,'accepted');assert.equal(receipt.completed,false);assert.equal(f.calls,1);
+ assert.equal((await f.session.invoke(req)).status,'failed');
+ assert.equal((await f.session.invoke(f.req('exportProject',{...scope,format:'glb'}))).status,'accepted');
+ f.set({...f.scene,title:'new revision'});assert.equal((await f.session.invoke(f.req('removeObject',{...scope,targetObjectId:'deck'}))).status,'needsClarification');
+});

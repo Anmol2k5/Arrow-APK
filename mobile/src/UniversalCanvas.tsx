@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {AccessibilityInfo,Alert,Image,Platform,Text,TextInput,View} from 'react-native';
+import {AccessibilityInfo,Alert,Dimensions,Image,Platform,Text,TextInput,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {Surface} from './DrawingBoard';
 import {TeachButton} from './TeachingControls';
@@ -11,21 +11,22 @@ import {SceneVoiceSession} from './SceneVoiceSession';
 import {InteractiveFloatButton} from './InteractiveFloatButton';
 import {useUniversalCapabilityBinding} from './UniversalCapabilityBinding';
 import {UniversalAIRequest,disableUniversalAI,universalAIEnabled} from './UniversalAIRequest';
-import {createSceneHistory,applySceneCommand,replaceSceneInHistory,type SceneHistory} from './universalEdits';
+import {createSceneHistory,applySceneCommand,applySceneEdit,replaceSceneInHistory,type SceneEdit,type EditResult,type SceneHistory} from './universalEdits';
+import {useUniversalNarration} from './useUniversalNarration';
 import {migrateAssembly,validateScene,type UniversalScene} from './universalScene';
 import {getUniversalLesson,lessonDetail,lessonIdFor,universalLessonIds,tuneUniversalLesson,localizedLessonCaption} from './universalLessons';
 import {localParts} from './parts3d';
 import {localCatalogForSubject,proceduralSceneForPrompt} from './universalPlanner';
 import {scienceLessonIds} from './universalScience';
-import {emptyUniversalShelf,encodeUniversalShelf,parseUniversalShelf,saveUniversalProject,removeUniversalProject,importUniversalJson,parseCameraBookmark,type CameraBookmark,type SceneShelf} from './universalShelf';
+import {encodeUniversalShelf,readUniversalLibrary,saveUniversalProject,renameUniversalProject,duplicateUniversalProject,removeUniversalProject,importUniversalJson,parseCameraBookmark,type CameraBookmark,type SceneEditorState,type SceneShelf} from './universalShelf';
 
-type ShelfModule={load():Promise<string|null>;save(json:string):Promise<void>;importScene():Promise<string|null>};
+type ShelfModule={load():Promise<string|null>;loadRecovery?():Promise<string|null>;save(json:string):Promise<void>;importScene():Promise<string|null>};
 type AssetEntry={id:string;bytes:number;meshes?:number;triangles?:number;title?:string};
 type AssetModule={pickAsset():Promise<AssetEntry|null>;openCatalogAsset?(id:string):Promise<AssetEntry|null>;listAssets():Promise<AssetEntry[]>;clearAssets():Promise<void>;cancel?():void};
 type PipModule={available():Promise<boolean>;open(json:string):Promise<boolean>;stop():Promise<boolean>};
 const pip=Platform.OS==='android'?requireOptionalNativeModule<PipModule>('ArrowUniversalPip'):null;
 const assets=Platform.OS==='android'?requireOptionalNativeModule<AssetModule>('ArrowUniversalAsset'):null;
-type ExportModule={universalNodeBudget?():number;captureUniversalPreview?(json:string):Promise<{bookmark:string;thumbnail:string}|null>;restoreUniversalCamera?(json:string,bookmark:string):Promise<boolean>;exportUniversalScene(json:string,format:'json'|'glb'|'png'):Promise<boolean>};
+type ExportModule={universalNodeBudget?():number;captureUniversalPreview?(json:string):Promise<{bookmark:string;thumbnail:string}|null>;restoreUniversalCamera?(json:string,bookmark:string):Promise<boolean>;exportUniversalScene(json:string,format:'json'|'glb'|'png'):Promise<boolean>;shareUniversalScene?(json:string,format:'json'|'glb'|'png'):Promise<boolean>};
 const shelfModule=Platform.OS==='android'?requireOptionalNativeModule<ShelfModule>('ArrowUniversalShelf'):null;
 const drawing=Platform.OS==='android'?requireOptionalNativeModule<ExportModule>('ArrowDrawingBoard'):null;
 function deviceBudget(){try{const n=drawing?.universalNodeBudget?.();return n===96||n===256||n===512?n:256;}catch{return 256;}}
@@ -59,6 +60,12 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   function openAI(text:string,source?:UniversalScene){aiOpen.current=true;setAISource(source);setAIRequest(text);}
   function closeAI(){aiOpen.current=false;setAIRequest(null);setAISource(undefined);}
   const [selected,select]=useState<string>();
+  const [inspectIds,setInspectIds]=useState<string[]>([]),[groupName,setGroupName]=useState(''),[shelfLoad,setShelfLoad]=useState(0),[shelfError,setShelfError]=useState(false);
+  const [spokenStep,setSpokenStep]=useState(-1);
+  const narration=useUniversalNarration();
+  function selectPart(id:string){if(!history)return;const result=applySceneEdit(history,{type:'select',id});setHistory(result.history);select(result.history.selection);setFocus(result.targetId);setInspectIds([id]);}
+  function applyResult(result:EditResult){setHistory(result.history);select(result.history.selection);if(result.targetId)setFocus(result.targetId);setNotice(result.message);}
+  function editPart(action:SceneEdit){if(!history||!fg.owns())return;applyResult(applySceneEdit(history,action));}
   const [focus,setFocus]=useState<string>();
   const [projection,setProjection]=useState<'perspective'|'orthographic'>('perspective');
   const [reset,setReset]=useState(0), [speed,setSpeed]=useState(1);
@@ -68,8 +75,10 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   const [language,setLanguage]=useState<'en'|'hi'>('en');
   const [captionOverride,setCaptionOverride]=useState<string>();
   const [reduceMotion,setReduceMotion]=useState(true);
-  const [status,setStatus]=useState('loading');
+  const [status,setStatus]=useState('loading'),[presentedRevision,setPresentedRevision]=useState<number>();
+  const pendingBookmark=useRef<{scene:UniversalScene;bookmark:CameraBookmark}|null>(null);
   const [asset,setAsset]=useState<AssetEntry|null>(null),[assetList,setAssetList]=useState<AssetEntry[]>([]);
+  const [largeCanvas,setLargeCanvas]=useState(false),[renameId,setRenameId]=useState<string>(),[renameName,setRenameName]=useState('');
   const [menu,setMenu]=useState(false),[showParts,setShowParts]=useState(false),[library,setLibrary]=useState(false);
   const [command,setCommand]=useState(''),[notice,setNotice]=useState(boot.ambiguous?'Name the topic, or choose electrical or AI transformer.':'');
   const [shelf,setShelf]=useState<SceneShelf|null>(null),[projectName,setProjectName]=useState(''),[projectId,setProjectId]=useState<string>();
@@ -82,7 +91,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   const [bookmarkIndex,setBookmarkIndex]=useState(0);
   function pause(){
     ++speechGeneration.current;
-    narrator.current?.stop();setTeaching(false);setPlaying(false);
+    narration.stop();narrator.current?.stop();setSpokenStep(-1);setTeaching(false);setPlaying(false);
   }
   function stop(){
     ++ioCancel.current;assets?.cancel?.();void pip?.stop().catch(()=>{});pause();disableUniversalAI();closeAI();setImported(null);setVoiceKey(++voiceReset.current);
@@ -105,12 +114,13 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   useEffect(()=>{
     if(!fg.ready||!shelfModule||shelfRef.current||io.current)return;
     const token=epoch.current;
-    void shelfModule.load().then(raw=>{
+    setShelfError(false);
+    void readUniversalLibrary(shelfModule).then(({shelf:data,recovered})=>{
       if(mounted.current&&epoch.current===token&&activeRef.current&&!shelfRef.current){
-        const data=parseUniversalShelf(raw);shelfRef.current=data;setShelf(data);
+        shelfRef.current=data;setShelf(data);if(recovered)setNotice('Recovered the saved library. Save to repair the primary copy.');
       }
-    }).catch(()=>{if(mounted.current&&epoch.current===token)setNotice('Saved scenes could not be read. Existing files were left untouched.');});
-  },[fg.ready]);
+    }).catch(()=>{if(mounted.current&&epoch.current===token){setShelfError(true);setNotice('Saved scenes could not be read. Existing files were left untouched.');}});
+  },[fg.ready,shelfLoad]);
   const stepInfo=model?.steps?.[step];
   const localized=useMemo(()=>model?localizedLessonCaption(model,step,language):undefined,[model,step,language]);
   const caption=captionOverride??localized??stepInfo?.caption;
@@ -119,20 +129,26 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(!fg.ready||!teaching||!caption)return;
     const token=++speechGeneration.current;
     let live=true;
-    const voice=narrator.current;
-    void Promise.resolve(voice?.narrate?.(caption,language==='hi'?'hi-IN':'en-IN',speed<1?.85:speed>1?1.2:1)).then(ok=>{
+    setPlaying(false);setSpokenStep(-1);
+    void narration.narrate(caption,language==='hi'?'hi-IN':'en-IN',speed<1?.85:speed>1?1.2:1,()=>{
       if(!live||!mounted.current||token!==speechGeneration.current||!fg.owns())return;
-      if(!ok){setTeaching(false);setNotice('Read the caption, then tap Next. Offline narration is unavailable.');return;}
+      setSpokenStep(step);setPlaying(!reduceMotion);
+    }).then(result=>{
+      if(!live||!mounted.current||token!==speechGeneration.current||!fg.owns())return;
+      setSpokenStep(-1);setPlaying(false);
+      if(result!=='done'){setTeaching(false);if(result==='unavailable')setNotice('Read the caption, then tap Next. Offline narration is unavailable.');return;}
       setCaptionOverride(undefined);
-      if(step+1<(model?.steps?.length??0))setStep(s=>s+1);else {setTeaching(false);setPlaying(false);}
-    }).catch(()=>{if(live&&token===speechGeneration.current)setTeaching(false);});
-    return ()=>{live=false;++speechGeneration.current;voice?.stop();};
-  },[fg.ready,teaching,caption,step,model?.id,language,speed]);
-  function loadModel(next:UniversalScene,explain=false,id?:string){
+      if(step+1<(model?.steps?.length??0))setStep(s=>s+1);else setTeaching(false);
+    }).catch(()=>{if(live&&token===speechGeneration.current){setTeaching(false);setPlaying(false);setSpokenStep(-1);}});
+    return ()=>{live=false;++speechGeneration.current;narration.stop();};
+  },[fg.ready,teaching,caption,step,model?.id,language,speed,reduceMotion]);
+  function loadModel(next:UniversalScene,explain=false,id?:string,editor?:SceneEditorState,bookmark?:CameraBookmark){
     let checked:UniversalScene;try{checked=validateScene(next,deviceBudget());}catch{setNotice('This model exceeds this device’s safe scene budget. Previous model preserved.');return;}
     pause();closeAI();setImported(null);
-    setAsset(null);setHistory(createSceneHistory(checked,deviceBudget()));select(undefined);setFocus(undefined);setReset(x=>x+1);
-    setStep(0);setCaptionOverride(undefined);setTeaching(explain&&!!checked.steps?.length);setPlaying(false);
+    pendingBookmark.current=bookmark?{scene:checked,bookmark}:null;setPresentedRevision(undefined);
+    const base=createSceneHistory(checked,deviceBudget()),restored=editor?.selectedId?applySceneEdit(base,{type:'select',id:editor.selectedId}).history:base;
+    setAsset(null);setHistory(restored);select(restored.selection);setInspectIds(restored.selection?[restored.selection]:[]);setFocus(restored.selection);setReset(x=>x+1);
+    setStep(editor?.step??0);setSpeed(editor?.speed??1);setProjection(editor?.projection??'perspective');setCaptionOverride(undefined);setTeaching(explain&&!!checked.steps?.length);setPlaying(false);
     setProjectId(id);setProjectName(checked.title);setStatus('loading');setNotice('');setBookmarkIndex(0);
   }
   function speakCommand(raw:string){
@@ -142,12 +158,12 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(/^(?:stop|arrow stop|hey arrow stop|cancel|रुको|रोको|बंद करो|ruk jao|band karo)$/u.test(cmd)){stop();return;}
     if(/^(?:save this model|save model|save project|save this|model save karo|मॉडल सेव करो)$/u.test(cmd)){void saveCurrent(false);return;}
     if(/^(?:pause|pause lesson|pause animation|ठहरो|pause karo)$/u.test(cmd)){pause();return;}
-    if(/^(?:next(?: step)?|agla step|अगला कदम)$/u.test(cmd)){narrator.current?.stop();setCaptionOverride(undefined);setStep(s=>Math.min((model?.steps?.length??1)-1,s+1));return;}
-    if(/^(?:previous(?: step)?|back one step|पिछला कदम)$/u.test(cmd)){narrator.current?.stop();setCaptionOverride(undefined);setStep(s=>Math.max(0,s-1));return;}
+    if(/^(?:next(?: step)?|agla step|अगला कदम)$/u.test(cmd)){narration.stop();narrator.current?.stop();setPlaying(false);setSpokenStep(-1);setCaptionOverride(undefined);setStep(s=>Math.min((model?.steps?.length??1)-1,s+1));return;}
+    if(/^(?:previous(?: step)?|back one step|पिछला कदम)$/u.test(cmd)){narration.stop();narrator.current?.stop();setPlaying(false);setSpokenStep(-1);setCaptionOverride(undefined);setStep(s=>Math.max(0,s-1));return;}
     if(/^(?:explain how it works|explain it|start lesson|resume lesson|repeat|replay|samjhao|समझाओ)$/u.test(cmd)){
       if(!model?.steps?.length){setNotice('No teaching steps for this scene.');return;}
       if(cmd==='replay')setStep(0);
-      setCaptionOverride(undefined);setTeaching(true);setPlaying(!reduceMotion);return;
+      setCaptionOverride(undefined);setTeaching(true);setPlaying(false);return;
     }
     if(/^(?:explain this part(?: in hindi)?|explain selected(?: part)?|is part ko(?: hindi mein)? samjhao|इस हिस्से को समझाओ)$/u.test(cmd)&&model){
       const node=model.nodes.find(n=>n.id===selected);
@@ -156,7 +172,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       if(idx<0){setNotice('No verified local explanation for this component.');return;}
       setFocus(node.id);setStep(idx);setCaptionOverride(undefined);
       if(cmd.includes('hindi')||cmd.includes('समझाओ'))setLanguage('hi');
-      setTeaching(true);setPlaying(!reduceMotion);return;
+      setTeaching(true);setPlaying(false);return;
     }
     if(/^(?:explain in hindi|hindi mein samjhao|हिंदी में समझाओ)$/u.test(cmd)){
       setLanguage('hi');setCaptionOverride(undefined);setTeaching(!!model?.steps?.length);return;
@@ -165,7 +181,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       const id=lessonIdFor(model.id);
       if(id){
         const detail=lessonDetail(id,step,language,cmd.includes('formula')?'formula':cmd.includes('example')?'example':'simpler');
-        if(detail){narrator.current?.stop();setCaptionOverride(detail);setTeaching(true);return;}
+        if(detail){narration.stop();narrator.current?.stop();setCaptionOverride(detail);setTeaching(true);return;}
       }
       setNotice('No additional local explanation for this step.');return;
     }
@@ -175,6 +191,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(/^(?:reset view|reset camera)$/u.test(cmd)){setFocus(undefined);setReset(x=>x+1);return;}
     const subject=cmd.replace(/^(?:hey arrow[, ]+)?(?:make|create|show|draw|build|explain) (?:a |an |the )?(?:3d )?/,'').replace(/ in 3d$/,'');
     const requested=/^(?:make|create|build|draw|show|explain) .*3d\b|^(?:make|create) /u.test(cmd);
+    if(history&&!asset&&!requested){const edit=applySceneCommand(history,text,selected);if(edit.kind!=='unknown'){applyResult(edit);return;}}
     const catalog=localCatalogForSubject(requested?subject:cmd);
     if(catalog){void importAsset(catalog);return;}
     const next=local(requested?subject:cmd,language);
@@ -185,7 +202,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       if(adjustment.kind==='clarify'){setNotice(adjustment.message);return;}
       if(adjustment.kind==='edited'){
         try{validateScene(adjustment.scene,deviceBudget());}catch{setNotice('That lesson change exceeds this device’s scene budget.');return;}
-        pause();setHistory(replaceSceneInHistory(history,adjustment.scene));setCaptionOverride(undefined);setNotice(adjustment.message);return;
+        try{const changed=replaceSceneInHistory(history,adjustment.scene);pause();setHistory(changed);setCaptionOverride(undefined);setNotice(adjustment.message);}catch(e){setNotice(e instanceof Error?e.message:'The edit was refused.');}return;
       }
       const result=applySceneCommand(history,text,selected);
       if(result.kind!=='unknown'){
@@ -197,23 +214,24 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(requested){pause();openAI(subject);return;}
     setNotice('Try “make it blue”, “focus left engine”, “undo”, or name another 3D model.');
   }
-  function updateProjectData(next:SceneShelf){
+  function updateProjectData(next:SceneShelf,onCommitted?:()=>void){
     if(!shelfModule||!fg.owns()||io.current||!shelfRef.current)return;
     const token=epoch.current;let payload:string;try{payload=encodeUniversalShelf(next);}catch(e){setNotice(e instanceof Error?e.message:'Scene shelf is full.');failedRecovery.current=next.draft?JSON.stringify(next.draft):'';return;}
     io.current=true;setIoBusy(true);
     void shelfModule.save(payload).then(()=>{
       shelfRef.current=next;
-      if(mounted.current&&token===epoch.current){setShelf(next);setNotice('Saved on this device.');}
+      if(mounted.current&&token===epoch.current){setShelf(next);setNotice('Saved on this device.');onCommitted?.();}
     }).catch(()=>{failedRecovery.current=next.draft?JSON.stringify(next.draft):'';if(mounted.current&&token===epoch.current)setNotice('Could not save. Previous file is unchanged.');})
     .finally(()=>{io.current=false;if(mounted.current)setIoBusy(false);});
   }
   useEffect(()=>{
     if(!autoSave||!model||!shelf||!fg.ready||ioBusy)return;
-    const copy={...shelf,draft:model};
-    if(failedRecovery.current===JSON.stringify(model)||shelf.draft&&JSON.stringify(shelf.draft)===JSON.stringify(model))return;
+    const copy={...shelf,draft:model,draftEditor:editorState()};
+    if(failedRecovery.current===JSON.stringify(model)||shelf.draft&&JSON.stringify(shelf.draft)===JSON.stringify(model)&&JSON.stringify(shelf.draftEditor)===JSON.stringify(copy.draftEditor))return;
     const timer=setTimeout(()=>{if(fg.owns()&&!io.current)updateProjectData(copy);},700);
     return ()=>clearTimeout(timer);
-  },[autoSave,model,shelf,fg.ready,ioBusy]);
+  },[autoSave,model,shelf,fg.ready,ioBusy,selected,step,speed,playing,projection]);
+  function editorState():SceneEditorState{return {selectedId:selected??null,step:Math.max(0,Math.min(step,(model?.steps?.length??1)-1)),speed,playing,projection};}
   async function importScene(){
     if(!shelfModule||!fg.owns()||io.current)return;
     io.current=true;setIoBusy(true);pause();const token=ioCancel.current;
@@ -256,7 +274,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(bookmarkOnly&&!projectId){setNotice('Save this project before adding camera bookmarks.');return;}
     const snapshot=model,token=epoch.current,cancel=ioCancel.current,id=copy||!projectId?'project-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8):projectId;
     const name=projectName||model.title;
-    io.current=true;setIoBusy(true);let preview:{thumbnail?:string;bookmarks?:CameraBookmark[]}|undefined;
+    io.current=true;setIoBusy(true);let preview:{thumbnail?:string;bookmarks?:CameraBookmark[];editor?:SceneEditorState}|undefined;
     try{
       const native=await drawing?.captureUniversalPreview?.(JSON.stringify(snapshot));
       if(native){
@@ -269,14 +287,20 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     finally{io.current=false;if(mounted.current)setIoBusy(false);}
     if(!mounted.current||!fg.owns()||epoch.current!==token||ioCancel.current!==cancel||modelRef.current!==snapshot||!shelfRef.current)return;
     if(bookmarkOnly&&!preview){setNotice('Wait for the current camera view to be rendered.');return;}
-    try{const next=saveUniversalProject(shelfRef.current,snapshot,name,Date.now(),id,preview);updateProjectData(next);setProjectId(id);setBookmarkIndex(0);}
+    try{const next=saveUniversalProject(shelfRef.current,snapshot,name,Date.now(),id,{...preview,editor:editorState()});updateProjectData(next,()=>{setProjectId(id);setBookmarkIndex(0);});}
     catch(e){setNotice(e instanceof Error?e.message:'Unable to save.');}
+  }
+  async function shareScene(format:'json'|'glb'|'png'){
+    if(!model||!drawing?.shareUniversalScene||!fg.owns()||io.current)return;io.current=true;setIoBusy(true);pause();
+    try{const ok=await drawing.shareUniversalScene(JSON.stringify(model),format);if(mounted.current)setNotice(ok?'Android share chooser opened. Choose the recipient there.':'Share canceled.');}
+    catch{if(mounted.current)setNotice('Share not completed. No recipient was selected by Arrow.');}
+    finally{io.current=false;if(mounted.current)setIoBusy(false);}
   }
   async function restoreBookmark(bookmark:CameraBookmark){
     if(!model||asset||!fg.owns()||io.current||!drawing?.restoreUniversalCamera)return;
     const snapshot=model,token=epoch.current,cancel=ioCancel.current;
     // Restore on the exact presented stage. JS projection must agree with native.
-    pause();setFocus(undefined);
+    pause();
     try{const ok=await drawing.restoreUniversalCamera(JSON.stringify(snapshot),JSON.stringify(bookmark));
       if(mounted.current&&fg.owns()&&epoch.current===token&&ioCancel.current===cancel&&modelRef.current===snapshot){
         if(ok){setProjection(bookmark.projection);setNotice('Camera bookmark restored.');}
@@ -301,31 +325,43 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
           if(scene){loadModel(scene);return {status:'accepted'};}
           pause();openAI(subject);return {status:'needsConsent',message:'Review optional model generation in the viewer.'};
         }
-        case 'editScene':{
+        case 'updateScene':case 'addObject':case 'editObject':case 'editScene':{
           if(!history||!req.instruction)return {status:'needsClarification'};
+          if(req.operation==='addObject'&&!/^add\b/i.test(req.instruction))return {status:'needsClarification',message:'Provide a specific add-object instruction.'};
           const result=applySceneCommand(history,req.instruction,req.targetObjectId??selected);
+          if(req.operation==='editObject'){const id=req.targetObjectId;const before=history.scene.nodes,after=result.history.scene.nodes;if(before.length!==after.length||before.some(n=>n.id!==id&&JSON.stringify(n)!==JSON.stringify(after.find(a=>a.id===n.id))))return {status:'needsClarification',message:'That edit affects another component. Use a scene-wide edit after review.'};}
           if(result.kind==='unknown'||result.kind==='clarify')return {status:'needsClarification',message:result.message};
           setHistory(result.history);select(result.history.selection);if(result.targetId)setFocus(result.targetId);
           return {status:'accepted',viewOnly:result.kind==='focus'};
         }
-        case 'focusComponent':select(req.targetObjectId);setFocus(req.targetObjectId);return {status:'accepted'};
+        case 'selectObject':case 'focusObject':case 'focusComponent':if(!req.targetObjectId)return {status:'needsClarification'};selectPart(req.targetObjectId);return {status:'accepted',viewOnly:true};
+        case 'removeObject':case 'rotateObject':case 'scaleObject':case 'changeMaterial':case 'explodeScene':case 'assembleScene':case 'undo':case 'redo':{
+          if(!history)return {status:'unavailable'};const ids=req.targetObjectId?[req.targetObjectId]:[];
+          const a:SceneEdit|null=req.operation==='removeObject'?{type:'delete',ids}:req.operation==='rotateObject'&&req.vector?{type:'rotate',ids,value:req.vector}:req.operation==='scaleObject'&&req.vector?{type:'scale',ids,value:req.vector}:req.operation==='changeMaterial'&&req.finish?{type:'material',ids,finish:req.finish}:req.operation==='explodeScene'?{type:'explode'}:req.operation==='assembleScene'?{type:'reassemble'}:req.operation==='undo'?{type:'undo'}:req.operation==='redo'?{type:'redo'}:null;
+          if(!a)return {status:'needsClarification'};const result=applySceneEdit(history,a);if(result.kind!=='edited')return {status:'needsClarification',message:result.message};applyResult(result);return {status:'accepted'};
+        }
+        case 'saveProject':if(!model||!shelfRef.current)return {status:'unavailable',message:'Open saved scenes and wait for the library.'};void saveCurrent(false);return {status:'accepted',viewOnly:true,message:'Save requested; wait for the on-device receipt.'};
+        case 'loadProject':{const p=shelfRef.current?.projects.find(p=>p.id===req.projectId);if(!p)return {status:'needsClarification',message:'Choose a saved project in the viewer.'};loadModel(p.scene,false,p.id,p.editor,p.bookmarks?.[0]);setProjectName(p.name);return {status:'accepted'};}
+        case 'nextLessonStep':case 'previousLessonStep':if(!model?.steps?.length)return {status:'unavailable'};speakCommand(req.operation==='nextLessonStep'?'next':'previous');return {status:'accepted',viewOnly:true};
+        case 'stopAnimation':case 'pauseAnimation':pause();return {status:'accepted',viewOnly:true};
+        case 'startAnimation':case 'resumeAnimation':if(reduceMotion)return {status:'unavailable',message:'Motion is disabled.'};setPlaying(true);return {status:'accepted',viewOnly:true};
         case 'animateComponent':{
           if(!model?.nodes.find(n=>n.id===req.targetObjectId)?.spin)return {status:'unavailable',message:'This component has no existing animation.'};
           if(reduceMotion)return {status:'unavailable',message:'Motion is disabled.'};
           select(req.targetObjectId);setFocus(req.targetObjectId);setPlaying(true);return {status:'accepted'};
         }
-        case 'explainScene':{
+        case 'startLesson':case 'explainObject':case 'explainScene':{
           if(!model?.steps?.length)return {status:'unavailable',message:'No lesson for this scene.'};
           if(req.targetObjectId){
             const idx=model.steps.findIndex(st=>st.targets.includes(req.targetObjectId!));
             if(idx<0)return {status:'unavailable',message:'No verified local explanation for this component.'};
             setStep(idx);select(req.targetObjectId);setFocus(req.targetObjectId);
           }
-          setCaptionOverride(undefined);setTeaching(true);setPlaying(!reduceMotion);return {status:'accepted'};
+          setCaptionOverride(undefined);setTeaching(true);setPlaying(false);return {status:'accepted',viewOnly:true};
         }
         case 'pauseScene':pause();return {status:'accepted'};
         case 'resumeScene':if(reduceMotion)return {status:'unavailable',message:'Motion is disabled.'};setPlaying(true);return {status:'accepted'};
-        case 'exportScene':if(!req.format||!drawing?.exportUniversalScene)return {status:'unavailable'};void exportScene(req.format);return {status:'accepted',message:'Choose a destination in Android Files.'};
+        case 'exportProject':case 'exportScene':if(!req.format||!drawing?.exportUniversalScene)return {status:'unavailable'};void exportScene(req.format);return {status:'accepted',message:'Choose a destination in Android Files.'};
         case 'closeScene':stop();close();return {status:'accepted'};
         default:return {status:'unavailable'};
       }
@@ -334,25 +370,30 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   const selectedNode=model?.nodes.find(n=>n.id===selected);
   const sceneJson=useMemo(()=>model?JSON.stringify(model):'',[model]);
   const nativeState=useMemo(()=>JSON.stringify({playing:playing&&fg.ready&&!reduceMotion,projection,reducedMotion:reduceMotion,
-    ...(teaching&&targets.length?{focus:targets[0]}:focus?{focus}:{}),highlight:teaching?targets:selected?[selected]:[],reset,speed}),
-    [playing,fg.ready,reduceMotion,projection,teaching,targets.join(','),focus,selected,reset,speed]);
+    ...(teaching&&targets.length?{focus:targets[0]}:focus?{focus}:{}),highlight:teaching?targets:selected?[selected]:[],reset,speed,teachingStep:spokenStep}),
+    [playing,fg.ready,reduceMotion,projection,teaching,targets.join(','),focus,selected,reset,speed,spokenStep]);
   const showcaseLabels=useMemo(()=>[...universalLessonIds,...scienceLessonIds].map(id=>({id,title:getUniversalLesson(id)?.title??id})),[]);
-  const statusText=status==='ready'?'Hardware 3D':status==='software'?'Software 3D fallback':status==='invalid'?'Scene rejected':status==='unavailable'?'3D renderer unavailable':'Preparing 3D…';
+  const viewStatus=(!asset&&(status==='ready'||status==='software')&&presentedRevision!==javaHash(sceneJson))?'preparing':status;
+  useEffect(()=>{const pending=pendingBookmark.current;if(!pending||!model||asset||!fg.ready||status!=='ready'||presentedRevision!==javaHash(sceneJson))return;
+    if(JSON.stringify(pending.scene)!==sceneJson){pendingBookmark.current=null;return;}pendingBookmark.current=null;void restoreBookmark(pending.bookmark);
+  },[model,asset,fg.ready,status,presentedRevision,sceneJson]);
+  const statusText=viewStatus==='ready'?'Hardware 3D':viewStatus==='software'?'Software 3D fallback':status==='invalid'?'Scene rejected':status==='unavailable'?'3D renderer unavailable':'Preparing 3D…';
   // While the AI panel is in progress, keep the previous native scene and edit history.
   return <View testID="universal-3d-canvas" style={{gap:10}}>
     <View style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8}}>
       <Text accessibilityRole="header" style={{fontSize:22,fontWeight:'800',color:c.text,flex:1}}>{asset?(asset.title??'Imported 3D asset'):model?.title??'Interactive 3D'}</Text>
+      <TeachButton label={largeCanvas?"Compact canvas":"Expand canvas"} selected={largeCanvas} onPress={()=>setLargeCanvas(v=>!v)}/>
       <TeachButton label="More" selected={menu} onPress={()=>setMenu(x=>!x)}/>
       <TeachButton label="Close 3D" onPress={()=>{stop();close();}}/>
     </View>
-    {(model||asset)&&Surface&&<View style={{aspectRatio:1.05,width:'100%',overflow:'hidden',borderRadius:18,backgroundColor:'#101827'}}>
+    {(model||asset)&&Surface&&<View style={{...(largeCanvas?{height:Math.max(300,Math.min(900,(Dimensions?.get('window')?.height??700)-132))}:{aspectRatio:1.05}),width:'100%',overflow:'hidden',borderRadius:18,backgroundColor:'#101827'}}>
       <Surface testID="universal-3d-surface" style={{width:'100%',height:'100%'}} key={asset?'asset-'+asset.id:'scene'} {...(asset?{universalAsset:asset.id}:{universalScene:sceneJson})} universalState={nativeState}
-        onUniversalPick={event=>{const {id,revision}=event.nativeEvent;if(typeof revision==='number'&&revision!==javaHash(sceneJson))return;if(!asset&&fg.owns()&&model?.nodes.some(n=>n.id===id)){select(id);setFocus(id);}}}
+        onUniversalPick={event=>{const {id,revision}=event.nativeEvent;if(typeof revision==='number'&&revision!==javaHash(sceneJson))return;if(!asset&&fg.owns()&&model?.nodes.some(n=>n.id===id))selectPart(id);}}
         onUniversalStatus={event=>{
           if(!mounted.current)return;
           const {status:state,revision}=event.nativeEvent;
           if(typeof revision==='number'&&revision!==javaHash(asset?'asset:'+asset.id:sceneJson))return;
-          setStatus(state);
+          setStatus(state);setPresentedRevision(state==='ready'||state==='software'?revision:undefined);
           if(!asset&&history&&(state==='ready'||state==='software'))lastPresented.current=history;
           if((state==='invalid'||state==='busy'||state==='unavailable')&&!asset&&lastPresented.current&&lastPresented.current.scene!==history?.scene){
             setHistory(lastPresented.current);select(lastPresented.current.selection);setFocus(undefined);
@@ -366,6 +407,8 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     {!asset&&!!caption&&<Text style={{color:c.text,fontSize:17,lineHeight:26}}>{step+1} / {model?.steps?.length} · {caption}</Text>}
     {!asset&&model&&<View style={row}>
       {model.steps?.length?<TeachButton primary label={teaching?'Pause explanation':'Explain'} onPress={()=>teaching?pause():speakCommand('start lesson')}/>:null}
+      {!!model.steps?.length&&!teaching&&step>0&&<TeachButton label="Resume lesson" onPress={()=>speakCommand('resume lesson')}/>}
+      {!!model.steps?.length&&<TeachButton label="Replay lesson" onPress={()=>speakCommand('replay')}/>}
       {model.steps?.length&&step>0?<TeachButton label="Previous" onPress={()=>speakCommand('previous')}/>:null}
       {model.steps?.length&&step<model.steps.length-1?<TeachButton label="Next" onPress={()=>speakCommand('next')}/>:null}
       <TeachButton label={playing?'Pause motion':'Animate'} onPress={()=>playing?setPlaying(false):speakCommand('play')}/>
@@ -374,9 +417,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     {aiRequest!==null&&<UniversalAIRequest key={aiRequest} active={active&&fg.ready} initial={aiRequest} source={aiSource} selectedId={aiSource?selected:undefined} budget={deviceBudget()} accept={scene=>{
       if(!mounted.current||!fg.owns()||!aiOpen.current)return;
       if(aiSource&&history?.scene===aiSource){
-        let checked:UniversalScene;try{checked=validateScene(scene,deviceBudget());}catch{setNotice('AI edit exceeds device limits. Previous model preserved.');return;}pause();closeAI();
-        setHistory(replaceSceneInHistory(history,{...checked,id:history.scene.id}));
-        select(undefined);setFocus(undefined);setNotice('AI edit applied. Undo restores the previous scene.');
+        let checked:UniversalScene;try{checked=validateScene(scene,deviceBudget());}catch{setNotice('AI edit exceeds device limits. Previous model preserved.');return;}try{const edited=replaceSceneInHistory(history,{...checked,id:history.scene.id});pause();closeAI();setHistory(edited);select(edited.selection);setFocus(undefined);setNotice('AI edit applied. Undo restores the previous scene.');}catch(e){setNotice(e instanceof Error?e.message:'Unsafe edit refused.');}
       }else if(aiSource){closeAI();setNotice('The source scene changed. Stale AI edit refused.');}else loadModel(scene);
     }} close={closeAI}/>}
     {!model&&aiRequest===null&&<View style={row}>
@@ -385,7 +426,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       <TeachButton label="Other model" onPress={()=>openAI('')}/>
     </View>}
     <AssistantVoice ref={narrator} active={fg.ready&&aiRequest===null} hidden dictationOnly reply="" onTranscript={()=>{}}/>
-    {aiRequest===null&&<SceneVoiceSession key={voiceKey} active={fg.ready&&!ioBusy} busy={teaching} beforeListen={async()=>{pause();await narrator.current?.stopAndWait?.();}} onCommand={speakCommand} onStop={stop}/>}
+    {aiRequest===null&&<SceneVoiceSession key={voiceKey} active={fg.ready&&!ioBusy} busy={teaching} beforeListen={async()=>{pause();await narration.stopAndWait();await narrator.current?.stopAndWait?.();}} onCommand={speakCommand} onStop={stop}/>}
     <View style={row}>
       <TextInput accessibilityLabel="3D command" placeholder="Edit or ask for another model" placeholderTextColor={c.muted}
         maxLength={180} value={command} onChangeText={setCommand} onSubmitEditing={()=>{speakCommand(command);setCommand('');}}
@@ -414,8 +455,23 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
         {showcaseLabels.map(({id,title})=><TeachButton key={id} label={title} onPress={()=>{const s=local(id,language);if(s)loadModel(s);}}/>)}
       </View>
       {showParts&&model&&<View style={row}>{model.nodes.map(node=><TeachButton key={node.id} label={node.name} selected={selected===node.id}
-        onPress={()=>{select(node.id);setFocus(node.id);}}/>)}</View>}
+        onPress={()=>selectPart(node.id)}/>)}</View>}
+      {showParts&&model&&selected&&<View style={{gap:6}}>
+        <Text style={{color:c.text,fontWeight:'700'}}>Selected component: {model.nodes.find(n=>n.id===selected)?.name}</Text>
+        <View style={row}>{(['hide','show','lock','unlock','duplicate','isolate','section','unsection'] as const).map(type=><TeachButton key={type} label={type==='unsection'?'Restore solid':type==='section'?'Section':type[0].toUpperCase()+type.slice(1)} onPress={()=>editPart({type,ids:[selected]})}/>)}
+        <TeachButton label="Remove component" onPress={()=>Alert.alert('Remove selected component?','Undo can restore it.',[{text:'Cancel',style:'cancel'},{text:'Remove',style:'destructive',onPress:()=>editPart({type:'delete',ids:[selected]})}])}/>
+        <TeachButton label="Rotate 90°" onPress={()=>editPart({type:'rotate',ids:[selected],value:[0,90,0]})}/>
+        <TeachButton label="Scale up" onPress={()=>editPart({type:'scale',ids:[selected],value:[1.2,1.2,1.2]})}/>
+        <TeachButton label="Move right" onPress={()=>editPart({type:'translate',ids:[selected],value:[.5,0,0]})}/>
+        <TeachButton label="Red" onPress={()=>editPart({type:'color',ids:[selected],value:'#ED503B'})}/><TeachButton label="Transparent" onPress={()=>editPart({type:'opacity',ids:[selected],value:.35})}/>
+        <TeachButton label="Restore visibility" onPress={()=>editPart({type:'unisolate'})}/>
+        <TeachButton label="Separate assembly" onPress={()=>editPart({type:'explode'})}/><TeachButton label="Reassemble" onPress={()=>editPart({type:'reassemble'})}/></View>
+        <Text style={{color:c.muted}}>Tap additional components to group them (exact IDs).</Text><View style={row}>{model.nodes.map(n=><TeachButton key={'group-'+n.id} label={'Group '+n.name} selected={inspectIds.includes(n.id)} onPress={()=>setInspectIds(ids=>ids.includes(n.id)?ids.filter(x=>x!==n.id):[...ids,n.id])}/>)}</View>
+        <TextInput accessibilityLabel="Group name" value={groupName} onChangeText={setGroupName} maxLength={80} style={{color:c.text,borderColor:c.border,borderWidth:1,padding:8}}/><TeachButton label="Create group" disabled={inspectIds.length<2||!groupName.trim()} onPress={()=>editPart({type:'group',ids:inspectIds,name:groupName.trim()})}/>
+        {model.groups?.map(g=><TeachButton key={g.id} label={'Ungroup '+g.name} onPress={()=>editPart({type:'ungroup',groupId:g.id})}/>)}
+      </View>}
       {library&&<View style={{gap:8}}>
+        {shelfError&&<TeachButton label="Retry loading saved scenes" onPress={()=>setShelfLoad(n=>n+1)}/>}
         {model&&<View style={row}>
           <TextInput accessibilityLabel="Project name" value={projectName} maxLength={80} placeholder="Project name" placeholderTextColor={c.muted} onChangeText={setProjectName}
             style={{flex:1,minWidth:100,padding:10,color:c.text,borderWidth:1,borderColor:c.border,borderRadius:10}}/>
@@ -427,23 +483,27 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
         </View>}
         <View style={row}>
           <TeachButton label={autoSave?'Recovery on':'Enable local recovery'} selected={autoSave} disabled={!shelf} onPress={()=>{failedRecovery.current='';setAutoSave(x=>!x);}}/>
-          {shelf?.draft&&<><TeachButton label="Restore recovery" onPress={()=>loadModel(shelf.draft!)}/>
-            <TeachButton label="Delete recovery" onPress={()=>Alert.alert('Delete recovery copy?','Named projects are kept.',[{text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:()=>{setAutoSave(false);updateProjectData({...shelf,draft:null});}}])}/></>}
+          {shelf?.draft&&<><TeachButton label="Restore recovery" onPress={()=>loadModel(shelf.draft!,false,undefined,shelf.draftEditor)}/>
+            <TeachButton label="Delete recovery" onPress={()=>Alert.alert('Delete recovery copy?','Named projects are kept.',[{text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:()=>{setAutoSave(false);updateProjectData({...shelf,draft:null,draftEditor:undefined});}}])}/></>}
           {assets?.openCatalogAsset&&<TeachButton label="Explore rotation axes" disabled={ioBusy} onPress={()=>void importAsset('rotation-axes')}/>}
           {assets?.openCatalogAsset&&<TeachButton label="Explore joint animation" disabled={ioBusy} onPress={()=>void importAsset('joint-animation')}/>}
           {assets&&<TeachButton label="Import GLB / glTF"  disabled={ioBusy} onPress={()=>void importAsset()}/>}
           {assets&&<TeachButton label="Clear imported assets" disabled={ioBusy} onPress={()=>Alert.alert('Clear imported asset cache?','Your original files and saved scenes remain.',[{text:'Cancel',style:'cancel'},{text:'Clear',style:'destructive',onPress:()=>void clearAssetCache()}])}/>}
           <TeachButton label="Import scene JSON" disabled={ioBusy} onPress={()=>void importScene()}/>
           {model&&(['json','glb','png'] as const).map(f=><TeachButton key={f} label={'Export '+f.toUpperCase()} disabled={ioBusy||!drawing?.exportUniversalScene} onPress={()=>void exportScene(f)}/>)}
+          {model&&drawing?.shareUniversalScene&&(['json','glb','png'] as const).map(f=><TeachButton key={'share-'+f} label={'Share '+f.toUpperCase()} disabled={ioBusy} onPress={()=>void shareScene(f)}/>)}
         </View>
         {assetList.map(a=><View key={a.id} style={row}><Text style={{color:c.muted,flex:1}}>Cached model · {Math.round(a.bytes/1024)} KiB</Text><TeachButton label="Open cached asset" onPress={()=>{pause();closeAI();setAsset(a);setStatus('preparing');setReset(x=>x+1);}}/></View>)}
         {imported&&<View style={row}><Text style={{color:c.text}}>Open {imported.title}? Your named projects stay saved.</Text><TeachButton label="Open imported scene" onPress={()=>{if(fg.owns())loadModel(imported);}}/><TeachButton label="Cancel import" onPress={()=>setImported(null)}/></View>}
         {shelf?.projects.map(p=><View key={p.id} style={row}>
           {p.thumbnail&&<Image accessibilityLabel={'Saved preview of '+p.name} source={{uri:'data:image/jpeg;base64,'+p.thumbnail}} style={{width:54,height:54,borderRadius:8}}/>}
           <Text style={{flex:1,color:c.text}}>{p.name}</Text>
-          <TeachButton label="Open" onPress={()=>{loadModel(p.scene,false,p.id);setProjectName(p.name);}}/>
+          <TeachButton label="Open" onPress={()=>{loadModel(p.scene,false,p.id,p.editor,p.bookmarks?.[0]);setProjectName(p.name);}}/>
+          <TeachButton label="Rename" disabled={ioBusy} onPress={()=>{setRenameId(p.id);setRenameName(p.name);}}/>
+          {renameId===p.id&&<><TextInput accessibilityLabel="New project name" value={renameName} onChangeText={setRenameName} maxLength={80} style={{color:c.text,borderColor:c.border,borderWidth:1,minWidth:140,padding:8}}/><TeachButton label="Confirm rename" disabled={ioBusy||!renameName.trim()} onPress={()=>{if(!shelfRef.current)return;try{updateProjectData(renameUniversalProject(shelfRef.current,p.id,renameName,Date.now()),()=>{if(projectId===p.id)setProjectName(renameName.trim());setRenameId(undefined);});}catch(e){setNotice(String(e));}}}/><TeachButton label="Cancel rename" onPress={()=>setRenameId(undefined)}/></>}
+          <TeachButton label="Duplicate" disabled={ioBusy} onPress={()=>{if(!shelfRef.current)return;try{updateProjectData(duplicateUniversalProject(shelfRef.current,p.id,'project-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8),p.name.slice(0,74)+' copy',Date.now()));}catch(e){setNotice(String(e));}}}/>
           <TeachButton label="Delete" disabled={ioBusy} onPress={()=>Alert.alert('Delete '+p.name+'?','This removes the saved copy only.',[{text:'Cancel',style:'cancel'},
-            {text:'Delete',style:'destructive',onPress:()=>{if(fg.owns()&&shelfRef.current){updateProjectData(removeUniversalProject(shelfRef.current,p.id));if(projectId===p.id)setProjectId(undefined);}}}])}/>
+            {text:'Delete',style:'destructive',onPress:()=>{if(fg.owns()&&shelfRef.current){updateProjectData(removeUniversalProject(shelfRef.current,p.id),()=>{if(projectId===p.id)setProjectId(undefined);});}}}])}/>
         </View>)}
       </View>}
     </View>}
