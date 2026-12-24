@@ -3,7 +3,7 @@ package dev.arrow.apk
 /** One reviewed voice turn. The model can only nominate a public destination for
  * Phone Agent's own review. No screen, app identity or device action is available here. */
 internal class BuddyVoiceChoice : AgentBrain.Device {
-    private val labels = DeviceBrain.goals
+    private val labels = DeviceBrain.goals + controls
     @Volatile private var cancelled = false
     private var owner: String? = null
     private var choice: String? = null
@@ -31,6 +31,10 @@ internal class BuddyVoiceChoice : AgentBrain.Device {
     override fun cancel(session: String) { cancelled = true }
 
     companion object {
+        // Public navigation labels only. No personal content or app observations in prompts.
+        val controls = listOf("Home","Playlists","History","Explore","Favorites","Saved",
+            "Collections","Filters","Categories","Photos","Recent","Menu","More options",
+            "See all","Show more","Discover","Browse","Books","Results","All results")
         @JvmStatic fun eligible(goal: String) = goal.isNotBlank() && AgentScreenPolicy.permittedLabel(goal)
     }
 }

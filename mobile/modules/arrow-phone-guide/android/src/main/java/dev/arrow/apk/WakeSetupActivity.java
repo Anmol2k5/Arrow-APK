@@ -18,6 +18,8 @@ public final class WakeSetupActivity extends Activity {
    buddy=getIntent().getBooleanExtra("buddy",false);
    new BuddyPreferences(this).addTo(layout);
    if(buddy){
+     button(layout,"Gemini phone navigation · optional",v->geminiSettings());
+     if(b==null && getIntent().getBooleanExtra("navigationSetup",false))geminiSettings();
      handsFree=getIntent().getBooleanExtra("handsFree",false);
      providerSetup=getIntent().getBooleanExtra("chooseSpeechProvider",false);
      if(providerSetup){
@@ -90,6 +92,33 @@ public final class WakeSetupActivity extends Activity {
    text(layout,"No boot startup. Notifications must remain enabled. A long continuous sentence may not wake Arrow; pause after the wake phrase. An interrupted microphone or locked device can limit response. Never use a wake phrase to confirm sending, purchases, or other actions.");
  }
  private TextView text(LinearLayout l,String s){TextView t=new TextView(this);t.setText(s);t.setPadding(0,8,0,8);l.addView(t);return t;}
+ private void geminiSettings(){
+   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+   box.setFilterTouchesWhenObscured(true);
+   text(box,"Use your own Gemini API key for 10 minutes. Approved text and public navigation choices go to Google. Free tier data may be used to improve Google products. Avoid private details. Stop Buddy to forget the key.");
+   EditText model=new EditText(this);model.setSingleLine();model.setText("gemini-2.5-flash");
+   model.setHint("Gemini model ID");box.addView(model);
+   EditText key=new EditText(this);key.setSaveEnabled(false);key.setSingleLine();
+   key.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+   key.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+   key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+   key.setHint("Gemini API key");box.addView(key);
+   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Gemini navigation").setView(box)
+       .setNegativeButton("Cancel",null).setNeutralButton("Forget key",(d,w)->BuddyPlanning.clear())
+       .setPositiveButton("Enable",null).create();
+   dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+   dialog.setOnDismissListener(d->key.getText().clear());
+   dialog.show();
+   Button enable=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+   enable.setFilterTouchesWhenObscured(true);
+   enable.setOnClickListener(v->{
+      if(!BuddyPlanning.enable(key.getText().toString().trim(),model.getText().toString().trim())){
+         key.setError("Check the key and Gemini model ID");return;
+      }
+      dialog.dismiss();
+      Toast.makeText(this,"Gemini selected · tested on first approved request",Toast.LENGTH_LONG).show();
+   });
+ }
  private Button button(LinearLayout l,String s,android.view.View.OnClickListener click){Button b=new Button(this);b.setAllCaps(false);b.setText(s);b.setOnClickListener(click);l.addView(b,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));return b;}
  private void render(){if(state==null)return;String st=WakeService.state();boolean active="ready".equals(st)||"listening".equals(st)||"starting".equals(st)||"interrupted".equals(st)||"command".equals(st)||"detected".equals(st);
    boolean has=(!handsFree&&buddy)||WakeModelStore.exists(this),allowed=WakeService.allowed(this);int n=draft==null?0:draft.count();

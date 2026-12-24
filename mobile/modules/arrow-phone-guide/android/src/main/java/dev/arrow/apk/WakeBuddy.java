@@ -558,6 +558,10 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     if(BuddySession.cancelWord(wordsHeard)||WakeCommand.cancelled(wordsHeard)){recentApp.clear();done("Cancelled");return;}
                     if(!session.submit(voiceTurn,wordsHeard)){done("No speech heard");return;}
+                    if(!topic && BuddyDraft.matches(wordsHeard.trim())){
+                        recentApp.clear();
+                        offerDraft(wordsHeard.trim(),ticket);return;
+                    }
                     WakeCommand inferred=recentApp.takeSearch(wordsHeard,SystemClock.elapsedRealtime());
                     if(!topic && BuddyRoute.compound(wordsHeard)){
                         BuddyRoute route=BuddyRoute.spoken(wordsHeard);
@@ -636,41 +640,66 @@ final class WakeBuddy implements AutoCloseable {
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
     }
+    private void offerDraft(String words,long ticket){
+        ui.removeCallbacksAndMessages(null);release();
+        String body=BuddyDraft.body(words);
+        if(body==null){done("Use a short draft without sensitive details");return;}
+        service.buddyPhase("Review draft",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        reviewPrompt("WhatsApp draft\n“"+body+"”\nTap to choose recipient",false,()->{
+            if(ticket!=serial||!conversation.active(SystemClock.elapsedRealtime())||!permitted()){
+                done("Draft expired");return;
+            }
+            try{
+                String pkg="com.whatsapp";
+                android.content.pm.verify.domain.DomainVerificationManager domains=
+                    service.getSystemService(android.content.pm.verify.domain.DomainVerificationManager.class);
+                android.content.pm.verify.domain.DomainVerificationUserState app=domains.getDomainVerificationUserState(pkg);
+                if(app==null || !Integer.valueOf(android.content.pm.verify.domain.DomainVerificationUserState.DOMAIN_STATE_VERIFIED)
+                        .equals(app.getHostToStateMap().get("wa.me"))){
+                    done("Cannot verify WhatsApp");return;
+                }
+                Intent draft=new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(pkg)
+                    .putExtra(Intent.EXTRA_TEXT,body).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                service.startActivity(draft);
+                done("Choose recipient and send in WhatsApp");
+            }catch(Exception unavailable){done("WhatsApp unavailable");}
+        });
+    }
     private void offerVoiceNavigation(String phrase,long ticket){
         ui.removeCallbacksAndMessages(null);
         release();
         if(!BuddyVoiceChoice.eligible(phrase)){
             done("Heard you · only public navigation is supported");return;
         }
-        PhonePlanning.NavigationSelection selection=PhonePlanning.INSTANCE.selection();
-        if(selection==null){done("Heard you · enable ChatGPT phone navigation in Settings");return;}
+        BuddyPlanning.Selection selection=BuddyPlanning.INSTANCE.selection();
+        if(selection==null){done("Heard you · set up Gemini in Buddy or ChatGPT in Settings");return;}
         if(!PhoneAgentService.buddyConnected()){done("Heard you · enable Phone Agent");return;}
         service.buddyPhase("Review AI request",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-        reviewPrompt("Send once to OpenAI ("+selection.getModel()+") for navigation?\n“"+phrase+"”\nTap to send",false,()->{
+        reviewPrompt("Send once to "+selection.getProvider()+" ("+selection.getModel()+") for navigation?\n“"+phrase+"”\nTap to send",false,()->{
             if(!conversation.active(SystemClock.elapsedRealtime())||!PhoneAgentService.buddyConnected()){
                 done("Navigation expired");return;
             }
             BuddyVoiceChoice choice=new BuddyVoiceChoice();
-            AgentBrain brain=PhonePlanning.INSTANCE.brain(choice,selection);
-            if(brain==null){done("Reconnect ChatGPT in Settings");return;}
+            AgentBrain brain=BuddyPlanning.INSTANCE.brain(choice,selection);
+            if(brain==null){done("Reconnect your model");return;}
             pendingVoice=brain;
-            show(WakeFace.Phase.THINKING,"Asking ChatGPT · Tap to cancel");
+            show(WakeFace.Phase.THINKING,"Asking "+selection.getProvider()+" · Tap to cancel");
             service.buddyPhase("Understanding request",ArrowIslandSessions.Phase.THINKING);
-            ui.postDelayed(()->{if(pendingVoice==brain)done("ChatGPT timed out");},20000);
+            ui.postDelayed(()->{if(pendingVoice==brain)done("AI request timed out");},20000);
             new Thread(()->{
                 AgentBrain.Result result=brain.turn(phrase);
                 String label=choice.proposed(result);
                 ui.post(()->{
                     if(closed||ticket!=serial||pendingVoice!=brain)return;
                     if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
-                        selection!=PhonePlanning.INSTANCE.selection()){done("Navigation expired");return;}
+                        selection!=BuddyPlanning.INSTANCE.selection()){done("Navigation expired");return;}
                     if(label==null){
-                        done(result==AgentBrain.Result.FAILED?"ChatGPT unavailable · check connection":
+                        done(result==AgentBrain.Result.FAILED?"AI unavailable · check key, model or quota":
                             "Try Search, Videos, Library, Albums or Downloads");return;
                     }
                     // The phone service checks its own scope and asks separately before any action.
-                    if(PhoneAgentService.proposeNavigation("Open "+label))done("Review "+label+" in Phone Agent");
-                    else done("Start reviewed discovery in Phone Agent");
+                    if(PhoneAgentService.reviewVoiceControl(label)||PhoneAgentService.proposeNavigation("Open "+label))done("Review "+label+" in Phone Agent");
+                    else done("Show "+label+" in reviewed discovery");
                 });
             },"BuddyVoiceChoice").start();
         });

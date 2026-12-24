@@ -5,7 +5,7 @@ import {BuddyPortrait} from './BuddyPortrait';
 import {useArrowTheme} from './arrowTheme';
 
 type Status={supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;screenReady?:boolean};
-type Bridge={openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
+type Bridge={openBuddyNavigationSetup?(verify:boolean,follow:boolean,handsFree:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
 export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{active:boolean;voice:()=>void;tools:boolean;toggle:()=>void;guide?:()=>void;optionsRequest?:number}){
@@ -91,6 +91,17 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         {running||other?'Stop':!supported?'Open voice controls':info.speech?'Start':'Set up speech'}
       </Text>
     </Pressable>
+    {options&&supported&&!!bridge?.openBuddyNavigationSetup&&!running&&!other&&!starting&&
+      <Pressable accessibilityRole="button" disabled={busy} style={s.link} onPress={async()=>{
+        if(!active||lock.current||AppState.currentState!=='active')return;
+        lock.current=true;setBusy(true);
+        try{await bridge.openBuddyNavigationSetup?.(!!info?.canVerify&&verify,nextTurn,handsFree);}
+        catch{setError('Could not open Gemini setup. Reopen Arrow and try again.');}
+        finally{lock.current=false;setBusy(false);}
+      }}>
+        <Text style={{color:c.accent,fontWeight:'600'}}>Gemini phone navigation</Text>
+        <Text style={[s.hint,{color:c.muted}]}>Use your key for 10 minutes. Review each request before sharing.</Text>
+      </Pressable>}
     {options&&supported&&info?.speech&&info.systemSpeech&&!!bridge?.openBuddySystemSpeechSetup&&!running&&!other&&!starting&&<Pressable accessibilityRole="button"
       testID="buddy-system-speech" disabled={busy} style={s.link} onPress={()=>void reviewSystemSpeech()}>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>Use Android speech for taps…</Text>

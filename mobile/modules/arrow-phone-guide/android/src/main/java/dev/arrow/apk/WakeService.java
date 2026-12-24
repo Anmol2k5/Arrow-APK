@@ -319,7 +319,7 @@ public final class WakeService extends Service {
  private void closeMic(){generation++;if(buddy!=null){buddy.close();buddy=null;}synchronized(io){if(mic!=null){mic.close();mic=null;}}}
  private void pause(){finish("paused");}
  private void finish(String next){revoke();closeMic();status=next;main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}live=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(lastStart);}
- @Override public void onDestroy(){closeMic();if(live==this)live=null;if(!"error".equals(status)&&!"paused".equals(status))status="off";revoke();main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}super.onDestroy();}
+ @Override public void onDestroy(){BuddyPlanning.clear();closeMic();if(live==this)live=null;if(!"error".equals(status)&&!"paused".equals(status))status="off";revoke();main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}super.onDestroy();}
  @Override public void onTaskRemoved(Intent root){if(window==null||!window.buddy)finish("off");super.onTaskRemoved(root);}
  private void updateNotice(String s){try{getSystemService(NotificationManager.class).notify(NOTICE,notification(s));}catch(RuntimeException e){finish("error");}}
  private Notification notification(String line){

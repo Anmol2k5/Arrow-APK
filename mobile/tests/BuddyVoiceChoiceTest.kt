@@ -1,6 +1,19 @@
 package dev.arrow.apk
 
 fun main() {
+    check(BuddyGemini.validModel("gemini-2.5-flash"))
+    check(!BuddyGemini.validModel("gemini-foo?key=bad"))
+    val body=org.json.JSONObject(BuddyGemini.request("goal"))
+    check(body.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text")=="goal")
+    val response="""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\"choice\":2}"}]}}]}"""
+    check(AgentBrain.parse(BuddyGemini.response(response),5)==2)
+    for(bad in listOf(response.replace("STOP","SAFETY"),response.replace(":2}",":999}"),"{}")){
+        check(runCatching { BuddyGemini.response(bad) }.isFailure)
+    }
+    check(BuddyDraft.body("WhatsApp draft I will be late!")=="I will be late!")
+    check(BuddyDraft.body("WhatsApp draft password 7890")==null)
+    check(BuddyDraft.body("send to Rahul")==null)
+    check(BuddyDraft.body("व्हाट्सऐप ड्राफ्ट नमस्ते")=="नमस्ते")
     class FakeModel(val reply: String) : AgentBrain.Model {
         var requests = 0
         override fun choose(prompt: String): String {

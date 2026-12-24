@@ -991,13 +991,13 @@ class PhoneAgentService : AccessibilityService() {
         panel?.isShown==true && deviceEngine.active()
 
     private fun canNavigate() = assistDiscoveryActive() && !inFlight && navigation==null &&
-        pendingDeviceOffer==null && PhonePlanning.selectedModel()!=null
+        pendingDeviceOffer==null && BuddyPlanning.selection()!=null
 
     private fun previewNavigation(destination: String) {
         if (!canNavigate() || destination !in DeviceBrain.goals) return
-        val selection = PhonePlanning.selection() ?: return
+        val selection = BuddyPlanning.selection() ?: return
         val shown = now()
-        val id = page("Find $destination with ChatGPT (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Each tap needs approval.")
+        val id = page("Find $destination with ${selection.provider} (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with ${selection.provider}. Each tap needs approval.")
         option("Allow this goal"){
             if(now()-shown !in 0L until 12_000L) discover("Consent expired. ")
             else startNavigation(destination,selection)
@@ -1006,7 +1006,7 @@ class PhoneAgentService : AccessibilityService() {
         main.postDelayed({if (id == generation) guard { discover("Consent expired. ") }},12000)
     }
 
-    private fun startNavigation(destination: String, selection: PhonePlanning.NavigationSelection) {
+    private fun startNavigation(destination: String, selection: BuddyPlanning.Selection) {
         if (!canNavigate()) { discover("Navigation unavailable. "); return }
         val session = deviceEngine.session() ?: return
         val until = minOf(deadline,now()+90_000L)
@@ -1019,7 +1019,7 @@ class PhoneAgentService : AccessibilityService() {
             review = { request -> exchange.await(21_000,::current) { waiting,answer ->
                 if (!offerDeviceAction(request, { answer(it) }, { waiting() && current() })) answer(null)
             } })
-        brain = PhonePlanning.brain(adapter,selection) ?: run {
+        brain = BuddyPlanning.brain(adapter,selection) ?: run {
             exchange.close();discover("Model or account changed. Review a new goal. ");return
         }
         navigationGoal = destination
@@ -1131,6 +1131,25 @@ class PhoneAgentService : AccessibilityService() {
 
         fun available(c:Context)=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
         // In-process native API; no screen tree, coordinates or approval tokens exported through Expo.
+        // Voice can nominate a label but only the native discovery review may act on it.
+        @JvmStatic fun reviewVoiceControl(label:String):Boolean {
+            if(Looper.myLooper()!=Looper.getMainLooper() || label !in BuddyVoiceChoice.controls)return false
+            val service=live ?: return false
+            var offered=false
+            service.guard {
+                if(!service.canNavigate())return@guard
+                val screen=AgentScreen.scan(service,service.pkg) ?: return@guard
+                if(screen.context.multiWindow || screen.context.keyboardVisible ||
+                   screen.nodes.any{it.edit || it.kind==Policy.Role.DIALOG || it.kind==Policy.Role.WEB_CONTENT})return@guard
+                val index=screen.resolveLabel("tap",label) ?: return@guard
+                val target=screen.targets.getOrNull(index) ?: return@guard
+                if(!target.label.equals(label,true))return@guard
+                service.review(screen,index,AgentStep("tap",target.label,""))
+                offered=true
+            }
+            return offered
+        }
+
         @JvmStatic fun proposeNavigation(phrase: String): Boolean {
             val service = live ?: return false
             val destination = DeviceBrain.spoken(phrase) ?: return false

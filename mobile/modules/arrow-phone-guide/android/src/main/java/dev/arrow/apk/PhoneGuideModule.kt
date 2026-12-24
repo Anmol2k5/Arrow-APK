@@ -275,6 +275,14 @@ class PhoneGuideModule : Module() {
         "usingSystemSpeech" to WakeService.usingSystemSpeech(),
         "speech" to (supported && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c)))
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openBuddyNavigationSetup") { verify:Boolean, followUp:Boolean, handsFree:Boolean ->
+      val a=requireLaunchActivity()
+      check(Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(a))
+      a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true)
+        .putExtra("verifySearch",verify).putExtra("followUp",followUp).putExtra("handsFree",handsFree)
+        .putExtra("navigationSetup",true))
+      true
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("openBuddySystemSpeechSetup") { verify:Boolean ->
       val a=requireLaunchActivity()
       if(Build.VERSION.SDK_INT<33 || !ArrowShortcutOverlayService.available(a) || WakeService.buddyActive() ||
