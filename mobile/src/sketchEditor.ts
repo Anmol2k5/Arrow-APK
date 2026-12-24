@@ -82,3 +82,80 @@ export function eraseSketch(scene:DrawingScene,path:Point[]):DrawingScene{
   return erased.size?{...scene,elements:scene.elements.filter(m=>!erased.has(m.id))}:scene;
 }
 export const brushColors=Object.keys(DRAWING_COLORS) as DrawingColor[];
+
+/** Hit the frontmost rendered object. Also allow a tap inside a closed editable shape. */
+export function selectSketchMark(scene:DrawingScene, at:Point):string|null {
+  if(!at.every(v=>Number.isFinite(v)&&v>=0&&v<=1))return null;
+  const [x,y]=at;
+  for(const e of [...scene.elements].reverse()){
+    if(e.kind==='rect'&&x>=e.x&&x<=e.x+e.w&&y>=e.y&&y<=e.y+e.h)return e.id;
+    if(e.kind==='ellipse'&&((x-e.x-e.w/2)/(e.w/2))**2+((y-e.y-e.h/2)/(e.h/2))**2<=1)return e.id;
+    if(eraseSketch({...scene,elements:[e]},[at]).elements.length===0)return e.id;
+  }
+  return null;
+}
+/** Stacking order is independent of replay time and survives save/export. */
+export function stackMark(scene:DrawingScene,id:string,front:boolean):DrawingScene {
+  const index=scene.elements.findIndex(e=>e.id===id);
+  if(index<0||index===(front?scene.elements.length-1:0))return scene;
+  const rest=scene.elements.filter(e=>e.id!==id),mark=scene.elements[index];
+  return {...scene,elements:front?[...rest,mark]:[mark,...rest]};
+}
+/** One corner-cutting pass in normalized coordinates. Preserve endpoints + point budget. */
+export function smoothPen(input:Point[]):Point[]{
+  if(input.length<3)return input;
+  const pts=input.length<=64?input: Array.from({length:64},(_,i)=>input[Math.round(i*(input.length-1)/63)]);
+  const out:Point[]=[pts[0]];
+  for(let i=1;i<pts.length;i++){
+    const [x,y]=pts[i-1],[u,v]=pts[i];
+    out.push([.75*x+.25*u,.75*y+.25*v],[.25*x+.75*u,.25*y+.75*v]);
+  }
+  return [...out,pts[pts.length-1]];
+}
+
+/** A viewport never changes artwork coordinates or what is exported. */
+export type SketchViewport={zoom:1|2|4;left:number;top:number};
+export const fullBoard:SketchViewport={zoom:1,left:0,top:0};
+export function panBoard(v:SketchViewport,dx:number,dy:number):SketchViewport {
+  const limit=1-1/v.zoom;
+  if(!Number.isFinite(dx)||!Number.isFinite(dy))return v;
+  return {...v,left:Math.min(limit,Math.max(0,v.left+dx)),top:Math.min(limit,Math.max(0,v.top+dy))};
+}
+export function zoomBoard(v:SketchViewport,zoom:SketchViewport['zoom']):SketchViewport{
+  const shift=.5/v.zoom-.5/zoom;
+  return panBoard({zoom,left:v.left,top:v.top},shift,shift);
+}
+export function viewToBoard(v:SketchViewport,p:Point):Point {
+  return [bounded(v.left+p[0]/v.zoom),bounded(v.top+p[1]/v.zoom)];
+}
+
+const offsetClamp=(delta:number,low:number,high:number)=>Math.min(high,Math.max(low,delta));
+export function translateMark(e:DrawingElement, deltaX:number, deltaY:number):DrawingElement {
+  if(!Number.isFinite(deltaX)||!Number.isFinite(deltaY))return e;
+  let left=0, right=1, top=0, bottom=1;
+  if(e.kind==='stroke'){
+    left=Math.min(...e.points.map(p=>p[0]));right=Math.max(...e.points.map(p=>p[0]));
+    top=Math.min(...e.points.map(p=>p[1]));bottom=Math.max(...e.points.map(p=>p[1]));
+  }else if(e.kind==='line'||e.kind==='arrow'){
+    left=Math.min(e.x1,e.x2);right=Math.max(e.x1,e.x2);top=Math.min(e.y1,e.y2);bottom=Math.max(e.y1,e.y2);
+  }else if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label'){
+    left=e.x;right=e.x+e.w;top=e.y;bottom=e.y+('h' in e?e.h:.08);
+  }
+  const dx=offsetClamp(deltaX,-left,Math.max(0,1-right));
+  const dy=offsetClamp(deltaY,-top,Math.max(0,1-bottom));
+  if(dx===0&&dy===0)return e;
+  if(e.kind==='stroke')return {...e,points:e.points.map(p=>[bounded(p[0]+dx),bounded(p[1]+dy)] as Point)};
+  if(e.kind==='line'||e.kind==='arrow')return {...e,x1:bounded(e.x1+dx),x2:bounded(e.x2+dx),y1:bounded(e.y1+dy),y2:bounded(e.y2+dy)};
+  if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label')return {...e,x:bounded(e.x+dx),y:bounded(e.y+dy)};
+  return e;
+}
+
+/** Always derive the preview from the grant scene, so reversing at an edge never drifts. */
+export function dragSketch(scene:DrawingScene,id:string|null,points:Point[],zoom:number):DrawingScene {
+  const from=points[0],to=points.at(-1);
+  if(!id||!from||!to||pxDist(from,to)*zoom<6)return scene;
+  const mark=scene.elements.find(e=>e.id===id);
+  if(!mark)return scene;
+  const moved=translateMark(mark,to[0]-from[0],to[1]-from[1]);
+  return moved===mark?scene:{...scene,elements:scene.elements.map(e=>e===mark?moved:e)};
+}

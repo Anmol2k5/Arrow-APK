@@ -1,0 +1,38 @@
+package dev.arrow.apk
+import dev.arrow.apk.AgentScreenPolicy as P
+fun main(){
+    val box=P.Box(0,0,400,700)
+    val goal=AgentStep("type","Search","private query")
+    fun button(word:String,i:Int)=P.Node("r/$i","button","",box,listOf(word),tap=true)
+    val nodes=listOf("Library","Explore","Send","Do this instead","Ravi").mapIndexed{i,w->button(w,i)}
+    fun page(list:List<P.Node>)=P.Page("dev.arrow.catalog",1,box,list,5L)
+    val route=checkNotNull(AgentRoute.build(page(nodes),goal,0,emptyList()))
+    check(route.choices.size==2 && route.resolve("""{"choice":2}""")!!.step.label=="Explore")
+    for(word in listOf("private query","Ravi","dev.arrow","Send","instead"))check(word !in route.prompt)
+    for(bad in listOf("""{"choice":0}""","""{"choice":3}""","""{"choice":1,"choice":2}""",
+        """{"choice":1,"action":"tap"}""","1","{}")) check(route.resolve(bad)==null)
+    check(AgentRoute.build(page(nodes),goal,1,listOf("Library"))!!.choices.single().step.label=="Explore")
+    check(AgentRoute.build(page(nodes),goal,3,emptyList())==null)
+    check(AgentRoute.build(page(nodes),AgentStep("tap","Ravi",""),0,emptyList())==null)
+    check(AgentRoute.build(page(nodes+button("Library",7)),goal,0,emptyList())!!.choices.size==1)
+    check(AgentRoute.build(page(nodes+button("Other",8).copy(edit=true)),goal,0,emptyList())==null)
+    val previous=page(nodes)
+    val history=listOf("Library")
+    val fresh=P.Page("dev.arrow.catalog",1,box,listOf(button("Explore",1)),505L)
+    val follow=checkNotNull(AgentRoute.build(fresh,goal,1,history))
+    check(follow.canContinue(previous,fresh,history,1))
+    check(!follow.canContinue(previous,previous,history,1))
+    check(!follow.canContinue(previous,fresh,listOf("Explore"),1))
+    check(!follow.canContinue(previous,fresh,history,2))
+    val icon=button("",0).copy(labels=emptyList(),id="action_search")
+    check(AgentPlanner.searchIcon(page(listOf(icon)),goal)==icon)
+    check(AgentPlanner.propose(goal,page(listOf(icon)),0)==null)
+    check(AgentPlanner.searchIcon(page(listOf(icon,icon.copy(path="r/2"))),goal)==null)
+    check(AgentPlanner.searchIcon(page(listOf(icon.copy(unsafe=true))),goal)==null)
+    val music=button("Search music",0)
+    check(AgentPlanner.propose(goal,page(listOf(music)),0)==null)
+    fun spotify(vararg buttons:P.Node)=P.Page("com.spotify.music",1,box,buttons.toList(),1L)
+    check(AgentPlanner.propose(goal,spotify(music),0)?.advances==false)
+    check(AgentPlanner.propose(goal,spotify(music,button("Search",1)),0)==null)
+    println("Screen planner filters private content, repeated controls and invalid model selections.")
+}

@@ -1,1 +1,12 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Non-exported and inert without a one-use, in-process Buddy tap ticket.
+         No new permission or exported component. Android owns the PiP window. -->
+    <activity android:name="dev.arrow.apk.drawing.UniversalPipActivity"
+      android:exported="false" android:excludeFromRecents="true" android:resizeableActivity="true"
+      android:supportsPictureInPicture="true" android:launchMode="singleInstance"
+      android:allowTaskReparenting="false" android:taskAffinity=""
+      android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden"
+      android:theme="@android:style/Theme.Material.NoActionBar" />
+  </application>
+</manifest>

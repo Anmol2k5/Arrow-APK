@@ -14,7 +14,7 @@ type ResponseStyle = typeof assistantResponseStyles[number];
 export type LocalActivityKind = typeof assistantLocalActivityKinds[number];
 export type LocalActivityStatus = typeof assistantLocalActivityStatuses[number];
 /** Selected and typed by the user. Never derived from chats, models or screen content. */
-export const memorySlots = ['name', 'preferred_app', 'summary', 'favorite_skill', 'fact_1', 'fact_2', 'fact_3', 'fact_4'] as const;
+export const memorySlots = ['name', 'preferred_app', 'summary', 'favorite_skill', 'fact_1', 'fact_2', 'fact_3', 'fact_4', 'preferred_language', 'preferred_voice', 'learning_level', 'approved_routine', 'saved_shortcut'] as const;
 export type MemorySlot = typeof memorySlots[number];
 export type MemoryCards = Partial<Record<MemorySlot, string>>;
 export const MAX_MEMORY_TEXT = 160;
@@ -22,6 +22,8 @@ export const memorySlotLabels: Record<MemorySlot, string> = {
   name: 'What to call me', preferred_app: 'Preferred application', summary: 'Conversation note',
   favorite_skill: 'Favorite skill', fact_1: 'Personal note 1', fact_2: 'Personal note 2',
   fact_3: 'Personal note 3', fact_4: 'Personal note 4',
+  preferred_language: 'Preferred language', preferred_voice: 'Preferred voice',
+  learning_level: 'Learning level', approved_routine: 'Routine note', saved_shortcut: 'Shortcut note',
 };
 export type LocalPreferencePatch = { language?: Language | null; responseStyle?: ResponseStyle | null };
 export type LocalActivityEntry = { kind: LocalActivityKind; status: LocalActivityStatus; minute: number };
@@ -53,6 +55,7 @@ export type AssistantLocalMutation =
   | { kind: 'activity'; enabled: boolean }
   | { kind: 'preferences'; patch: LocalPreferencePatch }
   | { kind: 'memory_card'; slot: MemorySlot; expected: string | null; value: string | null }
+  | { kind:'restore_empty_cards'; cards:MemoryCards }
   | { kind: 'clear_activity' }
   | { kind: 'delete_activity'; index: number; expected: LocalActivityEntry };
 
@@ -191,6 +194,16 @@ function updateState(state: AssistantLocalState, operation: AssistantLocalMutati
       if (Object.keys(cards).length) return {...state, memoryCards: cards};
       const { memoryCards: _discard, ...without } = state;
       return without;
+    }
+    case 'restore_empty_cards': {
+      if(state.privacyMode||!state.memoryEnabled||Object.keys(state.memoryCards??{}).length)throw lockedMode();
+      const cards:MemoryCards={};
+      for(const [k,v] of Object.entries(operation.cards)){
+        if(!belongs(memorySlots,k)||cleanMemoryText(v)!==v)throw invalidStore();
+        cards[k]=v;
+      }
+      if(!Object.keys(cards).length)throw invalidStore();
+      return {...state,memoryCards:cards};
     }
     case 'activity':
       if (operation.enabled && state.privacyMode) throw lockedMode();

@@ -1,5 +1,7 @@
 # Integrated candidate validation
 
+See the [current assistant acceptance checklist](docs/assistant-continuation.md) for the latest evidence boundaries. Results below describe prior revisions unless explicitly labeled.
+
 | Check | Result |
 | --- | --- |
 | Original archive | ZIP validated; exact recovered tree `14558c5fa8e827ed3ddff4c6f7cc6c91c01b25fa`. |

@@ -1,0 +1,348 @@
+package dev.arrow.apk
+
+/** Entirely local, user-authored steps. No coordinates, implicit selection or provider input. */
+internal data class AgentStep(val verb: String, val label: String, val text: String) {
+  init {
+    require(listOf(label,text).all { s ->
+      s.length <= 80 && s == s.trim() && s.none {
+        it.isISOControl() || it.category == CharCategory.FORMAT ||
+          it.category == CharCategory.LINE_SEPARATOR || it.category == CharCategory.PARAGRAPH_SEPARATOR
+      }
+    })
+    require(when(verb) {
+      "tap" -> label.isNotEmpty() && text.isEmpty()
+      "type" -> label.isNotEmpty() && text.isNotEmpty() &&
+        !Regex("""(?i)password|passcode|verify code|otp|secret|bearer |sk-|https?://|@|\d{4,}""").containsMatchIn(text)
+      "forward","backward" -> label.isEmpty() && text.isEmpty()
+      else -> false
+    })
+  }
+  fun matches(name:String, verbs:List<String>) =
+    verb in verbs && (label.isEmpty() || label.equals(name,ignoreCase=true))
+}
+
+internal class AgentPlan(val steps:List<AgentStep>) {
+  init { require(steps.size<=6) }
+  var index=0
+    private set
+  val current get() = steps.getOrNull(index)
+  val done get() = steps.isNotEmpty() && index==steps.size
+  // Only verified goal steps can yield an inert parameterized shortcut.
+  private var observedOnlyGoal = false
+  private data class OpenedEntry(val app:String,val window:Int,val frame:AgentScreenPolicy.Box,val at:Long,val step:Int)
+  private var entry:OpenedEntry?=null
+  // A short-lived observation, not an approval. The proposed opener will be
+  // resolved from scratch and separately reviewed before any dispatch.
+  fun observedSearchEntry(page:AgentScreenPolicy.Page){
+    entry=OpenedEntry(page.pkg,page.window,page.frame,page.time,index)
+  }
+  private fun seenEntry(page:AgentScreenPolicy.Page)=entry?.let{ it.app==page.pkg && it.step==index &&
+      it.window==page.window && it.frame==page.frame && page.time-it.at in 0L..12_000L }==true
+  private var learningEligible=true
+  private var learned=false
+
+  // No labels or typed text leave this class. Reopening a search box is
+  // resolved by the planner against the new screen on every run.
+  fun learnedShape():String? = VerifiedRoute.shape(steps)
+  fun consumeVerifiedRoute():String? {
+    if (!done || learned || !learningEligible || observedOnlyGoal) return null
+    learned=true
+    return learnedShape()
+  }
+  fun verifiedShortcutShape(): String? {
+    if (!done || !learningEligible || observedOnlyGoal || steps.size !in 1..2 ||
+        steps.first().verb != "type" || steps.first().label != "Search") return null
+    return if (steps.size == 1) "search"
+      else if (steps[1].verb == "forward") "search-scroll" else null
+  }
+  fun markNavigationOnlyGoal() { observedOnlyGoal = true }
+
+  private var revision=0L
+  private var reviewAt:Long?=null
+  private var verifying=false
+  // Fingerprints are bounded, in-memory loop brakes, not proof of identity or
+  // permission. Authorization still compares the actual page before executing.
+  private data class Visit(val step:Int,val window:Int,val layout:Int,val target:Int,val verb:String)
+  private val tried=mutableSetOf<Visit>()
+  private var chosen:Visit?=null
+  private var issued:Visit?=null
+  private var uncertainStep:Int?=null
+  private var issuedCount=0
+  val budgetExhausted get() = issuedCount>=18
+  private fun visit(page:AgentScreenPolicy.Page,p:AgentPlanner.Proposal)=
+    Visit(index,page.window,31*page.frame.hashCode()+page.nodes.hashCode(),p.index,p.step.verb)
+  enum class Block { NO_STEP, BUDGET, UNCERTAIN, APP_SCOPE, AMBIGUOUS, CONFLICTING_ENTRY, NEEDS_NAVIGATION, DETOUR_LIMIT, REPEAT }
+  data class Decision(val suggestion:AgentPlanner.Proposal?,val notice:String,val block:Block?=null)
+  fun evaluate(page:AgentScreenPolicy.Page,detours:Int):Decision {
+    val goal=current ?: return Decision(null,"No active step.",Block.NO_STEP)
+    if(budgetExhausted)return Decision(null,"Session action limit reached. Stop and review a shorter task.",Block.BUDGET)
+    if(uncertainStep==index)return Decision(null,"This step may already have run. Stop and check its result before creating another plan.",Block.UNCERTAIN)
+    if(!AgentScreenPolicy.allowedPackage(page.pkg) || page.context.multiWindow || page.nodes.any{it.kind==AgentScreenPolicy.Role.DIALOG})
+      return Decision(null,"App, dialog or window outside the supported scope.",Block.APP_SCOPE)
+    val p=AgentPlanner.propose(goal,page,detours,seenEntry(page)) ?: run {
+      val editFields=page.nodes.filter { it.edit && !it.unsafe }
+      if((goal.verb=="type" && editFields.size>1) || (goal.verb=="tap" && page.nodes.count {
+        it.tap && !it.unsafe && it.labels.any { label -> label.equals(goal.label,true) }
+      }>1))return Decision(null,"More than one control matches. Narrow the screen manually, then rescan.",Block.AMBIGUOUS)
+      if(goal.verb=="type" && editFields.singleOrNull()?.value?.isNotEmpty()==true)
+        return Decision(null,"Search already contains text. Review it or clear it yourself, then rescan.",Block.CONFLICTING_ENTRY)
+      if(detours>=3)return Decision(null,"Navigation limit reached. Navigate manually and rescan.",Block.DETOUR_LIMIT)
+      return Decision(null,"No unique safe match. Navigate manually and rescan.",Block.NEEDS_NAVIGATION)
+    }
+    if(visit(page,p) in tried)return Decision(null,"This layout and action were already tried. Navigate manually and rescan.",Block.REPEAT)
+    return Decision(p,"")
+  }
+  // Idempotent recovery: a previous attempt or the person may already have
+  // entered the exact search. A different field, another app/window or an
+  // unverified manual "done" never advances this step.
+  fun alreadyMet(page:AgentScreenPolicy.Page):Boolean {
+    val goal=current ?: return false
+    if(goal.verb!="type" || goal.label!="Search" || !AgentScreenPolicy.allowedPackage(page.pkg) ||
+      !AgentScreenPolicy.permittedQuery(goal.text) || page.context.multiWindow ||
+      page.nodes.any{it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT})return false
+    val field=page.nodes.filter{it.edit}.singleOrNull() ?: return false
+    return field.enabled && !field.unsafe && field.value==goal.text && field.labels.any{it.equals("Search",ignoreCase=true)}
+  }
+  fun verifyExisting(before:AgentScreenPolicy.Page,after:AgentScreenPolicy.Page):Boolean{
+    if(verifying || !alreadyMet(before) || !alreadyMet(after) ||
+       before.pkg!=after.pkg || before.window!=after.window || before.frame!=after.frame ||
+       before.context!=after.context || before.nodes!=after.nodes || after.time-before.time !in 1L..12_000L)return false
+    cancelReview()
+    learningEligible=false // prefilled fields do not prove a fresh action
+    index++
+    return true
+  }
+  fun select(page:AgentScreenPolicy.Page,p:AgentPlanner.Proposal,detours:Int):Boolean {
+    if(evaluate(page,detours).suggestion!=p)return false
+    chosen=visit(page,p)
+    return true
+  }
+  fun review(now:Long):Long {
+    check(!done && !verifying && !budgetExhausted)
+    reviewAt=now
+    return ++revision
+  }
+  fun cancelReview(){reviewAt=null;chosen=null}
+  fun consume(id:Long, now:Long):Boolean {
+    val at=reviewAt ?: return false
+    if(id!=revision)return false
+    reviewAt=null
+    if(now<at || now-at>=12000)return false
+    val visit=chosen
+    chosen=null
+    if(visit!=null && !tried.add(visit))return false
+    if(budgetExhausted)return false
+    issued=visit
+    issuedCount++
+    verifying=true
+    return true
+  }
+  fun observe(verified:Boolean,advance:Boolean=true) {
+    check(verifying)
+    verifying=false
+    if(!verified) learningEligible=false
+    if(!verified && issued!=null && advance)uncertainStep=index
+    issued=null
+    if(verified && advance && current!=null)index++
+  }
+}
+
+/** A missing goal may need navigation first. Never substitute a different final action. */
+internal object AgentPlanner {
+    private val searchLabels=setOf("search","open search","खोजें","खोज","सर्च")
+    // Only navigation controls. Never infer submission from a query or a resource ID.
+    private fun searchButtons(pkg:String)=searchLabels + when(pkg){
+        "com.google.android.youtube" -> setOf("search youtube","search videos")
+        "com.google.android.apps.youtube.music" -> setOf("search music","search youtube music")
+        "com.spotify.music" -> setOf("search music","search spotify")
+        "com.google.android.apps.photos" -> setOf("search photos")
+        "com.google.android.apps.maps" -> setOf("search here","search google maps")
+        "com.google.android.gm" -> setOf("search in mail")
+        "com.google.android.keep" -> setOf("search your notes")
+        "com.google.android.apps.docs" -> setOf("search in drive")
+        "org.wikipedia" -> setOf("search wikipedia")
+        else -> emptySet()
+    }
+    // A public navigation label is a hint, never an authorization. These optional
+    // search detours are reviewed even in a previously enabled automatic session.
+    // No result titles, accounts, previous queries or app-provided instructions.
+    private val searchSurfaces = mapOf(
+        "com.instagram.android" to setOf("explore","explore tab","एक्सप्लोर"),
+        "com.google.android.youtube" to setOf("more options","menu","मेन्यू"),
+        "com.google.android.apps.youtube.music" to setOf("more options","menu","मेन्यू"),
+        "com.spotify.music" to setOf("browse","explore"),
+        "org.wikipedia" to setOf("explore","menu")
+    )
+    private fun word(label:String)=label.lowercase(java.util.Locale.ROOT)
+    private fun safeNavigationPage(p:AgentScreenPolicy.Page) = !p.context.multiWindow &&
+        !p.context.keyboardVisible && p.nodes.none {
+            it.edit || it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT
+        }
+    private fun navigationButton(page:AgentScreenPolicy.Page, names:Set<String>):Proposal? {
+        // Count all matching nodes including disabled, nested or duplicated names;
+        // do not select the last survivor after Page.targets has filtered ambiguity.
+        val target=page.targets.singleOrNull { "tap" in it.verbs && word(it.label) in names } ?: return null
+        val node=page.nodes[target.index]
+        if(node.unsafe || !node.enabled || node.selected || node.checked!=null ||
+            node.kind!=AgentScreenPolicy.Role.BUTTON || !node.tap)return null
+        if(page.nodes.any { other -> other.path!=node.path && !other.path.startsWith(node.path+"/") &&
+                other.labels.any { word(it) in names } })return null
+        val index=page.resolveLabel("tap",target.label) ?: return null
+        if(page.targets[index]!=target || !AgentScreenPolicy.authorized(page,page,index,"tap",""))return null
+        return Proposal(index,AgentStep("tap",target.label,""),false)
+    }
+    fun opensSearchDirectly(page:AgentScreenPolicy.Page,p:Proposal):Boolean =
+        !p.advances && p.step.verb=="tap" && word(p.step.label) in searchButtons(page.pkg)
+    fun searchIcon(page:AgentScreenPolicy.Page,goal:AgentStep):AgentScreenPolicy.Node? {
+        if(goal.verb!="type" || !AgentScreenPolicy.allowedPackage(page.pkg) ||
+           page.context.multiWindow || page.context.keyboardVisible ||
+           page.nodes.any{it.edit || it.kind==AgentScreenPolicy.Role.DIALOG ||
+               it.kind==AgentScreenPolicy.Role.WEB_CONTENT || it.labels.any{l->l.lowercase(java.util.Locale.ROOT) in searchButtons(page.pkg)}})return null
+        val icon=page.nodes.singleOrNull{it.id in setOf("action_search","search_button","menu_search","search_icon","open_search")} ?: return null
+        return icon.takeIf{ it.kind==AgentScreenPolicy.Role.BUTTON && it.enabled && it.tap &&
+            !it.selected && !it.unsafe && it.labels.isEmpty() && it.checked==null &&
+            page.nodes.none{child->child.path.startsWith(it.path+"/")} }
+    }
+    fun openedSearch(before:AgentScreenPolicy.Page,after:AgentScreenPolicy.Page,index:Int,goal:AgentStep?):Boolean {
+        if(goal?.verb!="type" || before.pkg!=after.pkg || before.window!=after.window || before.frame!=after.frame ||
+            before.context.multiWindow || after.context.multiWindow ||
+            after.time-before.time !in 1L..12_000L || !safeNavigationPage(before) ||
+            after.nodes.any { it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT } ||
+            !AgentScreenPolicy.authorized(before,before,index,"tap",""))return false
+        val names=searchButtons(before.pkg)
+        val target=before.targets.getOrNull(index) ?: return false
+        val direct=word(target.label) in names
+        val intermediate=word(target.label) in searchSurfaces[before.pkg].orEmpty()
+        if(!direct && !intermediate)return false
+        val next=propose(goal,after,1,intermediate) ?: return false
+        if(next.advances)return next.step==goal
+        // The reviewed intermediate screen must have exposed a *new* direct
+        // search affordance. An ad, permission dialog or unrelated page change
+        // isn't progress, and can never cause a blind replay.
+        return intermediate && before.nodes.none { n -> n.labels.any { word(it) in names } } &&
+            opensSearchDirectly(after,next)
+    }
+
+    data class Proposal(val index:Int,val step:AgentStep,val advances:Boolean)
+    // Count only allowed actionable affordances. Never include labels, values,
+    // package, IDs, coordinates, screenshots or untrusted display strings.
+    fun publicSummary(page:AgentScreenPolicy.Page): String? {
+        if(!AgentScreenPolicy.allowedPackage(page.pkg))return null
+        val supported=page.targets.filter { target ->
+            page.nodes.getOrNull(target.index)?.unsafe==false
+        }
+        val tap=supported.count { "tap" in it.verbs }
+        val edit=supported.count { "type" in it.verbs }
+        val scroll=supported.count { "forward" in it.verbs || "backward" in it.verbs }
+        return "Supported controls on this screen: buttons $tap; empty search fields $edit; scroll areas $scroll. Other controls may be unavailable."
+    }
+    private fun resolveTarget(page:AgentScreenPolicy.Page,step:AgentStep):Int? =
+        page.resolveLabel(step.verb,step.label)
+    fun propose(goal:AgentStep,page:AgentScreenPolicy.Page,detours:Int,seenEntry:Boolean=false):Proposal? {
+        // A single empty Search is not unique if a second supported Search
+        // already contains text. Never select the convenient empty field.
+        if(goal.verb=="type" && page.nodes.count { it.edit && !it.unsafe }>1)return null
+        fun match(step:AgentStep,advance:Boolean):Proposal? =
+            resolveTarget(page,step)?.let { Proposal(it,step,advance) }
+        match(goal,true)?.let{return it}
+        if(detours>=3)return null
+        if(goal.verb=="type"){
+            if(!safeNavigationPage(page) || (detours!=0 && !(detours==1 && seenEntry)))return null
+            val names=searchButtons(page.pkg)
+            // Never work around an ambiguous or inaccessible direct control.
+            if(page.nodes.any{n -> n.labels.any{word(it) in names}})
+                return navigationButton(page,names)
+            if(detours!=0)return null
+            return navigationButton(page,searchSurfaces[page.pkg] ?: return null)
+        }
+        if(goal.verb!="tap" || page.findText(goal.label))return null
+        // If a single list is already at its end, offer backward navigation
+        // instead of assuming the desired label is below. It is a new,
+        // separately reviewed detour and counts against the same small cap.
+        return match(AgentStep("forward","",""),false) ?: match(AgentStep("backward","",""),false)
+    }
+}
+
+/** One approved app and plan. Only deterministic search entry and list navigation
+ * can run without a separate tap review. No model, text or image grants authority. */
+internal class AgentAutomation(private val app:String,private val plan:AgentPlan) {
+    private var window:Int?=null
+    private var frame:AgentScreenPolicy.Box?=null
+    private var active=true
+    fun stop(){active=false}
+    private fun matchesWindow(page:AgentScreenPolicy.Page):Boolean {
+        if(!active || page.pkg!=app || page.context.multiWindow || page.nodes.any {
+            it.kind==AgentScreenPolicy.Role.DIALOG || it.kind==AgentScreenPolicy.Role.WEB_CONTENT
+        })return false
+        if(window==null){window=page.window;frame=page.frame}
+        return window==page.window && frame==page.frame
+    }
+    fun canReuse(page:AgentScreenPolicy.Page):Boolean =
+        matchesWindow(page) && plan.alreadyMet(page) &&
+        plan.evaluate(page,0).block==AgentPlan.Block.CONFLICTING_ENTRY &&
+        page.nodes.single{it.edit}.let{it.enabled && it.kind==AgentScreenPolicy.Role.SEARCH_FIELD}
+    fun candidate(page:AgentScreenPolicy.Page,detours:Int):AgentPlanner.Proposal? {
+        if(!matchesWindow(page))return null
+        val goal=plan.current ?: return null
+        val proposal=plan.evaluate(page,detours).suggestion ?: return null
+        val target=page.targets.getOrNull(proposal.index) ?: return null
+        val node=page.nodes[target.index]
+        val step=proposal.step
+        if(node.unsafe || node.checked!=null || !node.enabled ||
+            !AgentScreenPolicy.authorized(page,page,proposal.index,step.verb,step.text))return null
+        return proposal.takeIf { when(step.verb) {
+            "tap" -> AgentPlanner.opensSearchDirectly(page,proposal) && goal.verb=="type" && node.kind==AgentScreenPolicy.Role.BUTTON &&
+                node.labels.singleOrNull()?.equals(step.label,true)==true
+            "type" -> goal==step && node.kind==AgentScreenPolicy.Role.SEARCH_FIELD &&
+                page.nodes.count{it.edit}==1 && node.value==""
+            "forward","backward" -> node.kind==AgentScreenPolicy.Role.LIST &&
+                page.nodes.count{it.scrollable}==1 && !page.context.keyboardVisible
+            else -> false
+        } }
+    }
+}
+
+/** A saved shape has no arguments and is invalid after update, expiry or clock rollback. */
+internal object AgentShortcutProof {
+  private const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+  fun fromRecord(record:String, version:Long, now:Long):String? {
+    if (record.length > 80) return null
+    val parts=record.split(':')
+    if (parts.size!=3 || parts[0].toLongOrNull()!=version) return null
+    val created=parts[1].toLongOrNull() ?: return null
+    if (created<=0 || created>now || now-created>=MAX_AGE_MS) return null
+    return when(parts[2]) { "search" -> "v1:search"; "search-scroll" -> "v1:search-scroll"; else -> null }
+  }
+}
+
+
+/** Only parameterless scrolling and one fresh, empty Search slot can be learned. */
+internal object VerifiedRoute {
+    private const val lifetime=30L*24*60*60*1000
+    private const val capacity=4
+    fun valid(shape:String)=shape.length in 2..6 && shape.all { it in "QFB" } && shape.count{it=='Q'}<=1
+    fun shape(steps:List<AgentStep>):String? {
+        val result=StringBuilder()
+        for(step in steps) result.append(when(step.verb){
+            "forward" -> 'F'
+            "backward" -> 'B'
+            "type" -> if(step.label=="Search" && AgentScreenPolicy.permittedQuery(step.text)) 'Q' else return null
+            else -> return null
+        })
+        return result.toString().takeIf(::valid)
+    }
+    data class Entry(val shape:String,val created:Long)
+    fun read(rows:List<String>,now:Long):List<Entry> {
+        if(rows.size>capacity)return emptyList()
+        return rows.mapNotNull { row ->
+            val shape=row.substringBefore(':')
+            val created=row.substringAfter(':',"").toLongOrNull()
+            if(!valid(shape) || created==null || created<=0 || created>now || now-created>=lifetime)null
+            else Entry(shape,created)
+        }.distinctBy{it.shape}
+    }
+    fun remember(routes:List<Entry>,shape:String,now:Long):List<Entry> {
+        require(valid(shape) && now>0)
+        return (listOf(Entry(shape,now))+routes.filter{it.shape!=shape}).take(capacity)
+    }
+}

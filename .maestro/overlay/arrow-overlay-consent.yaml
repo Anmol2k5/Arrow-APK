@@ -13,6 +13,14 @@ tags: [android, offline, overlay]
     id: ".*arrow-tab-settings"
 - scrollUntilVisible:
     element:
+      id: ".*arrow-island-start"
+    direction: DOWN
+    timeout: 30000
+- assertVisible:
+    id: ".*arrow-island-start"
+    enabled: false
+- scrollUntilVisible:
+    element:
       id: ".*arrow-overlay-start"
     direction: DOWN
     timeout: 30000

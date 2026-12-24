@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [codex/arrow-complete]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d]
 permissions:
   contents: read
 concurrency:
@@ -68,6 +68,19 @@ jobs:
           python3 ../scripts/ci/pin-gradle-wrapper.py android/gradle/wrapper/gradle-wrapper.properties
           printf '\n' >> android/app/proguard-rules.pro
           cat ../scripts/ci/apk-verification.pro >> android/app/proguard-rules.pro
+          # Only the disposable x86 test candidate contains this offline fixture driver.
+          cp ../qa/catalog/CatalogCheck.kt modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
+          echo '-keep class dev.arrow.apk.CatalogCheck { *; }' >> android/app/proguard-rules.pro
+          # The separate Java instrumentation APK calls a single typed Kotlin test driver.
+          # No reflection across Kotlin callback interfaces, data class constructors or enum names.
+          cp ../qa/emulator-target/DeviceLauncherCheck.kt modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
+          echo '-keep class dev.arrow.apk.DeviceLauncherCheck { public static void run(android.app.Instrumentation,android.app.Activity); }' >> android/app/proguard-rules.pro
+
+          cp ../qa/emulator-target/UniversalVoiceCheck.java modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
+          echo '-keep class dev.arrow.apk.UniversalVoiceCheck { public static void open(android.app.Activity); }' >> android/app/proguard-rules.pro
+          # Synthetic pixel probe must never be compiled into the production ARM64 builds.
+          cp ../qa/emulator-target/UniversalRenderCheck.java modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/
+          echo '-keep class dev.arrow.apk.drawing.UniversalRenderCheck { public static android.os.Bundle run(android.app.Instrumentation,android.app.Activity); public static java.lang.String showcasePng(android.app.Instrumentation,android.app.Activity); }' >> android/app/proguard-rules.pro
           cd android
           ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \
             -Dorg.gradle.jvmargs=-Xmx4g -PreactNativeArchitectures=x86_64 -ParrowEnableLocalOcr=true \

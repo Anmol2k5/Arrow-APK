@@ -13,34 +13,162 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public final class ArrowRunner extends Instrumentation {
     private static final String APP = "com.arrowcompanion.apk";
 
-    @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
+    private boolean frontCameraOnly, universalOnly, overlay;
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        overlay=arguments!=null && "overlay".equals(arguments.getString("profile"));
+        frontCameraOnly=arguments!=null && "true".equals(arguments.getString("frontCameraOnly"));
+        universalOnly=arguments!=null && "true".equals(arguments.getString("universalOnly"));
+        start();
+    }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
+        String stage = "START";
         try {
             Context target = getTargetContext();
             if (!APP.equals(target.getPackageName())) throw new AssertionError("Wrong target package");
+            if (frontCameraOnly) {
+                stage = "FRONT_CAMERA";
+                assertNeverGranted(target, "android.permission.CAMERA");
+                MediaReviewCheck.runFrontCamera(this,target);
+                result.putString("arrow_result","PASS: real emulated front camera");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             Intent launch = target.getPackageManager().getLaunchIntentForPackage(APP);
             if (launch == null) throw new AssertionError("Missing launcher");
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            startActivitySync(launch);
+            Activity homeActivity=startActivitySync(launch);
             awaitVisible("Home", false);
-            awaitVisible("Chat", false);
+            if(universalOnly) {
+                stage = "UNIVERSAL_RENDER";
+                try {
+                    Bundle evidence=(Bundle)target.getClassLoader().loadClass("dev.arrow.apk.drawing.UniversalRenderCheck")
+                        .getMethod("run", Instrumentation.class, Activity.class).invoke(null,this,homeActivity);
+                    result.putAll(evidence);
+                } catch(java.lang.reflect.InvocationTargetException failure) {
+                    throw failure.getCause();
+                }
+                if(overlay) {
+                    stage="UNIVERSAL_BUDDY";
+                    Class<?> probe=target.getClassLoader().loadClass("dev.arrow.apk.UniversalVoiceCheck");
+                    try { probe.getMethod("open",Activity.class).invoke(null,homeActivity); }
+                    catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
+                    awaitVisible("Passenger aeroplane",false,true);
+                    awaitVisible("Hardware 3D",false,true);
+                    try{
+                        String png=(String)target.getClassLoader().loadClass("dev.arrow.apk.drawing.UniversalRenderCheck")
+                            .getMethod("showcasePng",Instrumentation.class,Activity.class).invoke(null,this,homeActivity);
+                        result.putString("arrow_showcase_png",png);
+                    }catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
+                    awaitVisible("Close 3D",true,true);
+                    assertNeverGranted(target,"android.permission.RECORD_AUDIO");
+                    result.putString("arrow_buddy","PASS: synthetic transcript to production native scene; no microphone");
+                }
+                result.putString("arrow_result","PASS: actual Filament pixels, scene and playback updates, surface recreation");
+                finish(Activity.RESULT_OK,result); return;
+            }
+            stage = "REVIEWED_LAUNCHER";
+            DeviceAppToolsCheck.run(this,homeActivity);
+            awaitVisible("Home", false);
+            stage = "VOICE_HOME";
+            awaitVisible("Voice", true);
+            awaitVisible("Go to phone tasks", false);
+            AccessibilityNodeInfo voiceRoot = getUiAutomation().getRootInActiveWindow();
+            if (find(voiceRoot,"Chat",0)!=null || find(voiceRoot,"Message for Arrow",0)!=null)
+                throw new AssertionError("Unexpected chat UI in voice mode");
+            stage = "OFFLINE_SKILLS";
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
             awaitSkill("Offline Calculator");
+            stage = "CANVAS_3D_OPEN";
+            awaitVisible("Open Sketch Studio", true, true);
+            awaitVisible("Canvas 3D", true, true);
+            stage = "CANVAS_3D_PARTS";
+            awaitVisible("Rocket", true, true);
+            awaitVisible("Separate parts", true, true);
+            awaitVisible("Assemble", true, true);
+            awaitVisible("Inspect parts", true, true);
+            awaitVisible("Hide 2 cone", true, true);
+            awaitVisible("Show all", true, true);
+            awaitVisible("Close parts", true, true);
+            if (overlay) {
+                // Verify account entry points offline. Never click Connect or transmit a prompt.
+                stage = "CANVAS_3D_ACCOUNT";
+                awaitVisible("Edit with AI", true, true);
+                awaitVisible("Edit this model", false, true);
+                awaitVisible("Connect ChatGPT", false, true);
+                awaitVisible("Back to model", true, true);
+                awaitVisible("Build with AI", true, true);
+                awaitVisible("Build a 3D model", false, true);
+                awaitVisible("Back to model", true, true);
+            }
+            stage = "CANVAS_3D_MODEL";
+            awaitVisible("Gears", true, true);
+            awaitVisible("Next step", true, true);
+            awaitVisible("Spring", true, true);
+            awaitVisible("The top plate compresses the spring. Watch the gaps between the six coils shrink and expand.", false, true);
+            awaitVisible("Water", true, true);
+            awaitVisible("Two hydrogen atoms flank the red oxygen atom at an angle of 104.5°.", false, true);
+            stage = "CANVAS_3D_CAMERA";
+            awaitVisible("Zoom in", true, true);
+            awaitVisible("Rotate right", true, true);
+            stage = "CANVAS_3D_MOTION";
+            // React Native derives Android reduced motion from the transition scale.
+            if (android.provider.Settings.Global.getFloat(target.getContentResolver(),
+                    android.provider.Settings.Global.TRANSITION_ANIMATION_SCALE, 1f) == 0f) {
+                AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+                if (root == null || find(root,"Play",0,false)!=null || find(root,"Pause",0,false)!=null)
+                    throw new AssertionError("Unexpected playback control under reduced motion");
+            } else {
+                awaitVisible("Play", true, true);
+                awaitVisible("Pause", true, true);
+            }
+            stage = "CANVAS_3D_RETURN";
+            awaitVisible("Back to sketch", true, true);
+            awaitVisible("Blank sketch", false, true);
+            stage = "OFFLINE_SKILLS";
             awaitVisible("Settings", true);
             awaitVisible("Appearance", false);
+            stage = "EXPORTS";
             verifyExports(target);
+            stage = "REVIEWED_MEDIA";
+            MediaReviewCheck.run(this,target);
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
+            stage = "LESSON_PLAYBACK";
             verifyPlayback();
+            stage = "ICON_GUIDE";
+            IconGuideCheck.verify(this,target);
             assertNeverGranted(target, "android.permission.CAMERA");
             assertNeverGranted(target, "android.permission.RECORD_AUDIO");
-            result.putString("arrow_result", "PASS: embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
+            stage = "REVIEWED_CATALOG";
+            try {
+                target.getClassLoader().loadClass("dev.arrow.apk.CatalogCheck")
+                    .getMethod("run",Context.class,android.app.UiAutomation.class)
+                    .invoke(null,target,getUiAutomation());
+            } catch(java.lang.reflect.InvocationTargetException failure) {
+                throw failure.getCause();
+            }
+            result.putString("arrow_result", "PASS: 3D model switch, zoom, orbit, motion preference and return; reviewed calculator app launch, cancel and Back; synthetic two-step Brain route, stale, duplicate and cancelled approvals; catalog private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable t) {
+            result.putString("arrow_stage", stage);
             result.putString("arrow_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+            // Bounded diagnostic type and source frames only, with no exception causes' messages
+            // or live screen text. Useful for initialization/R8/platform failures in this fixture.
+            Throwable cause = t;
+            StringBuilder trace = new StringBuilder();
+            for(int level=0; cause!=null && level<4; level++, cause=cause.getCause()) {
+                if(level>0) trace.append(" <- ");
+                trace.append(cause.getClass().getName());
+                StackTraceElement[] frames = cause.getStackTrace();
+                for(int i=0;i<Math.min(frames.length,4);i++) {
+                    trace.append(" | ").append(frames[i].getClassName()).append('.').append(frames[i].getMethodName()).append(':').append(frames[i].getLineNumber());
+                }
+            }
+            result.putString("arrow_diagnostic", trace.toString());
             finish(Activity.RESULT_CANCELED, result);
         }
     }
@@ -99,11 +227,11 @@ public final class ArrowRunner extends Instrumentation {
         awaitVisible("Open teaching whiteboard", true, true);
         awaitVisible("Play silently", true, true);
         awaitVisible("Pause lesson", true, true);
-        awaitVisible("Play silently", false, true);
+        awaitVisible("Paused", false, true);
         awaitVisible("Show completed drawing", true, true);
         awaitVisible("Replay this step", true, true);
         awaitVisible("Pause lesson", true, true);
-        awaitVisible("Play silently", false, true);
+        awaitVisible("Paused", false, true);
     }
 
     private AccessibilityNodeInfo scrollContainer(AccessibilityNodeInfo node,int depth) {

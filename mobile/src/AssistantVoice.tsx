@@ -1,3 +1,5 @@
+import { JoyridePanel } from './JoyridePanel';
+import { useIslandActivity } from './ActivityIsland';
 import { requireOptionalNativeModule } from 'expo';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
@@ -19,7 +21,7 @@ type VoiceModule = {
 };
 type Pending = VoiceRequest;
 let nextVoiceId = 0;
-export type VoiceControls = { stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
+export type VoiceControls = { narrate?(text:string,locale?:VoiceLanguage,narrationRate?:SpeechRate):Promise<boolean|undefined>; stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
 
 const voice = Platform.OS === 'android' && Number(Platform.Version) >= 33
   ? requireOptionalNativeModule<VoiceModule>('ArrowLocalAssistantVoice')
@@ -47,8 +49,8 @@ function Control({ title, onPress, disabled = false, selected }: {
   </Pressable>;
 }
 
-export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, dictationOnly = false, ref }: {
-  active: boolean; sessionAllowed?: boolean; dictationOnly?: boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
+export function AssistantVoice({ active, sessionAllowed = active, reply, completedReply, onTranscript, onStopConversation, dictationOnly = false, hidden=false, planVoice=false, ref }: {
+  active: boolean; sessionAllowed?: boolean; dictationOnly?: boolean; hidden?:boolean; planVoice?:boolean; reply: string; completedReply?: VoiceReplyCompletion | null;
   onTranscript: (text: string) => void; onStopConversation?: () => void; ref?: Ref<VoiceControls>;
 }) {
   const [language, setLanguage] = useState<VoiceLanguage>('en-IN');
@@ -77,6 +79,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   const held = useRef<Pending | null>(null);
   const stopped = useRef<Promise<void>>(Promise.resolve());
   const mounted = useRef(true);
+  const openingLiveVoice = useRef(false);
   const current = useRef({ active, sessionAllowed, onTranscript });
   current.current = { active, sessionAllowed, onTranscript };
 
@@ -123,6 +126,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   }
 
   useImperativeHandle(ref, () => ({
+    narrate: (text,locale,narrationRate)=>speak(text,locale,narrationRate),
     stop: () => cancel(),
     closeConversation: () => closeConversation(),
     armReply: (id) => current.current.active && current.current.sessionAllowed && AppState.currentState === 'active'
@@ -154,7 +158,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
       closeConversation();
     };
   }, []);
-  useEffect(() => { if (!active) cancel(); }, [active]);
+  useEffect(() => { if (!active) closeConversation('Voice stopped when this view closed.'); }, [active]);
   useEffect(() => { if (!sessionAllowed) closeConversation(); }, [sessionAllowed]);
   useEffect(() => {
     if (!completedReply || !active || !sessionAllowed || AppState.currentState !== 'active') return;
@@ -206,7 +210,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         return;
       }
       current.current.onTranscript(text);
-      setNotice(dictationOnly ? 'Dictation added. Review the text before applying an edit.' : 'Dictation added. Review the text and tap Send if you want to share it with your relay.');
+      setNotice(planVoice?'Check what I heard before sharing.':dictationOnly ? 'Dictation added. Review the text before applying an edit.' : 'Dictation added. Review the text and tap Send if you want to share it with your relay.');
     } catch (failure) {
       if (owns(request)) setNotice(voiceProblem(failure, 'dictate'));
     } finally {
@@ -214,7 +218,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     }
   }
 
-  async function speak(source = reply) {
+  async function speak(source = reply,narrationLocale?:VoiceLanguage,narrationRate?:SpeechRate) {
     const text = source.trim();
     if (!text) return;
     const bounded = text.slice(0, MAX_SPEAK_CHARS).replace(/[\uD800-\uDBFF]$/u, '');
@@ -223,11 +227,12 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     try {
       await stopped.current;
       if (!owns(request)) return;
-      const complete = await voice.speak(bounded, language, rate, voiceName, request.id);
+      const complete = await voice.speak(bounded, narrationLocale??language, narrationRate??rate, narrationLocale&&narrationLocale!==language?null:voiceName, request.id);
       if (owns(request)) {
         setNotice(complete
           ? (bounded.length < text.length ? 'Finished reading the first part of this long reply.' : 'Finished reading.')
           : 'Read aloud could not finish.');
+        return complete;
       }
     } catch (failure) {
       if (owns(request)) setNotice(voiceProblem(failure, 'speak'));
@@ -245,7 +250,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
       setNotice('Applied the saved on-device voice language.');
     } else {
       setNotice(preferences.language === 'hinglish'
-        ? 'Android provides a Hindi or English voice. Pick one; typed chat can still use Hinglish.'
+        ? 'Choose a Hindi or English voice in Android settings.'
         : 'No local voice language is saved. Choose English or Hindi here.');
     }
   }
@@ -257,6 +262,9 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     try { await voice.finishDictation(request.id); }
     catch { if (owns(request)) cancel('On-device dictation could not finish.'); }
   }
+
+  useIslandActivity(active && sessionAllowed && !dictationOnly && phase!=='idle'?phase:null,
+    ()=>cancel('Voice stopped.'),phase==='listening'?(reduceMotion ? .45 : level):undefined,()=>void finishDictation());
 
   function releaseHold() {
     const request = held.current;
@@ -283,18 +291,30 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
     } finally { finish(request); }
   }
 
-  if (!voice) return null;
+  if (!voice || hidden) return null;
   const busy = phase !== 'idle';
   return (
     <View style={styles.section}>
       <Text style={styles.label}>Voice on this phone</Text>
-      <Text style={styles.body}>{dictationOnly ? 'On-device dictation fills the editable command. It never changes the drawing by itself.' : 'Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.'}</Text>
-      {!dictationOnly && onStopConversation && voice.openRealtimeVoice && <Control title="Open live voice · OpenAI" disabled={!active || busy || !sessionAllowed}
-        onPress={() => {
-          closeConversation();
-          onStopConversation();
-          void voice.openRealtimeVoice!().catch(() => setNotice('OpenAI live voice is unavailable on this device.'));
-        }} />}
+      <Text style={styles.body}>{planVoice?'Speak your goal. Nothing is sent until you approve.':dictationOnly ? 'On-device dictation fills the editable command. It never changes the drawing by itself.' : 'Uses Android’s offline voice features when available. Dictation fills the composer; it never sends a message.'}</Text>
+      {!dictationOnly && onStopConversation && voice.openRealtimeVoice && <View style={styles.session}>
+        <Text style={styles.body}>Optional online audio with OpenAI. Opening setup does not turn on the microphone. A temporary client secret and a separate Start are required each time. Arrow does not share your screen or camera in this mode.</Text>
+        <Control title="Open live voice setup · OpenAI" disabled={!active || busy || !sessionAllowed}
+          onPress={() => {
+            if (!mounted.current || !current.current.active || !current.current.sessionAllowed || pending.current
+              || AppState.currentState !== 'active' || openingLiveVoice.current || !voice.openRealtimeVoice) return;
+            openingLiveVoice.current = true;
+            closeConversation();
+            onStopConversation();
+            void voice.openRealtimeVoice().catch(() => {
+              if (mounted.current && current.current.active && AppState.currentState === 'active') {
+                setNotice('OpenAI live voice is unavailable on this device. You can still use on-device dictation.');
+              }
+            }).finally(() => { openingLiveVoice.current = false; });
+          }} />
+      </View>}
+      {!dictationOnly && onStopConversation && <JoyridePanel enabled={active && !busy && sessionAllowed}
+        beforeOpen={() => { closeConversation(); onStopConversation(); }} />}
       {!dictationOnly && onStopConversation && <View style={styles.session}>
         <Text style={styles.body}>{conversationOn
           ? 'Voice conversation is on. Record each turn yourself and tap Send after review. New complete replies are read on this phone.'
@@ -330,7 +350,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         {phase === 'listening' && <Control title="Finish dictation" onPress={() => void finishDictation()} />}
         {busy ? <Control title={phase === 'speaking' ? 'Stop speaking' : 'Cancel voice'} onPress={() => cancel('Voice stopped.')} />
           : <>
-            <Control title="Dictate" disabled={!active} onPress={() => void dictate()} />
+            <Control title={planVoice?'Speak goal':'Dictate'} disabled={!active} onPress={() => void dictate()} />
             {!dictationOnly && <Control title="Read last complete reply aloud" disabled={!active || !reply.trim()} onPress={() => void speak()} />}
           </>}
       </View>

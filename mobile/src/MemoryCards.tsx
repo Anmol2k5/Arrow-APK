@@ -1,5 +1,5 @@
 import { useArrowTheme } from './arrowTheme';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { AppState, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { cleanMemoryText, MAX_MEMORY_TEXT, memorySlots, memorySlotLabels, searchMemory,
   type AssistantLocalMutation, type AssistantLocalState, type MemorySlot } from './assistantLocalDataCore';
@@ -19,6 +19,12 @@ export function MemoryCards({state, busy, commit}: {state: AssistantLocalState; 
   const [edit, setEdit] = useState<Edit|null>(null);
   const [review, setReview] = useState<'save'|'delete'|null>(null);
   const [error, setError] = useState('');
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', status => {
+      if (status !== 'active') { setQuery(''); setEdit(null); setReview(null); setError(''); }
+    });
+    return () => subscription.remove();
+  }, []);
   const cards = searchMemory(state, query);
   const available = memorySlots.filter(slot => !state.memoryCards?.[slot]);
   function begin(slot: MemorySlot) {
@@ -40,7 +46,7 @@ export function MemoryCards({state, busy, commit}: {state: AssistantLocalState; 
   }
   return <View style={s.card}>
     <Text accessibilityRole="header" style={s.heading}>My memory cards</Text>
-    <Text style={s.body}>Only notes you type and approve. Search stays on this phone. Cards never become chat context or authorization. Don’t store sensitive details.</Text>
+    <Text style={s.body}>Only notes you type and approve. Search stays on this phone. Cards never become chat context or authorization. Routine and shortcut notes do not run automatically. Don’t store sensitive details.</Text>
     <TextInput style={s.input} value={query} editable={!busy} onChangeText={setQuery} maxLength={100}
       accessibilityLabel="Search local memory cards" placeholder="Find a name, preference or note" placeholderTextColor={colors.muted} />
     {!cards.length && <Text style={s.body}>{query ? 'No matching cards.' : 'No cards saved.'}</Text>}

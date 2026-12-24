@@ -1,0 +1,211 @@
+package dev.arrow.phone;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Local shape-template inference for a SINGLE user-cropped icon on a flat
+ * background. No OCR, network, node access, retained pixels or executable coordinates.
+ * The similarity is a pixel-overlap metric, not a probability about button behavior.
+ */
+public final class IconPerception {
+    private IconPerception() {}
+    static final int N = 24;
+    private static final int SIDE = 256;
+    public enum Glyph { UNKNOWN, SEARCH, BACK, CLOSE, ADD, PAUSE, PLAY, MENU, MORE, CHECK, MICROPHONE,
+        HOME, CAMERA, SHUTTER, SWITCH_CAMERA, NEXT, PREVIOUS, SETTINGS, ATTACHMENT, GALLERY, SHARE,
+        SEND, DELETE, EDIT, SAVE, DOWNLOAD, REFRESH, TAB, FULLSCREEN, EXIT_FULLSCREEN }
+    public static final class Result {
+        public final Glyph glyph;
+        public final int similarity;
+        Result(Glyph glyph, double score) { this.glyph=glyph; this.similarity=(int)Math.round(score*100); }
+    }
+    private static final Result UNKNOWN=new Result(Glyph.UNKNOWN,0);
+    private static final class Prototype {
+        final Glyph glyph;
+        final long[] mask;
+        Prototype(Glyph g,boolean[] m) {glyph=g;mask=pack(m);}
+    }
+    private static long[] pack(boolean[] shape) {
+        long[] bits=new long[N*N/64];
+        for(int i=0;i<shape.length;i++)if(shape[i])bits[i/64]|=1L<<(i%64);
+        return bits;
+    }
+    private static final List<Prototype> TEMPLATES=templates();
+
+    /** 'argb' must be the exact reviewed crop, never a full live phone screen. */
+    public static Result classify(int[] argb,int w,int h) {
+        if(w<10||h<10||w>SIDE||h>SIDE||argb==null||argb.length!=w*h) return UNKNOWN;
+        // Require an opaque, mostly uniform border so a complex scene does not become an icon.
+        int[] border=new int[(w+h)*2-4]; int p=0;
+        for(int x=0;x<w;x++){border[p++]=argb[x];border[p++]=argb[(h-1)*w+x];}
+        for(int y=1;y<h-1;y++){border[p++]=argb[y*w];border[p++]=argb[y*w+w-1];}
+        int[] channels=new int[p]; int bg=0xff000000;
+        for(int shift=0;shift<=16;shift+=8) {
+            for(int i=0;i<p;i++) channels[i]=(border[i]>>>shift)&255;
+            Arrays.sort(channels); bg|=channels[p/2]<<shift;
+        }
+        int off=0;
+        for(int value:border) if(value>>>24!=255||diff(value,bg)>24) off++;
+        if(off>p/18) return UNKNOWN;
+        int[] contrast=new int[w*h];
+        for(int i=0;i<contrast.length;i++) {
+            if(argb[i]>>>24!=255) return UNKNOWN;
+            contrast[i]=diff(argb[i],bg);
+        }
+        Result conservative=match(contrast,w,h,62);
+        if(conservative.glyph==Glyph.UNKNOWN)return conservative;
+        // A hypothesis that flips with a small antialias cutoff change is not a stable shape.
+        // Use the weaker similarity as the display metric. It is not calibrated confidence.
+        Result lower=match(contrast,w,h,51), upper=match(contrast,w,h,74);
+        Arrays.fill(contrast,0);
+        return lower.glyph==conservative.glyph&&upper.glyph==conservative.glyph
+            ?new Result(conservative.glyph,Math.min(conservative.similarity,Math.min(lower.similarity,upper.similarity))/100.)
+            :UNKNOWN;
+    }
+    private static Result match(int[] contrast,int w,int h,int threshold) {
+        boolean[] mask=new boolean[w*h];
+        for(int i=0;i<mask.length;i++)mask[i]=contrast[i]>=threshold;
+        boolean[] norm=normalize(mask,w,h,true);
+        if(norm==null) return UNKNOWN;
+        int pieces=componentCount(mask,w,h);
+        long[] bits=pack(norm);
+        double[] scores=new double[Glyph.values().length];
+        for(Prototype proto:TEMPLATES){
+            if((proto.glyph==Glyph.NEXT||proto.glyph==Glyph.PREVIOUS)&&pieces!=2)continue;
+            if(proto.glyph==Glyph.PLAY&&pieces!=1)continue;
+            if(proto.glyph==Glyph.PAUSE&&pieces!=2|| (proto.glyph==Glyph.MENU||proto.glyph==Glyph.MORE)&&pieces!=3)continue;
+            if(proto.glyph==Glyph.CHECK&&pieces!=1||proto.glyph==Glyph.MICROPHONE&&pieces>2)continue;
+            int intersect=0,union=0;
+            for(int i=0;i<bits.length;i++) {
+                intersect+=Long.bitCount(bits[i]&proto.mask[i]);
+                union+=Long.bitCount(bits[i]|proto.mask[i]);
+            }
+            if(union>0) scores[proto.glyph.ordinal()]=Math.max(scores[proto.glyph.ordinal()],intersect/(double)union);
+        }
+        int winner=0;double second=0;
+        for(int i=1;i<scores.length;i++) {
+            if(scores[i]>scores[winner]){second=scores[winner];winner=i;}
+            else second=Math.max(second,scores[i]);
+        }
+        // A similar rejected exemplar (e.g. a crossed-out camera) vetoes a close match.
+        if(winner==0)return UNKNOWN;
+        Glyph glyph=Glyph.values()[winner];
+        double floor=(glyph==Glyph.MORE||glyph==Glyph.MENU||glyph==Glyph.MICROPHONE||glyph==Glyph.CHECK)?.72:.69;
+        return scores[winner]>=floor && scores[winner]-second>=(scores[winner]>.86?.055:.10) ? new Result(glyph,scores[winner]) : UNKNOWN;
+    }
+    private static int componentCount(boolean[] mask,int w,int h) {
+        // Count 8-connected blobs on the original crop. A check inside a solid circle
+        // cannot pass as two bars, even when the normalized silhouette overlaps.
+        boolean[] seen=new boolean[mask.length]; int[] queue=new int[mask.length]; int count=0;
+        for(int i=0;i<mask.length;i++)if(mask[i]&&!seen[i]){
+            seen[i]=true; queue[0]=i; int tail=1;
+            for(int head=0;head<tail;head++){
+                int p=queue[head],x=p%w,y=p/w;
+                for(int yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1);yy++)for(int xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++){
+                    int q=yy*w+xx;if(mask[q]&&!seen[q]){seen[q]=true;queue[tail++]=q;}
+                }
+            }
+            if(tail>=2&&++count>3)return count;
+        }
+        return count;
+    }
+    private static int diff(int a,int b) {
+        return Math.max(Math.abs((a&255)-(b&255)),Math.max(Math.abs(((a>>>8)&255)-((b>>>8)&255)),
+                Math.abs(((a>>>16)&255)-((b>>>16)&255))));
+    }
+    private static boolean[] normalize(boolean[] src,int w,int h,boolean reject) {
+        int l=w,r=-1,t=h,b=-1,area=0;
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++)if(src[y*w+x]){
+            l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);area++;}
+        int gw=r-l+1,gh=b-t+1;
+        if(area==0||gw<1||gh<1)return null;
+        if(reject && (l==0||r==w-1||t==0||b==h-1||gw<3||gh<3||Math.max(gw,gh)<7||
+           gw*8<gh||gh*8<gw||gw*gh<w*h*.028||area<gw*gh*.14||area>gw*gh*.91)) return null;
+        boolean[] out=new boolean[N*N];
+        // Preserve aspect ratio with a symmetric letterbox.
+        double side=Math.max(gw,gh);
+        for(int y=0;y<N;y++)for(int x=0;x<N;x++){
+            int sx=(int)Math.floor(l + (x+.5)*side/N - (side-gw)/2);
+            int sy=(int)Math.floor(t + (y+.5)*side/N - (side-gh)/2);
+            out[y*N+x]=sx>=l&&sx<=r&&sy>=t&&sy<=b&&src[sy*w+sx];
+        }
+        return out;
+    }
+    private static double segment(double x,double y,double ax,double ay,double bx,double by) {
+        double xx=bx-ax, yy=by-ay;
+        double u=Math.max(0,Math.min(1,((x-ax)*xx+(y-ay)*yy)/(xx*xx+yy*yy)));
+        return Math.hypot(x-ax-u*xx,y-ay-u*yy);
+    }
+    private static List<Prototype> templates(){
+        List<Prototype> result=new ArrayList<>();
+        for(String item:IconExemplars.DATA) {
+            int sep=item.indexOf(':');
+            byte[] packed=java.util.Base64.getDecoder().decode(item.substring(sep+1));
+            boolean[] mask=new boolean[N*N];
+            for(int i=0;i<mask.length;i++)mask[i]=(packed[i/8] & (1<<(i%8)))!=0;
+            result.add(new Prototype(Glyph.valueOf(item.substring(0,sep)),mask));
+        }
+        java.util.EnumSet<Glyph> shapes=java.util.EnumSet.range(Glyph.SEARCH,Glyph.MICROPHONE);
+        shapes.add(Glyph.HOME);
+        shapes.add(Glyph.CAMERA);
+        shapes.add(Glyph.EDIT);
+        for(Glyph g:shapes)for(double weight:new double[]{.04,.055,.075,.095,.115,.135})
+            for(int style=0;style<3;style++){
+                int side=72;boolean[] mask=new boolean[side*side];
+                for(int j=0;j<side;j++)for(int i=0;i<side;i++){
+                    double x=(i+.5)/side,y=(j+.5)/side;
+                    double pos=style==0?.38:.42,rad=style==0?.27:.31;
+                    boolean ink;
+                    switch(g){
+                    case CAMERA:
+                        double offset=Math.abs(x-.5), border=weight*1.6;
+                        double roof=offset<(style==1?.19:.16)?.10:.18;
+                        ink=(offset<=.44 && y>=roof && y<=.90 &&
+                            (offset>.44-border || y<roof+border || y>.90-border)) ||
+                            Math.hypot(x-.5,y-.54)<(style==2?.14:.176);break;
+                    case HOME:
+                        double edge=Math.abs(x-.5), pitch=style==0?.4:.34;
+                        ink=segment(edge,y,0,.08,.36,.08+pitch)<weight ||
+                            (y>=pitch+.08 && y<=.90 && Math.abs(edge-.36)<weight) ||
+                            (edge<.36 && Math.abs(y-.9)<weight) ||
+                            (edge<=.12 && y>.52 && y<=.90);break;
+                    case EDIT:
+                        double width=style==0?.14:.17;
+                        ink=segment(x,y,.22,.78,.77,.23)<width &&
+                            segment(x,y,.32,.68,.65,.35)>weight*.6;break;
+                    case SEARCH: ink=Math.abs(Math.hypot(x-pos,y-pos)-rad)<weight||
+                        segment(x,y,pos+rad*.70,pos+rad*.70,.89,.89)<weight;break;
+                    case BACK: ink=segment(x,y,.12,.50,.52,.1)<weight||segment(x,y,.12,.50,.52,.90)<weight||
+                        (style==0&&segment(x,y,.15,.50,.88,.50)<weight); break;
+                    case CLOSE: ink=segment(x,y,.15,.15,.85,.85)<weight||segment(x,y,.15,.85,.85,.15)<weight;break;
+                    case ADD: ink=segment(x,y,.10,.50,.90,.50)<weight||segment(x,y,.5,.10,.5,.90)<weight;break;
+                    case PAUSE: ink=y>.12&&y<.88&&(Math.abs(x-.30)<weight*1.4||Math.abs(x-.70)<weight*1.4);break;
+                    case PLAY:
+                        ink=x>=.17&&x<=.85&&Math.abs(y-.50)<=((.85-x)/.68)*(style==0?.40:.32)
+                            +(style==2?.07:0);break;
+                    case MENU: double spread=style==0?.27:style==1?.22:.32;
+                        ink=x>=.10&&x<=.90&&(Math.abs(y-(.50-spread))<weight*.72||Math.abs(y-.50)<weight*.72||
+                            Math.abs(y-(.50+spread))<weight*.72);break;
+                    case MORE: double u=style==0?x:y,v=style==0?y:x;
+                        ink=Math.min(Math.hypot(u-.18,v-.5),Math.min(Math.hypot(u-.50,v-.5),Math.hypot(u-.82,v-.5)))<weight;break;
+                    case CHECK: double q=style==0?.38:style==1?.42:.32, y0=style==0?.46:style==1?.56:.48;
+                        ink=segment(x,y,.12,y0,q,.77)<weight||segment(x,y,q,.77,.89,.21)<weight;break;
+                    case MICROPHONE:
+                        double stemRadius=style==0?.128:.15;
+                        boolean capsule=segment(x,y,.50,style==0?.19:.16,.50,style==0?.48:.47)<stemRadius;
+                        double c=style==0?.245:.30, cy=style==2?.46:.51;
+                        boolean cradle=(y>=cy&&Math.abs(Math.hypot(x-.50,y-cy)-c)<weight*.56) ||
+                            (y>=(style==2?.33:.42)&&y<cy&&Math.abs(Math.abs(x-.50)-c)<weight*.56);
+                        ink=capsule||cradle||segment(x,y,.50,.70,.50,.94)<weight*.64||
+                            (style==0&&segment(x,y,.36,.90,.64,.90)<weight*.58);break;
+                    default: ink=false;
+                    }
+                    mask[j*side+i]=ink;
+                }
+                result.add(new Prototype(g,normalize(mask,side,side,false)));
+            }
+        return result;
+    }
+}

@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { WhatsAppDraft } from './phoneCommandCore';
 import { useArrowTheme } from './arrowTheme';
 
 type Recipient = { id: string; label: string; packageName: string };
@@ -31,10 +32,14 @@ function verified(value: unknown, r: Recipient, exact: string): Preview | null {
     ? { token: t, label, packageName, text } : null;
 }
 
-export function ReviewedTextShare({ active }: { active: boolean }) {
+export function ReviewedTextShare({ active, whatsapp, onClose }: {
+  active: boolean;
+  whatsapp?: WhatsAppDraft;
+  onClose?: () => void;
+}) {
   const { colors } = useArrowTheme();
-  const [expanded, setExpanded] = useState(false);
-  const [text, setText] = useState('');
+  const [expanded, setExpanded] = useState(!!whatsapp);
+  const [text, setText] = useState(whatsapp?.text ?? '');
   const [app, setApp] = useState<Recipient | null>(null);
   const [review, setReview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,17 +71,21 @@ export function ReviewedTextShare({ active }: { active: boolean }) {
   }, [review]);
   async function pick() {
     if (!usable() || !native || pending.current || selecting.current) return;
-    invalidate(); setNote(''); selecting.current = true; setBusy(true);
+    invalidate(); setNote(''); setApp(null); selecting.current = true; setBusy(true);
     const id = ++picker.current;
     try {
       // The native dialogue changes window focus but cannot produce a ticket.
       const result = selected(await native.pickTextShareApp());
-      if (usable() && picker.current === id && result) setApp(result);
+      if (usable() && picker.current === id && result) {
+        if (whatsapp && result.packageName !== 'com.whatsapp') {
+          setNote('Select WhatsApp (com.whatsapp) to continue. Nothing was shared.');
+        } else setApp(result);
+      }
     } catch { if (usable() && picker.current === id) setNote('No supported app picker was available.'); }
     finally { if (picker.current === id) { selecting.current = false; if (front.current) setBusy(false); } }
   }
   async function prepare() {
-    if (!usable() || !native || !app || !safe(text, 480) || pending.current || selecting.current) return;
+    if (!usable() || !native || !app || (whatsapp && app.packageName !== 'com.whatsapp') || !safe(text, 480) || pending.current || selecting.current) return;
     invalidate(); setNote(''); pending.current = true; setBusy(true);
     const version = revision.current;
     let raw: unknown = null;
@@ -109,12 +118,14 @@ export function ReviewedTextShare({ active }: { active: boolean }) {
       <Text style={{ color: colors.text, fontWeight: '700' }}>{label}</Text>
     </Pressable>;
   return <View style={[styles.panel, { backgroundColor: colors.paper, borderColor: colors.border }]}>
-    <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>Share text with an app</Text>
+    <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>{whatsapp ? 'WhatsApp draft' : 'Share text with an app'}</Text>
     {btn(expanded ? 'Close text share' : 'Open text share', () => {
       if (expanded) { invalidate(); closePicker(); setBusy(false); setText(''); setApp(null); setNote(''); }
-      setExpanded(!expanded);
+      if (whatsapp && onClose) onClose();
+      else setExpanded(!expanded);
     })}
     {expanded && <>
+      {whatsapp && <Text style={{ color: colors.text }}>Choose WhatsApp (com.whatsapp) below. Inside WhatsApp, check and select {whatsapp.contact} yourself. Only the edited message goes to the selected app.</Text>}
       <Text style={{ color: colors.muted }}>Type or paste only the text you want to share. Do not include passwords or private details. Arrow does not read your clipboard or pick a recipient automatically.</Text>
       {btn(app ? 'Choose a different app' : 'Choose an app for text', () => void pick(), busy)}
       {app && <>

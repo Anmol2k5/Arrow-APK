@@ -103,3 +103,88 @@ test('only the chosen named slot is renamed, survives reopen, and changed names 
  assert.deepEqual(await two.load(id),{version:1,name:'New name',origin:'ai',locale:'hi-IN',savedAt:6,lesson:l});
  assert.equal((await two.load(other)).name,'Other');
 });
+
+test('cubic samples honor all four coefficients and bound inputs',()=>{
+ const curve=sample('cubic',['1','-2','-3','4']);
+ const zero=curve[60][1],one=curve[72][1],minusOne=curve[48][1];
+ near(one,.51);near((.51-minusOne)/(.51-zero),1);
+ assert.throws(()=>sample('cubic',['1','2','3','30']));
+});
+test('projectile flight draws a continuous arc, with peak and range from constant gravity',()=>{
+ const {scene,lesson}=generateDiagram('projectile',['20','45']);
+ assert.equal(lesson.steps.length,3);assert.deepEqual(lesson.steps.at(-1).scene,scene);
+ const [up,down]=scene.elements.filter(e=>e.kind==='stroke').map(e=>e.points);
+ assert.deepEqual(up.at(-1),down[0]);near(up[0][1],down.at(-1)[1]);
+ near(up.at(-1)[1],.33);near(up.at(-1)[0],.5075);
+ assert.ok(scene.elements.some(e=>e.text==='Peak 10.19 m'));
+ assert.ok(scene.elements.some(e=>e.text==='Range 40.77 m'));
+ for(const angle of ['5','85'])assert.ok(generateDiagram('projectile',['100',angle]).lesson.steps[2].quiz);
+ assert.throws(()=>generateDiagram('projectile',['20','90']));
+});
+test('RC circuit computes time constant and capacitor voltage for each intro and graph',()=>{
+ const {scene,lesson}=generateDiagram('charging',['6','1000','100']);
+ assert.equal(lesson.steps.length,2);
+ assert.ok(lesson.steps[0].scene.elements.some(e=>e.text==='τ = RC = 100 ms'));
+ const curve=scene.elements.find(e=>e.kind==='stroke'&&e.points.length===101).points;
+ near(curve[0][1],.78);near(curve[20][1],.78-.5*(1-Math.exp(-1)));
+ near(curve.at(-1)[1],.78-.5*(1-Math.exp(-5)));
+ assert.ok(lesson.steps[1].caption.includes('3.793 volts'));
+ assert.throws(()=>generateDiagram('charging',['6','1000','0']));
+});
+test('tangent line follows the derivative and passes through the selected point',()=>{
+ for(const x of [-2,-1.25,0,1.5,2]){
+   const scene=generateDiagram('tangent',[String(x)]).scene;
+   const line=scene.elements.find(e=>e.kind==='line'&&e.color==='teal');
+   assert.ok(Math.abs((line.y1-line.y2)/.11-2*x)<1e-9);
+   assert.ok(Math.abs((line.y1+line.y2)/2-(.71-.055*x*x))<1e-9);
+ }
+ assert.throws(()=>generateDiagram('tangent',['2.1']));
+});
+
+test('calculus computes slopes at both signed extrema and keeps a horizontal tangent at zero',()=>{
+ for(const [a,h] of [[-2,1],[2,.1],[0,.5]]){
+  const {scene,lesson}=generateDiagram('secant',[String(a),String(h)]);
+  assert.equal(lesson.steps.length,3);assert.ok(scene.elements.some(m=>m.text==='Tangent slope: '+String(2*a)));
+  assert.ok(scene.elements.some(m=>m.text==='Secant slope: '+String(2*a+h)));
+  const line=scene.elements.find(e=>e.color==='teal'&&e.kind==='line');
+  near(-(line.y2-line.y1)/.062/((line.x2-line.x1)/.135),2*a);
+ }
+ assert.throws(()=>generateDiagram('secant',['1','0']));
+});
+test('editable stack lesson displays the supplied items, then actually removes the latest on pop',()=>{
+ const {lesson}=generateDiagram('stack',['red','blue','green']);
+ const words=lesson.steps.map(s=>s.scene.elements.filter(e=>e.kind==='label').map(e=>e.text));
+ assert.ok(!words[0].includes('blue'));assert.ok(words[1].includes('green'));
+ assert.ok(!words[2].includes('green'));assert.ok(words[2].includes('TOP → blue'));
+ assert.throws(()=>generateDiagram('stack',['<script>','B','C']));
+});
+
+test('Hindi offline narration and quiz follow the chosen parameters without changing geometry or timing',async()=>{
+ const {buildSpokenDiagram}=await import('../src/teachingDiagramLocale.ts');
+ for(const k of ['forces','charging','secant','stack']){
+  const fields=defaults(k);const hi=buildSpokenDiagram(k,fields,'hi-IN'),en=generateDiagram(k,fields);
+  assert.deepEqual(hi.scene,en.scene);
+  assert.deepEqual(hi.lesson.steps.map(s=>s.scene),en.lesson.steps.map(s=>s.scene));
+  assert.ok(hi.lesson.steps.every(s=>/[\u0900-\u097F]/u.test(s.caption)));
+  assert.ok(hi.lesson.steps.at(-1).quiz.choices.every(s=>/[\u0900-\u097F]/u.test(s)));
+ }
+ assert.match(buildSpokenDiagram('forces',['4','3'],'hi-IN').lesson.steps[0].caption,/12 न्यूटन/);
+ assert.throws(()=>buildSpokenDiagram('sine',['1','1','0'],'hi-IN'),/English/);
+});
+
+test('solar lesson builds selected editable planet geometry in order, localized without a provider',async()=>{
+ const {solarLesson}=await import('../src/solarLesson.ts');
+ for(let count=1;count<=8;count++)for(const locale of ['en-IN','hi-IN']){
+   const {lesson,scene}=solarLesson(String(count),locale);
+   assert.equal(lesson.steps.length,count>4?3:2);
+   const bodies=scene.elements.filter(e=>e.kind==='ellipse');
+   assert.equal(bodies.length,count+1);
+   assert.ok(bodies.every((b,i)=>b.id==='body'+i&&b.startMs===i*500));
+   assert.equal(scene.elements.filter(e=>e.kind==='label').length,bodies.length);
+   assert.deepEqual(parseTeachingLesson(lesson),lesson);
+   assert.ok(lesson.steps.at(-1).quiz.choices.length>=2);
+ }
+ assert.ok(solarLesson('8').scene.elements.some(e=>e.text==='Neptune'));
+ assert.ok(!solarLesson('4').scene.elements.some(e=>e.text==='Jupiter'));
+ for(const invalid of ['0','9','4.5','1;','-1','1e1','8 '])assert.throws(()=>solarLesson(invalid));
+});

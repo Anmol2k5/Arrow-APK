@@ -18,7 +18,8 @@ emulator="$ANDROID_HOME/emulator/emulator"
 avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 image='system-images;android-35;google_apis;x86_64'
-# No credentials, owner data, hardware access, assistant role, camera or microphone grants.
+# No credentials, owner data, host cameras/microphones or assistant role.
+# Only the separate Camera2 test may grant permission to the synthetic front and rear lenses.
 if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
   echo 'This job requires an accessible KVM device; no emulator test ran.' >&2; exit 2
 fi
@@ -45,7 +46,7 @@ serial="emulator-5566"
 if "$adb" devices | grep -q "^$serial[[:space:]]"; then echo 'Reserved emulator serial is already in use' >&2; exit 3; fi
 printf 'no\n' | "$avdmanager" create avd --name arrow-ci --package "$image" --device pixel_4 --force
 "$emulator" -avd arrow-ci -port 5566 -no-window -gpu swiftshader_indirect -no-snapshot -no-audio \
-  -no-boot-anim -camera-front none -camera-back none -cores 2 -memory 2048 > "$report/emulator.log" 2>&1 &
+  -no-boot-anim -camera-front emulated -camera-back emulated -cores 2 -memory 2048 > "$report/emulator.log" 2>&1 &
 emulator_pid=$!
 cleanup() { kill "$emulator_pid" 2>/dev/null || true; wait "$emulator_pid" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -66,6 +67,7 @@ done
 "${ad[@]}" install "$app"
 "${ad[@]}" install "$fixture"
 "${ad[@]}" install "$calculator"
+"${ad[@]}" install "$(dirname "$app")/Arrow-Library-QA.apk"
 "${ad[@]}" install -t "$tests"
 "${ad[@]}" shell getprop ro.build.fingerprint | tr -d '\r' > "$report/avd-build.txt"
 # Capture time-to-launch; this is one disposable emulator sample, not a hardware benchmark.
@@ -74,17 +76,54 @@ activity="$("${ad[@]}" shell cmd package resolve-activity --brief -a android.int
 "${ad[@]}" shell am start -W -S -n "$activity" > "$report/emulator-cold-launch.txt"
 grep -q 'Status: ok' "$report/emulator-cold-launch.txt"
 failed=0
-if ! timeout 150 "${ad[@]}" shell am instrument -w dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
+profile="${ARROW_APK_PROFILE:-base}"
+# Independent GPU probe gets its own outcome even if a later, unrelated fixture fails.
+# The only exported bitmap is the controlled 128x128 TextureView (not a screenshot).
+if ! timeout 100 "${ad[@]}" shell am instrument -w -e profile "$profile" -e universalOnly true dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$work/renderer-result.txt" ||
+   ! grep -q 'arrow_result=PASS: actual Filament pixels' "$work/renderer-result.txt" ||
+   ! grep -q 'INSTRUMENTATION_CODE: -1' "$work/renderer-result.txt"; then
+  code="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_error=AssertionError: (U3D_[A-Z0-9_]{1,64})\r?$/\1/p' "$work/renderer-result.txt" | head -1)"
+  echo "::error::Universal 3D instrumentation failed: ${code:-see renderer report}" >&2; failed=1
+else
+  if ! python3 scripts/ci/save-render-evidence.py "$work/renderer-result.txt" "$report" "$profile"; then
+    echo '::error::Synthetic render evidence missing or invalid' >&2; failed=1
+  fi
+fi
+sed -e '/arrow_synthetic_png=/d' -e '/arrow_showcase_png=/d' "$work/renderer-result.txt" | tee "$report/universal-renderer.txt"
+if ! timeout 150 "${ad[@]}" shell am instrument -w -e profile "$profile" dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/instrumentation.txt" ||
    ! grep -q 'arrow_result=PASS:' "$report/instrumentation.txt" ||
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/instrumentation.txt"; then
-  reason="$(grep -oE 'Could not (activate|find) [A-Za-z ]+' "$report/instrumentation.txt" | head -1 || true)"
-  echo "::error::Android instrumentation failed. ${reason:-See instrumentation report}" >&2; failed=1
+  # Dashboard annotations use only controlled fixture codes, never screen text or stack traces.
+  # Preserve the underlying report for authorized diagnostics.
+  stage="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_stage=(START|FRONT_CAMERA|REVIEWED_LAUNCHER|VOICE_HOME|OFFLINE_SKILLS|CANVAS_3D_(OPEN|PARTS|ACCOUNT|MODEL|CAMERA|MOTION|RETURN)|EXPORTS|REVIEWED_MEDIA|LESSON_PLAYBACK|ICON_GUIDE|REVIEWED_CATALOG)\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
+  code="$(sed -nE 's/^INSTRUMENTATION_RESULT: arrow_error=[A-Za-z]+: ((DEVICE_LAUNCHER|CATALOG_BRAIN)_[A-Za-z0-9_]{1,64})\r?$/\1/p' "$report/instrumentation.txt" | head -1)"
+  echo "::error::Android instrumentation failed at ${stage:-UNKNOWN} (${code:-see instrumentation report})" >&2; failed=1
 fi
 cat "$report/instrumentation.txt"
+# Run real Camera2 against the AVD's synthetic lenses, separately from the
+# no-permission suite. Use the normal Android permission dialog, never pm grant.
+camera_profile_failed=0
+if ! timeout 120 "${ad[@]}" shell am instrument -w -e frontCameraOnly true dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/front-camera.txt" ||
+   ! grep -q 'arrow_result=PASS: real emulated front camera' "$report/front-camera.txt" ||
+   ! grep -q 'INSTRUMENTATION_CODE: -1' "$report/front-camera.txt"; then
+  echo '::error::Emulated lens switching, capture or review verification failed.' >&2
+  camera_profile_failed=1
+fi
+cat "$report/front-camera.txt"
+# Clearing/revoking is scoped to the serial verified above and occurs after
+# instrumentation because permission revocation terminates its target process.
+if ! "${ad[@]}" shell pm revoke com.arrowcompanion.apk android.permission.CAMERA; then
+  echo '::error::Could not revoke synthetic camera scenario permissions.' >&2
+  camera_profile_failed=1
+fi
+if ! "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
+  echo '::error::Could not clear synthetic camera scenario state.' >&2
+  camera_profile_failed=1
+fi
+if ((camera_profile_failed)); then failed=1; fi
 export ANDROID_SERIAL="$serial"
 # Run every committed flow, not just smoke tests added in this lane.
 shopt -s nullglob
-profile="${ARROW_APK_PROFILE:-base}"
 case "$profile" in
   base) flows=(.maestro/*.yaml); (( ${#flows[@]} >= 3 )) ;;
   overlay) flows=(.maestro/overlay/*.yaml); (( ${#flows[@]} >= 1 )) ;;

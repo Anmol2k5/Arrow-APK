@@ -1,0 +1,137 @@
+import {useEffect,useRef,useState} from 'react';
+import {Text,TextInput,View} from 'react-native';
+import {requireOptionalNativeModule} from 'expo';
+import {useArrowTheme} from './arrowTheme';
+import {TeachButton} from './TeachingControls';
+import {useIslandActivity} from './ActivityIsland';
+import {useSketchForeground} from './SketchForeground';
+import {planNotice} from './plan3d';
+import {SceneGeneration,planSceneRequest,proceduralSceneForPrompt} from './universalPlanner';
+import type {UniversalScene} from './universalScene';
+
+type NativePlan={available():Promise<boolean>;sceneModels():Promise<string[]>;loginScene(handle:string):Promise<string[]>;
+ sceneConsent(model:string):Promise<string>;sceneConsentValid(handle:string):Promise<boolean>;askScene(handle:string,prompt:string):Promise<string>;
+ stopScene(handle:string):Promise<void>;revokeScene(handle:string):Promise<void>;};
+const plan=requireOptionalNativeModule<NativePlan>('ArrowChatGptPlan');
+type Scope={handle:string;model:string;until:number};
+// Only an opaque 3D capability is kept in JS memory, never account IDs/tokens. The
+// native authority independently rejects expiry, account changes, background and stale handles.
+let cached:Scope|null=null;let connectSerial=0;
+function drop(s:Scope|null){
+ if(!s)return;
+ if(cached?.handle===s.handle)cached=null;
+ void plan?.revokeScene(s.handle).catch(()=>{});
+}
+export function disableUniversalAI(){drop(cached);}
+export function universalAIEnabled(){return !!cached&&cached.until>Date.now();}
+export function UniversalAIRequest({active,initial,source,accept,close}:{active:boolean;initial:string;source?:UniversalScene;accept(scene:UniversalScene):void;close():void}){
+  const {colors:c}=useArrowTheme();const [idea,write]=useState(initial);
+  const [models,list]=useState<string[]>([]),[index,select]=useState(0),model=models[index]??'';
+  const [available,avail]=useState(false),[busy,setBusy]=useState(''),[notice,say]=useState('');
+  const [enabled,setEnabled]=useState(false),[review,setReview]=useState(false);
+  const run=useRef(new SceneGeneration()),ticket=useRef(0),mount=useRef(false);
+  const locking=useRef(false),login=useRef<string|null>(null),usedAuto=useRef(false);
+  function stop(){
+    ticket.current++;locking.current=false;run.current.stop();
+    if(login.current){void plan?.stopScene(login.current).catch(()=>{});login.current=null;}
+    setBusy('');setReview(false);
+  }
+  function disable(){stop();disableUniversalAI();setEnabled(false);say('Automatic generation off.');}
+  const fg=useSketchForeground(active,()=>{
+    // Login is the sole request allowed to survive the expected browser handoff.
+    if(login.current)return;
+    stop();disableUniversalAI();setEnabled(false);
+  });
+  useIslandActivity(busy==='Generating your scene…'?'drawing':null,()=>{stop();say('Stopped. Your previous model is unchanged.');});
+  useEffect(()=>{mount.current=true;
+    return ()=>{mount.current=false;ticket.current++;locking.current=false;run.current.stop();if(login.current)void plan?.stopScene(login.current).catch(()=>{});login.current=null;};
+  },[]);
+  useEffect(()=>{
+    if(!fg.ready||!plan)return;let live=true;
+    void (async()=>{try{
+      const ok=await plan.available();if(!live)return;avail(ok);if(!ok)return;
+      const names=await plan.sceneModels();if(!live)return;list(names);
+      const s=cached;
+      const valid=s&&s.until>Date.now()&&names.includes(s.model)&&await plan.sceneConsentValid(s.handle);
+      if(!live||s!==cached)return;
+      if(s&&valid){select(names.indexOf(s.model));setEnabled(true);}
+      else{drop(s);setEnabled(false);}
+    }catch{if(live)avail(false);}})();
+    return ()=>{live=false;};
+  },[fg.ready]);
+  async function connect(){
+    if(!plan||!fg.owns()||locking.current)return;
+    disableUniversalAI();setEnabled(false);setReview(false);
+    const t=++ticket.current;locking.current=true;const handle='scene-login:'+Date.now().toString(36)+'-'+(++connectSerial).toString(36);login.current=handle;setBusy('Connecting…');say('');
+    try{const names=await plan.loginScene(handle);if(ticket.current!==t||!mount.current)return;list(names);select(0);if(!names.length)say('No eligible model returned.');}
+    catch(e){if(ticket.current===t&&mount.current)say(planNotice(e,true));}
+    finally{if(ticket.current===t&&mount.current){locking.current=false;login.current=null;setBusy('');}}
+  }
+  async function generate(scope:Scope){
+    if(!fg.owns()||!plan||locking.current||scope!==cached||scope.until<=Date.now())return;
+    const t=++ticket.current;locking.current=true;setBusy('Generating your scene…');say('');setReview(false);
+    const owns=()=>mount.current&&ticket.current===t&&scope===cached&&scope.until>Date.now()&&fg.owns();
+    try{
+      const result=await run.current.run({ask:prompt=>plan.askScene(scope.handle,prompt),stop:()=>{void plan.stopScene(scope.handle).catch(()=>{});}},
+        {idea,source},owns);
+      if(!owns())return;
+      if(result.kind==='scene'){accept(result.scene);}
+      else say(result.message);
+    }catch(e){
+      if(!mount.current||ticket.current!==t)return;
+      const code=e&&typeof e==='object'&&'code' in e?e.code:null;
+      if(code==='PLAN_LOGIN'){drop(scope);setEnabled(false);}
+      say(code?planNotice(e,false):'No valid model was produced. Keep your previous scene or try a more specific description.');
+    }finally{if(mount.current&&ticket.current===t){locking.current=false;setBusy('');}}
+  }
+  async function enable(){
+    if(!review||!plan||!fg.owns()||locking.current||!model)return;
+    const t=++ticket.current;locking.current=true;setBusy('Enabling…');
+    try{
+      const handle=await plan.sceneConsent(model);
+      if(!mount.current||ticket.current!==t||!fg.owns()){void plan.revokeScene(handle).catch(()=>{});return;}
+      const s={model,handle,until:Date.now()+15*60_000-1500};drop(cached);cached=s;setEnabled(true);setReview(false);
+      locking.current=false;setBusy('');usedAuto.current=true;
+      if(idea.trim())await generate(s);
+    }catch{if(mount.current&&ticket.current===t){say('Could not enable this model. Reconnect and try again.');setReview(false);}}
+    finally{if(mount.current&&ticket.current===t){locking.current=false;setBusy('');}}
+  }
+  // Offline component composition runs before any provider call or account lookup result.
+  const localUsed=useRef(false);
+  useEffect(()=>{
+    if(!fg.ready||source||localUsed.current||!initial.trim())return;
+    localUsed.current=true;const local=proceduralSceneForPrompt(initial);
+    if(local&&fg.owns()){usedAuto.current=true;accept(local);}
+  },[fg.ready,source,initial]);
+  // Only voice-routed creation is automatic. Shared project edits always start with a visible action.
+  useEffect(()=>{
+    if(initial.trim()&&!source&&enabled&&cached&&fg.ready&&!usedAuto.current&&!locking.current&&idea===initial){
+      usedAuto.current=true;void generate(cached);
+    }
+  },[enabled,fg.ready,initial,source,idea]);
+  function request(){
+    if(!fg.owns()||locking.current)return;
+    const local=source?null:proceduralSceneForPrompt(idea);if(local){accept(local);return;}
+    try{planSceneRequest({idea,source});}catch{say('Use a short subject without private details, links or credentials.');return;}
+    if(enabled&&cached&&cached.until>Date.now()&&cached.model===model)void generate(cached);
+    else {drop(cached);setEnabled(false);setReview(true);say('');}
+  }
+  return <View style={{gap:8}}>
+    <Text accessibilityRole="header" style={{color:c.text,fontWeight:'700',fontSize:19}}>{source?'AI scene edit':'Create a 3D model'}</Text>
+    {!busy&&<TextInput accessibilityLabel="3D subject or change" value={idea} editable={!review} maxLength={320}
+      onChangeText={v=>{write(v);say('');}} placeholder="A wind-powered water pump" placeholderTextColor={c.muted}
+      style={{color:c.text,borderColor:c.border,borderWidth:1,borderRadius:10,padding:10}}/>}
+    {busy?<><Text accessibilityLiveRegion="polite" style={{color:c.text}}>{busy}</Text>
+      <TeachButton label={login.current?"Cancel sign-in":"Stop generation"} onPress={()=>{stop();say('Stopped.');}}/></>:
+      review?<><Text style={{color:c.text}}>Enable automatic 3D generation with {model} for this foreground session (up to 15 minutes)? Arrow sends your spoken or typed 3D description and schema instructions. For scene edits it also sends visible shape types and colours, not names or project files. No screen, audio or private media is sent. An invalid reply can be retried once.</Text>
+        <TeachButton label="Enable automatic AI 3D" primary onPress={()=>void enable()}/>
+        <TeachButton label="Not now" onPress={()=>setReview(false)}/></>:
+      <>{model?<><TeachButton label={'Model: '+model} disabled={models.length<2} onPress={()=>{disable();select((index+1)%models.length);}}/>
+        <TeachButton label={enabled?(source?'Apply AI edit':'Generate model'):'Review AI generation'} primary disabled={!fg.ready||!idea.trim()} onPress={request}/></>
+        :available?<TeachButton label="Connect ChatGPT" disabled={!fg.ready} onPress={()=>void connect()}/>
+        :<Text style={{color:c.muted}}>AI generation requires the supported Overlay build and an eligible connected provider. Offline lessons still work.</Text>}</>}
+    {enabled&&<TeachButton label="Turn automatic AI 3D off" onPress={disable}/>}
+    {!!notice&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{notice}</Text>}
+    <TeachButton label="Back to model" onPress={()=>{stop();close();}}/>
+  </View>;
+}

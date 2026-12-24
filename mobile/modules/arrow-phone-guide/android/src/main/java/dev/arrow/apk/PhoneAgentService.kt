@@ -1,0 +1,1382 @@
+package dev.arrow.apk
+
+import android.accessibilityservice.AccessibilityService
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.*
+import android.view.*
+import android.view.accessibility.AccessibilityEvent
+import android.widget.*
+import org.json.JSONArray
+import dev.arrow.apk.AgentScreenPolicy as Policy
+
+/** One visible local session. Screen contents never cross the JS boundary. */
+class PhoneAgentService : AccessibilityService() {
+    private val main = Handler(Looper.getMainLooper())
+    private var navigation: AgentBrain? = null
+    private var navigationExchange: NavigationExchange? = null
+    private var navigationGoal: String? = null // Only the consented, public destination label.
+    private var navigationProofs = 0
+    private fun stopNavigation() {
+        val old = navigation
+        navigation = null
+        navigationGoal = null; navigationProofs = 0
+        navigationExchange?.close()
+        navigationExchange = null
+        old?.cancel()
+    }
+    private val deviceEngine by lazy { DeviceEngine(this) }
+    private var engineProof:DeviceEngine.Review?=null
+    private var engineProofStarted=0L
+    private var pendingDeviceOffer:DeviceActionRequest?=null
+    private var deviceOfferCallback:((DeviceActionResult)->Unit)?=null
+    private var deviceOfferDispatched=false
+    private fun finishDeviceOffer(result:DeviceActionResult){
+        val callback=deviceOfferCallback
+        pendingDeviceOffer=null;deviceOfferCallback=null;deviceOfferDispatched=false
+        callback?.let{runCatching {it(result)}}
+    }
+    private fun cancelDeviceOffer(reason:String){
+        val request=pendingDeviceOffer ?: return
+        finishDeviceOffer(DeviceActionResult(request.sessionId,request.actionId,DeviceStatus.CANCELLED,
+            executed=deviceOfferDispatched,beforeObservationId=request.observationId,reason=reason))
+    }
+    private val wm by lazy { getSystemService(WindowManager::class.java)!! }
+    private var panel:LinearLayout?=null
+    private var plan:AgentPlan?=null
+    private var pkg=""
+    private var deadline=0L
+    private var arrived=false
+    private var generation=0
+    private var count=0
+    private var detours=0
+    private var routeClient:NavigationPlanner?=null
+    private val routeHistory=mutableListOf<String>()
+    private data class SearchReceipt(val window:Int,val frame:Policy.Box,val time:Long,val epoch:Long)
+    private var resultReceipt:SearchReceipt?=null
+    private fun rememberEntry(run:AgentPlan,observed:Policy.Page){
+        if(run.done && run.steps.lastOrNull()?.verb=="type" && pkg in AgentSearchResultCheck.supported &&
+            !observed.context.multiWindow)
+            resultReceipt=SearchReceipt(observed.window,observed.frame,observed.time,windowRevision)
+    }
+    private var guideOnly=false
+    private var automation:AgentAutomation?=null
+    private var waitedAt=-1
+    private val marker=PairingOutline(main)
+    private fun assistOnly(){
+        automation?.stop()
+        automation=null
+        heading?.text=if(guideOnly)"Arrow • Guide" else "Arrow • Assist"
+    }
+    private var heading:TextView?=null
+    private fun mark(before:Policy.Page,index:Int,id:Int,verb:String){
+        markNode(before,before.nodes[before.targets[index].index],id,verb)
+    }
+    private fun markNode(before:Policy.Page,node:Policy.Node,id:Int,verb:String){
+        val display=panel?.display ?: return
+        val box=node.box
+        val horizontal=node.collection==Policy.CollectionAxis.HORIZONTAL
+        val cue=if(horizontal && verb=="forward")"left" else if(horizontal && verb=="backward")"right" else verb
+        marker.show(this,display,BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom),true,cue,before.window) {
+            id==generation && plan!=null && !paused && now()<deadline && allowed() && samePage(before)
+        }
+    }
+    private var paused=false
+    private var inFlight=false
+    private var windowRevision=0L
+    private var navigationCount=0
+    private var taskPhase="observing"
+    private var pauseButton:Button?=null
+    private var islandLease:ArrowIslandSessions.Lease?=null
+    private fun registerTask(){
+        islandLease=ArrowIslandSessions.register(ArrowIslandSessions.Source.TASK,
+            ArrowIslandSessions.Phase.STARTING,object:ArrowIslandSessions.Controls {
+                override fun stop(){end("Stopped")}
+                override fun pause(){guard {if(!paused && arrived && panel!=null)togglePause()}}
+                override fun resume(){guard {if(paused && panel!=null)togglePause()}}
+            },true)
+    }
+    private fun now()=SystemClock.elapsedRealtime()
+    private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
+    private fun allowed()=ArrowShortcutOverlayService.allowed(this) && !ArrowShortcutOverlayService.running() &&
+        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked==false &&
+        getSystemService(PowerManager::class.java)?.isInteractive==true
+
+    override fun onServiceConnected(){ live=this }
+    private val visualRevision=dev.arrow.phone.ScreenReadRevision()
+    override fun onAccessibilityEvent(event:AccessibilityEvent?) {
+        // No tree, text, content descriptions, or event history. Inside an approved
+        // one-shot window read, a changed-then-restored screen is still stale.
+        if(event==null || plan==null || paused)return
+        val transition=event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if(transition)windowRevision++
+        if(!inFlight && (transition || (event.eventType==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                event.packageName?.toString()==pkg)))deviceEngine.invalidateObservation()
+        if(!visualRevision.active(generation))return
+        if(!transition && event.eventType!=AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)return
+        if(!transition && event.packageName?.toString()!=pkg)return
+        visualRevision.changed(generation,event.windowId,transition)
+    }
+    private var readEpoch=0L
+    override fun onInterrupt(){ readEpoch++;end("Interrupted") }
+    override fun onUnbind(intent:Intent?):Boolean {
+        detach()
+        return super.onUnbind(intent)
+    }
+    override fun onDestroy(){ detach();super.onDestroy() }
+    private fun detach(){
+        readEpoch++
+        end("Service disconnected")
+        if(live===this)live=null
+    }
+    private fun filter(name:String){
+        val info=checkNotNull(serviceInfo)
+        info.packageNames=arrayOf(name)
+        serviceInfo=info
+    }
+    private fun end(reason:String){
+        stopNavigation()
+        deviceEngine.stop();engineProof=null
+        cancelDeviceOffer("Session stopped. Earlier actions are not undone.")
+        if(plan==null)return
+        val receipt = if(inFlight) " Result unverified; check the app before trying again." else ""
+        report="$reason · $count verified actions, $navigationCount observed navigation changes.$receipt"
+        stopTutor();marker.resetMotion();marker.clear();heading=null;assistOnly()
+        if(inFlight)LearnedRoutes.invalidate(this,pkg,plan!!)
+        routeClient?.cancel();routeClient=null;routeHistory.clear()
+        resultReceipt=null
+        plan=null
+        islandLease?.close();islandLease=null
+        generation++
+        paused=false
+        inFlight=false
+        pauseButton=null
+        main.removeCallbacksAndMessages(null)
+        panel?.let { runCatching { wm.removeViewImmediate(it) } }
+        panel=null
+        pkg=""
+        runCatching { filter(packageName) }
+    }
+    private fun guard(block:()->Unit){
+        try {
+            if(plan==null)return
+            if(now()>=deadline || !allowed())end("Session expired or access lost")
+            else block()
+        } catch (_:RuntimeException){end("Unable to continue safely")}
+    }
+    private fun watch() {
+        guard {
+            // While paused, do not request the accessibility tree, even for a focus check.
+            if(paused){main.postDelayed(::watch,400);return@guard}
+            if(navigation?.active()==false) {
+                if(inFlight){end("Planner access changed during verification; check the app");return@guard}
+                stopNavigation()
+                cancelDeviceOffer("Planner access changed")
+                discover("Planner access changed; review a new goal. ")
+            }
+            if(AgentScreen.focused(this,pkg)==null){
+                if(arrived || deadline-now()<170000){ end("Selected app unavailable");return@guard }
+            } else if(!arrived){
+                arrived=true
+                createPanel()
+                discover()
+            }
+            if(plan!=null)main.postDelayed(::watch,400)
+        }
+    }
+
+    private lateinit var body:LinearLayout
+    private fun createPanel(){
+        val root=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(10),dp(6),dp(10),dp(8))
+            background=GradientDrawable().apply{setColor(0xff131827.toInt());cornerRadius=dp(18).toFloat()}
+            filterTouchesWhenObscured=true
+        }
+        val params=WindowManager.LayoutParams(minOf(dp(334),resources.displayMetrics.widthPixels),-2,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.TRANSLUCENT)
+        params.gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        params.y=dp(6)
+        heading=TextView(this).apply {
+            text=if(automation!=null)"Arrow • Auto" else if(guideOnly)"Arrow • Guide" else "Arrow • Assist"
+            setTextColor(Color.WHITE)
+        }
+        root.addView(heading)
+        val header=LinearLayout(this)
+        fun slot()=LinearLayout.LayoutParams(0,-2,1f)
+        header.addView(button("Move"){
+            params.gravity=(if(params.gravity and Gravity.TOP == Gravity.TOP)Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL
+            wm.updateViewLayout(root,params)
+        },slot())
+        pauseButton=button("Pause"){togglePause()}
+        header.addView(pauseButton,slot())
+        header.addView(button("Stop"){ArrowIslandSessions.stopAll()},slot())
+        root.addView(header)
+        body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        root.addView(ScrollView(this).apply{addView(body)},-1,minOf(dp(174),resources.displayMetrics.heightPixels/3))
+        wm.addView(root,params)
+        panel=root
+    }
+    private fun togglePause(){
+        val run=plan ?: return
+        if(paused){
+            if(AgentScreen.focused(this,pkg)==null){end("Selected app unavailable");return}
+            paused=false
+            pauseButton?.text="Pause"
+            discover("Resumed from a fresh observation. ")
+        }else{
+            if(inFlight){end("Stopped during verification; check the app before retrying");return}
+            run.cancelReview()
+            stopNavigation()
+            cancelDeviceOffer("Paused before further action")
+            deviceEngine.invalidateObservation()
+            resultReceipt=null
+            assistOnly()
+            stopTutor();marker.resetMotion()
+            paused=true
+            pauseButton?.text="Resume"
+            page("Paused. No controls are read and no actions can run. Resume to rescan. Auto stays off.")
+        }
+    }
+    private fun button(label:String,click:()->Unit)=Button(this).apply {
+        text=label;isAllCaps=false;minHeight=dp(48);filterTouchesWhenObscured=true
+        setTextColor(if(label=="Stop")0xffffafa8.toInt() else 0xff94e5ff.toInt())
+        setBackgroundColor(Color.TRANSPARENT)
+        setOnClickListener { guard(click) }
+    }
+    private fun updateTaskPhase(value:String){
+        taskPhase=value
+        islandLease?.update(when(value){
+            "observing" -> ArrowIslandSessions.Phase.READING_SCREEN
+            "planning" -> ArrowIslandSessions.Phase.PLANNING
+            "executing" -> ArrowIslandSessions.Phase.EXECUTING
+            "verifying" -> ArrowIslandSessions.Phase.VERIFYING
+            "recovering" -> ArrowIslandSessions.Phase.RECOVERING
+            "paused" -> ArrowIslandSessions.Phase.PAUSED
+            "complete" -> ArrowIslandSessions.Phase.COMPLETE
+            else -> ArrowIslandSessions.Phase.WAITING_CONFIRMATION
+        })
+    }
+    private fun page(note:String,phase:ArrowIslandSessions.Phase=ArrowIslandSessions.Phase.WAITING_CONFIRMATION):Int {
+        val run=checkNotNull(plan)
+        updateTaskPhase(when {
+            paused -> "paused"
+            run.done -> "complete"
+            phase==ArrowIslandSessions.Phase.READING_SCREEN -> "observing"
+            phase==ArrowIslandSessions.Phase.PLANNING -> "planning"
+            phase==ArrowIslandSessions.Phase.VERIFYING -> "verifying"
+            phase==ArrowIslandSessions.Phase.EXECUTING -> "executing"
+            else -> "confirming"
+        })
+        val title=when {
+            paused -> "Paused"
+            run.done -> "Complete"
+            run.current==null -> "Discover"
+            else -> "Step "+(run.index+1)+"/"+run.steps.size
+        }
+        tutorVoice?.close();tutorVoice=null
+        routeClient?.cancel()
+        marker.clear()
+        body.removeAllViews()
+        (body.parent as ScrollView).scrollTo(0,0)
+        body.addView(TextView(this).apply {
+            text="$title · $pkg\n$note";textSize=14f;setTextColor(Color.WHITE)
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        })
+        return ++generation
+    }
+    private fun option(label:String,block:()->Unit){
+        val id=generation
+        body.addView(button(label){if(id==generation)block()},-1,-2)
+    }
+    private fun describe(step:AgentStep)=when(step.verb){
+        "tap" -> "Tap “"+step.label+"”"
+        "type" -> "Enter “"+step.text+"” in Search"
+        else -> "Scroll "+step.verb
+    }
+    private var tutoring=false
+    private var spokenHints=false
+    private var tutorVoice:AgentTutorVoice?=null
+    private fun stopTutor(){
+        tutoring=false
+        spokenHints=false
+        tutorVoice?.close()
+        tutorVoice=null
+    }
+
+    /** Visible Guide-only session; all updates stay on the device. A page change invalidates
+     * old buttons; re-scan on every selection even between scheduled observations. */
+    private fun exploreControls(){
+        val run=plan ?: return
+        if(!guideOnly || paused)return
+        stopTutor();run.cancelReview()
+        fun scope()=plan===run && guideOnly && !paused && now()<deadline && allowed()
+        // Guide-only reads never inspect the contents of editable fields.
+        fun read()=AgentScreen.scan({AgentScreen.focused(this,pkg)},pkg,
+            {AgentScreen.windowContext(this,pkg)},guideActive={scope()})
+        val first=read()
+        if(first==null || !AgentTutor.supported(first)){discover("Guide unavailable on this screen. ");return}
+        val tour=AgentControlTour(first,now())
+        var view=tour.read(first,now()) ?: return
+        var selection:AgentControlTour.Control?=null
+        var id=-1
+        fun current()=plan===run && guideOnly && !paused && id==generation
+        fun leave(){tour.stop();discover("Control tour ended. ")}
+        fun draw(note:String){
+            val choice=selection
+            id=page(note + (choice?.let { tour.explanation(it) } ?:
+                "Explore controls locally for up to 45 seconds. Choose a control to locate and explain it.")+
+                (if(view.keyboard)" Keyboard visible." else ""),ArrowIslandSessions.Phase.READING_SCREEN)
+            fun inspect(c:AgentControlTour.Control, language:String?=null){
+                if(!current())return
+                if(!tour.active(now())){leave();return}
+                val fresh=read()
+                val seen=tour.read(fresh,now())
+                if(fresh==null || seen==null){leave();return}
+                if(seen!=view || seen.controls.count { it==c }!=1){
+                    view=seen;selection=null;draw("Screen changed; choose again. ");return
+                }
+                val target=fresh.targets.indexOfFirst { it.label==c.label && c.verb in it.verbs &&
+                    fresh.nodes[it.index].box==c.box }
+                if(target<0){leave();return}
+                selection=c
+                draw("")
+                val overlay=panel?.display
+                val marked=id
+                if(overlay!=null){
+                    val outline=BluetoothObservationPolicy.Pixels(c.box.left,c.box.top,c.box.right,c.box.bottom)
+                    val cue=if(c.axis==Policy.CollectionAxis.HORIZONTAL && c.verb=="forward")"left"
+                        else if(c.axis==Policy.CollectionAxis.HORIZONTAL && c.verb=="backward")"right" else c.verb
+                    marker.show(this,overlay,outline,true,cue,fresh.window){
+                        current() && id==marked && tour.active(now()) && scope() && read()?.let{check->
+                            check.window==fresh.window && check.frame==fresh.frame && check.context==fresh.context &&
+                                check.nodes==fresh.nodes
+                        }==true
+                    }
+                }
+                if(language!=null){
+                    val captured=id
+                    tutorVoice=AgentTutorVoice(main).also { v ->
+                        v.speak(this,tour.explanation(c,language),language,{current() && id==captured}){
+                            if(current() && id==captured)draw("Offline voice unavailable. ")
+                        }
+                    }
+                }
+            }
+            if(choice==null){
+                if(view.controls.isEmpty())body.addView(TextView(this).apply {
+                    text="No unambiguous supported controls visible.";setTextColor(Color.WHITE)
+                })
+                view.controls.forEach { c -> option("Explain: "+c.label){inspect(c)} }
+            }else{
+                option("Point it out again"){inspect(choice)}
+                option("Listen in English"){inspect(choice,"en")}
+                option("हिंदी में सुनें"){inspect(choice,"hi")}
+                option("Other controls"){selection=null;draw("")}
+            }
+            option("End control tour"){leave()}
+        }
+        draw("")
+        fun poll(){
+            if(!current())return
+            guard {
+                if(!tour.active(now())){leave();return@guard}
+                val seen=tour.read(read(),now())
+                if(seen==null){leave();return@guard}
+                if(seen!=view){
+                    view=seen;selection=null;draw("Screen changed. ")
+                }
+                main.postDelayed({poll()},tour.nextPollMs)
+            }
+        }
+        main.postDelayed({poll()},tour.nextPollMs)
+    }
+
+    private fun liveHint(before:Policy.Page,proposal:AgentPlanner.Proposal){
+        val run=plan ?: return
+        if(!guideOnly || !tutoring || paused || !AgentTutor.supported(before) ||
+            !samePage(before) || !run.select(before,proposal,detours)){
+            stopTutor()
+            discover("Tutor stopped. Review the current screen. ")
+            return
+        }
+        val step=proposal.step
+        val watcher=AgentTutor(before,proposal,run.current,run.steps.getOrNull(run.index+1))
+        val hint=AgentTutor.hint(before,proposal)
+        val id=page("Live tutor · "+describe(step)+". "+hint+" Watching for your action for 25 seconds.",ArrowIslandSessions.Phase.READING_SCREEN)
+        val current={plan===run && id==generation && guideOnly && tutoring && !paused}
+        mark(before,proposal.index,id,step.verb)
+        option("Switch to Assist"){
+            stopTutor()
+            guideOnly=false
+            assistOnly()
+            discover("Assist enabled. Review each step before Arrow acts. ")
+        }
+        val feedback=TextView(this).apply {
+            setTextColor(Color.WHITE)
+            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        body.addView(feedback)
+        option("Why this step?"){
+            feedback.text=when {
+                !proposal.advances -> "This brings the requested control into view. The original step stays pending."
+                step.verb=="type" -> "The search field needs the exact words from your plan. I check the match locally."
+                step.verb=="tap" -> "This opens or selects the requested control. I check the resulting screen before continuing."
+                else -> "Scrolling reveals more of the list. I check whether its contents moved."
+            }
+        }
+        option("What comes next?"){
+            feedback.text=run.steps.getOrNull(run.index+(if(proposal.advances)1 else 0))?.let {
+                when(it.verb){
+                    "type" -> "Next, enter your planned search words."
+                    "tap" -> "Next, look for the planned button. I’ll highlight it when available."
+                    else -> "Next, scroll through the list."
+                }
+            } ?: "This is the final step. Check the result in the app."
+        }
+        option("End live hints"){stopTutor();discover()}
+        if(spokenHints){
+            tutorVoice=AgentTutorVoice(main).also{voice->
+                voice.speak(this,hint,"en",current){
+                    spokenHints=false
+                    body.addView(TextView(this).apply{text="Offline voice unavailable. Continuing visually.";setTextColor(Color.WHITE)})
+                }
+            }
+        }
+        fun tick(){
+            if(!current())return
+            guard {
+                val fresh=AgentScreen.scan(this,pkg)
+                when(val result=watcher.sample(fresh,now())){
+                    AgentTutor.Result.CORRECT_SEARCH -> {
+                        val message="Search text differs. Edit it to match the planned words. I’ll check again."
+                        if(feedback.text.toString()!=message)feedback.text=message
+                        main.postDelayed({tick()},500)
+                    }
+                    AgentTutor.Result.WAIT -> main.postDelayed({tick()},500)
+                    AgentTutor.Result.CLOSED,AgentTutor.Result.CHECK_DESTINATION -> {
+                        stopTutor()
+                        discover("Could not confirm your action. Check the destination first. ")
+                    }
+                    else -> {
+                        if(!run.consume(run.review(now()),now())){
+                            stopTutor();discover("Review needed. ");return@guard
+                        }
+                        if(result==AgentTutor.Result.NEXT_VISIBLE){
+                            navigationCount++;run.markNavigationOnlyGoal()
+                        } else count++
+                        run.observe(true,proposal.advances)
+                        detours=if(proposal.advances)0 else detours+1
+                        discover("Your step was observed. ")
+                    }
+                }
+            }
+        }
+        main.postDelayed({tick()},500)
+    }
+
+    private fun discover(note:String="",replanFrom:Policy.Page?=null){
+        val run=plan ?: return
+        run.cancelReview()
+        if (navigation != null) {
+            page("${navigationGoal ?: "Selected goal"} · $navigationProofs verified steps. Checking the next step. No new tap will run without approval.",
+                ArrowIslandSessions.Phase.PLANNING)
+            option("Cancel navigation"){stopNavigation();discover()}
+            return
+        }
+        updateTaskPhase("observing")
+        if(run.done){
+            stopTutor()
+            val saved=LearnedRoutes.record(this,pkg,run)
+            page("$count verified actions and $navigationCount observed navigation changes. Check the app for the final result. Tap Stop to close." + if(saved)" Learned the verified sequence without storing your words." else "")
+            resultReceipt?.let { receipt ->
+                if(now()-receipt.time in 0L..12_000L && windowRevision==receipt.epoch){
+                    option("Check if a visible result contains my search words (local, 4 seconds)"){
+                        resultReceipt=null
+                        if(now()-receipt.time !in 0L..12_000L || windowRevision!=receipt.epoch){
+                            page("The result-check window expired. No screen was read.");return@option
+                        }
+                        checkVisibleResult(run,receipt)
+                    }
+                }
+            }
+            val shape = run.verifiedShortcutShape()
+            val app = pkg
+            if(shape != null && app in shortcutApps) option("Save verified search pattern only"){
+                guard {
+                    if(plan!==run || paused || pkg!=app || AgentScreen.focused(this,app)==null)return@guard
+                    val version = appVersion(this,app) ?: return@guard
+                    if(shortcutPrefs(this).edit().putString(app,"$version:${System.currentTimeMillis()}:$shape").commit()){
+                        page("Search pattern saved on this phone. Search words were not stored. Return to Arrow to review it.")
+                    }else page("Could not save the search pattern.")
+                }
+            }
+            return
+        }
+        if(run.budgetExhausted){page("Session action limit reached. Stop and review a shorter task.");return}
+        val p=AgentScreen.scan(this,pkg)
+        if(p==null){
+            stopTutor()
+            assistOnly()
+            page("Screen unavailable or protected. Navigate manually or stop.")
+        } else {
+            if(p.context.multiWindow || p.nodes.any{it.kind==Policy.Role.DIALOG}){
+                assistOnly();stopTutor();page("Another window or dialog is present. Handle it yourself before rescanning.")
+                option("Rescan"){discover()};return
+            }
+            val step=run.current
+            if(step==null){
+                page(note+p.compactSummary()+". Choose a control for review. Search entry needs a plan.")
+                if (canNavigate()) option("AI navigation") {
+                    page("Choose a destination in this app.")
+                    DeviceBrain.goals.forEach { destination ->
+                        option(destination) { previewNavigation(destination) }
+                    }
+                    option("Cancel"){discover()}
+                }
+                p.targets.forEachIndexed { index,t ->
+                    for(verb in t.verbs)if(verb!="type"){
+                        val command=AgentStep(verb,if(verb=="tap")t.label else "","")
+                        option(describe(command)){review(p,index,command)}
+                    }
+                }
+            } else {
+                val decision=run.evaluate(p,detours)
+                val suggestion=decision.suggestion
+                if(tutoring){
+                    if(guideOnly && suggestion!=null && !run.alreadyMet(p)){
+                        liveHint(p,suggestion);return
+                    }
+                    stopTutor()
+                }
+                val auto=automation
+                if(auto!=null && auto.canReuse(p)){
+                    val revision=windowRevision
+                    val token=page("Already entered. Checking the same search field again without typing.")
+                    option("Switch to Assist"){assistOnly();discover()}
+                    main.postDelayed({guard {
+                        if(token!=generation || plan!==run || paused || automation!==auto)return@guard
+                        val fresh=AgentScreen.scan(this,pkg)
+                        if(revision==windowRevision && fresh!=null && auto.canReuse(fresh) && run.verifyExisting(p,fresh)){
+                            rememberEntry(run,fresh)
+                            detours=0
+                            routeHistory.clear()
+                            discover("Existing entry verified without typing. ")
+                        }else{
+                            assistOnly()
+                            discover("Search changed. Auto stopped. ")
+                        }
+                    }},600)
+                    return
+                }
+                if(auto!=null && suggestion!=null && auto.candidate(p,detours)==suggestion){
+                    if(run.select(p,suggestion,detours)){
+                        review(p,suggestion.index,suggestion.step,suggestion.advances,auto)
+                        return
+                    }
+                }
+                if(auto!=null && decision.block==AgentPlan.Block.NEEDS_NAVIGATION &&
+                    !run.alreadyMet(p) && !p.context.multiWindow && waitedAt!=run.index){
+                    waitedAt=run.index
+                    waitForControl(p,step)
+                    return
+                }
+                // A manual intervention, ambiguous result or scope change ends the grant.
+                assistOnly()
+                if(run.alreadyMet(p)){
+                    page(note+"The unique Search field already contains the requested words. Verify the current field instead of typing again.")
+                    option("Verify existing search entry"){
+                        val after=AgentScreen.scan(this,pkg)
+                        if(after!=null && run.verifyExisting(p,after)){rememberEntry(run,after);detours=0;discover("Existing search entry verified; no input was sent. ")}
+                        else discover("Could not confirm the same field. ")
+                    }
+                }else if(suggestion!=null){
+                    val reason=if(suggestion.advances)"" else "To reach "+describe(step)+", first try this on the current screen. "
+                    page(note+reason+describe(suggestion.step))
+                    if(guideOnly && AgentTutor.supported(p)){
+                        option("Start live tutor"){tutoring=true;spokenHints=false;liveHint(p,suggestion)}
+                        option("Tutor with offline spoken hints"){tutoring=true;spokenHints=true;liveHint(p,suggestion)}
+                    }
+                    option(if(suggestion.advances)"Review step" else "Review suggested navigation"){
+                        if(run.select(p,suggestion,detours))review(p,suggestion.index,suggestion.step,suggestion.advances)
+                        else discover("Proposal no longer available. ")
+                    }
+                }else{
+                    val icon=if(decision.block==AgentPlan.Block.NEEDS_NAVIGATION)AgentPlanner.searchIcon(p,step) else null
+                    if(icon==null)page(note+decision.notice+" Goal: "+describe(step))
+                    else {
+                        val hint=page("Possible Search icon from the app’s control ID. Check it yourself, then rescan. Arrow will not tap it.")
+                        markNode(p,icon,hint,"tap")
+                    }
+                    updateTaskPhase("recovering")
+                }
+                val client=routeClient
+                if(client!=null && client.remaining>0 && !guideOnly &&
+                    (decision.block==AgentPlan.Block.NEEDS_NAVIGATION || suggestion?.advances==false)){
+                    AgentRoute.build(p,step,detours,routeHistory)?.let { route ->
+                        if(replanFrom!=null && decision.block==AgentPlan.Block.NEEDS_NAVIGATION &&
+                            route.canContinue(replanFrom,p,routeHistory,detours)){
+                            requestRoute(client,route,p,run,true)
+                            return
+                        }
+                        option("Preview AI navigation"){requestRoute(client,route,p,run)}
+                    }
+                }
+                if(suggestion?.advances!=true && !run.alreadyMet(p))
+                    option("Wait up to 8s for the control"){waitForControl(p,step)}
+                if(step.verb=="tap" && suggestion?.advances!=true && Build.VERSION.SDK_INT>=34){
+                    option("Find text visually"){confirmVision(p,step)}
+                }
+            }
+        }
+        if(guideOnly && p!=null && AgentTutor.supported(p)){
+            option("Explore visible controls locally"){exploreControls()}
+        }
+        option("Rescan"){discover()}
+    }
+
+    private fun requestRoute(client:NavigationPlanner,route:AgentRoute,before:Policy.Page,run:AgentPlan,followUp:Boolean=false){
+        val revision=windowRevision
+        fun valid()=plan===run && !paused && !guideOnly && client===routeClient &&
+            revision==windowRevision && samePage(before)
+        fun send(){
+            if(!valid()){discover("Screen changed. ");return}
+            val pending=page("Planning step ${detours+1} of up to 3. No tap has been sent.")
+            option("Cancel request"){discover()}
+            main.postDelayed({if(generation==pending)guard{discover("Planner timeout. ")}},12000)
+            client.ask(route){choice->
+                if(generation!=pending)return@ask
+                guard {
+                    if(!valid() || choice==null){discover("No current suggestion. ");return@guard}
+                    page("Suggested detour: "+describe(choice.step)+". Check the app before proceeding.")
+                    option("Review AI suggestion"){
+                        if(!valid())discover("Target changed. ")
+                        else review(before,choice.index,choice.step,false,aiDetour=true)
+                    }
+                    option("Dismiss suggestion"){discover()}
+                }
+            }
+        }
+        if(followUp && !client.previewEveryRequest){send();return}
+        val preview=page("Send this navigation request to "+client.provider+" via "+client.endpoint+"?\n"+route.prompt)
+        option("Send once"){send()}
+        option("Cancel"){discover()}
+        main.postDelayed({if(generation==preview)guard{discover("Request expired. ")}},12000)
+    }
+
+    private fun waitForControl(before:Policy.Page,step:AgentStep){
+        val run=plan ?: return
+        if(paused || run.current!=step)return
+        val start=now()
+        val initial=AgentScreen.scan(this,pkg)
+        if(initial==null || before.pkg!=initial.pkg || before.window!=initial.window || before.frame!=initial.frame){
+            assistOnly();discover("Selected window changed. ");return
+        }
+        val watch=AgentReadWait(initial,step,start)
+        val message=if(automation!=null)"Auto is waiting up to 8 seconds for the reviewed control. If found, a new countdown starts. Stop or pause anytime."
+            else "Watching locally for the control for up to 8 seconds. No action, screenshot, or upload. Stop or Pause at any time."
+        val id=page(message,
+            ArrowIslandSessions.Phase.READING_SCREEN)
+        option("Cancel wait"){assistOnly();discover("Read-only wait canceled. ")}
+        fun poll(){
+            if(id!=generation || paused || plan!==run || run.current!=step)return
+            guard {
+                val nowAt=now()
+                val state=if(nowAt-start>=8000L)AgentReadWait.Result.CLOSED
+                    else watch.next(AgentScreen.scan(this,pkg),now())
+                when(state){
+                    AgentReadWait.Result.FOUND->discover("Control verified in two fresh scans. No action was sent. ")
+                    AgentReadWait.Result.WAITING->main.postDelayed({poll()},750L)
+                    AgentReadWait.Result.CLOSED->{
+                        assistOnly()
+                        page("Wait ended; no control verified. Nothing was sent.")
+                        option("Rescan"){discover()}
+                    }
+                }
+            }
+        }
+        main.postDelayed({poll()},100L)
+    }
+
+    private fun confirmVision(before:Policy.Page,step:AgentStep){
+        val observation=DeviceScreenObservation.fromPage(before)
+        val scope=deviceEngine.session()
+        if(observation==null || scope==null){page("Local visual context unavailable on this screen.");option("Rescan"){discover()};return}
+        val id=page("Read one image of this app window to locate “"+step.label+"”? Check for private content first. Local text and icon recognition. No save, upload or tap.")
+        option("Read this window once"){
+            if(Build.VERSION.SDK_INT<34 || !samePage(before)){discover("Screen changed. ");return@option}
+            val requestGeneration=page("Looking for the text or a supported icon on this phone…",ArrowIslandSessions.Phase.READING_SCREEN)
+            visualRevision.begin(requestGeneration,before.window)
+            val request=DeviceVisualRequest(scope,observation.id,pkg)
+            fun stillCurrent()=generation==requestGeneration && visualRevision.fresh(requestGeneration) &&
+                !paused && allowed() && now()<deadline && samePage(before)
+            fun finish(result:DeviceVisualResult){
+                if(generation!=requestGeneration)return
+                guard {
+                    val fresh=stillCurrent()
+                    val candidate=result.candidates.singleOrNull()
+                    val markerId=page(if(!fresh)"Screen changed. Result discarded."
+                        else if(candidate!=null)result.reason+" If you confirm it visually, perform the step yourself and rescan."
+                        else result.reason)
+                    if(fresh && candidate!=null && candidate.packageName==pkg &&
+                        candidate.windowId==before.window && candidate.actions.isEmpty()){
+                        val display=panel?.display
+                        val box=candidate.bounds
+                        val frame=before.frame
+                        if(display!=null && box.valid && box.left>=frame.left && box.top>=frame.top &&
+                            box.right<=frame.right && box.bottom<=frame.bottom){
+                            visualRevision.begin(markerId,before.window)
+                            marker.show(this,display,BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom),true){
+                                markerId==generation && visualRevision.fresh(markerId) && !paused && allowed() && samePage(before)
+                            }
+                        }
+                    }
+                    option("Rescan"){discover()}
+                }
+            }
+            option("Cancel visual lookup"){discover()}
+            main.postDelayed({finish(DeviceVisualResult(DeviceStatus.TIMEOUT,observation.id,"Visual lookup timed out."))},10000)
+            deviceEngine.captureVisualContext(request,observation,step.label,::stillCurrent,::finish)
+        }
+        option("Cancel"){discover()}
+        main.postDelayed({if(id==generation)guard {discover("Visual approval expired. ")}},12000)
+    }
+
+    private fun samePage(before:Policy.Page):Boolean {
+        val fresh=AgentScreen.scan(this,pkg) ?: return false
+        return before.window==fresh.window && before.frame==fresh.frame && before.context==fresh.context && before.nodes==fresh.nodes &&
+            fresh.time-before.time in 0L..29999L
+    }
+    // Guide never dispatches Android input. The manual observation is checked using
+    // exactly the same result predicate as a user-approved Assist action.
+    private fun guide(before:Policy.Page,index:Int,step:AgentStep,advance:Boolean){
+        val run=plan ?: return
+        val target=before.targets.getOrNull(index) ?: return
+        val node=before.nodes.getOrNull(target.index) ?: return
+        if(!samePage(before)){discover("Screen changed. ");return}
+        val region=AgentGuidePosition.describe(node.box,before.frame)
+        val instruction=if(step.verb=="tap" && !step.label.equals(target.label,ignoreCase=true))
+            describe(step)+" (the control is labelled “"+target.label+"”)" else describe(step)
+        val id=page("On the app's "+region+", "+instruction+". Do it yourself, then check the result. Arrow will not act.")
+        mark(before,index,id,step.verb)
+        // Render a position-only map inside Arrow's existing panel. It contains no
+        // screen pixels or labels, never receives a touch and does not cover the target.
+        body.addView(object:View(this){
+            private val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas:android.graphics.Canvas){
+                super.onDraw(canvas)
+                val frame=before.frame
+                val w=frame.right.toFloat()-frame.left; val h=frame.bottom.toFloat()-frame.top
+                if(w<=0 || h<=0 || width<=0 || height<=0)return
+                val inset=dp(4).toFloat()
+                val scale=minOf((width-2*inset)/w,(height-2*inset)/h)
+                if(scale<=0)return
+                val l=(width-scale*w)/2f; val t=(height-scale*h)/2f
+                paint.style=android.graphics.Paint.Style.STROKE
+                paint.strokeWidth=dp(1).toFloat();paint.color=Color.LTGRAY
+                canvas.drawRect(l,t,l+w*scale,t+h*scale,paint)
+                val b=node.box
+                val x1=l+(b.left-frame.left)*scale; val y1=t+(b.top-frame.top)*scale
+                val x2=l+(b.right-frame.left)*scale; val y2=t+(b.bottom-frame.top)*scale
+                paint.strokeWidth=dp(3).toFloat();paint.color=0xff94e5ff.toInt()
+                canvas.drawRect(x1,y1,x2,y2,paint)
+            }
+        }.apply{contentDescription="Position of the control: "+region;isClickable=false},-1,dp(62))
+        option("Verify my action"){
+            if(paused || !guideOnly || now()-before.time !in 0L..29999L){
+                discover("Guide expired. ");return@option
+            }
+            val ticket=run.review(now())
+            if(!run.consume(ticket,now())){discover("Guide expired. ");return@option}
+            inFlight=true
+            val proof=AgentActionProof(before,index,step,now(),!advance && step.verb=="tap",run.current,
+                if(advance)run.steps.getOrNull(run.index+1) else null)
+            val verification=page("Checking your action…",ArrowIslandSessions.Phase.READING_SCREEN)
+            verify(proof,run,verification,advance)
+        }
+        option("Cancel guidance"){discover()}
+        main.postDelayed({if(id==generation)guard {discover("Guide expired. ")}},12000)
+    }
+    private fun review(before:Policy.Page,index:Int,step:AgentStep,advance:Boolean=true,auto:AgentAutomation?=null,aiDetour:Boolean=false){
+        val run=plan ?: return
+        if(paused)return
+        if(guideOnly){guide(before,index,step,advance);return}
+        val at=now()
+        val originalWindowRevision=windowRevision
+        val ticket=run.review(at)
+        val target=before.targets.getOrNull(index) ?: return
+        val engineReview=if(auto==null)deviceEngine.stage(before,index,step) else null
+        val instruction=if(step.verb=="tap" && !step.label.equals(target.label,ignoreCase=true))
+            describe(step)+" (the control is labelled “"+target.label+"”)" else describe(step)
+        val id=page(if(auto==null)instruction+"? Check the app behind this panel. Approval expires in 12 seconds."
+            else "Auto in 2 seconds · "+instruction+". Pause or switch to Assist to cancel.")
+        mark(before,index,id,step.verb)
+        fun execute(replan:Boolean=false){
+            if(generation!=id || paused || run!==plan || inFlight)return
+            if(auto!=null && (auto!==automation || originalWindowRevision!=windowRevision ||
+                now()-at !in 2000L..4000L || !samePage(before) ||
+                auto.candidate(before,detours)!=AgentPlanner.Proposal(index,step,advance))){
+                assistOnly()
+                discover("Auto cancelled. Review the current screen. ")
+                return
+            }
+            if(originalWindowRevision!=windowRevision){discover("Window changed during review. ");return}
+            if(!run.consume(ticket,now())){discover("Expired. ");return}
+            val verification=page("Checking the result…",ArrowIslandSessions.Phase.EXECUTING)
+            val proof=AgentActionProof(before,index,step,now(),!advance && !aiDetour && step.verb=="tap",run.current,
+                if(advance)run.steps.getOrNull(run.index+1) else null)
+            fun reviewed():Boolean {
+                val current=now()
+                return !guideOnly && !paused && current<deadline && current-at in 0L until 12000L &&
+                    generation==verification && originalWindowRevision==windowRevision && allowed() &&
+                    plan===run && panel?.isShown==true &&
+                    before.resolveLabel(step.verb,step.label)==index
+            }
+            // Existing narrowly scoped Auto search/scroll path is preserved unchanged.
+            // Every new Assist device-engine action requires the actual native approval.
+            val accepted=if(auto!=null)AgentScreen.perform({AgentScreen.focused(this,pkg)},before,index,step,{AgentScreen.windowContext(this,pkg)}){
+                val valid=reviewed()
+                if(valid){inFlight=true;if(aiDetour){routeHistory.add(step.label);run.markNavigationOnlyGoal()}}
+                valid
+            }else if(engineReview!=null){
+                val started=now()
+                // The engine repeats both scope and fresh target checks before its one native dispatch.
+                val result=deviceEngine.nativeReviewAccepted(engineReview,::reviewed)
+                if(result.executed || result.status==DeviceStatus.FAILED){
+                    // A false/exceptional Android acknowledgment may still have changed the app.
+                    inFlight=true;engineProof=engineReview;engineProofStarted=started
+                    if(aiDetour){routeHistory.add(step.label);run.markNavigationOnlyGoal()}
+                }
+                result.status==DeviceStatus.EXECUTED_UNVERIFIED || result.status==DeviceStatus.VERIFIED
+            }else false
+            if(!accepted && !inFlight){
+                assistOnly()
+                run.observe(false,false)
+                page("No action was sent because the reviewed screen or target changed.")
+                option("Rescan"){discover()}
+            }else if(!accepted){
+                end("Android did not acknowledge this action")
+            }else verify(proof,run,verification,advance,if(replan && aiDetour)before else null)
+        }
+        if(auto!=null){
+            option("Switch to Assist"){assistOnly();discover("Auto off. ")}
+            main.postDelayed({if(generation==id)guard {execute()}},2000L)
+            return
+        }
+        if(engineReview==null){
+            option("Rescan · control unavailable to Device Engine"){discover()}
+            return
+        }
+        option("Approve once"){execute()}
+        if(aiDetour && detours<2 && (routeClient?.remaining?:0)>0){
+            option("Approve + send next screen’s allowed navigation labels once to the same relay if still stuck"){execute(true)}
+        }
+        option("Cancel"){discover()}
+        main.postDelayed({if(id==generation)guard {discover("Approval expired. ")}},12000)
+    }
+    private fun verify(proof:AgentActionProof,run:AgentPlan,verification:Int,advance:Boolean,replanFrom:Policy.Page?=null){
+        if(plan===run && !paused && generation==verification && inFlight)updateTaskPhase("verifying")
+        main.postDelayed({guard {
+            if(plan!==run || paused || generation!=verification || !inFlight)return@guard
+            val after=AgentScreen.scan(this,pkg)
+            val engineEvidence=engineProof?.let { review ->
+                deviceEngine.verify(review,after?.let(DeviceScreenObservation::fromPage),true,engineProofStarted)
+            }
+            if(engineEvidence?.status in setOf(DeviceStatus.CANCELLED,DeviceStatus.BLOCKED,
+                    DeviceStatus.STALE_OBSERVATION,DeviceStatus.APP_CHANGED,DeviceStatus.TIMEOUT)){
+                end("Device evidence unavailable; check the app before trying again");return@guard
+            }
+            when(val result=proof.sample(after,now())){
+                AgentActionProof.Result.WAIT -> verify(proof,run,verification,advance,replanFrom)
+                AgentActionProof.Result.UNRESOLVED -> end("Could not verify the result")
+                AgentActionProof.Result.VERIFIED, AgentActionProof.Result.NAVIGATION_CHANGE -> {
+                    val observedOnly=result==AgentActionProof.Result.NAVIGATION_CHANGE
+                    inFlight=false
+                    engineProof=null
+                    if(observedOnly) {
+                        navigationCount++
+                        assistOnly()
+                        // A different layout alone is not a completed goal. Don't
+                        // advertise success, learn it or move to another app action.
+                        if(advance && run.current!=null && run.index+1==run.steps.size){
+                            run.observe(false)
+                            LearnedRoutes.invalidate(this,pkg,run)
+                            end("The screen changed, but the requested destination was not verified. Check the app")
+                            return@guard
+                        }
+                        if(advance)run.markNavigationOnlyGoal()
+                    } else count++
+                    run.observe(true,advance)
+                    if(advance && !observedOnly && after!=null)rememberEntry(run,after)
+                    if(proof.exposedSearchEntry && after!=null)run.observedSearchEntry(after)
+                    if(advance)routeHistory.clear()
+                    detours=if(advance)0 else detours+1
+                    // A detailed low-level receipt does not override AgentActionProof's stricter goal predicate.
+                    val nativeNote=if(engineEvidence?.verified==true) "Device evidence verified. " else ""
+                    discover(if(observedOnly && advance && run.current!=null)
+                        "Next requested control appeared; review it before continuing. "
+                        else if(observedOnly)"Screen changed; check the destination. "
+                        else nativeNote+"Screen result verified. ",if(observedOnly)null else replanFrom)
+                }
+            }
+        }},500)
+    }
+
+    private fun checkVisibleResult(run:AgentPlan,receipt:SearchReceipt){
+        val check=AgentSearchResultCheck(pkg,receipt.window,receipt.frame,run.steps.last().text,now())
+        val token=page("Checking locally for a result containing your words. No taps, uploads or stored titles.")
+        fun tick(){
+            guard {
+                if(plan!==run || paused || token!=generation || panel?.isShown!=true)return@guard
+                if(windowRevision!=receipt.epoch){page("The app window changed; search results were not verified.");return@guard}
+                val observed=AgentScreen.scan({AgentScreen.focused(this,pkg)?.takeIf{it.windowId==receipt.window}},
+                    pkg,{AgentScreen.windowContext(this,pkg)?.takeUnless{it.multiWindow}})
+                when(check.sample(observed,now())){
+                    AgentSearchResultCheck.Result.WAIT -> main.postDelayed({tick()},420)
+                    AgentSearchResultCheck.Result.UNVERIFIED -> page("Search entry was verified. No matching result list could be verified.")
+                    AgentSearchResultCheck.Result.MATCH -> page("Verified locally: a visible result contains your search words. No result was opened.")
+                }
+            }
+        }
+        main.postDelayed({tick()},240)
+    }
+
+    /** Only reachable after a separate, visible, local read approval from Buddy. */
+    internal class ChannelReview(
+        private val owner: PhoneAgentService,
+        private val match: AgentChannel,
+        private val epoch: Long,
+        private val generation: Int
+    ) {
+        private val pkg = AgentBuddyProof.packageName
+        val name get() = match.name
+        val stage get() = match.stage
+        fun nextReview(): ChannelReview? = match.next?.let { ChannelReview(owner,it,epoch,generation) }
+        private var acceptedAt: Long? = null
+
+        private fun current() = live === owner && owner.readEpoch == epoch &&
+            owner.generation == generation && owner.plan == null && canCheckYouTube() &&
+            buddyForegroundWindow(pkg) == match.before.window
+
+        fun approve(visible: java.util.function.BooleanSupplier): Boolean = runCatching {
+            if (!visible.asBoolean || !current() || !match.claim(owner.now())) return false
+            val step = AgentStep("tap", match.actionLabel, "")
+            val success = AgentScreen.perform({ AgentScreen.focused(owner,pkg) },match.before,
+                match.index,step,{ AgentScreen.windowContext(owner,pkg) }) {
+                visible.asBoolean && current() && owner.now()-match.before.time in 650L..11_999L
+            }
+            if (success) acceptedAt = owner.now()
+            success
+        }.getOrDefault(false)
+
+        fun verified(): Boolean = runCatching {
+            val start = acceptedAt ?: return false
+            if (owner.now()-start !in 0L..4_000L || !current()) return false
+            val page = AgentScreen.scan(owner,pkg) ?: return false
+            current() && match.verified(page,owner.now())
+        }.getOrDefault(false)
+    }
+
+    // Native planner access is narrower than the scope of a manual/Guide device session.
+    private fun assistDiscoveryActive() = live===this && plan?.steps?.isEmpty()==true && arrived &&
+        !guideOnly && !paused && automation==null && now()<deadline && allowed() &&
+        panel?.isShown==true && deviceEngine.active()
+
+    private fun canNavigate() = assistDiscoveryActive() && !inFlight && navigation==null &&
+        pendingDeviceOffer==null && PhonePlanning.selectedModel()!=null
+
+    private fun previewNavigation(destination: String) {
+        if (!canNavigate() || destination !in DeviceBrain.goals) return
+        val selection = PhonePlanning.selection() ?: return
+        val shown = now()
+        val id = page("Find $destination with ChatGPT (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Each tap needs approval.")
+        option("Allow this goal"){
+            if(now()-shown !in 0L until 12_000L) discover("Consent expired. ")
+            else startNavigation(destination,selection)
+        }
+        option("Cancel"){discover()}
+        main.postDelayed({if (id == generation) guard { discover("Consent expired. ") }},12000)
+    }
+
+    private fun startNavigation(destination: String, selection: PhonePlanning.NavigationSelection) {
+        if (!canNavigate()) { discover("Navigation unavailable. "); return }
+        val session = deviceEngine.session() ?: return
+        val until = minOf(deadline,now()+90_000L)
+        lateinit var brain: AgentBrain
+        fun current() = navigation === brain && brain.active() && now()<until &&
+            deviceEngine.session()==session && assistDiscoveryActive()
+        val exchange = NavigationExchange(::now, { Looper.myLooper()==Looper.getMainLooper() }, main::post)
+        val adapter = DeviceBrain(session,pkg,destination,
+            read = { exchange.await(3_000,::current) { _,answer -> answer(readDiscoveryObservation()) } },
+            review = { request -> exchange.await(21_000,::current) { waiting,answer ->
+                if (!offerDeviceAction(request, { answer(it) }, { waiting() && current() })) answer(null)
+            } })
+        brain = PhonePlanning.brain(adapter,selection) ?: run {
+            exchange.close();discover("Model or account changed. Review a new goal. ");return
+        }
+        navigationGoal = destination
+        navigationProofs = 0
+        navigationExchange = exchange
+        navigation = brain
+        discover()
+        fun finish(message: String) {
+            if (navigation !== brain) return
+            stopNavigation()
+            if (inFlight) { end("Navigation ended during verification");return }
+            cancelDeviceOffer("Navigation ended")
+            if (plan!=null && !paused) guard { discover(message+" ") }
+        }
+        main.postDelayed({finish("Navigation timed out.")}, until-now())
+        kotlin.concurrent.thread(name="Arrow device planner",isDaemon=true) {
+            val result = brain.turn(adapter.goal)
+            main.post {
+                finish(when (result) {
+                    AgentBrain.Result.COMPLETE -> if (current()) "$destination verified."
+                        else "Goal ended or access changed. Check the current screen."
+                    AgentBrain.Result.CANCELLED -> "Navigation cancelled."
+                    AgentBrain.Result.CLARIFY -> "No clear route. Choose a control."
+                    AgentBrain.Result.LIMIT -> "Navigation limit reached."
+                    else -> "Could not verify $destination. Check the app."
+                })
+            }
+        }
+    }
+
+    private fun readDiscoveryObservation(): Pair<String,DeviceObservation>? {
+        if(Looper.myLooper()!=Looper.getMainLooper() || !assistDiscoveryActive() ||
+            inFlight || pendingDeviceOffer!=null)return null
+        val session=deviceEngine.session() ?: return null
+        val snapshot=deviceEngine.observe() ?: return null
+        return session to snapshot
+    }
+
+    /** Native Brain seam for the visible, user-selected Assist discovery session only.
+     * Native review is rendered in the existing panel. No provider or JS can approve it. */
+    private fun offerDeviceAction(request:DeviceActionRequest,done:(DeviceActionResult)->Unit,stillActive:()->Boolean={true}):Boolean {
+        val run=plan ?: return false
+        if(!assistDiscoveryActive() || inFlight || pendingDeviceOffer!=null || !stillActive())return false
+        if(request.type !in setOf(DeviceActionType.TAP,DeviceActionType.TYPE_TEXT,DeviceActionType.SCROLL_FORWARD,
+                DeviceActionType.SCROLL_BACKWARD,DeviceActionType.SCROLL_LEFT,DeviceActionType.SCROLL_RIGHT,
+                DeviceActionType.PLAY_MEDIA,DeviceActionType.PAUSE_MEDIA,DeviceActionType.BACK,
+                DeviceActionType.DISMISS_KEYBOARD))return false
+        val review=deviceEngine.stage(request) ?: return false
+        val element=review.before.elements.singleOrNull{it.id==request.targetElementId}
+        if(request.targetElementId!=null && element==null)return false
+        val target=element?.let{it.label.ifBlank {it.role}} ?: "current app"
+        val text=request.arguments["text"]?.let{" · enter “"+it+"”"}.orEmpty()
+        val objective=navigationGoal?.let{"Goal: $it · $navigationProofs verified steps.\n"}.orEmpty()
+        val id=page(objective+"Review "+request.type.name.lowercase(java.util.Locale.ROOT)+" · "+target+text+". Approve only this action.")
+        pendingDeviceOffer=request;deviceOfferCallback=done;deviceOfferDispatched=false
+        option("Approve device action once"){
+            if(id!=generation || pendingDeviceOffer!==request)return@option
+            val verification=page("Checking the reviewed action…",ArrowIslandSessions.Phase.EXECUTING)
+            val started=now()
+            fun valid()=stillActive() && pendingDeviceOffer===request && plan===run && !paused && !guideOnly &&
+                panel?.isShown==true && generation==verification && now()<deadline && allowed()
+            val dispatched=deviceEngine.nativeReviewAccepted(review,::valid)
+            deviceOfferDispatched=dispatched.executed
+            if(dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED){finishDeviceOffer(dispatched);discover(dispatched.reason+" ");return@option}
+            inFlight=true
+            updateTaskPhase("verifying")
+            val poll=deviceEngine.poll(review,started)
+            fun tick(){
+                if(pendingDeviceOffer!==request)return
+                if(!valid() || !inFlight){
+                    // Input may already have been dispatched. End this session, without retrying.
+                    end("Navigation interrupted during verification")
+                    return
+                }
+                val result=poll.sample(deviceEngine.observe(),now())
+                if(result==null)main.postDelayed({guard {tick()}},400)
+                else {
+                    inFlight=false
+                    if(result.status==DeviceStatus.VERIFIED && result.executed && result.verified) {
+                        count++
+                        if(navigation!=null) navigationProofs++
+                    }
+                    finishDeviceOffer(result);discover(result.reason+" ")
+                }
+            }
+            main.postDelayed({guard{tick()}},400)
+        }
+        option("Cancel device action"){cancelDeviceOffer("Review cancelled");discover()}
+        main.postDelayed({if(generation==id && pendingDeviceOffer===request){cancelDeviceOffer("Review expired");discover()}},12000)
+        return true
+    }
+
+    companion object {
+        private var live:PhoneAgentService?=null
+        private var report=""
+        private val shortcutApps=LearnedRoutes.apps
+        private fun shortcutPrefs(c:Context)=c.getSharedPreferences("arrow_verified_shapes",Context.MODE_PRIVATE)
+        private fun appVersion(c:Context,pkg:String)=runCatching {
+            c.packageManager.getPackageInfo(pkg,0).longVersionCode
+        }.getOrNull()
+        fun verifiedShortcut(c:Context,pkg:String):String? {
+            if(pkg !in shortcutApps)return null
+            val version=appVersion(c,pkg) ?: return null
+            val raw=shortcutPrefs(c).getString(pkg,null) ?: return null
+            return AgentShortcutProof.fromRecord(raw, version, System.currentTimeMillis())
+        }
+        fun forgetVerifiedShortcut(c:Context,pkg:String):Boolean =
+            pkg in shortcutApps && shortcutPrefs(c).edit().remove(pkg).commit()
+
+        fun available(c:Context)=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
+        // In-process native API; no screen tree, coordinates or approval tokens exported through Expo.
+        @JvmStatic fun proposeNavigation(phrase: String): Boolean {
+            val service = live ?: return false
+            val destination = DeviceBrain.spoken(phrase) ?: return false
+            if (Looper.myLooper()!=Looper.getMainLooper() || !service.canNavigate()) return false
+            service.guard { service.previewNavigation(destination) }
+            return true
+        }
+
+        // A native goal owns its observation handles and review slot for its lifetime.
+        // Another native caller must not replace an observation or present a competing card.
+        internal fun deviceEngineObservation():Pair<String,DeviceObservation>? {
+            if(Looper.myLooper()!=Looper.getMainLooper())return null
+            return live?.takeIf { it.navigation==null }?.readDiscoveryObservation()
+        }
+        internal fun offerDeviceEngineAction(request:DeviceActionRequest,done:(DeviceActionResult)->Unit):Boolean {
+            if(Looper.myLooper()!=Looper.getMainLooper())return false
+            return live?.takeIf { it.navigation==null }?.offerDeviceAction(request,done)==true
+        }
+        internal fun deviceEngineCapabilities(c:Context):List<DeviceCapability> =
+            live?.deviceEngine?.capabilities() ?: listOf(DeviceCapability("semantic_observation",false,"Enable and start a selected-app Phone Agent session"))
+
+        // Session opt-in only. No event filter changes, plans or raw data returned.
+        // One metadata-only sample for the explicit Buddy launch check. This exposes
+        // neither a package inventory nor screen contents; caller only tests the
+        // expected package for the current reviewed intent. Do not widen read leases.
+        @JvmStatic fun buddyForegroundWindow(pkg:String):Int {
+            val service=live ?: return -1
+            if(Build.VERSION.SDK_INT<33 || Looper.myLooper()!=Looper.getMainLooper() ||
+                service.plan!=null || !Policy.allowedPackage(pkg))return -1
+            return runCatching {
+                if(!service.allowed())return -1
+                service.clearCache()
+                val root=AgentScreen.focused(service,pkg) ?: return -1
+                val id=root.windowId.takeIf { it>=0 } ?: return -1
+                val context=AgentScreen.windowContext(service,pkg) ?: return -1
+                if(context.multiWindow || context.keyboardVisible ||
+                    AgentScreen.focused(service,pkg)?.windowId!=id)return -1
+                id
+            }.getOrDefault(-1)
+        }
+        // Created only during an approved sequence. Keep a local witness for the
+        // same app and window, and never return screen contents to the planner.
+        @JvmStatic fun routeResultProbe(pkg:String,query:String,window:Int):java.util.function.BooleanSupplier? {
+            val service=live ?: return null
+            if(pkg !in AgentSearchResultCheck.supported || !Policy.permittedQuery(query) ||
+                window<0 || buddyForegroundWindow(pkg)!=window)return null
+            val epoch=service.readEpoch
+            val start=service.now()
+            var proof:AgentSearchResultCheck?=null
+            return java.util.function.BooleanSupplier {
+                runCatching {
+                    if(live!==service || epoch!=service.readEpoch || service.now()-start !in 1..4000 ||
+                        buddyForegroundWindow(pkg)!=window)return@runCatching false
+                    val page=AgentScreen.scan({AgentScreen.focused(service,pkg)?.takeIf{it.windowId==window}},
+                        pkg,{AgentScreen.windowContext(service,pkg)?.takeUnless{it.multiWindow||it.keyboardVisible}})
+                        ?: return@runCatching false
+                    val check=proof ?: AgentSearchResultCheck(pkg,window,page.frame,query,start).also{proof=it}
+                    check.sample(page,service.now())==AgentSearchResultCheck.Result.MATCH &&
+                        live===service && epoch==service.readEpoch && buddyForegroundWindow(pkg)==window
+                }.getOrDefault(false)
+            }
+        }
+        /** Metadata only, for a short user-staged Android system PiP handoff. Never
+         * infers the video subject, reads node text, takes a screenshot or injects a surface.
+         * Unknown/private layouts, keyboards, dialogs and other windows reject the handoff. */
+        @JvmStatic fun buddyPipWatchWindow(ownPipWindow: Int): Int = runCatching {
+            val owner=live ?: return -1
+            val pkg=AgentBuddyProof.packageName
+            if(Build.VERSION.SDK_INT<34 || Looper.myLooper()!=Looper.getMainLooper() ||
+                owner.plan!=null || !owner.allowed() || !WakeService.videoTopicsEnabled()) return -1
+            owner.clearCache()
+            val root=AgentScreen.focused(owner,pkg) ?: return -1
+            val win=root.window ?: return -1
+            val windows=owner.windows.filter { it.displayId==Display.DEFAULT_DISPLAY }
+            if(windows.isEmpty() || windows.size>30 || windows.none{it.id==win.id} ||
+                windows.any{ other ->
+                    other.id!=win.id && when(other.type){
+                        android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION ->
+                            !(other.isInPictureInPictureMode && ownPipWindow>=0 && other.id==ownPipWindow)
+                        android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD -> true
+                        else -> other.isActive || other.isFocused
+                    }
+                }) return -1
+            // Reject obscuring same-window forms or sensitive nodes without looking at their contents.
+            val scanStarted=SystemClock.elapsedRealtime()
+            var player=false; var metadata=false
+            val visited=java.util.HashSet<android.view.accessibility.AccessibilityNodeInfo>()
+            val q=java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>();q.add(root)
+            while(q.isNotEmpty()){
+                val n=q.removeFirst()
+                if(!visited.add(n) || visited.size>240 || n.windowId!=win.id || SystemClock.elapsedRealtime()-scanStarted>350L) return -1
+                if(!n.isVisibleToUser)continue
+                if(n.packageName?.toString()!=pkg || n.isPassword || n.isEditable || n.isAccessibilityDataSensitive) return -1
+                val id=n.viewIdResourceName ?: ""
+                if(id=="$pkg:id/player_view" || id=="$pkg:id/watch_player" || id=="$pkg:id/player_container")player=true
+                if(id=="$pkg:id/watch_metadata" || id=="$pkg:id/watch_title" || id=="$pkg:id/player_title")metadata=true
+                if(id.contains("sign_in",true) || id.contains("purchase",true) || id.contains("payment",true) ||
+                    id.contains("dialog",true) || id.contains("checkout",true) || id.contains("credit_card",true))return -1
+                val count=n.childCount
+                if(count>80 || q.size+visited.size+count>240)return -1
+                for(i in 0 until count){ val child=n.getChild(i) ?: return -1; q.add(child) }
+            }
+            if(player && metadata && live===owner && AgentScreen.focused(owner,pkg)?.windowId==win.id)win.id else -1
+        }.getOrDefault(-1)
+
+        @JvmStatic fun buddyVideoTopic():String? = runCatching {
+            val owner=live ?: return null
+            val pkg=AgentBuddyProof.packageName
+            if(!WakeService.videoTopicsEnabled() || !canCheckYouTube())return null
+            val window=buddyForegroundWindow(pkg)
+            if(window<0)return null
+            val epoch=owner.readEpoch
+            val root=AgentScreen.focused(owner,pkg) ?: return null
+            fun visible(id:String,parent:android.view.accessibility.AccessibilityNodeInfo=root)=parent.findAccessibilityNodeInfosByViewId("$pkg:id/$id").filter {
+                it.isVisibleToUser && it.windowId==window && it.packageName?.toString()==pkg &&
+                    !it.isPassword && !it.isEditable && (Build.VERSION.SDK_INT<34 || !it.isAccessibilityDataSensitive)
+            }
+            val titles=visible("player_title")+visible("watch_title")+
+                visible("watch_metadata").flatMap { visible("video_title",it)+visible("title",it) }
+            val title=titles.mapNotNull { it.text?.toString()?.trim() }.distinct().singleOrNull() ?: return null
+            if(live!==owner || buddyForegroundWindow(pkg)!=window || owner.readEpoch!=epoch ||
+                !WakeService.videoTopicsEnabled())return null
+            BuddyScene.title(title)
+        }.getOrNull()
+
+        @JvmStatic fun canCheckYouTube(): Boolean {
+            val service = live ?: return false
+            return runCatching {
+                // System/preinstalled and user-installed are treated identically ONLY
+                // for this one pinned package and the opt-in boolean result below.
+                VoiceLaunchController.officialYouTube(service.packageManager)
+            }.getOrDefault(false)
+        }
+
+        @JvmStatic @JvmName("reviewChannel")
+        internal fun reviewChannel(window: Int, video: Boolean): ChannelReview? = runCatching {
+            val owner = live ?: return null
+            val pkg = AgentBuddyProof.packageName
+            if (window < 0 || buddyForegroundWindow(pkg) != window || !canCheckYouTube()) return null
+            val epoch = owner.readEpoch
+            val generation = owner.generation
+            val page = AgentScreen.scan(owner,pkg) ?: return null
+            val match = (if (video) AgentChannel.planLatest(page) else AgentChannel.match(page)) ?: return null
+            if (page.window != window || live !== owner || owner.readEpoch != epoch ||
+                owner.generation != generation || buddyForegroundWindow(pkg) != window) return null
+            ChannelReview(owner,match,epoch,generation)
+        }.getOrNull()
+
+        @JvmStatic fun checkBuddySearch(query:String,sessionOptedIn:Boolean):Boolean {
+            val service=live ?: return false
+            val pkg=VoiceLaunchPolicy.YOUTUBE
+            if(!sessionOptedIn || Looper.myLooper()!=Looper.getMainLooper() || !Policy.permittedQuery(query))return false
+            return runCatching {
+                val window=buddyForegroundWindow(pkg)
+                if(window<0)return false
+                val geometry=AgentScreen.windowContext(service,pkg) ?: return false
+                if(!AgentBuddyProof.accepts(sessionOptedIn,canCheckYouTube(),pkg,window,geometry,query))return false
+                val epoch=service.readEpoch
+                val revision=service.windowRevision
+                AgentScreen.buddySearchResult(service,query,window) {
+                    live===service && service.plan==null && service.readEpoch==epoch && service.windowRevision==revision &&
+                        service.allowed() && AgentScreen.focused(service,pkg)?.windowId==window
+                }
+            }.getOrDefault(false)
+        }
+
+        fun status(c:Context)=buildMap<String,Any>{
+            val service=live
+            val run=service?.plan
+            put("available",available(c));put("connected",service!=null)
+            put("running",run!=null);put("message",report)
+            if(service!=null && run!=null){
+                put("phase",service.taskPhase)
+                if(run.index in run.steps.indices){
+                    put("currentStep",run.index+1);put("totalSteps",run.steps.size)
+                }
+            }
+        }
+        fun stop(){live?.apply { readEpoch++;end("Stopped") }}
+        @JvmStatic fun buddyConnected()=live!=null
+        @JvmStatic @JvmName("offerBuddyRead") internal fun offerBuddyRead(question:AgentBuddyScreen.Question):AgentBuddyRead? {
+            val service=live ?: return null
+            return runCatching {
+                if(Looper.myLooper()!=Looper.getMainLooper() || !service.allowed() || service.plan!=null)return null
+                // Only the active package and window identity are needed before approval.
+                val root=service.getRootInActiveWindow(0) ?: return null
+                val app=root.packageName?.toString() ?: return null
+                if(!Policy.allowedPackage(app) || app.length>90)return null
+                val flags=service.packageManager.getApplicationInfo(app,0).flags
+                if(flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0)return null
+                val window=root.windowId
+                if(AgentScreen.focused(service,app)?.windowId!=window)return null
+                val epoch=++service.readEpoch
+                val generation=service.generation
+                AgentBuddyRead(service,app,window,question){
+                    live===service && service.readEpoch==epoch && service.plan==null &&
+                        service.generation==generation && service.allowed()
+                }
+            }.getOrNull()
+        }
+        internal fun begin(activity:Activity,intent:Intent,json:String,mode:String="assist",planner:AgentRouteClient?=null):Boolean {
+            if(mode!="assist" && mode!="guide" && mode!="automatic")return false
+            val service=live ?: return false
+            val pkg=intent.component?.packageName ?: return false
+            if(!available(activity)||service.plan!=null||!service.allowed()||!activity.hasWindowFocus()||
+                json.length>4096||!Policy.allowedPackage(pkg))return false
+            return try {
+                val flags=activity.packageManager.getApplicationInfo(pkg,0).flags
+                if(flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0)return false
+                val rows=JSONArray(json)
+                require(rows.length()<=6)
+                val plan=AgentPlan(List(rows.length()){ i ->
+                    val row=rows.getJSONObject(i)
+                    require(row.length()==3)
+                    AgentStep(row.get("verb") as String,row.get("label") as String,row.get("text") as String).also {
+                        if(it.verb=="tap")require(Policy.permittedLabel(it.label))
+                        if(it.verb=="type")require(it.label=="Search" && Policy.permittedQuery(it.text))
+                    }
+                })
+                require(mode!="automatic" || plan.steps.isNotEmpty())
+                service.automation=if(mode=="automatic")AgentAutomation(pkg,plan) else null
+                LearnedRoutes.bind(activity,pkg,plan)
+                service.routeClient=planner ?: if(mode=="assist") PhonePlanning.navigation() else null
+                service.routeHistory.clear()
+                service.plan=plan
+                service.pkg=pkg
+                check(service.deviceEngine.startFromNativeUser(pkg) {
+                    live===service && service.plan===plan && service.pkg==pkg && !service.paused && service.allowed()
+                })
+                service.count=0
+                service.navigationCount=0
+                service.waitedAt=-1
+                service.guideOnly=mode=="guide"
+                service.paused=false
+                service.inFlight=false
+                service.detours=0
+                service.deadline=service.now()+180000
+                service.arrived=false
+                service.taskPhase="observing"
+                service.registerTask()
+                service.filter(pkg)
+                report="Waiting for the selected app."
+                activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                service.main.postDelayed(service::watch,350)
+                true
+            }catch(_:Exception){service.end("Launch failed");false}
+        }
+    }
+}

@@ -35,6 +35,9 @@ class LocalAssistantVoice : Module() {
     var recognizer: SpeechRecognizer? = null
     var synthesizer: TextToSpeech? = null
     var timeout: Runnable? = null
+    var island: ArrowIslandSessions.Lease? = null
+    var audioClaim = false
+    var sceneTurn = false
   }
 
   override fun definition() = ModuleDefinition {
@@ -50,6 +53,23 @@ class LocalAssistantVoice : Module() {
 
     AsyncFunction("dictate") { locale: String, id: Int, promise: Promise ->
       startDictation(locale, id, promise)
+    }.runOnQueue(Queues.MAIN)
+
+    // Scene follow-ups never preempt a chat, lesson or another scene's active request.
+    AsyncFunction("dictateScene") { locale: String, id: Int, promise: Promise ->
+      if (active != null) promise.reject("VOICE_BUSY", "Another Arrow voice operation is active.", null)
+      else startDictation(locale, id, promise, silenceMs = 1600, sceneTurn = true)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopSceneRequest") { id: Int ->
+      val work = active
+      if (work != null && work.sceneTurn && work.id == id) cancelActive()
+    }.runOnQueue(Queues.MAIN)
+
+    // Recognizer services may ignore silence hints; voice UIs must still offer Stop.
+    AsyncFunction("dictateWithSilence") { locale: String, id: Int, silenceMs: Int, promise: Promise ->
+      if (silenceMs !in setOf(900, 1600, 2600)) {
+        promise.reject("VOICE_OPTIONS", "Unsupported silence interval.", null)
+      } else startDictation(locale, id, promise, silenceMs)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("speak") { text: String, locale: String, rate: Double, voiceName: String?, id: Int, promise: Promise ->
@@ -140,6 +160,10 @@ class LocalAssistantVoice : Module() {
       runCatching { it.shutdown() }
     }
     work.synthesizer = null
+    work.island?.close()
+    work.island = null
+    if (work.audioClaim) WakeService.releaseForegroundMic(work)
+    work.audioClaim = false
     return true
   }
 
@@ -178,7 +202,23 @@ class LocalAssistantVoice : Module() {
         if (limited.lastOrNull()?.isHighSurrogate() == true) limited.dropLast(1) else limited
       }
 
-  private fun startDictation(tag: String, id: Int, promise: Promise) {
+  private fun claimAudio(work: VoiceWork, phase: ArrowIslandSessions.Phase): Boolean {
+    if (!WakeService.prepareForegroundMic(work.activity, work)) {
+      fail(work, "VOICE_BUSY", "Another Arrow audio session is active.")
+      return false
+    }
+    work.audioClaim = true
+    return try {
+      work.island = ArrowIslandSessions.register(ArrowIslandSessions.Source.VOICE, phase,
+        { onMain { if (active === work) cancelActive() } }, false)
+      true
+    } catch (_: IllegalStateException) {
+      fail(work, "VOICE_BUSY", "Another Arrow voice operation is active.")
+      false
+    }
+  }
+
+  private fun startDictation(tag: String, id: Int, promise: Promise, silenceMs: Int? = null, sceneTurn: Boolean = false) {
     val activity = initialCheck(tag, promise) ?: return
     if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       promise.reject("VOICE_MIC_PERMISSION", "Allow microphone access for dictation, or type your message.", null)
@@ -189,12 +229,15 @@ class LocalAssistantVoice : Module() {
       return
     }
     val work = begin(promise, activity, id, 22_000L)
+    work.sceneTurn = sceneTurn
+    if (!claimAudio(work, ArrowIslandSessions.Phase.LISTENING)) return
     val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+      silenceMs?.let { putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, it.toLong()) }
     }
     try {
       val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity.applicationContext)
@@ -314,6 +357,7 @@ class LocalAssistantVoice : Module() {
       return
     }
     val work = begin(promise, activity, id, 90_000L)
+    if (!claimAudio(work, ArrowIslandSessions.Phase.SPEAKING)) return
     withEngine(work) { engine ->
       val voices = offlineVoices(engine, tag)
       val voice = if (voiceName == null) voices.firstOrNull() else voices.firstOrNull { it.name == voiceName }

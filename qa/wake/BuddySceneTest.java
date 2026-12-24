@@ -1,0 +1,46 @@
+package dev.arrow.apk;
+
+public final class BuddySceneTest {
+    public static void main(String[] args) {
+        for(String voice:new String[]{"Hey Arrow, make a 3D aeroplane.","draw a three dimensional plane","3 d airplane banao","show me a 3D model of an aircraft"})
+            assert "make|airplane".equals(BuddyScene.parse(voice)):voice;
+        for(String voice:new String[]{"explain me in 3D","Explain this video in three D","isko 3D mein samjhao"})
+            assert "context".equals(BuddyScene.parse(voice)):voice;
+        assert "explain|attention".equals(BuddyScene.parse("explain AI transformers in 3D"));
+        assert "explain|power".equals(BuddyScene.parse("explain electrical transformer in 3D"));
+        assert "clarify".equals(BuddyScene.parse("explain transformers in 3D"));
+        assert "draft|castle".equals(BuddyScene.parse("make a 3d castle"));
+        for(String bad:new String[]{"open YouTube","explain this","make a 3d plane then open camera","make a 3d password","make 3d https://example.org","stop"})
+            assert BuddyScene.parse(bad)==null:bad;
+        String[][] natural={
+            {"Ek 3D aeroplane banao","make|airplane"},{"एक ३डी हवाई जहाज बनाओ","make|airplane"},
+            {"Create a realistic jet engine","make|jetEngine"},{"Show me a human heart","make|heart"},
+            {"Make a solar system","make|solar"},{"Show me how a car engine works","explain|fourStroke"},
+            {"electric motor 3D mein dikhao","make|motor"},{"Explain electromagnetic induction in 3D","explain|power"},
+            {"Show me vector addition","make|vectors"},{"Explain refraction of light","explain|refraction"},{"Explain a methane molecule","explain|molecule"},
+            {"Isko 3D mein samjhao","context"},{"3d wind-powered water pump banao","draft|wind-powered water pump"},
+        };
+        for(String[] row:natural)assert row[1].equals(BuddyScene.parse(row[0])):row[0]+" -> "+BuddyScene.parse(row[0]);
+        for(String bad:new String[]{"show my files","send a model","make a 3D otp 12436","build a 3d hill aur open photos",
+          "make a 3D pin code","make a 3D test@example.org","show me settings","current video title","make 3D sk-example-secret-thing","make 3D 4 1 2 3 4"})assert BuddyScene.parse(bad)==null:bad;
+        assert "attention".equals(BuddyScene.title("Transformers for LLMs | Attention explained"));
+        assert "power".equals(BuddyScene.title("Electrical engineering - step-up transformer"));
+        for(String bad:new String[]{"Transformers","AI & electrical transformers","Top 10 movies","A transformer trailer"})
+            assert BuddyScene.title(bad)==null;
+        String[][] titleTopics={{"Jet engine compressor and turbine explained","jetEngine"},{"How an aircraft generates lift","airplane"},
+            {"Compression in a four-stroke engine","fourStroke"},{"Human heart anatomy: blood flow","heart"},
+            {"Solar system planets and their orbits","solar"},{"The rotor and stator in electric motors","motor"}};
+        for(String[] row:titleTopics)assert row[1].equals(BuddyScene.title(row[0])):row[0];
+        for(String bad:new String[]{"Solar system","Human heart lyrics","Electric motor gameplay explained",
+            "Jet engine thrust and aircraft lift","Official music video: solar system planets"})assert BuddyScene.title(bad)==null:bad;
+        BuddyScene.offer("make|airplane",100);
+        assert "make|airplane".equals(BuddyScene.take(101));
+        assert BuddyScene.take(102)==null;
+        BuddyScene.offer("old",1);
+        assert BuddyScene.take(15001)==null;
+        BuddyScene.offer("cancel",10);
+        BuddyScene.clear();
+        assert BuddyScene.take(11)==null;
+        System.out.println("PASS Buddy 3D commands, context boundaries and one-time handoff");
+    }
+}

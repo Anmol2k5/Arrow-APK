@@ -13,3 +13,16 @@ android {
     targetCompatibility JavaVersion.VERSION_17
   }
 }
+
+// Keep core and gltfio ABI-compatible. SceneView/Compose and a second graphics engine are not needed.
+dependencies {
+  implementation 'com.google.android.filament:filament-android:1.82.0'
+  implementation 'com.google.android.filament:gltfio-android:1.82.0'
+}
+
+// Both local Expo modules may be assigned generated Gradle names by autolinking.
+// Resolve the exact sibling directory, never a remote artifact of the same name.
+def phoneGuideDir = new File(project.projectDir, '../../arrow-phone-guide/android').canonicalFile
+def phoneGuideProject = rootProject.allprojects.find { it.projectDir.canonicalFile == phoneGuideDir }
+if (phoneGuideProject == null) throw new GradleException("Missing local Arrow phone-guide project")
+dependencies { implementation(project(phoneGuideProject.path)) }

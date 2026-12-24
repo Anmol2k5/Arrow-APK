@@ -28,6 +28,8 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
     mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/RealtimeSignals.java \
     mobile/tests/RealtimeSignalsTest.java
   java -ea -cp "$work/java" dev.arrow.apk.RealtimeSignalsTest
+  "${javac[@]}" -d "$work/java" mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/AgentMediaPolicy.java mobile/tests/AgentMediaPolicyTest.java
+  java -ea -cp "$work/java" dev.arrow.apk.AgentMediaPolicyTest
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
     fixture-android/src/com/arrowcompanion/fixture/PracticeDraft.java \
     fixture-android/tests/com/arrowcompanion/fixture/PracticeDraftTest.java
@@ -52,13 +54,13 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
     'https://cache-redirector.jetbrains.com/github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip'
   unzip -q "$work/kotlin.zip" -d "$work"
   native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
-  "$work/kotlinc/bin/kotlinc" -jvm-target 17 -include-runtime -d "$work/native-tests.jar" \
-    "$native"/{BluetoothObservationPolicy,FixtureEngine}.kt \
+  "$work/kotlinc/bin/kotlinc" -jvm-target 17 -cp "$work/android-json.jar" -include-runtime -d "$work/native-tests.jar" \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentScreenPolicy,AgentPlan,AgentActionProof,AgentTutor,AgentPointerMotion,AgentRoute,AgentChannel,AgentBrain,DeviceBrain,NavigationExchange,DeviceEngineTypes,DeviceActionPolicy,DeviceActionVerifier,DeviceScreenProjection,ChatGptProtocol,UniversalSceneGrant}.kt \
     mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/ExportCheck.kt \
-    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest}.kt
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest,AgentTutorTest,AgentPointerMotionTest,AgentRouteTest,AgentChannelTest,AgentBrainTest,DeviceBrainTest,NavigationExchangeTest,AgentV14RecoveryTest,ChatGptProtocolTest,UniversalSceneGrantTest}.kt
   java -ea -cp "$work/native-tests.jar" dev.arrow.apk.drawing.ExportCheckTestKt
-  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest; do
-    java -ea -cp "$work/native-tests.jar" "dev.arrow.apk.${test}Kt"
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest AgentTutorTest AgentPointerMotionTest AgentRouteTest AgentChannelTest AgentBrainTest DeviceBrainTest NavigationExchangeTest AgentV14RecoveryTest ChatGptProtocolTest UniversalSceneGrantTest; do
+    java -ea -cp "$work/native-tests.jar:$work/android-json.jar" "dev.arrow.apk.${test}Kt"
   done
 } 2>&1 | tee "$report/native-policy.log"
 
@@ -73,6 +75,43 @@ bash phone-guide/tests/voice-launch/run.sh 2>&1 | tee "$report/voice-launch-poli
   if command -v javac >/dev/null; then javac=(javac); fi
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
     "$drawing/main/java/dev/arrow/apk/drawing/BoardGeometry.java" \
+    "$drawing/main/java/dev/arrow/apk/drawing/PartMesh.java" \
+    "$drawing/main/java/dev/arrow/apk/drawing/Scene3D.java" \
+    "$drawing/test/java/dev/arrow/apk/drawing/Scene3DSelfTest.java" \
     "$drawing/test/java/dev/arrow/apk/drawing/BoardGeometrySelfTest.java"
   java -ea -cp "$work/java" dev.arrow.apk.drawing.BoardGeometrySelfTest
+  java -ea -cp "$work/java" dev.arrow.apk.drawing.Scene3DSelfTest
 } 2>&1 | tee "$report/board-geometry.log"
+
+
+bash scripts/ci/test-universal-native.sh "$work/android-json.jar" "$report/universal-cpu-showcases" 2>&1 | tee "$report/universal-geometry.log"
+
+# Test actual production components, in addition to the app test runner.
+# These Ubuntu packages are public fixture tooling only; none enters the APK.
+if [[ "${GITHUB_ACTIONS:-}" == true ]] &&
+   { ! command -v ffmpeg >/dev/null ||
+     ! (ffmpeg -hide_banner -filters 2>/dev/null | grep -F ' flite ' >/dev/null) ||
+     ! command -v rsvg-convert >/dev/null ||
+     [[ ! -d /usr/share/icons/Adwaita/symbolic ]]; }; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq ffmpeg librsvg2-bin adwaita-icon-theme
+fi
+bash qa/wake/test-invariants.sh 2>&1 | tee "$report/wake-invariants.log"
+bash qa/wake/test-keyword.sh 2>&1 | tee "$report/wake-acoustic.log"
+bash phone-guide/tests/icon-perception/run.sh 2>&1 | tee "$report/icon-perception.log"
+bash mobile/tests/island/run.sh 2>&1 | tee "$report/island-native.log"
+(cd qa/teaching-component && npm ci --no-audit --no-fund) 2>&1 | tee "$report/component-install.log"
+node qa/teaching-component/check-island.cjs 2>&1 | tee "$report/island-product-ui.log"
+node qa/teaching-component/check-agent-goal.cjs 2>&1 | tee "$report/phone-agent-product-ui.log"
+node qa/teaching-component/check-voice.cjs 2>&1 | tee "$report/voice-product-ui.log"
+node qa/teaching-component/check-buddy.cjs 2>&1 | tee "$report/buddy-home.log"
+node qa/teaching-component/check-public-search.cjs 2>&1 | tee "$report/public-search-ui.log"
+node qa/teaching-component/check.cjs 2>&1 | tee "$report/teaching-product-ui.log"
+node qa/teaching-component/check-sketch.cjs 2>&1 | tee "$report/studio-product-ui.log"
+node qa/teaching-component/check-universal.cjs 2>&1 | tee "$report/universal-canvas-component.log"
+node qa/teaching-component/check-scene-voice.cjs 2>&1 | tee "$report/universal-scene-voice.log"
+node qa/teaching-component/check-universal-planner.cjs 2>&1 | tee "$report/universal-planner-component.log"
+node qa/teaching-component/sketch-check.cjs 2>&1 | tee "$report/studio-voice-ui.log"
+node qa/teaching-component/check-settings.cjs 2>&1 | tee "$report/settings-product-ui.log"
+
+node qa/teaching-component/check-account.cjs 2>&1 | tee "$report/account-product-ui.log"

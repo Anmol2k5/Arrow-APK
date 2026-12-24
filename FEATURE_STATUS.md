@@ -1,5 +1,7 @@
 # Arrow AI Android feature completion matrix
 
+For the latest assistant additions, evidence and limits, see the [current feature matrix](docs/assistant-continuation.md#feature-matrix-for-this-revision). The older sections below are historical checks.
+
 Compared against the full 27-section master brief. “Verified” refers only to the evidence stated, not to a device run. This source candidate extends the approved branch. GitHub build evidence is recorded separately from physical-device, provider and feature verification.
 
 | Master-brief area | Status | Implemented and evidence / remaining gap |

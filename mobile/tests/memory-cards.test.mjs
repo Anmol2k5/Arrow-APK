@@ -48,3 +48,16 @@ test('stored cards strictly bounded, deny unrecognized properties, control seque
   delete obj.memoryCards.bonus;obj.memoryEnabled=false;
   await assert.rejects(fixture(JSON.stringify(obj)).reload(),/could not be read/);
 });
+test('reviewed personal preference and routine notes survive reload and can be forgotten',async()=>{
+  const {repo,reload,raw}=fixture();
+  await allow(repo);
+  await repo.mutate(card('preferred_language','Hinglish'));
+  await repo.mutate(card('preferred_voice','Soft'));
+  await repo.mutate(card('learning_level','Beginner'));
+  await repo.mutate(card('approved_routine','Review notes on Friday'));
+  await repo.mutate(card('saved_shortcut','Open my drawing project'));
+  assert.deepEqual(searchMemory(await reload(),'learning beginner'),[{slot:'learning_level',value:'Beginner'}]);
+  await repo.mutate(card('approved_routine',null,'Review notes on Friday'));
+  assert.doesNotMatch(raw(),/Friday/);
+  assert.deepEqual(searchMemory(await reload(),'routine'),[]);
+});

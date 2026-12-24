@@ -27,6 +27,15 @@ export async function loadAssistantLocalPreferences(): Promise<Readonly<Assistan
   return Object.freeze({ language: null, responseStyle: null });
 }
 
+/** Explicit Account backup UI only. No activity, prompts, transcripts or credentials. */
+export async function previewMemoryBackup(){
+  const s=await repository.load();
+  if(s.privacyMode||!s.memoryEnabled)throw Error('Enable local memory before using backup.');
+  return {...(s.memoryCards??{})};
+}
+export async function restoreEmptyMemory(cards:NonNullable<AssistantLocalState['memoryCards']>){
+  await repository.mutate({kind:'restore_empty_cards',cards});
+}
 const languageNames = { english: 'English', hindi: 'हिन्दी (Hindi)', hinglish: 'Hinglish' } as const;
 const styleNames = { brief: 'Brief', step_by_step: 'Step by step', plain_language: 'Plain language' } as const;
 const activityNames: Record<LocalActivityKind, string> = {

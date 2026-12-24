@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import { type ComponentRef, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo, Animated, findNodeHandle, Keyboard, type LayoutChangeEvent, PanResponder, Pressable, ScrollView,
-  StyleSheet, Text, TextInput, View,
+  StyleSheet, Text, View,
 } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
 import {
@@ -138,7 +138,7 @@ export function FloatingArrowStage(props: Props) {
   }, []);
   function placeEdge(v: EdgeAnchor) { setEdge(v); void savedDock.save(v); }
   function placeCard(v: Point) { setCardAnchor(v); void savedCard.save(v); }
-  const [draft, setDraft] = useState('');
+
   const [paused, setPaused] = useState(false);
   const heading = useRef<ComponentRef<typeof Text> | null>(null);
   const card: Size = {
@@ -157,7 +157,7 @@ export function FloatingArrowStage(props: Props) {
 
   useEffect(() => {
     if (!props.expanded || !props.visible) {
-      setDraft('');
+
       setPaused(false);
       setCardMeasuredHeight(0);
     }
@@ -244,15 +244,11 @@ export function FloatingArrowStage(props: Props) {
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.cardContent}>
           <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.muted }]}>
             {paused ? 'Paused. Resume to use the shortcuts; no previous request will restart.' :
-              'Ready inside Arrow. Opening this panel stops active Chat and planning requests.'}
+              'Ready inside Arrow. Opening this panel stops active voice and planning requests.'}
           </Text>
           {!paused && <>
-            <TextInput accessibilityLabel="Optional draft for Arrow Chat" placeholder="Draft something for Chat"
-              placeholderTextColor={colors.muted} value={draft} onChangeText={setDraft}
-              maxLength={2_000} multiline style={[styles.input, { color: colors.text, borderColor: colors.border }]} />
             <View style={styles.row}>
-              <Option tone="accent" text={draft.trim() ? 'Review draft in Chat' : 'Open Chat'} onPress={() => props.onAsk(draft.trim() || undefined)} />
-              <Option text="Voice in Chat" onPress={() => props.onAsk(draft.trim() || undefined)} />
+              <Option tone="accent" text="Voice controls" onPress={() => props.onAsk()} />
               {props.showGuide && <Option text="Guide" onPress={props.onGuide} />}
               <Option text="Manual task plan" onPress={props.onTasks} />
             </View>
@@ -265,7 +261,7 @@ export function FloatingArrowStage(props: Props) {
           <Text style={[styles.status, { color: colors.muted }]}>No microphone, screenshots, or actions start from the panel itself.</Text>
         </ScrollView>
         <View style={[styles.stopRow, { borderTopColor: colors.border }]}>
-          <Option tone="stop" text="Stop" onPress={() => { Keyboard.dismiss(); setDraft(''); setPaused(true); props.onStop(); }} />
+          <Option tone="stop" text="Stop" onPress={() => { Keyboard.dismiss();  setPaused(true); props.onStop(); }} />
         </View>
       </Animated.View>}
     </View>}

@@ -15,8 +15,8 @@ internal class SketchDocumentContract : AppContextActivityResultContract<String,
   override fun createIntent(context:Context, input:String):Intent=Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
     addCategory(Intent.CATEGORY_OPENABLE)
     putExtra(Intent.EXTRA_LOCAL_ONLY,true)
-    putExtra(Intent.EXTRA_TITLE,if(input=="svg")"Arrow-sketch.svg" else "Arrow-sketch.png")
-    type=if(input=="svg")"image/svg+xml" else "image/png"
+    putExtra(Intent.EXTRA_TITLE,when(input){"glb"->"Arrow-scene.glb";"json"->"Arrow-scene.json";"scene-png"->"Arrow-scene.png";"svg"->"Arrow-sketch.svg";else->"Arrow-sketch.png"})
+    type=when(input){"glb"->"model/gltf-binary";"json"->"application/json";"svg"->"image/svg+xml";else->"image/png"}
   }
   override fun parseResult(input:String,resultCode:Int,intent:Intent?):Uri?=
     if(resultCode==Activity.RESULT_OK && intent?.clipData==null) intent?.data else null
@@ -34,9 +34,10 @@ internal class SketchFiles {
   @Synchronized fun owns(value:Long)=pending==value && SystemClock.elapsedRealtime()<until
   @Synchronized fun end(value:Long){if(pending==value)pending=0L}
   @Synchronized fun invalidate(){pending=0L}
-  private fun file(a:Activity)=AtomicFile(File(a.noBackupFilesDir,"arrow-sketches-v1.json"))
-  @Synchronized fun read(a:Activity):String? {
-    val f=file(a)
+  private fun file(a:Activity,draft:Boolean)=AtomicFile(File(a.noBackupFilesDir,if(draft)"arrow-draft-v1.json" else "arrow-sketches-v1.json"))
+  @Synchronized fun deleteDraft(a:Activity){file(a,true).delete()}
+  @Synchronized fun read(a:Activity,draft:Boolean=false):String? {
+    val f=file(a,draft)
     if(!f.baseFile.exists()&&!File(f.baseFile.path+".bak").exists())return null
     return f.openRead().use { input ->
       val out=java.io.ByteArrayOutputStream()
@@ -48,9 +49,9 @@ internal class SketchFiles {
       Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
     }
   }
-  @Synchronized fun write(a:Activity,json:String){
+  @Synchronized fun write(a:Activity,json:String,draft:Boolean=false){
     val data=json.toByteArray(Charsets.UTF_8);require(data.size in 2..max)
-    val f=file(a);val out=f.startWrite()
+    val f=file(a,draft);val out=f.startWrite()
     try {out.write(data);f.finishWrite(out)}catch(e:Exception){f.failWrite(out);throw e}
   }
   fun writeDocument(a:Activity,uri:Uri,data:ByteArray){

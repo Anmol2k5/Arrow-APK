@@ -1,0 +1,270 @@
+package dev.arrow.apk
+
+// Browser flow adapted from Freedive 5eb6c77 (MIT, copyright 2026 Larry Wang).
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import dev.arrow.apk.ChatGptProtocol as P
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.UUID
+import kotlin.concurrent.thread
+
+private class PlanRequest(
+    val promise: Promise, val signingIn:Boolean=false, val sceneOwner:String?=null,
+) : PlanningHttp() {
+    @Volatile var socket:ServerSocket?=null
+    override fun cancel(){
+        super.cancel()
+        runCatching{socket?.close()}
+    }
+    fun json(endpoint:String, body:String?=null, session:P.Session?=null):JSONObject =
+        request(endpoint,body,session){ stream->
+            val bytes=ByteArrayOutputStream()
+            val buffer=ByteArray(8192)
+            while(true){
+                check(!closed)
+                val size=stream.read(buffer)
+                if(size<0)break
+                require(bytes.size()+size<=1024*1024)
+                bytes.write(buffer,0,size)
+            }
+            JSONObject(bytes.toByteArray().decodeToString(throwOnInvalidSequence=true))
+        }
+
+    /** Accept only a single state-bound GET sent to this ephemeral loopback port. */
+    fun await(listener:ServerSocket,state:String,previous:String?):P.Code{
+        val stop=SystemClock.elapsedRealtime()+125000
+        while(!closed){
+            listener.soTimeout=(stop-SystemClock.elapsedRealtime()).toInt().also{require(it>0)}
+            val accepted=listener.accept().use { peer->
+                val parsed=runCatching{
+                    peer.soTimeout=1500
+                    val input=peer.getInputStream().buffered()
+                    val buf=ByteArrayOutputStream()
+                    while(buf.size()<16384){
+                        val byte=input.read()
+                        require(byte>=0)
+                        buf.write(byte)
+                        if(byte==10 && buf.toString("US-ASCII").endsWith("\r\n\r\n"))break
+                    }
+                    val lines=buf.toString("US-ASCII").also{require(it.endsWith("\r\n\r\n"))}.split("\r\n")
+                    val host=lines.drop(1).single{it.startsWith("Host:",true)}.substringAfter(':').trim()
+                    require(host=="127.0.0.1:"+listener.localPort)
+                    P.callback(lines.first(),state,previous)
+                }
+                val msg=if(parsed.isSuccess)"Return to Arrow to check sign-in. You can close this tab." else "Invalid request"
+                val status=if(parsed.isSuccess)"200 OK" else "400 Bad Request"
+                val headers="HTTP/1.1 $status\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n"+
+                    "Referrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\nContent-Length: ${msg.length}\r\n\r\n"
+                runCatching{peer.getOutputStream().write((headers+msg).toByteArray())}
+                parsed
+            }
+            if(accepted.isSuccess)return requireNotNull(accepted.getOrNull())
+        }
+        error("Cancelled")
+    }
+}
+
+/** Tokens stay in process memory. No caller can set an endpoint or obtain a bearer. */
+class ChatGptPlanModule:Module(){
+    private val main=Handler(Looper.getMainLooper())
+    private var active:PlanRequest?=null
+    // Foreground only. This opaque handle names exactly one account grant + model,
+    // and cannot be used for conversation, navigation, tokens or arbitrary endpoints.
+    private val sceneGrants=UniversalSceneGrant<P.Session>()
+    private var session:P.Session?=null
+        set(value) {
+            sceneGrants.invalidate()
+            PhonePlanning.revoke(field)
+            field=value
+        }
+    private var models:List<String> = emptyList()
+
+    private fun cancel(timedOut:Boolean=false){
+        val request=active?:return
+        active=null
+        main.removeCallbacksAndMessages(request)
+        request.cancel()
+        request.promise.reject(if(timedOut)"PLAN_TIMEOUT" else "PLAN_STOP","Request stopped.",null)
+    }
+
+    private fun launch(promise:Promise,signingIn:Boolean=false,sceneOwner:String?=null,run:(PlanRequest,Activity)->Any){
+        val activity=appContext.currentActivity
+        if(activity==null || !activity.hasWindowFocus() || !ArrowShortcutOverlayService.available(activity) || active!=null){
+            promise.reject("PLAN_UNAVAILABLE","Open Arrow Overlay first.",null)
+            return
+        }
+        val request=PlanRequest(promise,signingIn,sceneOwner)
+        active=request
+        main.postAtTime({if(active===request)cancel(timedOut=true)},request,SystemClock.uptimeMillis()+if(signingIn)180000L else 65000L)
+        thread(name="Arrow plan"){
+            val result=runCatching{run(request,activity)}
+            main.post{
+                if(active!==request)return@post
+                main.removeCallbacksAndMessages(request)
+                active=null
+                val value=result.getOrNull()
+                if(value==null)promise.reject(P.failureCode(result.exceptionOrNull(),signingIn),"Request could not be verified.",null)
+                else promise.resolve(value)
+            }
+        }
+    }
+
+    private fun login(request:PlanRequest, activity:Activity, change:Boolean):List<String>{
+        val store=activity.getSharedPreferences("arrow_plan_registration",Context.MODE_PRIVATE)
+        val host=store.getString("installation",null)?:"urn:uuid:${UUID.randomUUID()}".also{
+            check(store.edit().putString("installation",it).commit())
+        }
+        val previous=if(change)null else store.getString("client",null)
+        val state=P.random()
+        val nonce=P.random()
+        val verifier=P.random()
+        val redirect:String
+        val code=ServerSocket(0,4,InetAddress.getByName("127.0.0.1")).use{ server->
+            request.socket=server
+            check(!request.closed)
+            redirect="http://127.0.0.1:${server.localPort}/auth/callback"
+            val url=P.authorize(host,redirect,previous,state,nonce,verifier)
+            main.post {
+                if(active!==request)return@post
+                runCatching {
+                    check(activity.hasWindowFocus() && !activity.isDestroyed)
+                    activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+                }.onFailure {cancel()}
+            }
+            request.await(server,state,previous)
+        }
+        request.socket=null
+        val tokens=request.json(P.token,P.form("grant_type" to "authorization_code","code" to code.value,
+            "client_id" to code.client,"code_verifier" to verifier,"redirect_uri" to redirect,"resource" to P.resource))
+        val subject=P.identity(tokens.getString("id_token"),request.json(P.issuer+"/.well-known/jwks.json"),code.client,nonce)
+        if(previous!=null)require(store.getString("subject",null)==subject)
+        val grant=P.Session(code.client,tokens)
+        check(!request.closed && store.edit().putString("client",code.client).putString("subject",subject).commit())
+        val list=P.catalog(request.json(P.resource+"/models",session=grant))
+        main.post{if(active===request){session=grant;models=list}}
+        return list
+    }
+    private fun submit(model:String,promise:Promise,buildBody:()->String){
+        val grant=session
+        if(grant==null || model !in models)promise.reject("PLAN_LOGIN","Sign in again.",null)
+        else launch(promise){request,_->
+            val body=buildBody()
+            val current=if(grant.expires>System.currentTimeMillis()/1000+30)grant else {
+                require(grant.refresh.isNotEmpty())
+                val response=request.json(P.token,P.form("grant_type" to "refresh_token","client_id" to grant.client,
+                    "refresh_token" to grant.refresh,"resource" to P.resource))
+                P.Session(grant.client,response,grant.refresh).also{fresh->
+                    main.post{if(active===request)session=fresh}
+                }
+            }
+            request.request(P.resource+"/responses",body,current,P::answer)
+        }
+    }
+
+    private fun currentSceneGrant(handle:String):UniversalSceneGrant.Permit<P.Session>?{
+        val a=session?:return null
+        return sceneGrants.resolve(handle,a,SystemClock.elapsedRealtime(),System.currentTimeMillis()/1000,
+            a.expires,appContext.currentActivity?.hasWindowFocus()==true)
+    }
+    override fun definition()=ModuleDefinition{
+        Name("ArrowChatGptPlan")
+        AsyncFunction("available"){
+            appContext.currentActivity?.let{ArrowShortcutOverlayService.available(it)}==true
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("login"){change:Boolean,promise:Promise->
+            PhonePlanning.revoke(session)
+            sceneGrants.invalidate()
+            launch(promise,true){request,activity->login(request,activity,change)}
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("navigation"){model:String ->
+            if(model.isEmpty()) {
+                PhonePlanning.revoke(session)
+                false
+            } else {
+                val grant=checkNotNull(session)
+                check(appContext.currentActivity?.hasWindowFocus()==true && model in models &&
+                    active==null && grant.expires>System.currentTimeMillis()/1000+30)
+                PhonePlanning.register(grant,model)
+                true
+            }
+        }.runOnQueue(Queues.MAIN)
+        // These are only used by the foreground Universal 3D interface. It
+        // first explains the data sent and obtains the user's opt-in.
+        AsyncFunction("loginScene"){handle:String,promise:Promise->
+            if(!handle.matches(Regex("scene-login:[a-z0-9-]{1,48}"))){
+                promise.reject("PLAN_LOGIN","Invalid sign-in request.",null)
+            }else{
+                sceneGrants.invalidate()
+                PhonePlanning.revoke(session)
+                launch(promise,true,sceneOwner=handle){request,activity->login(request,activity,false)}
+            }
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("sceneModels"){
+            if(appContext.currentActivity?.hasWindowFocus()==true &&
+                session?.canInvoke==true && (session?.expires?:0)>System.currentTimeMillis()/1000+90) models else emptyList<String>()
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("sceneConsent"){model:String->
+            val account=checkNotNull(session)
+            check(active==null)
+            sceneGrants.grant(UUID.randomUUID().toString(),account,model,SystemClock.elapsedRealtime(),
+                System.currentTimeMillis()/1000,account.expires,account.canInvoke,
+                appContext.currentActivity?.hasWindowFocus()==true,models)
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("sceneConsentValid"){handle:String->
+            currentSceneGrant(handle)!=null
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("askScene"){handle:String,prompt:String,promise:Promise->
+            val grant=currentSceneGrant(handle)
+            if(grant==null){
+                promise.reject("PLAN_LOGIN","Enable 3D generation for the current model again.",null)
+            }else launch(promise,sceneOwner=handle){request,_->
+                request.request(P.resource+"/responses",P.question(grant.model,prompt),grant.account,P::answer)
+            }
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("stopScene"){handle:String->
+            if(active?.sceneOwner==handle)cancel()
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("revokeScene"){handle:String->
+            sceneGrants.revoke(handle)
+            if(active?.sceneOwner==handle)cancel()
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("ask"){model:String,question:String,promise:Promise->
+            submit(model,promise){P.question(model,question)}
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("askConversation"){model:String,history:String,promise:Promise->
+            submit(model,promise){P.conversation(model,history)}
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("stop"){cancel()}.runOnQueue(Queues.MAIN)
+        AsyncFunction("clear"){
+            cancel()
+            session=null
+            models=emptyList()
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("signOut"){promise:Promise->
+            cancel()
+            val old=session
+            session=null
+            models=emptyList()
+            if(old==null || old.refresh.isEmpty())promise.resolve(false)
+            else launch(promise){request,_->
+                request.request(P.issuer+"/api/accounts/oauth/revoke",P.form("client_id" to old.client,
+                    "token_type_hint" to "refresh_token","token" to old.refresh)){true}
+            }
+        }.runOnQueue(Queues.MAIN)
+        OnActivityEntersBackground {main.post{sceneGrants.invalidate();if(active?.signingIn==false)cancel()}}
+        OnActivityDestroys {main.post{cancel();session=null;models=emptyList()}}
+        OnDestroy {main.post{cancel();session=null;models=emptyList()}}
+    }
+}

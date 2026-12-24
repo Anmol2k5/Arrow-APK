@@ -51,3 +51,29 @@ test('a short authored drawing spreads across the spoken beat, not only its firs
  assert.equal(teachingDrawingTime(9000,5000,1000),1000);
  assert.equal(teachingDrawingTime(-1,5000,1000),0);
 });
+
+test('step-only replay stops on the requested drawing, scaled time stays aligned after seeking',()=>{
+ const {p,advance}=setup();
+ p.play(false,'en-IN',1.2,true);advance(500);assert.equal(p.get().timeMs,600);
+ advance(500);assert.deepEqual(p.get(),{index:0,timeMs:1200,status:'paused'});
+ p.select(0,425);p.play(false,'en-IN',.85);advance(500);assert.equal(p.get().timeMs,850);
+ p.pause();p.play(false,'en-IN',1);advance(350);assert.equal(p.get().index,1);
+});
+test('narration rate follows the drawing and single-step replay waits for speech completion',async()=>{
+ const {p,speech,advance}=setup();
+ let finish;
+ speech.speak=(text,lang,start,range,speed)=>{
+   assert.equal(speed,1.2);start();range(1,3);return new Promise(resolve=>{finish=resolve;});
+ };
+ p.play(true,'en-IN',1.2,true);advance(1000);assert.equal(p.get().status,'waitingVoice');
+ finish('done');await Promise.resolve();
+ assert.deepEqual(p.get(),{index:0,timeMs:1200,status:'paused'});
+});
+
+test('a TTS engine that stops sending ranges leaves at most 250 ms of ink after completion',async()=>{
+ const {p,calls,advance}=setup();
+ p.play(true);calls[0].start();calls[0].range(0,1);advance(2500);
+ assert.equal(p.get().timeMs,400);
+ calls[0].done('done');await Promise.resolve();advance(255);
+ assert.equal(p.get().index,1);
+});

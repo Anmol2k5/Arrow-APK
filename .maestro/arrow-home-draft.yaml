@@ -1,5 +1,5 @@
 appId: com.arrowcompanion.apk
-name: Home prepares an offline draft without automatically sending it
+name: Voice home opens phone tools without a chat composer
 tags:
   - android
   - offline
@@ -14,25 +14,23 @@ tags:
 - tapOn:
     id: ".*arrow-tab-home"
 - scrollUntilVisible:
-    element: "Question draft on Home"
-    centerElement: true
+    element: "Phone tools"
     direction: DOWN
     timeout: 15000
-- tapOn: "Question draft on Home"
-- inputText: "Explain the water cycle"
-- hideKeyboard
+- tapOn: "Phone tools"
+- assertNotVisible: "Chat"
+- assertNotVisible: "Review in Chat"
+- assertNotVisible:
+    id: ".*arrow-chat-composer"
 - scrollUntilVisible:
-    element: "Review in Chat"
+    element: "Open phone commands"
     direction: DOWN
-    timeout: 10000
-- tapOn: "Review in Chat"
-# The handoff should bring the populated message field into view.
-- extendedWaitUntil:
-    visible:
-      id: ".*arrow-chat-composer"
-      text: "Explain the water cycle"
     timeout: 15000
-- assertNotVisible: "Waiting for reply"
+- tapOn:
+    id: ".*arrow-tab-voice"
+- assertVisible: "Go to phone tasks"
+- assertNotVisible:
+    id: ".*arrow-chat-composer"
 - openLink: "arrow://open/skills"
 - scrollUntilVisible:
     element: "Offline Calculator"

@@ -6,12 +6,14 @@ import { PhoneWorkflowPanel } from './PhoneWorkflowPanel';
 import { parseSettingGoal, type SettingGoal } from './settingGoals';
 import { useArrowTheme } from './arrowTheme';
 import { nextPhoneSpeechId, stopPhoneSpeech } from './phoneSpeechOwner';
-import { appSearchDraft, EMPTY_REVIEW, PHONE_COMMAND_LIMIT, PHONE_REVIEW_MS, YOUTUBE_QUERY_LIMIT, previewToken, spokenYouTubeDraft, youtubeSearch, type PhoneCommand, phoneCommand, pickedApp, reviewStep, type PickedApp } from './phoneCommandCore';
+import { ReviewedTextShare } from './ReviewedTextShare';
+import { whatsappDraft, type WhatsAppDraft, spokenChromeDraft, chromeSearch, appSearchDraft, EMPTY_REVIEW, PHONE_COMMAND_LIMIT, PHONE_REVIEW_MS, YOUTUBE_QUERY_LIMIT, previewToken, spokenYouTubeDraft, youtubeSearch, type PhoneCommand, phoneCommand, pickedApp, reviewStep, type PickedApp } from './phoneCommandCore';
 
 type Launcher = {
   pickLaunchApp(): Promise<unknown>;
   findLaunchApp?(name:string): Promise<unknown>;
   previewVoiceLaunch(target: string): Promise<unknown>;
+  previewChromeSearch?(query: string): Promise<unknown>;
   previewYouTubeSearch(query: string): Promise<unknown>;
   confirmVoiceLaunch(token: string): Promise<boolean>;
   cancelVoiceLaunch(token: string): Promise<void>;
@@ -24,13 +26,16 @@ type Speech = {
 const launcher = Platform.OS === 'android' ? requireOptionalNativeModule<Launcher>('ArrowPhoneGuide') : null;
 const speech = Platform.OS === 'android' && Number(Platform.Version) >= 33 ? requireOptionalNativeModule<Speech>('ArrowLocalAssistantVoice') : null;
 
-export function PhoneCommands({active,requested}:{active:boolean;requested?:boolean}){
+export function PhoneCommands({active,requested,initialDraft}:{active:boolean;requested?:boolean;initialDraft?:string}){
   const { colors } = useArrowTheme();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(!!initialDraft);
   useEffect(()=>{if(requested&&active)setExpanded(true);},[requested,active]);
   const [guided,setGuided]=useState<SettingGoal|null>(null);
   const [selection, setSelection] = useState<PickedApp | null>(null);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(()=>initialDraft?.slice(0,PHONE_COMMAND_LIMIT)??'');
+  const [message,setMessage] = useState<WhatsAppDraft|null>(null);
+  const [provider,setProvider] = useState<'Chrome'|'YouTube'>('YouTube');
+  const makeSearch = provider === 'Chrome' ? chromeSearch : youtubeSearch;
   const [search, setSearch] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [lang, setLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
@@ -62,7 +67,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
   function clear(focusLost = false) { cancelVoice(); dispatch({ type: focusLost ? 'focusLost' : 'invalidate' }); if (live.current) { setDraft(''); setSearch(null); setNote(''); } }
   useEffect(() => {
     live.current = true;
-    const state = AppState.addEventListener('change', next => { if (next !== 'active') clear(true); });
+    const state = AppState.addEventListener('change', next => { if (next !== 'active') { clear(true); setMessage(null); } });
     const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => clear(true)) : null;
     const sub = speech?.addListener('onVoiceProgress', (e) => {
       if (!foreground() || !e || e.id !== voice.current || voice.current === null) return;
@@ -70,7 +75,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     });
     return () => { live.current = false; ++pick.current; clear(); state.remove(); blur?.remove(); sub?.remove(); };
   }, []);
-  useEffect(() => { if (!active) clear(true); }, [active]);
+  useEffect(() => { if (!active) { clear(true); setMessage(null); } }, [active]);
   useEffect(() => {
     if (review.phase !== 'review') return;
     const token = setTimeout(() => { if (current.current === review) { dispatch({ type: 'invalidate' }); setNote('Review expired. Preview again.'); } },
@@ -83,9 +88,18 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     dispatch({ type: 'invalidate' }); setNote('');
     const goal=parseSettingGoal(input);
     if(goal){clear();setGuided(goal);return;}
-    const searchDraft = spokenYouTubeDraft(input);
+    const messageDraft = whatsappDraft(input);
+    if (messageDraft) {
+      clear(); setMessage(messageDraft); return;
+    }
+    const browser = spokenChromeDraft(input);
+    const searchDraft = browser ?? spokenYouTubeDraft(input);
     if (searchDraft !== null) {
-      if (!launcher.previewYouTubeSearch) { setNote('YouTube search is not available in this build.'); return; }
+      const name = browser === null ? 'YouTube' : 'Chrome';
+      if (!(browser === null ? launcher.previewYouTubeSearch : launcher.previewChromeSearch)) {
+        setNote(name+' search is not available in this build.'); return;
+      }
+      setProvider(name);
       setSearch(searchDraft); setNote('Search draft prepared on this phone. Edit the words before previewing.'); return;
     }
     setSearch(null);
@@ -105,6 +119,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     let raw: unknown;
     try {
       raw = command.query === undefined ? await launcher.previewVoiceLaunch(command.target) :
+        command.target === 'chrome-search' ? await launcher.previewChromeSearch?.(command.query) :
         await launcher.previewYouTubeSearch(command.query);
     } catch { raw = null; }
     if (!foreground() || current.current !== pending) {
@@ -179,6 +194,9 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
     setMic('processing');
     try { await speech.finishDictation(id); } catch { if (voice.current === id) { cancelVoice(); setNote('Dictation stopped.'); } }
   }
+  if(message)return <View style={s.card}>
+    <ReviewedTextShare active={active} whatsapp={message} onClose={()=>setMessage(null)}/>
+  </View>;
   if(guided)return <PhoneWorkflowPanel active={active} initialGoal={guided} onClose={()=>setGuided(null)}/>;
   if (!active || !launcher?.confirmVoiceLaunch || !launcher?.previewVoiceLaunch || !launcher?.cancelVoiceLaunch) return null;
   const filter=launcher.findLaunchApp && !phoneCommand(draft,selection) && search===null ? appSearchDraft(draft) : null;
@@ -200,6 +218,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
       {btn(selection ? 'Choose a different app' : 'Choose an installed app', () => void chooseApp(), busy)}
       {selection && <Text selectable style={{ color: colors.text }}>Selected: {selection.label} ({selection.packageName}). Say “open selected app” or “open selected app info”.</Text>}
       <Text style={{color:colors.muted}}>For a guided change, try “turn on battery saver”, “screen timeout 2 minutes” or “बैटरी सेवर चालू करो”.</Text>
+      <Text style={{color:colors.muted}}>Try “Chrome mein Delhi ka weather search karo” or “Draft a WhatsApp message to Rahul saying I am late”. You select the contact yourself.</Text>
       <TextInput accessibilityLabel="Local phone command" value={draft} editable={!busy} maxLength={PHONE_COMMAND_LIMIT}
         onChangeText={v => { dispatch({ type: 'invalidate' }); setNote(''); setSearch(null); setDraft(v); }}
         placeholder="open camera" placeholderTextColor={colors.muted} autoCorrect={false} returnKeyType="done"
@@ -216,18 +235,23 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
       {filter ? btn('Find “'+filter+'” on this phone',()=>void chooseApp(filter),busy)
         :btn('Preview command', () => void prepare(draft), busy || !draft.trim())}
       {!!launcher.previewYouTubeSearch && <>
-        {search === null ? btn('Prepare YouTube search', () => {
-          dispatch({ type: 'invalidate' }); setNote(''); setSearch('');
-        }, busy) : <View style={[s.card, {borderColor: colors.border, backgroundColor: colors.surface}]}>
-          <Text style={[s.body, {color: colors.text}]}>Search draft (local only). Check spelling before opening YouTube.</Text>
-          <TextInput accessibilityLabel="YouTube search words" value={search} maxLength={YOUTUBE_QUERY_LIMIT} editable={!busy}
+        {search === null ? <View style={s.row}>
+          {btn('Prepare YouTube search', () => {
+            dispatch({ type: 'invalidate' }); setNote(''); setProvider('YouTube'); setSearch('');
+          }, busy)}
+          {!!launcher.previewChromeSearch && btn('Prepare Chrome search', () => {
+            dispatch({ type: 'invalidate' }); setNote(''); setProvider('Chrome'); setSearch('');
+          }, busy)}
+        </View> : <View style={[s.card, {borderColor: colors.border, backgroundColor: colors.surface}]}>
+          <Text style={[s.body, {color: colors.text}]}>Search draft (local only). Check spelling before opening {provider}.</Text>
+          <TextInput accessibilityLabel={provider+' search words'} value={search} maxLength={YOUTUBE_QUERY_LIMIT} editable={!busy}
             onChangeText={v=>{dispatch({type:'invalidate'});setNote('');setSearch(v);}}
             placeholder="Search words" placeholderTextColor={colors.muted} autoCorrect={false}
             style={[s.input,{color:colors.text,borderColor:colors.border,backgroundColor:colors.paper}]}/>
-          <View style={s.row}>{btn('Preview YouTube search', () => {
-            const command=youtubeSearch(search);
+          <View style={s.row}>{btn('Preview '+provider+' search', () => {
+            const command=makeSearch(search);
             if (command) void resolveCommand(command);
-          }, busy || !youtubeSearch(search))}
+          }, busy || !makeSearch(search))}
           {btn('Discard search draft', () => {dispatch({type:'invalidate'});setSearch(null);setDraft('');setNote('Search discarded.');},busy)}</View>
         </View>}
       </>}
@@ -237,7 +261,7 @@ export function PhoneCommands({active,requested}:{active:boolean;requested?:bool
         {review.command.query !== undefined && <Text selectable style={[s.body,{color:colors.text}]}>Exact search: {review.command.query}</Text>}
         <Text style={[s.body, { color: colors.text }]}>{review.command.effect}</Text>
         <Text selectable style={{ color: colors.muted }}>Reviewed app: {review.preview.label} ({review.preview.packageName})</Text>
-        <View style={s.row}>{btn(review.command.query !== undefined ? 'Open search in YouTube' : 'Confirm and open', () => void confirm(), false, true)}
+        <View style={s.row}>{btn(review.command.query !== undefined ? 'Open search in '+provider : 'Confirm and open', () => void confirm(), false, true)}
           {btn('Cancel preview', () => { dispatch({ type: 'invalidate' }); setNote('Canceled. Nothing opened.'); })}</View>
       </View>}
       {review.phase === 'opening' && <Text accessibilityLiveRegion="polite" style={{ color: colors.text }}>Asking Android to open…</Text>}

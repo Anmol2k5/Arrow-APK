@@ -1,0 +1,11 @@
+Orientation Test (shown in Arrow as "Rotation axes")
+Copyright 2017, Unknown. Credited by the source to Khronos for Everything.
+Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+Source and credits:
+https://github.com/KhronosGroup/glTF-Sample-Assets/tree/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/OrientationTest
+Original GLB SHA-256: a91cf448f37de06ab61bc615e123692dd29ac185e6c69e1fdbf1cf53e41045b2
+Changes: GLB container converted to JSON glTF with its single buffer embedded.
+Original meshes, material data, transforms, and scene structure preserved.
+The authors and Khronos do not endorse Arrow.

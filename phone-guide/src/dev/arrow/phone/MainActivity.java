@@ -28,6 +28,7 @@ public final class MainActivity extends Activity {
  Button analyze, cancelAnalyze; TextView visionStatus, visionAnswer; VisionPreview visionPreview;
  final LocalOcrEngine localOcr=LocalOcrFactory.create();
  final OcrSession ocrSession=new OcrSession();
+ Button identifyIcon; int iconRevision; boolean iconBusy;
  Button readText,chooseScript,findText,findClockTimer;TextView ocrStatus,ocrResult;
  Button pickRegion;
  int[] selectedRegion;
@@ -88,6 +89,9 @@ public final class MainActivity extends Activity {
   preview=new Preview();preview.setVisibility(View.GONE);column.addView(preview,new LinearLayout.LayoutParams(-1,dp(280)));
   importPanel=new LinearLayout(this);importPanel.setOrientation(LinearLayout.VERTICAL);column.addView(importPanel);
   pickRegion=button(importPanel,"Draw a smaller crop",()->beginRegionSelection());
+  text(importPanel,"Inspect one icon offline",20,INK,true);
+  text(importPanel,"Draw a small box around a single symbol and its plain background. Arrow compares its shape locally. A similar shape does not prove what the button does.",13,MUTED,false);
+  identifyIcon=button(importPanel,"Identify this icon on my phone",this::identifySelectedIcon);
   text(importPanel,"Read selected text",20,INK,true);
   String ocrHelp=localOcr==null?"Local text recognition isn’t bundled in this build."
    :"OCR reads only pixels inside the outline on your phone. It does not send or copy the crop or recognized text. The Google SDK may send performance metrics.";
@@ -643,18 +647,44 @@ public final class MainActivity extends Activity {
    });
   });
  }
+ // This path is local and read-only: it accepts only the region the user drew.
+ void identifySelectedIcon(){
+  if(iconBusy||!resumed||!hasWindowFocus()||screenshot==null||selectedRegion==null||demo||selectingRegion)return;
+  final int selection=generation, lease=++iconRevision;
+  final int[] rect=selectedRegion.clone();
+  final Bitmap small=renderCrop(screenshot,rect,256);
+  final int w=small.getWidth(),h=small.getHeight();
+  final int[] pixels=new int[w*h];
+  try{small.getPixels(pixels,0,w,0,0,w,h);}finally{small.recycle();}
+  iconBusy=true;refreshOcrControls();ocrResult.setVisibility(View.GONE);
+  ocrStatus.setText("Comparing the selected icon on this phone…");
+  worker.execute(()->{
+   IconPerception.Result result;
+   try{result=IconPerception.classify(pixels,w,h);}
+   finally{java.util.Arrays.fill(pixels,0);}
+   main.post(()->{
+    if(lease!=iconRevision||selection!=generation||isDestroyed())return;
+    iconBusy=false;refreshOcrControls();
+    if(!resumed||!hasWindowFocus()){ocrStatus.setText("");return;}
+    ocrStatus.setText(result.glyph==IconPerception.Glyph.UNKNOWN
+      ?"No reliable icon match. Try a tighter box with a small plain border, or check manually."
+      :"Possible "+result.glyph.name().toLowerCase(java.util.Locale.ROOT).replace('_',' ')+" symbol ("+result.similarity+"% shape overlap). Read-only hint, not a verified action.");
+   });
+  });
+ }
  void refreshOcrControls(){
   boolean available=screenshot!=null&&point!=null&&!demo&&!ocrSession.busy();
-  if(readText!=null)readText.setEnabled(available);
-  if(findText!=null)findText.setEnabled(available);
+  if(identifyIcon!=null)identifyIcon.setEnabled(available&&selectedRegion!=null&&!selectingRegion&&!iconBusy);
+  if(readText!=null)readText.setEnabled(available&&!iconBusy);
+  if(findText!=null)findText.setEnabled(available&&!iconBusy);
   if(findClockTimer!=null){
    boolean clock=guided.recipe()==GuideProgress.Recipe.CLOCK_TIMER&&!guided.paused();
    findClockTimer.setVisibility(clock?View.VISIBLE:View.GONE);
-   findClockTimer.setEnabled(clock&&available&&guided.ready());
+   findClockTimer.setEnabled(clock&&available&&!iconBusy&&guided.ready());
   }
  }
  void clearOcr(String statusText){
-  ocrSession.invalidate();
+  iconRevision++;iconBusy=false;ocrSession.invalidate();
   if(lookupDialog!=null){AlertDialog old=lookupDialog;lookupDialog=null;old.dismiss();}
   foundText=null;
   if(preview!=null)preview.invalidate();
@@ -927,7 +957,7 @@ public final class MainActivity extends Activity {
   if(demo||screenshot!=null||preview.getVisibility()==View.VISIBLE){reset("Session cleared.");}else{reset("Session cleared.");super.onBackPressed();}
  }
  @Override protected void onPause(){
-  resumed=false;
+  resumed=false;iconRevision++;iconBusy=false;if(ocrStatus!=null)ocrStatus.setText("");refreshOcrControls();
   if(cameraThumbnail!=null||cameraReview!=null)discardCamera("Photo review stopped when Arrow left the foreground.");
   main.removeCallbacks(guidedExpiry);
   dismissClockReview();

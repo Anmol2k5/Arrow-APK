@@ -1,0 +1,38 @@
+name: Publish verified Arrow preview
+on:
+  push:
+    branches: [codex/arrow-complete]
+    paths: [.github/workflows/publish-arrow-preview.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'Anmol2k5/Arrow-APK' && github.event.before == 'b4cfefe320190fa3eb7bffb545447f1aa2afffad'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check pinned archive, commit and APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Anmol2k5/Arrow-APK/actions/artifacts/17659509419/zip > overlay.zip
+          echo '6097879b67ddfe61020c23dd8e3b31007da44c703efd5d5ea3d12cb16a5caeb5  overlay.zip' | sha256sum -c -
+          unzip -q overlay.zip Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt git-revision.txt signer-compatibility.log
+          test "$(head -1 git-revision.txt)" = b4cfefe320190fa3eb7bffb545447f1aa2afffad
+          sha256sum -c SHA256SUMS.txt
+          grep -F 'Signer matches prior Arrow test APK' signer-compatibility.log
+      - name: Attach verified files to the Arrow Buddy draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/Anmol2k5/Arrow-APK/releases/494571649 --jq '.tag_name')" = v0.1.0-preview.b4cfefe
+          test "$(gh api repos/Anmol2k5/Arrow-APK/releases/494571649 --jq '.target_commitish')" = b4cfefe320190fa3eb7bffb545447f1aa2afffad
+          for file in Arrow-AI-Complete-ARM64-Overlay.apk SHA256SUMS.txt; do
+            gh api -X POST "https://uploads.github.com/repos/Anmol2k5/Arrow-APK/releases/494571649/assets?name=$file" -H 'Content-Type: application/octet-stream' --input "$file" --jq '.digest' 2> upload.log || {
+              echo "::error::$(head -c 300 upload.log)"
+              exit 1
+            }
+          done

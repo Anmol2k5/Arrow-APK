@@ -2,6 +2,10 @@ name: Build Arrow AI ARM64 test APK
 on:
   workflow_dispatch:
     inputs:
+      test_app_bundle:
+        description: 'Also generate the base ARM64 test-signed AAB after APK upload (base profile only)'
+        type: boolean
+        default: false
       assistant_overlay:
         description: 'Build optional floating shortcut preview (separate permission and variant)'
         type: boolean
@@ -12,7 +16,7 @@ on:
         default: false
   # Initial feature-branch run needs no change to the default branch.
   push:
-    branches: [codex/arrow-complete]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d]
 
 permissions:
   contents: read
@@ -82,14 +86,25 @@ jobs:
         env:
           ARROW_TEST_TOOL_CACHE: ${{ runner.temp }}/arrow-public-test-tools
         run: bash scripts/ci/run-arrow-tests.sh "$REPORT_DIR"
+      - name: Verify account migrations on a disposable local PostgreSQL database
+        if: matrix.profile == 'base'
+        run: |
+          if ! command -v pg_config >/dev/null || ! test -x "$(pg_config --bindir)/initdb"; then
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends postgresql
+          fi
+          PATH="$(pg_config --bindir):$PATH" bash qa/account/run-postgres.sh 2>&1 | tee "$REPORT_DIR/postgres-account.log"
       - name: Install Android native toolchain
         run: bash scripts/ci/setup-arrow-android.sh 2>&1 | tee "$REPORT_DIR/android-sdk.log"
+      - name: Device Engine native contract and policy regressions
+        env:
+          ARROW_TEST_TOOL_CACHE: ${{ runner.temp }}/arrow-public-test-tools
+        run: bash scripts/ci/run-device-engine-tests.sh "$REPORT_DIR"
       - name: Prebuild Android and confirm native autolinking
         working-directory: mobile
         run: |
           ./node_modules/.bin/expo prebuild --platform android --no-install 2>&1 | tee "$REPORT_DIR/expo-prebuild.log"
           ./node_modules/.bin/expo-modules-autolinking resolve --platform android > "$REPORT_DIR/autolinking.txt"
-          for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule dev.arrow.apk.drawing.ArrowDrawingBoardModule; do
+          for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule dev.arrow.apk.drawing.ArrowDrawingBoardModule dev.arrow.apk.drawing.UniversalShelfModule dev.arrow.apk.drawing.ArrowUniversalAssetModule dev.arrow.apk.drawing.UniversalPipModule; do
             grep -Fq "$module" "$REPORT_DIR/autolinking.txt"
           done
           git diff --exit-code -- package.json package-lock.json
@@ -117,6 +132,30 @@ jobs:
         with:
           name: ${{ matrix.profile == 'overlay' && 'Arrow-AI-Complete-ARM64-Overlay' || (matrix.profile == 'nano' && 'Arrow-AI-Complete-ARM64-Nano' || 'Arrow-AI-Complete-ARM64') }}
           path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Regression-test bundle payload checks and signed-entry enforcement
+        if: github.event_name == 'workflow_dispatch' && inputs.test_app_bundle && matrix.profile == 'base'
+        run: |
+          python3 -B -m unittest discover -s qa/release -p 'test_*.py' -v 2>&1 | tee "$REPORT_DIR/aab-checks.log"
+          bash qa/release/test-signer.sh 2>&1 | tee "$REPORT_DIR/aab-signer-tests.log"
+      - name: Assemble base test-signed Android App Bundle (not for publication)
+        if: github.event_name == 'workflow_dispatch' && inputs.test_app_bundle && matrix.profile == 'base'
+        working-directory: mobile/android
+        run: |
+          ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 \
+            -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs=-Xmx4g \
+            -PreactNativeArchitectures=arm64-v8a -ParrowEnableLocalOcr=true \
+            -ParrowBundleDevanagari=true -ParrowEnableSettingsInspector=true :app:bundleRelease 2>&1 | tee "$REPORT_DIR/gradle-bundle.log"
+      - name: Verify bundle, test signer, Hermes and ARM64 parity with the base APK
+        if: github.event_name == 'workflow_dispatch' && inputs.test_app_bundle && matrix.profile == 'base'
+        run: bash qa/release/package-test-aab.sh "$RUNNER_TEMP/arrow-aab" "$REPORT_DIR"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'workflow_dispatch' && inputs.test_app_bundle && matrix.profile == 'base'
+        with:
+          name: Arrow-Base-ARM64-test-AAB
+          path: ${{ runner.temp }}/arrow-aab
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

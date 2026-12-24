@@ -1,13 +1,17 @@
 """Fail closed on an unexpected ABI, package, component, permission or missing release payload."""
+import hashlib
 import re
 import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from apk_camera_profile import validate_camera_manifest
 from apk_feature_profile import validate_nano_manifest
 from apk_overlay_profile import validate_overlay_manifest
+from apk_wake_profile import validate_wake_manifest
 from apk_secret_guard import verify_no_obvious_secrets
+from apk_fixture_isolation import verify_fixture_isolation
 
 apk, manifest, inspector, *flags = sys.argv[1:]
 mode = flags[0] if flags else 'base'
@@ -60,7 +64,25 @@ service = component('service', 'dev.arrow.apk.BluetoothSettingsObserver')
 action = 'android.accessibilityservice.AccessibilityService'
 accessibility = [node.get(ns + 'name') for node in app.findall('service')
                  if any(a.get(ns + 'name') == action for a in node.findall('intent-filter/action'))]
-assert accessibility == ['dev.arrow.apk.BluetoothSettingsObserver']
+expected = ['dev.arrow.apk.BluetoothSettingsObserver']
+if mode == 'overlay':
+    expected.append('dev.arrow.apk.PhoneAgentService')
+    agent = component('service', expected[-1])
+    assert agent.get(ns+'permission') == 'android.permission.BIND_ACCESSIBILITY_SERVICE'
+    assert any(m.get(ns+'name') == 'android.accessibilityservice' and m.get(ns+'resource') for m in agent.findall('meta-data'))
+else:
+    assert not any(m.get(ns+'name') == 'dev.arrow.apk.PhoneAgentService' for m in app.findall('service'))
+assert sorted(accessibility) == sorted(expected)
+# System PiP is separate from SYSTEM_ALERT_WINDOW. It must not become an exported
+# arbitrary-scene entry point in any build profile.
+scene_pip = component('activity', 'dev.arrow.apk.drawing.UniversalPipActivity')
+assert scene_pip.get(ns+'exported') == 'false' and not scene_pip.findall('intent-filter')
+assert scene_pip.get(ns+'supportsPictureInPicture') == 'true'
+assert scene_pip.get(ns+'excludeFromRecents') == 'true'
+assert component('activity','dev.arrow.apk.AgentMediaActivity').get(ns+'exported') == 'false'
+media = component('provider','dev.arrow.apk.AgentMediaProvider')
+assert media.get(ns+'exported') == 'false' and media.get(ns+'grantUriPermissions') == 'true'
+assert media.get(ns+'authorities') == 'com.arrowcompanion.apk.agentmedia'
 assert service.get(ns + 'permission') == 'android.permission.BIND_ACCESSIBILITY_SERVICE'
 assert any(n.get(ns + 'name') == 'android.accessibilityservice'
            and n.get(ns + 'resource') for n in service.findall('meta-data'))
@@ -71,8 +93,10 @@ for attr in ('canPerformGestures', 'canTakeScreenshot'):
 permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permission')}
 assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
 try:
+    validate_camera_manifest(root, permissions)
     validate_nano_manifest('base' if mode == 'overlay' else mode, permissions, uses.get(ns + 'minSdkVersion'))
     validate_overlay_manifest(mode, root, permissions)
+    validate_wake_manifest(mode, root, permissions)
 except ValueError as error:
     sys.exit(f'Unexpected APK profile: {error}')
 assert not permissions.intersection({
@@ -108,24 +132,36 @@ with zipfile.ZipFile(apk) as archive:
     names = archive.namelist()
     assert len(names) == len(set(names)), 'Duplicate ZIP member'
     assert archive.testzip() is None
+    notice = 'assets/licenses/Freedive-MIT.txt'
+    source = Path(__file__).resolve().parents[2] / 'mobile/modules/arrow-drawing-board/android/src/main' / notice
+    assert archive.read(notice) == source.read_bytes(), 'Missing or modified Freedive MIT notice'
+    filament_notice = 'assets/licenses/Filament-Apache-2.0.txt'
+    assert archive.read(filament_notice) == (source.parent / 'Filament-Apache-2.0.txt').read_bytes(), 'Missing or modified Filament license notice'
+    axes_license = 'assets/licenses/Rotation-Axes-CC-BY-4.0.txt'
+    assert archive.read(axes_license) == (source.parent / 'Rotation-Axes-CC-BY-4.0.txt').read_bytes(), 'Missing or modified rotation axes attribution'
+    assert hashlib.sha256(archive.read('assets/catalog/rotation-axes.gltf')).hexdigest() == 'e03c667bb6c00f44d3172d5219adb3e406c4428fa5aaf275e8b45e6589795427', 'Missing or modified bundled rotation axes'
     with archive.open('assets/index.android.bundle') as bundle:
         assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
     libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]
     assert {n.split('/')[1] for n in libraries} == {abi}
-    assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so'} <= {Path(n).name for n in libraries}
+    assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so', 'libfilament-jni.so', 'libgltfio-jni.so'} <= {Path(n).name for n in libraries}
     for name in libraries:
         with archive.open(name) as lib:
             elf = lib.read(20)
         assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == {'arm64-v8a': 183, 'x86_64': 62}[abi], name
     dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
+    verify_fixture_isolation(dex, abi)
     for marker in (
         b'Ldev/arrow/apk/PhoneGuideModule;',
         b'Ldev/arrow/apk/drawing/ArrowDrawingBoardModule;',
+        b'ArrowUniversalShelf', b'ArrowUniversalAsset', b'ArrowUniversalPip',
+        b'universalScene', b'universalState', b'onUniversalPick', b'onUniversalStatus',
         b'previewVoiceLaunch', b'confirmVoiceLaunch', b'cancelVoiceLaunch',
         b'Ldev/arrow/calccheck/ArrowCalculatorCheckModule;',
         b'Ldev/arrow/apk/LocalAssistantVoice;',
         b'Ldev/arrow/apk/BluetoothSettingsObserver;',
         b'Ldev/arrow/apk/DeviceFixtureActivity;',
+        b'Ldev/arrow/apk/ArrowFrontCameraActivity;',
         b'Ldev/arrow/apk/clipboard/ArrowChatClipboardModule;',
         b'Ldev/arrow/localmodel/ArrowLocalModelModule;',
         b'openApprovedSetting',
@@ -135,7 +171,11 @@ with zipfile.ZipFile(apk) as archive:
     ):
         assert any(marker in item for item in dex), marker
     if mode == 'overlay':
+        assert any(b'startArrowIsland' in item for item in dex), 'Missing Arrow Island bridge'
         assert any(b'Ldev/arrow/apk/ArrowShortcutOverlayService;' in item for item in dex), 'Missing overlay service bytecode'
+        for wake in (b'Ldev/arrow/apk/WakeService;', b'Ldev/arrow/apk/WakeSetupActivity;',
+                     b'openAssistantWakeSettings', b'consumeWakeDetection'):
+            assert any(wake in item for item in dex), wake
     models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
     for script in ('/Latn_ctc/', '/Deva_ctc/'):
         assert any(script in n and n.endswith('lstm_model.fb') for n in models), script

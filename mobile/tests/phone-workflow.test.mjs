@@ -203,3 +203,19 @@ test('no proof from an unavailable value, interrupted read or stale callback',()
   const pending=go(guided(),'read_setting'),fresh=go(go(pending,'background'),'read_setting');
   assert.equal(nextWorkflow(fresh,{type:'setting_read',revision:pending.revision,raw:120000}),fresh);
 });
+
+test('Chrome planner requests preserve exact terms, package and review before accepting a handoff',()=>{
+  const query='Delhi weather';
+  const plan=parsePhoneWorkflow({...fixture,steps:[{kind:'chrome_search',query}]});
+  const checking=go(newWorkflow(plan,1),'prepare');
+  const raw={...ticket,packageName:'com.android.chrome',label:'Chrome search',query};
+  for(const change of [{query:'other'},{packageName:'example.app'},{label:'YouTube search'}])
+    assert.equal(go(checking,'resolved',{raw:{...raw,...change},now:0}).phase,'retry');
+  const review=go(checking,'resolved',{raw,now:10});
+  assert.equal(review.phase,'review');
+  const launched=go(go(review,'confirm',{now:11}),'dispatched',{accepted:true});
+  assert.equal(launched.phase,'return');assert.deepEqual(launched.observed,[]);
+  assert.deepEqual(go(launched,'saw').observed,['user_confirmed']);
+  for(const q of ['https://example.com','me@example.org','a\nb','', 'a'.repeat(101)])
+    assert.throws(()=>parsePhoneWorkflow({...fixture,steps:[{kind:'chrome_search',query:q}]}));
+});

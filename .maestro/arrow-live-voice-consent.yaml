@@ -10,12 +10,12 @@ tags: [android, offline, consent]
       id: ".*arrow-scope-phone"
     timeout: 30000
 - tapOn:
-    id: ".*arrow-tab-chat"
+    id: ".*arrow-tab-voice"
 - scrollUntilVisible:
-    element: "Open live voice · OpenAI"
+    element: "Open live voice setup · OpenAI"
     direction: DOWN
     timeout: 20000
-- tapOn: "Open live voice · OpenAI"
+- tapOn: "Open live voice setup · OpenAI"
 - assertVisible: "Allow microphone on this phone"
 - assertVisible: "Not connected.*"
 - assertNotVisible:

@@ -5,7 +5,7 @@ import { AssistantVoice } from './AssistantVoice';
 import { DrawingBoard, DrawingDescription } from './DrawingBoard';
 import { drawingDurationMs, type DrawingScene } from './drawingScene';
 import { TeachButton } from './TeachingControls';
-import { isCurrentSketchEdit, prepareSketchEdit, type SketchEditReview } from './SketchCore';
+import { MAX_SKETCH_COMMAND, isCurrentSketchEdit, prepareSketchEdit, type SketchEditReview } from './SketchCore';
 import { useSketchForeground } from './SketchForeground';
 
 export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
@@ -24,7 +24,7 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   const selected=scene.elements.find(e=>e.id===selectedId);
   function edit(text:string){
     if(!fg.owns()||snapshot!==owner.current)return;
-    approved.current=null;latest.current=text.slice(0,120).replace(/[\uD800-\uDBFF]$/u,'');
+    approved.current=null;latest.current=text.slice(0,MAX_SKETCH_COMMAND).replace(/[\uD800-\uDBFF]$/u,'');
     setDraft(latest.current);setReview(null);setNotice('');
   }
   function prepare(){
@@ -41,10 +41,16 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   if(!active)return null;
   const currentReview=isCurrentSketchEdit(review,scene,selectedId,fg.ready)?review:null;
   return <View style={{gap:8}}>
-    <Text accessibilityRole="header" style={{fontWeight:'700',color:c.text}}>Edit by name or selection</Text>
-    <Text style={{color:c.muted}}>{selected?'Selected '+selected.kind+' · '+selected.id+'. ':''}Try “make the first arrow red”, “duplicate the blue circle”, “rotate right” or “इसे बड़ा करो”. After applying, “it” refers to the edited mark. Edits stay on this phone.</Text>
-      {!currentReview?<AssistantVoice key={snapshot.revision} active={fg.ready} reply="" dictationOnly onTranscript={edit}/>:null}
-      <TextInput accessibilityLabel="Sketch edit command" value={draft} onChangeText={edit} maxLength={120}
+    <Text accessibilityRole="header" style={{fontWeight:'700',color:c.text}}>Draw or edit by voice</Text>
+    <Text style={{color:c.muted}}>Try “Draw a circle on the left then draw a box on the right then connect the circle to the box.”</Text>
+    <Text style={{color:c.muted}}>{selected?'Selected '+selected.kind+' · '+selected.id+'. ':''}Try “make it red” or “इसे बड़ा करो”. Arrows move independently.</Text>
+      {!currentReview?<AssistantVoice key={snapshot.revision} active={fg.ready} reply="" dictationOnly onTranscript={text=>{
+        if(!fg.owns()||snapshot!==owner.current||!text.trim())return;
+        if(text.length>MAX_SKETCH_COMMAND){revoke();setNotice('Try a shorter drawing command.');return;}
+        edit(text);
+        prepare();
+      }}/>:null}
+      <TextInput accessibilityLabel="Sketch edit command" value={draft} onChangeText={edit} maxLength={MAX_SKETCH_COMMAND}
         placeholder="e.g. make it blue" placeholderTextColor={c.muted} style={{minHeight:44,paddingHorizontal:10,color:c.text,
           borderWidth:1,borderColor:c.border,borderRadius:10}}/>
       {currentReview?<>

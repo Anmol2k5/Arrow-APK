@@ -2,6 +2,11 @@
 # Build the optional, test-only companion (never part of the released Arrow APK).
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
+sourceDir=src/com/arrowcompanion/fixture
+if [[ "${3:-}" == catalog ]]; then
+  here="$here/../qa/catalog"
+  sourceDir=src/dev/arrow/catalog
+fi
 key=$(realpath "${1:?Path to the same Expo development debug.keystore used for the test APK}")
 out=$(realpath -m "${2:?Output path for the synthetic fixture APK}")
 : "${ANDROID_HOME:?Android SDK required}"
@@ -13,7 +18,7 @@ test -f "$key"; test -s "$platform"; test -x "$tools/d8"
 tmp=$(mktemp -d); trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/classes" "$tmp/dex" "$(dirname -- "$out")"
 java -m jdk.compiler/com.sun.tools.javac.Main -source 8 -target 8 -bootclasspath "$tools/core-lambda-stubs.jar:$platform" \
-    -d "$tmp/classes" "$here"/src/com/arrowcompanion/fixture/*.java
+    -d "$tmp/classes" "$here/$sourceDir"/*.java
 (cd "$tmp/classes" && zip -qr "$tmp/classes.jar" .)
 "$tools/d8" --min-api 24 --lib "$platform" --output "$tmp/dex" "$tmp/classes.jar"
 "$tools/aapt2" link -o "$tmp/unsigned.apk" -I "$platform" --manifest "$here/AndroidManifest.xml"

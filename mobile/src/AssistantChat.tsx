@@ -1,3 +1,5 @@
+import { HandsFree } from './HandsFree';
+import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import {
@@ -132,6 +134,11 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
   const composerState = useRef({ active, draft, editingEntry, editingSettings, working, entries, relay });
   composerState.current = { active, draft, editingEntry, editingSettings, working, entries, relay };
 
+  const [outcome,setOutcome]=useState<'stopped'|'failed'|'done'|null>(null);
+  useEffect(()=>{if(!active)setOutcome(null);},[active]);
+  useIslandActivity(!active?null:working?(entries.at(-1)?.content?'replying':'waiting'):outcome,
+    working?()=>stop():undefined);
+
   function stop(text = 'Reply stopped.') {
     const request = operation.current;
     if (!request) return;
@@ -142,6 +149,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
     if (mounted.current) {
       setEntries((items) => items.map((entry) => entry.id === request.reply ? { ...entry, state: 'stopped' } : entry));
       setWorking(false);
+      setOutcome('stopped');
       setNotice(text);
     }
   }
@@ -257,6 +265,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
     operation.current = request;
     void recordAssistantLocalActivity('chat', 'opened');
     followReply.current = true;
+    setOutcome(null);
     setWorking(true);
     setNotice('Waiting for Arrow…');
     setError('');
@@ -274,12 +283,14 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
       setEntries((items) => items.map((entry) => entry.id === reply
         ? { ...entry, content, state: 'complete' } : entry));
       if (voiceTicket) setCompletedVoiceReply({ ticket: voiceTicket, text: content });
+      setOutcome('done');
       setNotice('Reply complete.');
       void recordAssistantLocalActivity('chat', 'completed');
     } catch (failure) {
       if (operation.current !== request || !mounted.current || controller.signal.aborted) return;
       setEntries((items) => items.map((entry) => entry.id === reply ? { ...entry, state: 'failed' } : entry));
       setNotice('');
+      setOutcome('failed');
       void recordAssistantLocalActivity('chat', 'failed');
       setError(failure instanceof AssistantProviderUnavailableError
         ? failure.message
@@ -489,6 +500,7 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
             placeholder={relay ? 'Ask anything…' : 'Draft a message here; configure a relay to send'} placeholderTextColor={color.muted}
             style={[styles.input, styles.composer]} value={draft} onChangeText={(text) => { setDraft(text); setLoadedSkill(false); }} />
         </View>
+        <HandsFree active={active && !editingSettings && !working} relay={relay} retainLocalDraft={attachmentScope && !editingSettings} beforeStart={()=>voice.current?.closeConversation()}/>
         <AssistantVoice active={active && !editingSettings && !working} sessionAllowed={active && !editingSettings}
           reply={lastSpokenReply} completedReply={completedVoiceReply} ref={voice}
           onStopConversation={() => { setCompletedVoiceReply(null); stop('Voice conversation and reply stopped.'); }}

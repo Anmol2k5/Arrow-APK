@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "$0")/../.." && pwd)"; t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+native="$here/mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk"
+if command -v javac >/dev/null; then jc=(javac); else jc=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{WakeHandoff,WakeAcoustic,WakeDockMath,WakeSpeechTurn,BuddyWindowProof}.java "$here/qa/wake"/{WakeInvariants,WakeActivationV14Test}.java
+java -cp "$t" dev.arrow.apk.WakeInvariants
+java -cp "$t" dev.arrow.apk.WakeActivationV14Test
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyPause,BuddyScene,BuddyPipTicket}.java "$here/qa/wake/"{BuddyRouteTest,BuddyPauseTest,BuddySceneTest,BuddyPipTicketTest}.java
+java -ea -cp "$t" dev.arrow.apk.BuddyRouteTest
+java -ea -cp "$t" dev.arrow.apk.BuddyPauseTest
+java -ea -cp "$t" dev.arrow.apk.BuddySceneTest
+java -ea -cp "$t" dev.arrow.apk.BuddyPipTicketTest

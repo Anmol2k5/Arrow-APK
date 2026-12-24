@@ -17,8 +17,10 @@ bash fixture-android/build.sh mobile/android/app/debug.keystore "$fixture"
 bash scripts/ci/build-instrumentation.sh "$tests" > "$report/instrumentation-build.txt"
 ARROW_FIXTURE_KEYSTORE="$(realpath mobile/android/app/debug.keystore)" ARROW_FIXTURE_ALIAS=androiddebugkey \
   ARROW_FIXTURE_STOREPASS=android ARROW_FIXTURE_KEYPASS=android bash scripts/test-calculator-fixture.sh "$calculator"
+catalog="$out/Arrow-Library-QA.apk"
+bash fixture-android/build.sh mobile/android/app/debug.keystore "$catalog" catalog
 signer=''
-for path in "$apk" "$fixture" "$tests" "$calculator"; do
+for path in "$apk" "$fixture" "$tests" "$calculator" "$catalog"; do
   name="$(basename "$path" .apk)"
   "$tools/apksigner" verify --verbose --print-certs "$path" > "$report/$name-signature.log"
   # Modern apksigner may report only the V3 certificate on newer targets. Verify the

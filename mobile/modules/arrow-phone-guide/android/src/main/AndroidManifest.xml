@@ -1,10 +1,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <uses-permission android:name="android.permission.INTERNET"/>
+ <!-- Front camera is optional: the rest of Arrow and system picker remain installable. -->
+ <uses-permission android:name="android.permission.CAMERA"/>
+ <uses-feature android:name="android.hardware.camera" android:required="false"/>
+ <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
+ <uses-feature android:name="android.hardware.camera.front" android:required="false"/>
  <queries>
   <!-- User-invoked picker: only activities exposed as ordinary home-screen launchers.
        No QUERY_ALL_PACKAGES; no package list is returned to JavaScript or sent off-device. -->
   <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
   <intent><action android:name="android.intent.action.SEND"/><data android:mimeType="text/plain"/></intent>
+  <!-- Reviewed visible device-tool intents; no phone or contacts permission. -->
+  <intent><action android:name="android.intent.action.DIAL"/><data android:scheme="tel"/></intent>
+  <intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="smsto"/></intent>
+  <intent><action android:name="android.intent.action.VIEW"/><data android:scheme="geo"/></intent>
+  <intent><action android:name="android.intent.action.PICK"/><data android:mimeType="vnd.android.cursor.dir/phone_v2"/></intent>
+
   <intent><action android:name="android.media.action.STILL_IMAGE_CAMERA"/></intent>
   <intent><action android:name="android.media.action.VIDEO_CAMERA"/></intent>
   <intent><action android:name="android.settings.SETTINGS"/></intent>
@@ -23,6 +34,9 @@
   <intent><action android:name="android.intent.action.SHOW_TIMERS"/></intent>
  </queries>
  <application>
+  <activity android:name="dev.arrow.apk.AgentMediaActivity" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <activity android:name="dev.arrow.apk.ArrowFrontCameraActivity" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <provider android:name="dev.arrow.apk.AgentMediaProvider" android:authorities="${applicationId}.agentmedia" android:exported="false" android:grantUriPermissions="true"/>
   <activity android:name="dev.arrow.apk.CooperativeFixtureActivity" android:label="Review test fixture" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.RealtimeVoiceActivity" android:label="Arrow Live Voice" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.DeviceFixtureActivity" android:label="Arrow Device Engine Lab" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>

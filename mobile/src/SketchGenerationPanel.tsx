@@ -1,3 +1,4 @@
+import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
@@ -8,7 +9,9 @@ import { TeachButton } from './TeachingControls';
 import { prepareSketchRequest, requestGeneratedSketch, type SketchForm, type SketchReview } from './SketchCore';
 import { useSketchForeground } from './SketchForeground';
 
-const initial:SketchForm={prompt:'',relay:'',token:'',provider:'openai'};
+import { parseInk, sunsetInk } from './liveInk';
+
+const initial:SketchForm={liveInk:true,prompt:'',relay:'',token:'',provider:'openai'};
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:6};
 export function SketchGenerationPanel({active,onScene,onClose}:{
   active:boolean;onScene:(scene:DrawingScene)=>void;onClose:()=>void;
@@ -19,11 +22,17 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
   const [scene,setScene]=useState<DrawingScene|null>(null), result=useRef<DrawingScene|null>(null);
   const [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [cursor,setCursor]=useState(0);
   const controller=useRef<AbortController|null>(null), play=useRef<ReturnType<typeof setInterval>|null>(null);
-  const reduced=useRef(true);
+  const reduced=useRef(true), position=useRef(0);
+  const preview=useRef<DrawingScene|null>(null);
   function cancelFlight(){
     const prior=controller.current;controller.current=null;prior?.abort();approved.current=null;
   }
-  function stopPreview(){if(play.current!==null)clearInterval(play.current);play.current=null;}
+  function stopPreview(){
+    if(play.current!==null)clearInterval(play.current);
+    play.current=null;
+    preview.current=null;
+    position.current=0;
+  }
   function revoke(){
     const next={...latest.current,token:''};
     cancelFlight();stopPreview();latest.current=next;result.current=null;
@@ -48,27 +57,59 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
       approved.current=r;setReview(r);setNotice('');
     }catch(e){setNotice(e instanceof Error?e.message:'Check the sketch and relay settings.');}
   }
-  function animate(value:DrawingScene){
-    stopPreview();
+  // Extend the same timeline as complete strokes arrive. Time spent waiting
+  // for network data never skips a stroke or restarts an earlier one.
+  function animate(value:DrawingScene,extend=false){
+    if(!extend)stopPreview();
+    preview.current=value;
+    setScene(value);
     const end=drawingDurationMs(value);
-    setCursor(reduced.current?end:0);
-    if(reduced.current)return;
-    const start=performance.now();
+    if(reduced.current)position.current=end;
+    setCursor(position.current);
+    if(play.current!==null||position.current>=end)return;
+    let last=performance.now();
     play.current=setInterval(()=>{
-      if(!fg.owns()||result.current!==value){stopPreview();return;}
-      const time=Math.min(end,performance.now()-start);
-      setCursor(reduced.current?end:time);
-      if(reduced.current||time>=end)stopPreview();
+      if(!fg.owns()||!preview.current){stopPreview();return;}
+      const now=performance.now(), until=drawingDurationMs(preview.current);
+      position.current=reduced.current?until:Math.min(until,position.current+now-last);
+      last=now;
+      setCursor(position.current);
+      if(position.current>=until){
+        if(play.current!==null)clearInterval(play.current);
+        play.current=null;
+      }
     },34);
   }
+  function demo(){
+    if(!fg.owns()||controller.current||approved.current)return;
+    edit({token:''});
+    const example=parseInk(sunsetInk);
+    result.current=example;
+    animate(example);
+  }
+  // Only active streaming or animation owns a Stop control; reviewed/idle previews do not.
+  useIslandActivity(active&&(busy||(scene!==null&&play.current!==null))?'drawing':null,()=>{
+    if(!fg.owns())return;
+    revoke();onClose();
+  });
   async function send(r:SketchReview){
     if(!fg.owns()||r!==approved.current||controller.current)return;
     approved.current=null;
     const lease=new AbortController();controller.current=lease;setBusy(true);setNotice('');
     try{
-      const proposed=await requestGeneratedSketch(r,lease.signal);
-      if(controller.current===lease&&fg.owns()){result.current=proposed;setScene(proposed);animate(proposed);}
-    }catch{if(controller.current===lease&&fg.owns())setNotice('No usable sketch came back from your selected relay. Nothing on your board changed.');}
+      const proposed=await requestGeneratedSketch(r,lease.signal,undefined,partial=>{
+        if(controller.current===lease&&fg.owns())animate(partial,true);
+      });
+      if(controller.current===lease&&fg.owns()){
+        result.current=proposed;
+        animate(proposed,r.liveInk);
+      }
+    }catch{
+      if(controller.current===lease&&fg.owns()){
+        stopPreview();setScene(null);setCursor(0);
+        setNotice('No usable sketch came back from your selected relay. Nothing on your board changed.');
+      }
+    }
     finally{
       if(controller.current===lease&&fg.owns()){
         controller.current=null;setReview(null);setBusy(false);
@@ -81,7 +122,13 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
   return <View style={{gap:8}}>
     <Text accessibilityRole="header" style={{fontWeight:'700',fontSize:17,color:c.text}}>Create an AI sketch</Text>
     <Text style={{color:c.muted}}>Your reviewed description and drawing instructions go only to the selected relay and provider. No board, recording, camera, or chat history is included.</Text>
-    {scene ? <>
+    {busy ? <>
+      {scene ? <>
+        <DrawingBoard scene={scene} timeMs={cursor}/>
+        <Text style={{color:c.muted}}>Live preview · {scene.elements.length} strokes received</Text>
+      </> : <Text style={{color:c.text}} accessibilityLiveRegion="polite">{review?.liveInk?'Waiting for the first stroke…':'Generating sketch…'}</Text>}
+      <Text style={{color:c.muted}}>You can use the sketch once the complete drawing passes validation.</Text>
+    </> : scene ? <>
       <DrawingBoard scene={scene} timeMs={cursor}/>
       <DrawingDescription scene={scene} timeMs={cursor}/>
       <View style={row}>
@@ -95,9 +142,15 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
     </>:review ? <>
       <Text selectable style={{color:c.text}}>To: {ASSISTANT_PROVIDER_LABELS[review.provider]} via {review.endpoint}{'\n'}Relay token included for this address only.</Text>
       <Text selectable style={{color:c.muted}}>{review.message}</Text>
-      <TeachButton label={busy?'Generating sketch…':'Send reviewed sketch request'} primary disabled={busy||!fg.ready} onPress={()=>void send(review)}/>
-      {!busy&&<TeachButton label="Back to sketch description" onPress={()=>edit({})}/>}
+      <TeachButton label="Send reviewed sketch request" primary disabled={!fg.ready} onPress={()=>void send(review)}/>
+      <TeachButton label="Back to sketch description" onPress={()=>edit({})}/>
     </>:<>
+      <View style={row}>
+        <TeachButton label="Live ink" selected={form.liveInk} onPress={()=>edit({liveInk:true})}/>
+        <TeachButton label="Shapes and labels" selected={!form.liveInk} onPress={()=>edit({liveInk:false})}/>
+      </View>
+      <Text style={{color:c.muted}}>{form.liveInk?'Watch the pen draw as strokes arrive. Try a sailboat or a flower.':'Use shapes, arrows and text. Playback starts when the whole sketch is ready.'}</Text>
+      {form.liveInk&&<TeachButton label="Try offline sailboat" disabled={!fg.ready} onPress={demo}/>}
       <TextInput style={input} accessibilityLabel="Sketch description" placeholder="e.g. A mountain reflected in a lake" placeholderTextColor={c.muted} multiline
         maxLength={400} value={form.prompt} onChangeText={prompt=>edit({prompt})}/>
       <TextInput style={input} accessibilityLabel="Sketch relay HTTPS address" placeholder="https://your-relay" placeholderTextColor={c.muted}
