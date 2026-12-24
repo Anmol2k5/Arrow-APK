@@ -11,7 +11,7 @@ final class UniversalPrepared {
     static final class Node {
         final String id,shape,parent;
         final float[] p,r,s,spin, local=new float[16], world=new float[16];
-        final int color,turns; final float opacity;
+        final double[][] profile; final int color,turns; final float opacity;
         final boolean visible,animated;
         final float[] dp=new float[3],dr=new float[3];
         boolean shown,branchVisible,localCached;
@@ -19,7 +19,7 @@ final class UniversalPrepared {
         Node(JSONObject n,String sceneId)throws Exception {
             id=n.getString("id");shape=n.getString("shape");parent=n.optString("parentId","");
             p=vec(n,"position",0);r=vec(n,"rotation",0);s=vec(n,"scale",1);spin=vec(n,"spin",0);
-            turns=n.optInt("turns",5);visible=n.getBoolean("visible");opacity=(float)n.getDouble("opacity");color=(0xff000000 | Integer.parseInt(n.getString("color").substring(1),16));
+            profile=UniversalGlb.readProfile(n,shape);turns=n.optInt("turns",5);visible=n.getBoolean("visible");opacity=(float)n.getDouble("opacity");color=(0xff000000 | Integer.parseInt(n.getString("color").substring(1),16));
             animated=UniversalMotion.applies(sceneId,id)||spin[0]!=0||spin[1]!=0||spin[2]!=0;
         }
         private static float[] vec(JSONObject n,String key,float def)throws Exception{

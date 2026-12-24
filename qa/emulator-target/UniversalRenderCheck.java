@@ -111,22 +111,41 @@ public final class UniversalRenderCheck {
     /** Observe presentation timestamps from this TextureView only. Polling can miss frames;
      * these are observed intervals from a synthetic animated AVD scene, not hardware FPS. */
     private static void sampleCadence(Instrumentation ins,UniversalSurface view,Bundle out) {
-        long end=SystemClock.elapsedRealtime()+1600,last=0;
+        long start=SystemClock.elapsedRealtime(),end=start+6000,firstStamp=0,last=0;
+        int sampleMaxPss=processPssKb(); long nextMemSample=start+400;
         java.util.ArrayList<Long> gaps=new java.util.ArrayList<>();
         while(SystemClock.elapsedRealtime()<end) {
             final long[] now={0};
             ins.runOnMainSync(()->{TextureView t=texture(view);
                 if(t!=null && t.isAvailable() && t.getSurfaceTexture()!=null)
                     now[0]=t.getSurfaceTexture().getTimestamp();});
-            if(now[0]>last){if(last>0)gaps.add((now[0]-last)/1_000_000);last=now[0];}
+            if(now[0]>last){
+                if(last>0)gaps.add((now[0]-last)/1_000_000);
+                else firstStamp=now[0];
+                last=now[0];
+            }
+            long elapsed=SystemClock.elapsedRealtime();
+            if(elapsed>=nextMemSample){sampleMaxPss=Math.max(sampleMaxPss,processPssKb());nextMemSample=elapsed+400;}
+            if(elapsed-start>=1800 && gaps.size()>=2)break;
             SystemClock.sleep(8);
         }
+        if(gaps.size()<2||last<=firstStamp)throw new AssertionError("U3D_ANIMATION_NO_SUSTAINED_PRESENTATION");
+        out.putString("arrow_cadence_window_ms",Long.toString((last-firstStamp)/1_000_000));
+        out.putString("arrow_animation_max_sample_pss_kib",Integer.toString(sampleMaxPss));
         java.util.Collections.sort(gaps);
         out.putString("arrow_sampled_intervals",Integer.toString(gaps.size()));
         if(!gaps.isEmpty()){
             out.putString("arrow_sampled_p50_ms",Long.toString(gaps.get((gaps.size()-1)/2)));
             out.putString("arrow_sampled_p95_ms",Long.toString(gaps.get((int)Math.ceil(.95*gaps.size())-1)));
         }
+    }
+    /** Independent, non-final checkpoints retain bounded numeric evidence when a later stage fails.
+     * No screenshots, free text, or fake "PASS" return. The final instrumentation result still governs. */
+    private static void checkpoint(Instrumentation ins,String name,Bundle source,String... keys){
+        Bundle mini=new Bundle();mini.putString("arrow_render_checkpoint",name);
+        for(String key:keys){String value=source.getString(key);
+            if(value!=null&&value.matches("[0-9]{1,9}"))mini.putString(key,value);}
+        ins.sendStatus(1,mini);
     }
     private interface UiCheck { boolean test(); }
     private static void awaitUi(Instrumentation ins,UiCheck check,String code) {
@@ -254,9 +273,13 @@ public final class UniversalRenderCheck {
     public static Bundle run(Instrumentation ins,Activity home) {
         // Validate exactly the probe data against the *device* parser first. The real
         // TextureView still must independently produce and present the expected pixels.
-        try{UniversalRenderProbeScene.verify("#FF2118",UniversalSurface.quality(home));}
+        UniversalAssetGuard.Verified fixture;
+        try{fixture=UniversalRenderProbeScene.verify("#FF2118",UniversalSurface.quality(home));}
         catch(Exception invalid){throw new AssertionError("U3D_FIXTURE_ANDROID_PARSE",invalid);}
         Bundle out=new Bundle();out.putString("arrow_before_pss_kib",Integer.toString(processPssKb()));
+        out.putString("arrow_fixture_meshes",Integer.toString(fixture.meshes));
+        out.putString("arrow_fixture_triangles",Integer.toString(fixture.triangles));
+        out.putString("arrow_fixture_glb_bytes",Integer.toString(fixture.glb.length));
         for(int cycle=0;cycle<2;cycle++) {
             AtomicReference<UniversalSurface> attached=new AtomicReference<>();
             AtomicReference<String> status=new AtomicReference<>("pending");
@@ -278,6 +301,7 @@ public final class UniversalRenderCheck {
                 Frame first=sample(ins,view,f->f.reds>=18&&f.greens>=18,"FIRST_COLOR_PIXELS");
                 if(cycle==0) {
                     out.putString("arrow_first_pixel_ms",Long.toString(SystemClock.elapsedRealtime()-start));
+                    checkpoint(ins,"INITIAL_TWO_COLOR_FRAME",out,"arrow_first_pixel_ms","arrow_before_pss_kib","arrow_fixture_meshes","arrow_fixture_triangles","arrow_fixture_glb_bytes");
                     out.putString("arrow_synthetic_png",evidencePng(first));
                     awaitUi(ins,()->"ready".equals(status.get()),"FIRST_PRESENTATION");
                     assertExport(ins,scene("#FF2118"),true);
@@ -302,6 +326,7 @@ public final class UniversalRenderCheck {
                     focus.bitmap.recycle();out.putString("arrow_bookmark_pixels","PASS");
                     resizeAndReturn(ins,view,first,scene("#FF2118"));
                     out.putString("arrow_surface_resize","PASS");
+                    checkpoint(ins,"RESIZE_AND_CAMERA_VERIFIED",out);
                     rotateAndReturn(ins,home,view,status);
                     backgroundAndReturn(ins,home,view,status,scene("#FF2118"));
                     out.putString("arrow_rotation_background","PASS");
@@ -310,6 +335,7 @@ public final class UniversalRenderCheck {
                     Frame moving=sample(ins,view,f->f.reds>=18 && first.changed(f)>Math.max(12,first.reds/6),"ANIMATION_PIXELS");
                     moving.bitmap.recycle();sampleCadence(ins,view,out);
                     out.putString("arrow_during_pss_kib",Integer.toString(processPssKb()));
+                    checkpoint(ins,"SUSTAINED_ANIMATION",out,"arrow_during_pss_kib","arrow_sampled_intervals","arrow_cadence_window_ms","arrow_sampled_p50_ms","arrow_sampled_p95_ms","arrow_animation_max_sample_pss_kib");
                     ins.runOnMainSync(()->{view.setState(STATE);view.setScene(scene("#0BEE54"));});
                     Frame edited=sample(ins,view,f->f.reds<first.reds/4 && f.greens>first.greens,"RECOLOR_PIXELS");
                     out.putString("arrow_recolored_png",evidencePng(edited));edited.bitmap.recycle();

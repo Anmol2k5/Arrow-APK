@@ -15,13 +15,15 @@ final class UniversalRenderProbeScene {
             "\",\"position\":"+position+",\"rotation\":[0,0,0],\"scale\":"+scale+
             ",\"visible\":true,\"opacity\":1,\"spin\":"+spin+"}").replace("[.","[0.").replace(",.",",0.");
     }
-    static void verify(String color,int quality) throws Exception {
+    static UniversalAssetGuard.Verified verify(String color,int quality) throws Exception {
         String raw=scene(color);
         UniversalPrepared prepared=new UniversalPrepared(raw,quality);
         if(prepared.nodes.length!=2||!prepared.hasAnimation||!Float.isFinite(prepared.radius)||prepared.radius<=0||prepared.glb.length==0)
             throw new AssertionError("U3D_FIXTURE_GEOMETRY");
-        if(UniversalAssetGuard.inspect(UniversalGlb.encodeForExport(raw,quality)).glb.length==0)
+        UniversalAssetGuard.Verified geometry=UniversalAssetGuard.inspect(UniversalGlb.encodeForExport(raw,quality));
+        if(geometry.glb.length==0||geometry.meshes<1||geometry.triangles<1)
             throw new AssertionError("U3D_FIXTURE_GLB");
+        return geometry;
     }
     private UniversalRenderProbeScene(){}
 }

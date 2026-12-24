@@ -11,9 +11,11 @@ pkg=dev/arrow/apk/drawing
 compiler=(java -m jdk.compiler/com.sun.tools.javac.Main)
 if command -v javac >/dev/null; then compiler=(javac); fi
 "${compiler[@]}" -source 17 -target 17 -cp "$json" -d "$work/classes" \
-  "$src/main/java/$pkg"/{UniversalGeometry,UniversalGlb,UniversalAssetGuard,UniversalOrbit,UniversalMotion,UniversalMatrices,UniversalPrepared,UniversalSoftware}.java \
-  "$src/test/java/$pkg"/{UniversalGeometrySelfTest,UniversalAssetGuardSelfTest,UniversalOrbitSelfTest,UniversalMotionSelfTest,UniversalPixelsSelfTest}.java qa/universal-3d/ShowcasePixels.java \
+  "$src/main/java/$pkg"/{UniversalGeometry,UniversalGlb,UniversalAssetGuard,UniversalOrbit,UniversalMotion,UniversalMatrices,UniversalPrepared,UniversalPresentation,SceneShelfFile,UniversalSoftware}.java \
+  "$src/test/java/$pkg"/{UniversalGeometrySelfTest,UniversalAssetGuardSelfTest,UniversalOrbitSelfTest,UniversalMotionSelfTest,UniversalPixelsSelfTest,UniversalPresentationSelfTest,SceneShelfFileSelfTest}.java qa/universal-3d/ShowcasePixels.java \
   qa/emulator-target/UniversalRenderProbeScene.java qa/universal-3d/RenderProbeSceneTest.java
+java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.UniversalPresentationSelfTest
+java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.SceneShelfFileSelfTest
 java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.RenderProbeSceneTest
 java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.UniversalGeometrySelfTest "$work/export.glb"
 ARROW_TEST_PALETTE_GLB="$work/palette.glb" java -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.UniversalAssetGuardSelfTest
@@ -33,13 +35,14 @@ for (const id of [...universalLessonIds,...scienceLessonIds]) {
   writeFileSync(join(process.argv[2],id+'.json'),JSON.stringify(scene));
 }
 NODE
+node qa/universal-3d/editor-evidence.mjs "$json" "$evidence/edit-transactions"
 node qa/universal-3d/append-mechanism-fixtures.mjs "$work/showcase-fixtures"
 java -Djava.awt.headless=true -ea -cp "$work/classes:$json" dev.arrow.apk.drawing.ShowcasePixels "$work/showcase-fixtures" "$evidence"
 # Pinned test-only upstream Khronos validator. Extract fixed members, never run package lifecycle scripts.
 bash scripts/ci/fetch-locked-test-tool.sh 4e03dbdc3bc0d1342afd5d2d7ae341a7e3474502ccb872b02dbbaddaee0fdec6 \
   "$work/gltf-validator.tgz" https://registry.npmjs.org/gltf-validator/-/gltf-validator-2.0.0-dev.3.10.tgz
 tar xzf "$work/gltf-validator.tgz" -C "$work" package/index.js package/gltf_validator.dart.js package/LICENSE package/NOTICES
-node - "$work/package/index.js" "$work/palette.glb" "$work/export.glb" "$evidence"/*.glb "$src/main/assets/catalog/joint-animation.gltf" <<'NODE'
+node - "$work/package/index.js" "$work/palette.glb" "$work/export.glb" "$evidence"/*.glb "$evidence"/edit-transactions/*.glb "$src/main/assets/catalog/joint-animation.gltf" <<'NODE'
 const fs = require('node:fs'), validator = require(process.argv[2]);
 Promise.all(process.argv.slice(3).map(path=>validator.validateBytes(new Uint8Array(fs.readFileSync(path)), {
   format:path.endsWith('.gltf')?'gltf':'glb', maxIssues:100,

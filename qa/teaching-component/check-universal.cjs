@@ -8,7 +8,7 @@ const listeners=new Map(),spoken=[],writes=[],exported=[];let closed=0,raw=null,
 const on=(name,fn)=>{if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn);return{remove:()=>listeners.get(name).delete(fn)}};
 const rn={Platform:{OS:'android',Version:35},Alert:{alert(){}},AppState:{currentState:'active',addEventListener:on},AccessibilityInfo:{isReduceMotionEnabled:async()=>false,addEventListener:on},StyleSheet:{create:x=>x,absoluteFill:{}},View:'View',Text:'Text',TextInput:'TextInput',Image:'Image',Pressable:'Pressable'};
 const modules={ArrowDrawingBoard:{universalNodeBudget:()=>96,captureUniversalPreview:async()=>({bookmark:JSON.stringify({version:1,projection:'orthographic',view:[0,0,0,1,1,.6,.2]}),thumbnail:'/9j/AAAA'}),restoreUniversalCamera:async (_s,c)=>{restoredCamera=JSON.parse(c);return true;},exportUniversalScene:async (s,f)=>{exported.push([s,f]);return true;}},
- ArrowUniversalShelf:{load:async()=>raw,save:async s=>{raw=s;writes.push(s);}},ArrowLocalAssistantVoice:{addListener:on,speak:(text)=>new Promise(resolve=>spoken.push({text,resolve})),stopRequest:async()=>{}}};
+ ArrowUniversalShelf:{load:async()=>raw,save:async s=>{raw=s;writes.push(s);}},ArrowLocalAssistantVoice:{addListener:on,speak:(text,locale,rate,voice,id)=>new Promise(resolve=>spoken.push({text,resolve,id})),stopLessonSpeech:async()=>{},stopRequest:async()=>{}}};
 const load=Module._load;Module._load=function(r,...a){
  if(r==='react')return React;if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
  if(r==='react-native')return rn;if(r==='expo')return{requireOptionalNativeModule:n=>modules[n]??null,requireNativeView:()=>'NativeSurfaceFixture'};
@@ -64,7 +64,7 @@ const all=x=>typeof x==='string'?x:(x.children||[]).map(all).join('');
  assert.equal(state().focus,'leftEngine');assert(packet().nodes.find(n=>n.id==='leftEngine').opacity<1);
  const inside=surf().props.universalScene;
  await command('slow down');assert.equal(state().speed,.5);
- await command('explain how it works');assert(spoken.length,'did not narrate');assert(spoken.at(-1).text.length>0);assert(state().highlight.length>0);
+ await command('explain how it works');assert(spoken.length,'did not narrate');assert(spoken.at(-1).text.length>0);assert(state().highlight.length>0);assert.equal(state().playing,false,'no animation before native speech starts');await R.act(async()=>{for(const f of listeners.get('onVoiceProgress')??[])f({phase:'speaking',id:spoken.at(-1).id});});assert.equal(state().playing,true,'matching speech started must animate');
  const stale=spoken.at(-1);await tap('Stop');await R.act(async()=>stale.resolve(true));assert.equal(state().playing,false);
  assert(all(ui.root).includes('Stopped. Your model is unchanged.'));assert.equal(surf().props.universalScene,inside);
  // Source state is actually serialized and reread by the UI, not an assertion that

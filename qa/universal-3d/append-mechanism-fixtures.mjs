@@ -2,8 +2,15 @@
  * the exact same JSON/mesh/GLB path as the Android renderer. No credentials. */
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {proceduralSceneForPrompt} from '../../mobile/src/universalPlanner.ts';
+import {planSceneRequest,decodeScenePlan,proceduralSceneForPrompt} from '../../mobile/src/universalPlanner.ts';
 const examples={
+ TurnedVase:'purple tall vase with a narrow neck', GlassGoblet:'gold slender goblet with a flared rim',
+ Helicopter:'civilian helicopter', PassengerCar:'passenger car', Motorbike:'motorcycle',
+ RoadBike:'bicycle', RobotCamera:'robot carrying a camera', GabledHouse:'house',
+ WindTurbine:'wind turbine', Generator:'electric generator', Board:'computer motherboard',
+ Water:'water molecule', CameraTripod:'camera on a tripod', Telescope:'telescope',
+ Rover:'six-wheeled green rover carrying a telescope and a solar panel',
+ MuseumRocket:'museum rocket',
  RailwayBridge:'miniature suspension railway bridge',
  TrussBridge:'pedestrian truss bridge',
  CounterHoist:'counterweighted hoist',
@@ -18,3 +25,10 @@ for(const [file,request] of Object.entries(examples)){
  if(!scene)throw Error('Offline product rejected acceptance fixture: '+file);
  writeFileSync(join(process.argv[2],file+'.json'),JSON.stringify(scene),{flag:'wx'});
 }
+
+// A novel provider-style numeric section; exercise the real decoder, not raw OBJ/glTF.
+const key=decodeScenePlan(JSON.stringify({title:'Keycap cross-section',parts:[
+ {id:'key',name:'Angled keycap',shape:'extrusion',profile:[[-.5,-.4],[.5,-.4],[.37,.32],[-.22,.48],[-.43,.32]],
+  color:'#A9CEE0',p:[0,0,0],s:[2.2,1,1.25],finish:'matte'}]}),planSceneRequest({idea:'Make an angled keycap'}));
+if(!key.scene)throw Error('Valid convex profile rejected');
+writeFileSync(join(process.argv[2],'ConvexKeycap.json'),JSON.stringify({...key.scene,id:'profileKeycap'}),{flag:'wx'});

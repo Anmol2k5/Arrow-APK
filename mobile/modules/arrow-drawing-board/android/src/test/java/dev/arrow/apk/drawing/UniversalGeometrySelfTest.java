@@ -39,6 +39,19 @@ public final class UniversalGeometrySelfTest {
                 require(x*n[0]+y*n[1]+z*n[2]>0,"outward "+shape+" "+i);
             }primitiveProfiles++;triangles+=m.indices.length/3;
         }
+        for(String kind:new String[]{"cutSphere","cutCylinder","cutBox"}){
+            UniversalGeometry.Mesh cut=UniversalGeometry.mesh(kind,1);boolean xFace=false,zFace=false;
+            for(int j=0;j<cut.indices.length;j+=3){float[] centroid=new float[3],normal=new float[3];
+                for(int v=0;v<3;v++){int at=(cut.indices[j+v]&65535)*3;
+                    for(int t=0;t<3;t++){centroid[t]+=cut.positions[at+t]/3;normal[t]+=cut.normals[at+t]/3;}}
+                require(centroid[0]<=1e-5||centroid[2]<=1e-5,"material inside removed quadrant "+kind);
+                xFace|=Math.abs(centroid[0])<1e-5&&centroid[2]>.05&&normal[0]>.999;
+                zFace|=Math.abs(centroid[2])<1e-5&&centroid[0]>.05&&normal[2]>.999;
+            }
+            require(xFace&&zFace,"missing closed section faces for "+kind);
+        }
+        UniversalGeometry.Mesh tire=UniversalGeometry.mesh("tire",1);
+        for(int i=0;i<tire.positions.length;i+=3)require(Math.hypot(tire.positions[i],tire.positions[i+2])>=.299,"tire bore");
         for(int k:new int[]{1,4,8,23,64,199,200})for(int lod=0;lod<=2;lod++){
             UniversalGeometry.Mesh coil=UniversalGeometry.mesh("spring",lod,k);int nv=coil.positions.length/3;
             require(nv<=8192&&coil==UniversalGeometry.mesh("spring",lod,k),"bounded coil cache");
@@ -64,6 +77,17 @@ public final class UniversalGeometrySelfTest {
         JSONArray pbr=json(UniversalGlb.encode(scene(paint,rubber),1)).getJSONArray("materials");require(pbr.length()==2,"same color different finish");
         require(pbr.getJSONObject(1).getJSONObject("pbrMetallicRoughness").getDouble("roughnessFactor")>.85,"rubber is rough");
         reject(scene(paint.replace("\"paint\"","\"https://shader.invalid\"")));
+        String lathe=a.replace("\"shape\":\"box\"","\"shape\":\"lathe\",\"profile\":[[0.24,-0.5],[0.40,-0.1],[0.1,0.5]]"),
+               variant=lathe.replace("0.24","0.14").replace("\"id\":\"body\"","\"id\":\"variant\"");
+        JSONObject profiles=json(UniversalGlb.encodeForExport(scene(lathe,variant),1));
+        require(profiles.getJSONArray("meshes").length()==2,"distinct profiles must not share a mesh");
+        reject(scene(lathe.replace("[0.40,-0.1]","[0.40,0.5]")));reject(scene(lathe.replace("0.24","0.51")));
+        reject(scene(lathe.replace("\"shape\":\"lathe\"","\"shape\":\"box\"")));reject(scene(a.replace("\"box\"","\"extrusion\"")));
+        String cross=a.replace("\"shape\":\"box\"","\"shape\":\"extrusion\",\"profile\":[[0,0],[0.4,0.4],[0.4,0],[0,0.4]]");
+        reject(scene(cross));
+        String grouped=scene(a,b).replace("\"nodes\":","\"groups\":[{\"id\":\"frameGroup\",\"name\":\"Frame\",\"members\":[\"body\",\"wing\"]}],\"lockedIds\":[\"body\"],\"nodes\":");
+        require(json(UniversalGlb.encodeForExport(grouped,1)).getJSONArray("nodes").length()==4,"editor metadata preserves mesh construction");
+        reject(grouped.replace("\"body\",\"wing\"","\"body\",\"body\""));reject(grouped.replace("\"lockedIds\":[\"body\"]","\"lockedIds\":[\"missing\"]"));
         reject(scene(a,a));reject(scene(node("a","box","b",true,0),node("b","box","a",true,0)));
         reject(scene(node("a","box","unused",true,0)));reject(scene(a.replace("\"box\"","\"superMesh\"")));
         reject(scene(a.replace("\"opacity\":0.65","\"opacity\":true")));reject(scene(a.replace("[3,2,1]","[3,-2,1]")));

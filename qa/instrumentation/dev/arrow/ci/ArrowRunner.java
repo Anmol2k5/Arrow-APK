@@ -46,32 +46,53 @@ public final class ArrowRunner extends Instrumentation {
             if(fileMode!=null){
                 stage="UNIVERSAL_DOCUMENTS";
                 if(!overlay||!("save".equals(fileMode)||"reinstall".equals(fileMode)))throw new AssertionError("U3D_DOCUMENT_PROFILE");
+                // Verify the installed provider's actual PackageManager registration. Do
+                // not launch a recipient or enumerate user files to test read-only grants.
+                stage="UNIVERSAL_DOC_PROVIDER";
+                android.content.pm.ProviderInfo share=target.getPackageManager().resolveContentProvider(APP+".universal-scene-share",0);
+                if(share==null||!APP.equals(share.packageName)||!(APP+".universal-scene-share").equals(share.authority)
+                    ||!"dev.arrow.apk.drawing.UniversalSceneShareProvider".equals(share.name)
+                    ||share.exported||!share.grantUriPermissions)throw new AssertionError("U3D_DOC_SHARE_PROVIDER_POLICY");
+                if("save".equals(fileMode)) {
+                    try { target.getClassLoader().loadClass("dev.arrow.apk.drawing.UniversalShareCheck")
+                            .getMethod("run",Context.class).invoke(null,target); }
+                    catch(java.lang.reflect.InvocationTargetException failure){throw new AssertionError("U3D_DOC_READ_ONLY_SHARE_FAILED",failure.getCause());}
+                    result.putString("arrow_share_provider","PASS: JSON GLB PNG exact readback, read-only intent, mutation and expired reads denied; no recipient selected");
+                }
                 Class<?> buddy=target.getClassLoader().loadClass("dev.arrow.apk.UniversalVoiceCheck");
                 try{buddy.getMethod("open",Activity.class).invoke(null,homeActivity);}
                 catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
-                awaitVisible("Passenger aeroplane",false,true);awaitVisible("Hardware 3D",false,true);
+                stage="UNIVERSAL_DOC_OPEN";awaitVisible("Passenger aeroplane",false,true);
+                stage="UNIVERSAL_DOC_FIRST_FRAME";awaitVisible("Hardware 3D",false,true);
                 if("save".equals(fileMode)){
-                    sceneCommand("add a blue box");
-                    awaitSceneEditReceipt();
-                    awaitVisible("Hardware 3D · blue box 1",false,true);
+                    stage="UNIVERSAL_DOC_COMMAND";sceneCommand("add a blue box");
+                    stage="UNIVERSAL_DOC_EDIT_RECEIPT";awaitSceneEditReceipt();
+                    stage="UNIVERSAL_DOC_EDIT_FRAME";awaitVisible("Hardware 3D · blue box 1",false,true);
                 }
-                awaitVisible("More",true,true);awaitVisible("Saved scenes",true,true);
+                stage="UNIVERSAL_DOC_MENU";awaitVisible("More",true,true);
+                stage="UNIVERSAL_DOC_SHELF";awaitVisible("Saved scenes",true,true);
                 if("save".equals(fileMode)){
-                    setFixtureText("Project name","Arrow QA Airliner");activateFixtureButton("Save project");
+                    stage="UNIVERSAL_DOC_SAVE";setFixtureText("Project name","Arrow QA Airliner");
+                    long saveStart=SystemClock.elapsedRealtime();activateFixtureButton("Save project");
                     awaitVisible("Saved on this device.",false,true);
+                    result.putString("arrow_named_save_receipt_ms",Long.toString(SystemClock.elapsedRealtime()-saveStart));
                     for(String type:new String[]{"json","glb","png"}){
                         stage="UNIVERSAL_DOCUMENT_"+type.toUpperCase(java.util.Locale.ROOT);
+                        long exportStart=SystemClock.elapsedRealtime();
                         awaitVisible("Export "+type.toUpperCase(java.util.Locale.ROOT),true,true);
                         SceneDocumentsCheck.saveToDownloads(this,type);
                         awaitVisible(type.toUpperCase(java.util.Locale.ROOT)+" exported to your selected file.",false,true);
+                        result.putString("arrow_export_"+type+"_receipt_ms",Long.toString(SystemClock.elapsedRealtime()-exportStart));
                     }
                     result.putString("arrow_result","PASS: actual Android Files export receipts and named scene");
                 }else{
                     // The test AVD was blank. Open the actual saved project, not the
                     // identically shaped showcase routed above. Show one saved row only.
-                    awaitVisible("Arrow QA Airliner",false,true);awaitVisible("Open",true,true);
+                    stage="UNIVERSAL_DOC_REOPEN";awaitVisible("Arrow QA Airliner",false,true);
+                    long loadStart=SystemClock.elapsedRealtime();awaitVisible("Open",true,true);
                     awaitVisible("Hardware 3D",false,true);awaitVisible("Passenger aeroplane",false,true);
-                    awaitVisible("Parts",true,true);awaitVisible("blue box 1",false,true);
+                    stage="UNIVERSAL_DOC_REOPEN_PART";awaitVisible("Parts",true,true);awaitVisible("blue box 1",false,true);
+                    result.putString("arrow_named_reopen_part_ms",Long.toString(SystemClock.elapsedRealtime()-loadStart));
                     result.putString("arrow_result","PASS: saved scene reopened after same-APK over-install");
                 }
                 finish(Activity.RESULT_OK,result);return;
@@ -398,7 +419,7 @@ public final class ArrowRunner extends Instrumentation {
 
     private void awaitVisible(String label, boolean click, boolean reveal) {
         long nextScroll=SystemClock.elapsedRealtime()+750;
-        boolean reverse=false; int steps=0;
+        boolean reverse=false; int steps=0; boolean requestedReveal=false;
         long deadline = SystemClock.elapsedRealtime() + 24000;
         while (SystemClock.elapsedRealtime() < deadline) {
             AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
@@ -407,13 +428,32 @@ public final class ArrowRunner extends Instrumentation {
                 if (match != null && !click) return;
                 if (reveal && match==null && SystemClock.elapsedRealtime()>=nextScroll) {
                     AccessibilityNodeInfo target=find(root,label,0,false);
-                    if(target!=null){
+                    boolean fixture=fileMode!=null||universalOnly;
+                    // Android may expose an off-viewport RN Text node that does not
+                    // implement SHOW_ON_SCREEN, or may acknowledge without moving.
+                    // Never let that node suppress ordinary scroll discovery indefinitely.
+                    boolean shown=target!=null&&(!fixture||!requestedReveal)&&
                         target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
-                    } else if(!label.equals("Pause lesson")) {
-                        AccessibilityNodeInfo scroller=scrollContainer(root,0);
+                    requestedReveal=shown;
+                    if(!shown && (target==null||fixture) && !label.equals("Pause lesson")){
+                        AccessibilityNodeInfo scroller=null;
+                        for(AccessibilityNodeInfo p=target;p!=null;p=p.getParent()){
+                            if(!APP.contentEquals(String.valueOf(p.getPackageName())))break;
+                            if(p.isVisibleToUser()&&p.isScrollable()){scroller=p;break;}
+                        }
+                        if(scroller==null)scroller=scrollContainer(root,0);
                         if(scroller!=null){
-                            boolean did=scroller.performAction(reverse?AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
-                            if((fileMode!=null||universalOnly)&&(!did||++steps>=7)){reverse=!reverse;steps=0;}
+                            int dir=reverse?AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+                            if(fixture&&target!=null){
+                                android.graphics.Rect item=new android.graphics.Rect(),viewport=new android.graphics.Rect();
+                                target.getBoundsInScreen(item);scroller.getBoundsInScreen(viewport);
+                                if(!item.isEmpty()&&!viewport.isEmpty()){
+                                    if(item.bottom<=viewport.top)dir=AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+                                    else if(item.top>=viewport.bottom)dir=AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+                                }
+                            }
+                            boolean did=scroller.performAction(dir);
+                            if(fixture&&(!did||++steps>=7)){reverse=!reverse;steps=0;}
                         }
                     }
                     nextScroll=SystemClock.elapsedRealtime()+1000;

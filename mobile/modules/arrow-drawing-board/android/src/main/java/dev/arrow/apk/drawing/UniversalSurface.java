@@ -74,10 +74,23 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             else if(level==TRIM_MEMORY_RUNNING_CRITICAL)trim(true);
         }
     };
-    private boolean exportable,softRedrawRequested;private long visualEpoch,rasterEpoch=-1,softTicket,firstSubmittedNanos;
-    private boolean pending,disposed,playing,orthographic,reduce, submitted,presented;
-    private int generation,reset,pickFrames;
-    private long lastTime,lastSoft,unpresentedSince;private double phase,speed=1;
+    private boolean exportable,softRedrawRequested;private long visualEpoch,rasterEpoch=-1,softTicket;
+    private final UniversalPresentation receipt=new UniversalPresentation();
+    // Bookmark the camera belonging to the actual visible buffer, not the next pose
+    // the simulation may already have computed while HWUI is acquiring that buffer.
+    private static final class CameraPose {
+        final double[] values=new double[7];boolean ortho;
+        void capture(UniversalOrbit o,boolean projection){
+            values[0]=o.x;values[1]=o.y;values[2]=o.z;values[3]=o.radius;
+            values[4]=o.span;values[5]=o.yaw;values[6]=o.pitch;ortho=projection;
+        }
+        void copyFrom(CameraPose p){System.arraycopy(p.values,0,values,0,7);ortho=p.ortho;}
+    }
+    private final CameraPose queuedPose=new CameraPose(),latchedPose=new CameraPose();
+    private boolean poseDirty;
+    private boolean pending,disposed,playing,orthographic,reduce,presented;
+    private int generation,reset,pickFrames,teachingStep=-1;
+    private long lastTime,lastSoft;private double phase,cueStart,speed=1;
     private float px,py,oldSpan,downX,downY;private boolean dragged,multi;
     private final float slop;
     private final float[] projection=new float[16],look=new float[16],vp=new float[16];
@@ -137,7 +150,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             catch(IllegalArgumentException invalid){fail("invalid",gpuFailure("LOAD",invalid));return;}
             catch(RuntimeException|LinkageError e){useSoftware(gpuFailure("LOAD",e));}}
         cancelSoftware();model=next;loaded=nextRaw;invalidatePresentation();softHits=null;softImage=null;
-        if(!same){phase=0;orbit.frame(next.center[0],next.center[1],next.center[2],next.radius,false);orbit.yaw=.65;orbit.pitch=.26;}
+        if(!same){phase=0;cueStart=0;orbit.frame(next.center[0],next.center[1],next.center[2],next.radius,false);orbit.yaw=.65;orbit.pitch=.26;}
         if(!same&&!focus.isEmpty())focus(focus);
         if(exportable)latest=new WeakReference<>(this);if(next.imported&&fallback){fail("unavailable",fallbackCause);return;}requestFrame();
     }
@@ -151,9 +164,12 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             JSONArray list=obj.optJSONArray("highlight");if(list!=null&&list.length()>128)return;
             LinkedHashSet<String> next=new LinkedHashSet<>();
             if(list!=null)for(int i=0;i<list.length();i++)next.add(list.getString(i));
+            Object cue=obj.opt("teachingStep");
+            int step=cue instanceof Integer && (Integer)cue>=0 && (Integer)cue<=31?(Integer)cue:-1;
             boolean motionReduced=obj.optBoolean("reducedMotion",false);
             if(playing==run && speed==rate && orthographic==ortho && reduce==motionReduced &&
-                reset==rn && focus.equals(target) && highlights.equals(next))return;
+                teachingStep==step && reset==rn && focus.equals(target) && highlights.equals(next))return;
+            if(teachingStep!=step){teachingStep=step;cueStart=phase;}
             playing=run;speed=rate;orthographic=ortho;reduce=motionReduced;
             highlights.clear();highlights.addAll(next);
             if(rn!=reset&&model!=null){orbit.frame(model.center[0],model.center[1],model.center[2],model.radius,false);orbit.yaw=.65;orbit.pitch=.26;}
@@ -175,7 +191,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
         return am!=null&&am.getDeviceConfigurationInfo().reqGlEsVersion<0x30000?"GPU_GLES_VERSION":null;
     }
     private void invalidatePresentation(){
-        ++visualEpoch;submitted=false;presented=false;firstSubmittedNanos=0;unpresentedSince=0;
+        ++visualEpoch;presented=false;receipt.invalidate();
     }
     private void ensureGpu(boolean installing){
         if(!visibleStage()||gpu!=null||surface==null||!surface.isValid()||fallback||(!installing&&model==null))return;
@@ -199,7 +215,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             invalidatePresentation();
         }catch(RuntimeException|LinkageError e){useSoftware(gpuFailure(stage,e));}
     }
-    private void releaseGpu(){if(gpu!=null){UniversalFilament old=gpu;gpu=null;try{old.close();}catch(RuntimeException|LinkageError ignored){}}}
+    private void releaseGpu(){if(gpu!=null){receipt.newProducer(false);UniversalFilament old=gpu;gpu=null;try{old.close();}catch(RuntimeException|LinkageError ignored){}}}
     private void useSoftware(String reason){
         releaseGpu();fallback=true;fallbackCause=reason;lastFailure=reason;
         invalidatePresentation();texture.setAlpha(0);lastSoft=0;requestFrame();
@@ -209,7 +225,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     }
     @Override public void onSurfaceTextureAvailable(SurfaceTexture st,int w,int h){
         if(disposed)return;releaseGpu();if(surface!=null)surface.release();
-        activeTexture=st;surface=new Surface(st);resetFallback();invalidatePresentation();ensureGpu(false);requestFrame();
+        activeTexture=st;receipt.newProducer(true);surface=new Surface(st);resetFallback();invalidatePresentation();ensureGpu(false);requestFrame();
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st,int w,int h){
         if(st!=activeTexture||surface==null||w<=0||h<=0)return;
@@ -217,7 +233,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
         // after draining queued frames. A viewport-only update can keep an invalid
         // old native buffer after rotation; repair the swap chain without changing
         // the scene/camera. Ignore stale callbacks from a prior SurfaceTexture.
-        if(gpu!=null)try{gpu.resizeSurface(surface,w,h);}
+        if(gpu!=null)try{receipt.newProducer(false);gpu.resizeSurface(surface,w,h);}
             catch(RuntimeException|LinkageError e){useSoftware(gpuFailure("RESIZE",e));}
         invalidatePresentation();requestFrame();
     }
@@ -227,10 +243,18 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
         if(surface!=null){surface.release();surface=null;}invalidatePresentation();return true;
     }
     @Override public void onSurfaceTextureUpdated(SurfaceTexture st){
-        if(visibleStage()&&gpu!=null&&submitted&&model!=null&&loaded.equals(raw)&&
-            activeTexture==st&&texture.getSurfaceTexture()==st&&st.getTimestamp()>=firstSubmittedNanos){
-            presented=true;submitted=false;unpresentedSince=0;lastFailure="NONE";report("ready");
-        }
+        if(st!=activeTexture||disposed||gpu==null)return;
+        receipt.textureUpdated();
+        // TextureView.applyUpdate queues a DeferredLayerUpdater and invokes this listener
+        // before RenderThread necessarily dequeues the new buffer. Observe again on the
+        // next vsync even if an idle/static scene never generates another listener callback.
+        if(receipt.inFlight())requestFrame();
+    }
+    private boolean observeLatch(){
+        if(!receipt.needsLatchCheck()||!visibleStage()||gpu==null||model==null||
+                activeTexture==null||activeTexture!=texture.getSurfaceTexture())return false;
+        if(receipt.observe(activeTexture.getTimestamp())!=UniversalPresentation.CURRENT||!loaded.equals(raw))return false;
+        latchedPose.copyFrom(queuedPose);presented=true;lastFailure="NONE";report("ready");return true;
     }
     @Override protected void onAttachedToWindow(){super.onAttachedToWindow();if(disposed)return;
         if(!callbacksRegistered){getContext().getApplicationContext().registerComponentCallbacks(memoryCallbacks);callbacksRegistered=true;}
@@ -266,7 +290,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     private void visibilityChanged(){
         if(main==null||texture==null||disposed)return;
         if(visibleStage())wakeRenderer();
-        else {stopFrames();main.removeCallbacks(suspendIfHidden);main.postDelayed(suspendIfHidden,1200);}
+        else {stopFrames();invalidatePresentation();main.removeCallbacks(suspendIfHidden);main.postDelayed(suspendIfHidden,1200);}
     }
     @Override protected void onWindowVisibilityChanged(int v){super.onWindowVisibilityChanged(v);visibilityChanged();}
     @Override protected void onVisibilityChanged(android.view.View changed,int visibility){super.onVisibilityChanged(changed,visibility);visibilityChanged();}
@@ -278,32 +302,39 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     }
     private boolean runnable(){return !disposed&&model!=null&&isAttachedToWindow()&&isShown()&&getWindowVisibility()==VISIBLE&&getWidth()>0&&getHeight()>0;}
     private void requestFrame(){if(pending||!runnable())return;pending=true;Choreographer.getInstance().postFrameCallback(this);}
-    private void stopFrames(){if(pending)Choreographer.getInstance().removeFrameCallback(this);pending=false;lastTime=0;pickFrames=0;unpresentedSince=0;}
+    private void stopFrames(){if(pending)Choreographer.getInstance().removeFrameCallback(this);pending=false;lastTime=0;pickFrames=0;}
     @Override public void doFrame(long time){
         pending=false;if(!runnable()||!loaded.equals(raw)||(!fallback&&gpu==null))return;
         double dt=lastTime==0?0:Math.max(0,Math.min(.08,(time-lastTime)*1e-9));lastTime=time;
         boolean animate=playing&&!reduce&&(model.hasAnimation||(gpu!=null&&gpu.hasImportedClip()))&&speed>0;
+        if(animate||orbit.moving)poseDirty=true;
         if(animate)phase+=dt*speed;orbit.advance(dt);
         if(fallback&&model.imported){fail("unavailable",fallbackCause);return;}
         if(fallback&&softwareBusy){softRedrawRequested=true;return;}
-        model.evaluate(phase);updateViewProjection();
+        double drawPhase=UniversalMotion.lessonTime(model.id,teachingStep,phase-cueStart,phase);
+        model.evaluate(drawPhase);updateViewProjection();
         if(fallback){
             if(lastSoft==0||time-lastSoft>=50_000_000){drawSoftware();lastSoft=time;}
             else {requestFrame();return;}
         }else{
             try{
-                if(!presented){
-                    // Some vendor drivers accept submissions but never present a usable texture.
-                    if(unpresentedSince==0)unpresentedSince=time;
-                    else if(time-unpresentedSince>8_000_000_000L){useSoftware(submitted?"GPU_PRESENT_TIMEOUT":"GPU_SUBMIT_TIMEOUT");return;}
-                }
-                if(!gpu.frame(time,model,orbit,orthographic,phase)){requestFrame();return;}
-                if(firstSubmittedNanos==0)firstSubmittedNanos=time;submitted=true;
+                boolean didLatch=observeLatch();
+                if(didLatch&&!poseDirty&&!animate&&!orbit.moving&&pickFrames==0){lastTime=0;markers.invalidate();return;}
+                long now=System.nanoTime();receipt.beginWait(now);
+                String failure=receipt.failure(now);
+                if(failure!=null){useSoftware(failure);return;}
+                // Never flood the queue or block Android's UI thread waiting for a GPU
+                // fence. Camera input/animation coalesce to the most recent state.
+                if(receipt.inFlight()){requestFrame();return;}
+                long tag=receipt.nextTag(time),before=activeTexture.getTimestamp();
+                if(!gpu.frame(time,tag,model,orbit,orthographic,drawPhase)){requestFrame();return;}
+                receipt.accepted(tag,before,System.nanoTime());
+                queuedPose.capture(orbit,orthographic);poseDirty=false;
             }catch(RuntimeException|LinkageError error){useSoftware(gpuFailure("FRAME",error));return;}
         }
         markers.invalidate();
         if(pickFrames>0)pickFrames--;
-        if(animate||orbit.moving||pickFrames>0||(!fallback&&!presented))requestFrame();else lastTime=0;
+        if(animate||orbit.moving||pickFrames>0||(!fallback&&(!presented||receipt.inFlight())))requestFrame();else lastTime=0;
     }
     private void updateViewProjection(){
         double aspect=(double)getWidth()/Math.max(1,getHeight()),d=orbit.distance(aspect);
@@ -317,6 +348,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             spareMatrices:new float[data.nodes.length][16];spareMatrices=null;
         final UniversalSoftware raster=spareRaster!=null?spareRaster:new UniversalSoftware();spareRaster=null;
         for(int i=0;i<transforms.length;i++)UniversalMatrices.multiply(transforms[i],vp,data.nodes[i].world);
+        queuedPose.capture(orbit,orthographic);
         softwareBusy=true;final long ticket=++softTicket,epoch=visualEpoch;
         try{softJob=WORKER.submit(()->{
             boolean ok=true;
@@ -329,7 +361,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
                 softImage.setPixels(raster.pixels,0,UniversalSoftware.SIZE,0,0,UniversalSoftware.SIZE,UniversalSoftware.SIZE);
                 if(softHits==null||softHits.length!=raster.hits.length)softHits=new int[raster.hits.length];
                 System.arraycopy(raster.hits,0,softHits,0,softHits.length);
-                spareRaster=raster;spareMatrices=transforms;rasterEpoch=epoch;markers.invalidate();
+                latchedPose.copyFrom(queuedPose);spareRaster=raster;spareMatrices=transforms;rasterEpoch=epoch;markers.invalidate();
                 if(softRedrawRequested){softRedrawRequested=false;requestFrame();}
             });
         });}catch(RejectedExecutionException e){softwareBusy=false;fail("busy","SOFTWARE_QUEUE_BUSY");}
@@ -365,8 +397,8 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     public static String cameraBookmark(String exactScene){
         UniversalSurface s=exactPresented(exactScene);if(s==null)return null;
         try{
-            JSONArray view=new JSONArray();for(double v:s.orbit.bookmark())view.put(v);
-            return new JSONObject().put("version",1).put("projection",s.orthographic?"orthographic":"perspective").put("view",view).toString();
+            JSONArray view=new JSONArray();for(double v:s.latchedPose.values)view.put(v);
+            return new JSONObject().put("version",1).put("projection",s.latchedPose.ortho?"orthographic":"perspective").put("view",view).toString();
         }catch(JSONException bad){return null;}
     }
     public static boolean restoreCamera(String exactScene,String bookmark){
@@ -409,9 +441,9 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     }
     @Override public boolean performClick(){super.performClick();return true;}
     private void select(float x,float y){
-        if(!presented||!runnable()||!loaded.equals(raw))return;int token=generation;
+        if(!presented||!runnable()||!loaded.equals(raw))return;int token=generation;long selectedEpoch=visualEpoch;
         if(fallback){if(softHits!=null){int ix=Math.max(0,Math.min(223,(int)(x*224/getWidth()))),iy=Math.max(0,Math.min(223,(int)(y*224/getHeight())));
             int hit=softHits[iy*224+ix];if(hit>=0&&hit<model.nodes.length&&listener!=null)listener.onPick(model.nodes[hit].id);}}
-        else if(gpu!=null){gpu.pick(x,y,id->{if(valid(token)&&model.byId.containsKey(id)&&listener!=null)listener.onPick(id);});pickFrames=6;requestFrame();}
+        else if(gpu!=null){gpu.pick(x,y,id->{if(valid(token)&&visualEpoch==selectedEpoch&&presented&&runnable()&&loaded.equals(raw)&&model.byId.containsKey(id)&&listener!=null)listener.onPick(id);});pickFrames=6;requestFrame();}
     }
 }

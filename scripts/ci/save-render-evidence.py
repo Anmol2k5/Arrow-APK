@@ -125,14 +125,22 @@ def measured_report(report,profile,gpu_mode):
     for k in ('arrow_rotation_background','arrow_scene_stop','arrow_png_roundtrip','arrow_exported_glb_reopen','arrow_rig_pause','arrow_bookmark_pixels','arrow_surface_resize'):
         if value(report,k)!='PASS':raise ValueError('incomplete fixture: '+k)
     ms=measure(report,'arrow_first_pixel_ms',0,60_000)
-    intervals=measure(report,'arrow_sampled_intervals',0,1600)
-    metrics={'time_to_fixture_pixels_ms':ms,'sampled_presentation_intervals':intervals}
+    intervals=measure(report,'arrow_sampled_intervals',2,1600)
+    window=measure(report,'arrow_cadence_window_ms',1,60_000)
+    metrics={'time_to_fixture_pixels_ms':ms,'sampled_presentation_intervals':intervals,
+             'sampled_presentation_window_ms':window,
+             'observed_texture_updates_per_second':round(intervals*1000/window,2),
+             'fixture_glb_bytes':measure(report,'arrow_fixture_glb_bytes',32,5_000_000),
+             'fixture_meshes':measure(report,'arrow_fixture_meshes',1,256),
+             'fixture_triangles':measure(report,'arrow_fixture_triangles',1,500_000),
+             'animation_max_sampled_process_pss_kib':measure(report,'arrow_animation_max_sample_pss_kib',1,16_000_000)}
     if intervals:
         a=measure(report,'arrow_sampled_p50_ms',0,60_000);b=measure(report,'arrow_sampled_p95_ms',0,60_000)
         if a>b:raise ValueError('unordered percentiles')
         metrics.update(sampled_interval_p50_ms=a,sampled_interval_p95_ms=b)
     for stage in ('before','during','after_release'):
         metrics[stage+'_process_pss_kib']=measure(report,'arrow_'+stage+'_pss_kib',1,16_000_000)
+    metrics['max_of_recorded_process_pss_kib']=max(v for k,v in metrics.items() if k.endswith('process_pss_kib'))
     return ({'environment':'disposable x86_64 AVD, software graphics backend; not physical-device FPS or memory allocations',
              'requested_emulator_gpu_mode':gpu_mode,'profile':profile,'metrics':metrics,
              'images':{name:{'sha256':hashlib.sha256(v[0]).hexdigest(),'red_pixels':len(v[1]),'green_pixels':v[2],

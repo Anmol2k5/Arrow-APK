@@ -68,7 +68,8 @@ class ProductionFrameEvidenceTests(unittest.TestCase):
                         arrow_bent_png=synthetic_capture((17,45),(0,0),left=(1,240,60)),arrow_rig_pause='PASS',arrow_bookmark_pixels='PASS',
                         arrow_rotation_background='PASS',arrow_surface_resize='PASS',arrow_scene_stop='PASS',arrow_png_roundtrip='PASS',
                         arrow_exported_glb_reopen='PASS',arrow_first_pixel_ms=76,arrow_sampled_intervals=5,
-                        arrow_sampled_p50_ms=24,arrow_sampled_p95_ms=75,arrow_before_pss_kib=81123,
+                        arrow_fixture_meshes=2,arrow_fixture_triangles=24,arrow_fixture_glb_bytes=1400,
+                        arrow_animation_max_sample_pss_kib=96100,arrow_cadence_window_ms=240,arrow_sampled_p50_ms=24,arrow_sampled_p95_ms=75,arrow_before_pss_kib=81123,
                         arrow_during_pss_kib=95870,arrow_after_release_pss_kib=89993)
 
     def test_all_png_filters(self):
@@ -104,11 +105,17 @@ class ProductionFrameEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.run_report({'arrow_bent_png':self.fields['arrow_reopened_png']})
 
     def test_optional_measurement_and_overlay_frame(self):
-        summary,_=self.run_report({'arrow_sampled_intervals':0})
-        self.assertNotIn('sampled_interval_p50_ms',summary['metrics'])
+        with self.assertRaises(ValueError):self.run_report({'arrow_sampled_intervals':0})
         with self.assertRaises(ValueError):self.run_report({'arrow_sampled_p50_ms':9999})
         with self.assertRaises(ValueError):self.run_report({'arrow_showcase_png':self.fields['arrow_synthetic_png']},'overlay')
         with self.assertRaises(ValueError):self.run_report({'arrow_scene_stop':'SKIPPED'})
+
+    def test_sustained_actual_presentation_and_sampled_memory(self):
+        summary,_=self.run_report()
+        self.assertEqual(summary['metrics']['observed_texture_updates_per_second'],20.83)
+        self.assertEqual(summary['metrics']['max_of_recorded_process_pss_kib'],96100)
+        for key in ('arrow_fixture_meshes','arrow_fixture_glb_bytes','arrow_cadence_window_ms','arrow_fixture_triangles','arrow_animation_max_sample_pss_kib'):
+            with self.subTest(key=key),self.assertRaises(ValueError):self.run_report({key:0})
 
     def test_crc_valid_but_invalid_inflation_rejected(self):
         hdr=chunk(b'IHDR',struct.pack('>IIBBBBB',128,128,8,2,0,0,0))

@@ -13,7 +13,7 @@ const clean=(v:number)=>Math.round(v*1e6)/1e6;
 const aliases:Record<LessonId,string[]>={
  airplane:['aeroplane','airplane','plane','passenger plane','passenger aeroplane','aircraft','airliner','hawai jahaj','हवाई जहाज','हवाई जहाज़'],
  jetEngine:['jetengine','jet engine','turbofan','civil turbofan','जेट इंजन','jet ka engine'],
- power:['power','power transformer','electrical transformer','electrical transformers','electric transformer','electric transformers','step up transformer','step down transformer','electromagnetic induction','बिजली का ट्रांसफार्मर'],
+ power:['power','power transformer','electrical transformer','electrical transformers','electric transformer','electric transformers','step up transformer','step down transformer','बिजली का ट्रांसफार्मर'],
  attention:['attention','self attention','ai transformer','ai transformers','attention architecture','transformer architecture','ट्रांसफॉर्मर आर्किटेक्चर'],
  solar:['solar','solar system','our solar system','planets','saur mandal','सौर मंडल'],
  fourStroke:['fourstroke','four stroke','four stroke engine','4 stroke engine','four stroke car engine','car engine','piston engine','चार स्ट्रोक इंजन','गाड़ी का इंजन'],

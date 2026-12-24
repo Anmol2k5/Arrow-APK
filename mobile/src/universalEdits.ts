@@ -1,11 +1,13 @@
 import {palette, publicSceneText, validateScene, sceneBudgets, universalShapes, universalFinishes, type UniversalScene,type UniversalNode,type Vec3} from './universalScene.ts';
+import {containedParts, transformNodes} from './universalTransforms.ts';
+import type {UniversalFinish} from './universalScene.ts';
 type PaintChange={id:string;before:string;after:string};
-type Snapshot={scene:UniversalScene;selection?:string;explodedBase?:Record<string,Vec3>;paint?:PaintChange[]};
-export type SceneHistory={budget:number;scene:UniversalScene;selection?:string;original:UniversalScene;past:Snapshot[];future:Snapshot[];explodedBase?:Record<string,Vec3>};
+type Snapshot={scene:UniversalScene;selection?:string;activeIds?:string[];explodedBase?:Record<string,Vec3>;explodedOffsets?:Record<string,Vec3>;isolationBase?:Record<string,{visible:boolean;opacity:number}>;selectionTrail?:string[];paint?:PaintChange[]};
+export type SceneHistory={budget:number;scene:UniversalScene;selection?:string;activeIds?:string[];original:UniversalScene;past:Snapshot[];future:Snapshot[];explodedBase?:Record<string,Vec3>;explodedOffsets?:Record<string,Vec3>;isolationBase?:Record<string,{visible:boolean;opacity:number}>;selectionTrail?:string[]};
 export type EditResult={history:SceneHistory;kind:'edited'|'focus'|'clarify'|'unknown';message:string;targetId?:string};
 const paints:Record<string,string>={...palette,grey:palette.gray,black:'#15181C',silver:'#B9C0C8',orange:'#F38640',yellow:'#FFD84A',pink:'#EE9DCB',brown:'#A36742',neela:palette.blue,nila:palette.blue,'नीला':palette.blue,laal:palette.red,lal:palette.red,'लाल':palette.red,hara:palette.green,'हरा':palette.green};
 const norm=(text:string)=>text.normalize('NFKC').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().trim().replace(/[.!?।]+$/u,'').replace(/([\p{L}\d])[-_](?=[\p{L}\d])/gu,'$1 ').replace(/\s+/gu,' ');
-function snap(h:SceneHistory):Snapshot{return {scene:h.scene,selection:h.selection,explodedBase:h.explodedBase};}
+function snap(h:SceneHistory):Snapshot{return {scene:h.scene,selection:h.selection,activeIds:h.activeIds,explodedBase:h.explodedBase,explodedOffsets:h.explodedOffsets,isolationBase:h.isolationBase,selectionTrail:h.selectionTrail};}
 export function createSceneHistory(raw:UniversalScene,budget:number=sceneBudgets.medium):SceneHistory {
   const scene=validateScene(raw,budget);return {budget,scene,original:scene,past:[],future:[]};
 }
@@ -20,13 +22,20 @@ function matches(n:UniversalNode,q:string,partial:boolean){
     const tokens=label.split(' ');return words.every(word=>tokens.includes(word)||tokens.includes(word.replace(/s$/,'')||word));
   });
 }
-export function resolveSceneTargets(scene:UniversalScene,query:string,selected?:string):{ids:string[];ambiguous:boolean} {
+export function resolveSceneTargets(scene:UniversalScene,query:string,selected?:string,trail:readonly string[]=[]):{ids:string[];ambiguous:boolean} {
   let q=norm(query).replace(/^(?:(?:the|a|an) )/,'');
   let many=false;
-  if(/^(?:that one|this one|previous object|the previous object)$/.test(q)&&!scene.nodes.some(n=>n.id===selected))return {ids:[],ambiguous:true};
-  if(/^(?:it|this|that|that one|this one|the previous object|previous object|isko|इसे|इसको)$/.test(q)||q===''){
-    return {ids:selected&&scene.nodes.some(n=>n.id===selected)?[selected]:scene.nodes.map(n=>n.id),ambiguous:false};
+  if(/^(?:previous object|previous (?:one|selection)|last selected object)$/.test(q)){
+    const id=trail.find(x=>x!==selected&&scene.nodes.some(n=>n.id===x));return id?{ids:[id],ambiguous:false}:{ids:[],ambiguous:true};
   }
+  if(/^(?:it|this|that|that one|this one|selected(?: object| part)?|isko|इसे|इसको)$/.test(q)||q===''){
+    return selected&&scene.nodes.some(n=>n.id===selected)?{ids:[selected],ambiguous:false}:!selected&&q==='it'&&scene.nodes.length===1?{ids:[scene.nodes[0].id],ambiguous:false}:{ids:[],ambiguous:true};
+  }
+  // Exact ID (no normalization) is the durable address; aliases are candidates, never authority.
+  const raw=query.trim(),pinned=raw.startsWith('#')?scene.nodes.find(n=>n.id===raw.slice(1)):undefined;
+  if(pinned)return {ids:[pinned.id],ambiguous:false};
+  const groups=(scene.groups??[]).filter(g=>norm(g.name)===q||norm(g.id)===q);
+  if(groups.length)return groups.length===1&&!scene.nodes.some(n=>matches(n,q,false))?{ids:groups[0].members.slice(),ambiguous:false}:{ids:[],ambiguous:true};
   if(/^(?:whole (?:scene|model)|everything|all parts|model)$/.test(q))return {ids:scene.nodes.map(n=>n.id),ambiguous:false};
   if(/^(?:all|both) /.test(q)){many=true;q=q.replace(/^(?:all|both) /,'');}
   const color=q.match(/^([a-z]+) (?:parts|objects)$/);
@@ -34,15 +43,34 @@ export function resolveSceneTargets(scene:UniversalScene,query:string,selected?:
   q=q.replace(/^(left|right) one$/,'$1').replace(/(?: we were looking at)$/,'').trim();
   const exact=scene.nodes.filter(n=>matches(n,q,false));
   const options=exact.length&&!many?exact:scene.nodes.filter(n=>matches(n,q,true));
+  // Explicit plurals such as “the wings” may target multiple singular-labelled wings;
+  // never interpret a singular word ending in s (e.g. glass/chassis) as a blanket edit.
+  const words=q.split(' '),last=words.at(-1)!;
+  if(options.length>1&&last.endsWith('s')&&!last.endsWith('ss')&&!last.endsWith('is')&&!last.endsWith('us')&&options.every(n=>[norm(n.name),norm(n.id)].some(k=>k.split(' ').includes(last.slice(0,-1)))))many=true;
   if(options.length<=1||many)return {ids:options.map(n=>n.id),ambiguous:false};
   if(selected&&options.some(n=>n.id===selected)&&query.includes('we were looking at'))return {ids:[selected],ambiguous:false};
   return {ids:[],ambiguous:true};
 }
+function trailFor(h:SceneHistory,id?:string){return [...new Set([id,h.selection,...(h.selectionTrail??[])].filter((x):x is string=>!!x))].slice(0,20);}
+function lockConflict(old:UniversalScene,next:UniversalScene){
+  const a=new Map(old.nodes.map(n=>[n.id,n])),b=new Map(next.nodes.map(n=>[n.id,n]));
+  for(const id of old.lockedIds??[]){
+    const from=a.get(id),to=b.get(id);
+    if(!from||!to||JSON.stringify(from)!==JSON.stringify(to))return true;
+    // Transforming/hiding/re-parenting a locked child's ancestor affects its world appearance.
+    let p=from.parentId;while(p){const x=a.get(p)!,y=b.get(p);
+      if(!y||x.parentId!==y.parentId||x.visible!==y.visible||JSON.stringify([x.position,x.rotation,x.spin])!==JSON.stringify([y.position,y.rotation,y.spin]))return true;
+      p=x.parentId;
+    }
+  }return false;
+}
 function transact(h:SceneHistory,scene:UniversalScene,ids:string[],msg:string,explodedBase=h.explodedBase):EditResult {
   try{
     const next=validateScene(scene,h.budget);
-    const selected=ids.length===1?ids[0]:h.selection;
-    return {kind:'edited',message:msg,history:{...h,scene:next,past:[...h.past.slice(-11),snap(h)],future:[],selection:next.nodes.some(n=>n.id===selected)?selected:undefined,explodedBase}};
+    if(lockConflict(h.scene,next))return {kind:'clarify',message:'Unlock the affected component first. Nothing changed.',history:h};
+    const selected=ids.length===1?ids[0]:ids.length>1?undefined:h.selection;
+    const activeIds=ids.length>1?[...ids]:ids.length?undefined:h.activeIds?.every(id=>next.nodes.some(n=>n.id===id))?h.activeIds:undefined;
+    return {kind:'edited',message:msg,history:{...h,scene:next,past:[...h.past.slice(-39),snap(h)],future:[],activeIds,selectionTrail:trailFor(h,selected).filter(x=>next.nodes.some(n=>n.id===x)),selection:next.nodes.some(n=>n.id===selected)?selected:undefined,explodedBase}};
   }catch{return {kind:'clarify',message:'That would exceed this scene’s limits. Nothing changed.',history:h};}
 }
 export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):EditResult {
@@ -51,7 +79,30 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
   let command=norm(raw);const nodes=h.scene.nodes;
   command=command.replace(/^make (.+) spin$/,'spin $1').replace(/^slow it down$/,'slow down')
     .replace(/^show me inside$/,'show me inside it').replace(/^show all (?:components|parts) separately$/,'explode assembly')
-    .replace(/^put everything back together$/,'reassemble');
+    .replace(/^put everything back(?: together)?$/,'reassemble')
+    .replace(/^show (?:me )?the inside$/,'show me inside it')
+    .replace(/^show only (.+)$/,'isolate $1').replace(/^undo (?:the )?last (?:edit|change)$/,'undo');
+  const chosen=selectedId??h.selection;
+  const resolve=(target:string)=>{
+    if(!chosen&&h.activeIds?.length&&/^(?:it|this|that|them|those|these|the group|the selection|the selected parts)$/.test(norm(target))){
+      return h.activeIds.every(id=>nodes.some(n=>n.id===id))?{ids:[...h.activeIds],ambiguous:false}:{ids:[],ambiguous:true};
+    }
+    return resolveSceneTargets(h.scene,target,chosen,h.selectionTrail);
+  };
+  const gm=/^group (.+?) (?:as|into) (.+)$/.exec(command);
+  if(gm){const items=gm[1].split(/, ?| and /);const targets=items.map(resolve);
+    if(targets.some(t=>t.ambiguous||!t.ids.length))return out('clarify','Choose unambiguous parts for the group.');
+    return applySceneEdit(h,{type:'group',ids:targets.flatMap(t=>t.ids),name:gm[2]});
+  }
+  if(command.startsWith('ungroup ')){
+    const q=command.slice(8).replace(/^the /,''),groups=(h.scene.groups??[]).filter(g=>norm(g.id)===q||norm(g.name)===q);
+    return groups.length===1?applySceneEdit(h,{type:'ungroup',groupId:groups[0].id}):out('clarify','Choose one named group to ungroup.');
+  }
+  const cut=/^(?:cross[ -]?section|section|cut away) (.+)$/.exec(command),uncut=/^(?:end section|restore solid|unsection) (.+)$/.exec(command);
+  if(cut||uncut){const r=resolve((cut??uncut)![1]);return r.ambiguous||!r.ids.length?out('clarify','Choose unambiguous components to section.'):applySceneEdit(h,{type:cut?'section':'unsection',ids:r.ids});}
+  const lk=/^(lock|unlock) (.+)$/.exec(command);
+  if(lk){const res=resolve(lk[2]);return res.ambiguous||!res.ids.length?out('clarify','Choose an unambiguous component to lock or unlock.'):applySceneEdit(h,{type:lk[1]==='lock'?'lock':'unlock',ids:res.ids});}
+  if(/^(?:end isolation|exit isolation|unisolate|restore (?:previous )?visibility)$/.test(command))return applySceneEdit(h,{type:'unisolate'});
   if(/^(?:undo|revert) (?:the |last )?(?:colour|color|paint)(?: change)?$/.test(command)){
     // Invert only a recorded paint transaction: keep later geometry edits, visibility,
     // teaching steps and camera. Never resurrect a deleted object or clobber a newer colour.
@@ -72,26 +123,39 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
     const s=h.future.at(-1);return s?{kind:'edited',message:'Redone.',history:{...h,...s,past:[...h.past,{...snap(h),paint:s.paint}],future:h.future.slice(0,-1)}}:out('clarify','Nothing to redo.');
   }
   if(/^(?:restore original(?: scene| model)?|reset (?:model|scene))$/.test(command)){
-    const r=transact(h,h.original,[],'Original model restored.');if(r.kind==='edited')r.history.explodedBase=undefined;return r;
+    if(h.scene.lockedIds?.length)return out('clarify','Unlock the protected components before restoring the original model.');
+    const r=transact(h,h.original,[],'Original model restored.');if(r.kind==='edited'){r.history.explodedBase=undefined;r.history.explodedOffsets=undefined;r.history.isolationBase=undefined;}return r;
   }
   if(/^(?:explode(?: assembly| model)?|separate (?:the )?(?:parts|components)|alag karo|अलग करो)$/.test(command)){
     if(h.explodedBase)return out('clarify','Parts are already separated.');
     const base:Record<string,Vec3>=Object.create(null);
-    // Geometry centers are local to their parent: increasing original offsets
-    // separates the assembly without destroying proportions or rotating the camera.
-    const altered=nodes.map(n=>{base[n.id]=n.position;return {...n,position:n.position.map(v=>v*1.42) as Vec3};});
-    return transact(h,{...h.scene,nodes:altered},[],'Parts separated.',base);
+    const offsets:Record<string,Vec3>=Object.create(null);
+    const centres=new Map<string,number>();
+    const centre=(n:UniversalNode)=>(n.parentId??'')+':'+n.position.join(',');
+    for(const n of nodes){const k=centre(n);centres.set(k,(centres.get(k)??0)+1);}
+    const altered=nodes.map((n,i)=>{
+      base[n.id]=n.position;
+      // Give concentric components distinct deterministic directions too.
+      const nonzero=n.position.some(x=>Math.abs(x)>1e-8)&&centres.get(centre(n))===1,angle=i*2.3999632297;
+      const k=Math.max(.15,Math.min(...n.scale)*.6);
+      const delta:Vec3=nonzero?n.position.map(x=>x*.42) as Vec3:[k*Math.cos(angle),k*((i%3)-1)*.6,k*Math.sin(angle)];
+      offsets[n.id]=delta;return {...n,position:n.position.map((x,k)=>x+delta[k]) as Vec3};
+    });
+    const r=transact(h,{...h.scene,nodes:altered},[],'Parts separated.',base);if(r.kind==='edited')r.history.explodedOffsets=offsets;return r;
   }
   if(/^(?:reassemble|assemble|restore assembly|put it (?:back )?together|जोड़ो)$/.test(command)){
     if(!h.explodedBase)return out('clarify','Parts are already assembled.');
-    const r=transact(h,{...h.scene,nodes:nodes.map(n=>({...n,position:h.explodedBase?.[n.id]??n.position}))},[],'Assembly restored.');
-    if(r.kind==='edited')r.history.explodedBase=undefined;return r;
+    const r=transact(h,{...h.scene,nodes:nodes.map(n=>{
+      const base=h.explodedBase?.[n.id],offset=h.explodedOffsets?.[n.id];if(!base)return n;
+      return {...n,position:offset?n.position.map((x,i)=> x===base[i]+offset[i]?base[i]:Number((x-offset[i]).toFixed(10))) as Vec3:base};
+    })},[],'Assembly restored.');
+    if(r.kind==='edited'){r.history.explodedBase=undefined;r.history.explodedOffsets=undefined;}return r;
   }
   command=command.replace(/^(?:isko|इसे|इसको) (.+?) (?:kar do|karo|कर दो|करो)$/u,'make it $1')
     .replace(/^(?:thoda |थोड़ा )?(?:slow karo|धीमा करो)$/u,'slow down')
     .replace(/^(?:ab )?(.+?) ke andar zoom karo$/u,'show me inside the $1')
     .replace(/^iska andar ka part dikhao$/,'show me inside it');
-  const selection=selectedId??h.selection;
+  const selection=chosen;
   let op='',q='',arg='',m:RegExpExecArray|null,axis=1,amount=0;
   const add=/^(?:add|attach) (?:an? )?(?:([a-z]+) )?([a-z]+)(?: (?:to|on) (.+))?$/.exec(command);
   if(add){
@@ -132,51 +196,26 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
   else if((m=/^(stop animating|stop animation on) (.+)$/.exec(command))){op='still';q=m[2];}
   else if(/^(?:slow down|speed up|stop animation)$/.test(command)){op=command;q='everything';}
   if(!op)return out('unknown','Try naming a component and change.');
-  const res=resolveSceneTargets(h.scene,q,selection);
+  const res=resolve(q);
   if(res.ambiguous)return out('clarify','Which component? Choose its name in the parts list.');
   if(!res.ids.length)return out('clarify','I couldn’t find that component in this model.');
   const ids=new Set(res.ids);
   if(op==='turnCount'&&(amount<1||amount>200||nodes.some(n=>ids.has(n.id)&&n.shape!=='spring')))return out('clarify','Choose spring geometry and 1–200 turns.');
   if((op==='focus'||op==='inside')&&ids.size!==1)return out('clarify','Choose one component to inspect.');
-  if(op==='focus')return {kind:'focus',message:'Focused component.',targetId:res.ids[0],history:{...h,selection:res.ids[0]}};
-  if(op==='remove'||op==='delete'){
-    family(nodes,ids);const kept=nodes.filter(n=>!ids.has(n.id));
-    if(!kept.length)return out('clarify','Keep at least one part in the scene.');
-    const scene={...h.scene,nodes:kept};
-    if(scene.steps)scene.steps=scene.steps.map(s=>({...s,targets:s.targets.filter(t=>!ids.has(t))}));
-    return transact(h,scene,[],'Component removed. Undo is available.');
+  if(op==='focus')return {kind:'focus',message:'Focused component.',targetId:res.ids[0],history:{...h,selection:res.ids[0],activeIds:undefined,selectionTrail:trailFor(h,res.ids[0])}};
+  if(op==='remove'||op==='delete'||op==='duplicate'||op==='isolate'||op==='inside'||op==='hide'||op==='show'||op==='reveal')return applySceneEdit(h,{type:op==='remove'?'delete':op==='reveal'?'show':op,ids:res.ids});
+  if(op==='translate'||op==='turn'||op==='rotate'||op==='scaleBy'||op==='resize'){
+    const v:Vec3=[0,0,0];v[axis]=op==='rotate'?30:amount;
+    if(op==='scaleBy'||op==='resize')v.fill(op==='resize'?(arg==='smaller'?.8:1.25):amount);
+    return applySceneEdit(h,{type:op==='translate'?'translate':op==='turn'||op==='rotate'?'rotate':'scale',ids:res.ids,value:v});
   }
-  if(op==='duplicate'){
-    if(ids.size!==1)return out('clarify','Choose one component to duplicate.');
-    family(nodes,ids);const rename=new Map<string,string>();const used=new Set(nodes.map(n=>n.id));
-    for(const n of nodes.filter(n=>ids.has(n.id))){
-      const stem=n.id.slice(0,38);let i=2,x:string;do{x=stem+'-copy'+i++;}while(used.has(x));rename.set(n.id,x);used.add(x);
-    }
-    const root=res.ids[0];
-    const copies=nodes.filter(n=>ids.has(n.id)).map(n=>({...n,id:rename.get(n.id)!,name:(n.name.slice(0,74)+' copy'),
-      ...(n.parentId?{parentId:rename.get(n.parentId)??n.parentId}:{}),
-      position:n.id===root?[n.position[0]+n.scale[0]*1.15,n.position[1],n.position[2]] as Vec3:n.position}));
-    return transact(h,{...h.scene,nodes:[...nodes,...copies]},[rename.get(root)!],'Component duplicated.');
-  }
-  if(op==='isolate'){
-    family(nodes,ids);for(const n of nodes.filter(n=>ids.has(n.id))){let parent=n.parentId;while(parent){ids.add(parent);parent=nodes.find(p=>p.id===parent)?.parentId;}}
-  }
+  if(op==='opacity')return applySceneEdit(h,{type:'opacity',ids:res.ids,value:arg==='transparent'?.25:1});
+  if(op==='paint')return applySceneEdit(h,{type:'color',ids:res.ids,value:arg});
   const changed=nodes.map(n=>{
-    if(op==='isolate')return {...n,visible:ids.has(n.id)};
     if(!ids.has(n.id))return n;
     switch(op){
       case 'finish':return {...n,finish:universalFinishes.find(f=>f===arg)!};
       case 'turnCount':return {...n,turns:amount};
-      case 'paint':return {...n,color:paints[arg]??arg.toUpperCase()};
-      case 'opacity':return {...n,opacity:arg==='transparent'?.25:1};
-      case 'inside':return {...n,opacity:.22,visible:true};
-      case 'hide':return {...n,visible:false};
-      case 'reveal':case 'show':return {...n,visible:true};
-      case 'resize':return {...n,scale:n.scale.map(v=>v*(arg==='smaller'?.8:1.25)) as Vec3};
-      case 'rotate':return {...n,rotation:[n.rotation[0],(n.rotation[1]+30)%360,n.rotation[2]] as Vec3};
-      case 'turn':{const r=[...n.rotation] as Vec3;r[axis]=(r[axis]+amount)%360;return {...n,rotation:r};}
-      case 'translate':{const p=[...n.position] as Vec3;p[axis]+=amount;return {...n,position:p};}
-      case 'scaleBy':return {...n,scale:n.scale.map(v=>v*amount) as Vec3};
       case 'replace':{
         const next={...n,shape:universalShapes.find(s=>s===arg)!};
         // The optional turn count belongs only to spring geometry (newer v1
@@ -190,16 +229,130 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
       default:return n;
     }
   });
-  const result=transact(h,{...h.scene,nodes:changed},res.ids,'Updated model.');
-  if(op==='paint'&&result.kind==='edited'){
-    const after=new Map(result.history.scene.nodes.map(n=>[n.id,n.color] as const));
-    const diff=nodes.filter(n=>after.get(n.id)!==n.color).map(n=>({id:n.id,before:n.color,after:after.get(n.id)!}));
-    if(diff.length)result.history.past[result.history.past.length-1].paint=diff;
-  }
-  if(op==='inside'&&result.kind==='edited')result.targetId=res.ids[0];
-  return result;
+  return transact(h,{...h.scene,nodes:changed},res.ids,'Updated model.');
 }
 /** Store an accepted provider/import edit as one undoable transaction. */
 export function replaceSceneInHistory(history:SceneHistory,scene:UniversalScene):SceneHistory {
- return transact(history,validateScene(scene,sceneBudgets.high),[],'Updated model.').history;
+ const next=validateScene(scene,history.budget);
+ if(JSON.stringify(history.scene.lockedIds??[])!==JSON.stringify(next.lockedIds??[])||lockConflict(history.scene,next))throw new Error('Unlock affected components before replacing this scene.');
+ const result=transact(history,next,[],'Updated model.');
+ if(result.kind!=='edited')throw new Error(result.message);return result.history;
+}
+
+export type SceneEdit =
+ | {type:'select';id:string}
+ | {type:'group';ids:string[];name:string}|{type:'ungroup';groupId:string}
+ | {type:'translate'|'rotate'|'scale';ids:string[];value:Vec3}
+ | {type:'lock'|'unlock'|'hide'|'show'|'duplicate'|'delete'|'isolate'|'inside'|'section'|'unsection';ids:string[]}
+ | {type:'color';ids:string[];value:string}|{type:'material';ids:string[];finish:UniversalFinish}|{type:'opacity';ids:string[];value:number}
+ | {type:'undo'|'redo'|'explode'|'reassemble'|'unisolate'};
+
+/** Exact-ID inspector boundary. No coordinate picking or fallback to the whole document. */
+export function applySceneEdit(h:SceneHistory,a:SceneEdit):EditResult{
+ const scene=h.scene,nodes=scene.nodes,byId=new Map(nodes.map(n=>[n.id,n])),groups=scene.groups??[],locked=new Set(scene.lockedIds??[]);
+ const fail=(message:string):EditResult=>({kind:'clarify',message,history:h});
+ if(a.type==='undo'||a.type==='redo'||a.type==='explode'||a.type==='reassemble')return applySceneCommand(h,a.type);
+ if(a.type==='unisolate'){
+   const before=h.isolationBase;if(!before)return fail('No isolation view to restore.');
+   const r=transact(h,{...scene,nodes:nodes.map(n=>({...n,...before[n.id]}))},[],'Previous visibility restored.');
+   if(r.kind==='edited')r.history.isolationBase=undefined;return r;
+ }
+ if(a.type==='select'){
+   const n=byId.get(a.id);return n?{kind:'focus',targetId:n.id,message:'Focused '+n.name+'.',history:{...h,selection:n.id,activeIds:undefined,selectionTrail:trailFor(h,n.id)}}:fail('That selection is no longer in this scene.');
+ }
+ if(a.type==='ungroup'){
+   const found=groups.find(g=>g.id===a.groupId);if(!found)return fail('That group is no longer in this scene.');
+   if(found.members.some(id=>locked.has(id)))return fail('Unlock group members before ungrouping.');
+   return transact(h,{...scene,groups:groups.filter(g=>g!==found)},[],'Ungrouped '+found.name+' without moving its parts.');
+ }
+ if(!('ids' in a)||!Array.isArray(a.ids)||!a.ids.length||a.ids.length>nodes.length||new Set(a.ids).size!==a.ids.length||a.ids.some(id=>!byId.has(id)))return fail('Select current, distinct components by ID.');
+ const ids=new Set(a.ids),commit=(next:UniversalNode[],msg:string)=>transact(h,{...scene,nodes:next},a.ids,msg);
+ if(a.type==='group'){
+   if(ids.size<2||!publicSceneText(a.name,80)||a.name!==a.name.trim())return fail('Choose at least two different parts and a short group name.');
+   if(groups.some(g=>g.members.some(id=>ids.has(id))||norm(g.name)===norm(a.name)||norm(g.id)===norm(a.name))||nodes.some(n=>matches(n,norm(a.name),false)))return fail('Choose ungrouped parts and a distinct group name.');
+   if(a.ids.some(id=>locked.has(id)))return fail('Unlock the selected components before grouping.');
+   let i=1,id:string;do{id='group-'+i++;}while(byId.has(id)||groups.some(g=>g.id===id));
+   return transact(h,{...scene,groups:[...groups,{id,name:a.name,members:[...a.ids]}]},a.ids,'Grouped as '+a.name+'. Geometry and animation are unchanged.');
+ }
+ if(a.type==='lock'||a.type==='unlock'){
+   if(a.ids.every(id=>locked.has(id)===(a.type==='lock')))return fail(a.type==='lock'?'Already locked.':'Already unlocked.');
+   for(const id of ids){if(a.type==='lock')locked.add(id);else locked.delete(id);}
+   return transact(h,{...scene,lockedIds:[...locked]},a.ids,a.type==='lock'?'Locked selected parts.':'Unlocked selected parts.');
+ }
+ if(a.type==='translate'||a.type==='rotate'||a.type==='scale'){
+   if(!Array.isArray(a.value)||a.value.length!==3||!a.value.every(x=>typeof x==='number'&&Number.isFinite(x)&&(a.type==='rotate'?Math.abs(x)<=360:a.type==='scale'?x>=.01&&x<=100:Math.abs(x)<=1000)))return fail('Transform is outside the supported range.');
+   const changed=transformNodes(nodes,ids,a.type,a.value);return typeof changed==='string'?fail(changed):commit(changed,'Transformed selected components.');
+ }
+ if(a.type==='color'){
+   const value=typeof a.value==='string'?(paints[a.value.toLowerCase()]??a.value.toUpperCase()):'';
+   if(!/^#[A-F0-9]{6}$/.test(value))return fail('Choose a supported colour or a six-digit hex value.');
+   const r=commit(nodes.map(n=>ids.has(n.id)?{...n,color:value}:n),'Updated colour.');
+   const changes=nodes.filter(n=>ids.has(n.id)&&n.color!==value).map(n=>({id:n.id,before:n.color,after:value}));
+   if(r.kind==='edited'&&changes.length)r.history.past[r.history.past.length-1].paint=changes;
+   return r;
+ }
+ if(a.type==='section'||a.type==='unsection'){
+   const shapes:Record<string,string>=a.type==='section'?{box:'cutBox',sphere:'cutSphere',cylinder:'cutCylinder'}:{cutBox:'box',cutSphere:'sphere',cutCylinder:'cylinder'};
+   const supported=new Map(universalShapes.map(s=>[String(s),s]));
+   if(a.ids.some(id=>!supported.has(shapes[byId.get(id)!.shape])))return fail(a.type==='section'?'Quarter sections are available for solid boxes, spheres and cylinders.':'Select an existing quarter section to restore.');
+   return commit(nodes.map(n=>ids.has(n.id)?{...n,shape:supported.get(shapes[n.shape])!}:n),a.type==='section'?'Cut away the local +X/+Z quarter and exposed its solid faces.':'Original solid restored.');
+ }
+ if(a.type==='material'){
+   if(!universalFinishes.includes(a.finish))return fail('Choose a supported material.');
+   return commit(nodes.map(n=>ids.has(n.id)?{...n,finish:a.finish}:n),'Material updated.');
+ }
+ if(a.type==='opacity'){
+   if(h.isolationBase)return fail('Exit isolation before changing stored opacity.');
+   if(!Number.isFinite(a.value)||a.value<0||a.value>1)return fail('Opacity must be between zero and one.');
+   return commit(nodes.map(n=>ids.has(n.id)?{...n,opacity:a.value}:n),'Opacity updated.');
+ }
+ if(a.type==='delete'){
+   family(nodes,ids);if(ids.size===nodes.length)return fail('Keep at least one part in the scene.');
+   const next={...scene,nodes:nodes.filter(n=>!ids.has(n.id))};
+   if([...ids].some(id=>locked.has(id)))return fail('Unlock the affected component first. Nothing changed.');
+   if(scene.groups)next.groups=groups.map(g=>({...g,members:g.members.filter(id=>!ids.has(id))})).filter(g=>g.members.length>=2);
+   if(scene.steps)next.steps=scene.steps.map(s=>({...s,targets:s.targets.filter(id=>!ids.has(id))}));
+   return transact(h,next,[],'Removed the components and their descendants. Undo is available.');
+ }
+ if(a.type==='duplicate'){
+   const roots=nodes.filter(n=>ids.has(n.id)&&!nodeSpaceUnder(n,ids,byId)),rootSet=new Set(roots.map(n=>n.id));family(nodes,ids);
+   if(ids.size+nodes.length>h.budget)return fail('Duplicating would exceed this scene’s part budget.');
+   const used=new Set([...byId.keys(),...groups.map(g=>g.id)]);
+   function unique(id:string){let i=2,x:string;do{x=id.slice(0,38)+'-copy'+i++;}while(used.has(x));used.add(x);return x;}
+   const rename=new Map([...ids].map(id=>[id,unique(id)]));
+   const copies=nodes.filter(n=>ids.has(n.id)).map(n=>({...n,id:rename.get(n.id)!,name:n.name.slice(0,75)+' copy',
+     ...(n.parentId?{parentId:rename.get(n.parentId)??n.parentId}:{})}));
+   const newRoots=new Set([...rootSet].map(id=>rename.get(id)!));
+   const newGroups=groups.filter(g=>g.members.every(id=>ids.has(id))).map(g=>({id:unique(g.id),name:g.name.slice(0,75)+' copy',members:g.members.map(id=>rename.get(id)!)}));
+   const all=transformNodes([...nodes,...copies],newRoots,'translate',[Math.max(...roots.map(n=>n.scale[0]))*1.15,0,0]);
+   if(typeof all==='string')return fail(all);
+   return transact(h,{...scene,nodes:all,...(newGroups.length?{groups:[...groups,...newGroups]}:{})},[...newRoots],'Duplicated the selected components and their descendants.');
+ }
+ if(a.type==='hide'||a.type==='show'){
+   if(h.isolationBase)return fail('Exit isolation before changing saved visibility.');
+   // Showing a hidden child requires restoring its ancestor chain. Don't show unrelated siblings.
+   if(a.type==='show')for(const id of a.ids){let p=byId.get(id)?.parentId;while(p){ids.add(p);p=byId.get(p)?.parentId;}}
+   return commit(nodes.map(n=>ids.has(n.id)?{...n,visible:a.type==='show'}:n),a.type==='show'?'Components visible.':'Components hidden.');
+ }
+ if(a.type==='isolate'){
+   const base=h.isolationBase??Object.fromEntries(nodes.map(n=>[n.id,{visible:n.visible,opacity:n.opacity}]));family(nodes,ids);const drawn=new Set(ids);
+   // visible=false hides descendants at render time; keep transform-only ancestors enabled,
+   // with zero mesh opacity, so the chosen part is not occluded by its own parent shell.
+   for(const id of a.ids){let p=byId.get(id)?.parentId;while(p){ids.add(p);p=byId.get(p)?.parentId;}}
+   const r=commit(nodes.map(n=>({...n,visible:ids.has(n.id),opacity:ids.has(n.id)&&!drawn.has(n.id)?0:(base[n.id]?.opacity??n.opacity)})),'Showing only selected components and their descendants. Say “exit isolation” to restore.');
+   if(r.kind==='edited')r.history.isolationBase=base;return r;
+ }
+ if(a.type==='inside'){
+   if(h.isolationBase)return fail('Exit isolation before changing the interior view.');
+   if(a.ids.length!==1)return fail('Select one component for interior inspection.');
+   const id=a.ids[0],inner=containedParts(nodes,id);
+   if(!inner.size)return {...fail('No internal parts are modeled in this component. Use transparency to inspect its surface.'),targetId:id};
+   const reveal=new Set([...inner,id]);for(const k of [...reveal]){let p=byId.get(k)?.parentId;while(p){reveal.add(p);p=byId.get(p)?.parentId;}}
+   const r=commit(nodes.map(n=>n.id===id?{...n,visible:true,opacity:.22}:reveal.has(n.id)?{...n,visible:true}:n),'Outer surface made transparent to show '+inner.size+' modeled internal component(s).');
+   if(r.kind==='edited')r.targetId=id;return r;
+ }
+ return fail('Unsupported component edit.');
+}
+function nodeSpaceUnder(n:UniversalNode,roots:Set<string>,map:Map<string,UniversalNode>){
+ let p=n.parentId;while(p){if(roots.has(p))return true;p=map.get(p)?.parentId;}return false;
 }

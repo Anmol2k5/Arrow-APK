@@ -60,6 +60,14 @@ class EmulatorDiagnosticTest(unittest.TestCase):
                                     "INSTRUMENTATION_RESULT: arrow_error=AssertionError: " + reason + "\n"}),
                                  "UNKNOWN (UNKNOWN)")
 
+    def test_file_steps_distinguish_edit_frame_and_storage_without_leaking_labels(self):
+        for stage in ("UNIVERSAL_DOC_EDIT_FRAME","UNIVERSAL_DOC_PROVIDER","UNIVERSAL_DOC_REOPEN_PART"):
+            with self.subTest(stage=stage):
+                self.assertEqual(self.summary("arrow_avd_u3d_failure_summary trace files", {"trace":
+                    f"INSTRUMENTATION_RESULT: arrow_stage={stage}\n"
+                    "INSTRUMENTATION_RESULT: arrow_error=AssertionError: Could not find arbitrary text\n"}),
+                    f"{stage} (MISSING_EXPECTED_CONTROL)")
+
     def test_no_report(self):
         self.assertEqual(self.summary("arrow_avd_u3d_failure_summary missing.txt render", {}),
                          "NO_INSTRUMENTATION_REPORT")

@@ -1,6 +1,7 @@
 // Compact declarative recipes, not a program or a URL. One primitive may describe a
 // bounded linear/radial array. All expanded geometry follows the same native scene codec.
-import {publicSceneText,sceneBudgets,universalFinishes,universalShapes,validateScene,type UniversalNode,type UniversalScene,type Vec3} from './universalScene.ts';
+import {publicSceneText,sceneBudgets,sceneProfile,universalFinishes,universalShapes,validateScene,type UniversalNode,type UniversalScene,type Vec3} from './universalScene.ts';
+import {composeWorkshopScene} from './universalWorkshop.ts';
 import {composeEngineeringScene} from './universalMechanisms.ts';
 export type RecipeMode='create'|'edit';
 type SceneProvider={ask(prompt:string):Promise<string>;stop():void};
@@ -46,7 +47,7 @@ export function planSceneRequest(input:PlanInput){
   const refs=exposed.map((n,i)=>[i,n.shape,n.color]);
   const prompt=source?
     'You are a 3D scene editor. Return only JSON {"edits":[{"ref":0,"color":"#6688CC"}]}. Choose only visible refs from the provided list [ref,shape,color]. Optional fields: color (#RRGGBB), opacity (0..1), visible (bool), rotateBy ([x,y,z] degrees), moveBy (numeric xyz), sizeFactor (0.25..4), spin (xyz degrees/sec), finish (paint, alloy, copper, rubber, glass or matte), turns (1..200 integer for spring refs only). Apply only requests you can ground unambiguously; otherwise return {"clarify":"short question"}. No scripts, URLs or other fields.\nVisible refs: '+JSON.stringify(refs):
-    'Design the requested model as structured JSON, no prose or code. Use {"title":"...","parts":[{"id":"body","name":"Body","shape":"capsule","color":"#88AAFF","p":[0,0,0],"s":[4,8,4]}],"steps":[{"caption":"...","targets":["body"]}]}. Choose geometry and named subcomponents that fit the subject; even unfamiliar assemblies should have distinct functional components. Shape options: '+universalShapes.join(', ')+'. Local position p, dimensions s (positive), optional rotation r in degrees XYZ, optional parent (a part ID), optional spin [deg/s x,y,z], opacity [0..1], finish (paint, alloy, copper, rubber, glass or matte), optional turns (spring only, integer 1..200). Y up. Parent rotation/translation are inherited but dimensions are not. Optional repeat {"count":8,"delta":[dx,dy,dz]} or {"count":8,"axis":"y","degrees":360,"radius":3} expands IDs id,id-2,... around center; delta and radial are mutually exclusive. Name first ID literally. Use up to '+Math.min(budget,96)+' recipe parts, at most '+budget+' instances and 32 lesson steps. No URLs, commands, scripts, dependencies or assets. Use {"clarify":"short question"} only when the subject is genuinely ambiguous.';
+    'Design the requested model as structured JSON, no prose or code. Use {"title":"...","parts":[{"id":"body","name":"Body","shape":"capsule","color":"#88AAFF","p":[0,0,0],"s":[4,8,4]}],"steps":[{"caption":"...","targets":["body"]}]}. Choose geometry and named subcomponents that fit the subject; even unfamiliar assemblies should have distinct functional components. Shape options: '+universalShapes.join(', ')+'. Local position p, dimensions s (positive), optional rotation r in degrees XYZ, optional parent (a part ID), optional spin [deg/s x,y,z], opacity [0..1], finish (paint, alloy, copper, rubber, glass or matte), optional turns (spring only, integer 1..200). Make novel turned forms with shape lathe and profile: 2..16 [radius 0..0.5,height -0.5..0.5] pairs in increasing height (zero radius only at an endpoint). Make straight extrusions with shape extrusion and profile: 3..16 [x,y] corners in [-0.5,0.5], strictly convex and counterclockwise. Both use s for overall dimensions; no profile on other shapes. Y up. Parent rotation/translation are inherited but dimensions are not. Optional repeat {"count":8,"delta":[dx,dy,dz]} or {"count":8,"axis":"y","degrees":360,"radius":3} expands IDs id,id-2,... around center; delta and radial are mutually exclusive. Name first ID literally. Use up to '+Math.min(budget,96)+' recipe parts, at most '+budget+' instances and 32 lesson steps. No URLs, commands, scripts, dependencies or assets. Use {"clarify":"short question"} only when the subject is genuinely ambiguous.';
   const permitted=scope.map(n=>exposed.indexOf(n));
   return {source,budget,visible:exposed.map(n=>n.id),permitted,prompt:prompt+
     (permitted.length?'\nLocally grounded target refs (only these may be edited): '+JSON.stringify(permitted):'')+
@@ -58,13 +59,14 @@ function createScene(raw:unknown,budget:number):UniversalScene {
   if(!Array.isArray(v.parts)||!v.parts.length||v.parts.length>Math.min(96,budget))return invalid();
   const nodes:UniversalNode[]=[];
   for(const part of v.parts){
-    const n=obj(part,[...common,'r','parent','spin','opacity','repeat','finish','turns'],common);
+    const n=obj(part,[...common,'r','parent','spin','opacity','repeat','finish','turns','profile'],common);
     const base=vec(n.p,-1000,1000),scale=vec(n.s,.001,1000),rotation=n.r===undefined?[0,0,0] as Vec3:vec(n.r,-3600,3600);
     const parent=n.parent===undefined?undefined:text(n.parent,48);
     const spin=n.spin===undefined?undefined:vec(n.spin,-720,720);
     const opacity=n.opacity===undefined?1:n.opacity;
     if(typeof opacity!=='number'||!Number.isFinite(opacity)||opacity<0||opacity>1)return invalid();
     const shape=universalShapes.find(s=>s===n.shape)??invalid();
+    const profile=sceneProfile(shape,n.profile);
     const finish=n.finish===undefined?undefined:universalFinishes.find(f=>f===n.finish)??invalid();
     const turns=n.turns===undefined?undefined:typeof n.turns==='number'&&Number.isInteger(n.turns)&&n.turns>=1&&n.turns<=200&&shape==='spring'?n.turns:invalid();
     let count=1,delta:Vec3=[0,0,0],axis=-1,degrees=0,radius=0;
@@ -92,7 +94,7 @@ function createScene(raw:unknown,budget:number):UniversalScene {
         p[(axis+1)%3]+=radius*Math.cos(rad);p[(axis+2)%3]+=radius*Math.sin(rad);r[axis]+=angle;
       }
       nodes.push({id:i===0?id:id+'-'+(i+1),name:i===0?name:name+' '+(i+1),shape,color:text(n.color,7),
-        position:p,rotation:r,scale,visible:true,opacity,...(finish?{finish}:{}),...(turns?{turns}:{}),...(parent?{parentId:parent}:{}),...(spin?{spin}:{})});
+        position:p,rotation:r,scale,visible:true,opacity,...(profile?{profile}:{}),...(finish?{finish}:{}),...(turns?{turns}:{}),...(parent?{parentId:parent}:{}),...(spin?{spin}:{})});
     }
   }
   return validateScene({version:1,id:'generated',title:v.title,nodes,...(v.steps===undefined?{}:{steps:v.steps})},budget);
@@ -175,7 +177,8 @@ export function proceduralSceneForPrompt(input:string,budget:number=sceneBudgets
  if(!publicSceneText(input,140)||sensitive.test(input))return null;
  const desc=input.normalize('NFKC').toLowerCase().trim().replace(/[.!?]+$/,'')
   .replace(/^(?:hey arrow[, ]+)?(?:(?:make|show|create|build|draw|generate)\s+)?(?:me\s+)?(?:an?\s+)?(?:(?:3d|three dimensional)\s+)?(?:model of\s+)?(?:an?\s+)?/,'');
- const engineering=composeEngineeringScene(desc,budget);if(engineering)return engineering;
+ const workshop=composeWorkshopScene(desc,budget);if(workshop)return workshop;
+ const engineering=composeEngineeringScene(desc==='bridge'?'pedestrian truss bridge':desc,budget);if(engineering)return engineering;
  let a:Mechanism|undefined,b:Mechanism|undefined,stages:Mechanism[]=[];
  const sequence=desc.split(/ (?:driving|connected to|linked to|coupled to) /);
  if(sequence.length>2){

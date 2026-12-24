@@ -136,7 +136,7 @@ final class UniversalFilament implements AutoCloseable {
         }
     }
     boolean hasImportedClip(){return clip!=null;}
-    boolean frame(long nanos, UniversalPrepared model, UniversalOrbit orbit, boolean ortho,double time){
+    boolean frame(long nanos,long presentationTag, UniversalPrepared model, UniversalOrbit orbit, boolean ortho,double time){
         stage="FRAME_CAMERA";double aspect=(double)width/Math.max(height,1),r=model.radius,d=orbit.distance(aspect);
         // World scale is arbitrary; move the near plane in when examining interiors.
         double near=Math.max(.00005,Math.min(d*.035,r*.025));
@@ -156,7 +156,7 @@ final class UniversalFilament implements AutoCloseable {
         }
         previousTime=time;
         stage="FRAME_BEGIN";if(!renderer.beginFrame(swap,nanos)){stage="FRAME_SKIPPED";return false;}
-        try{stage="FRAME_PRESENTATION_TIME";renderer.setPresentationTime(nanos);stage="FRAME_RENDER";renderer.render(view);}
+        try{stage="FRAME_PRESENTATION_TIME";renderer.setPresentationTime(presentationTag);stage="FRAME_RENDER";renderer.render(view);}
         finally{renderer.endFrame();}
         stage="FRAME_SUBMITTED";return true;
     }

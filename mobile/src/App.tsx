@@ -734,7 +734,7 @@ function ArrowHome() {
         importantForAccessibility={onPhone && !compactActive ? 'auto' : 'no-hide-descendants'}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.safe}>
-        <ScrollView ref={phoneScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
+        <ScrollView ref={phoneScroll} removeClippedSubviews={nav.tab==='skills'?false:undefined} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
           onContentSizeChange={() => {
             if (focusTasks && onPhone && nav.tab === 'chat' && !compactActive) {
               phoneScroll.current?.scrollToEnd({ animated: false });

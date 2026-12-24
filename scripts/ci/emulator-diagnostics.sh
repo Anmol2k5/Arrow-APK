@@ -13,7 +13,7 @@ arrow_avd_u3d_failure_summary() {
   mapfile -t stages < <(LC_ALL=C sed -nE 's/^INSTRUMENTATION_RESULT: arrow_stage=([^\r]+)\r?$/\1/p' "$path" | head -2)
   if (("${#stages[@]}" == 1)); then
     case "$lane:${stages[0]}" in
-      render:UNIVERSAL_RENDER|render:UNIVERSAL_BUDDY|files:UNIVERSAL_DOCUMENTS|files:UNIVERSAL_DOCUMENT_JSON|files:UNIVERSAL_DOCUMENT_GLB|files:UNIVERSAL_DOCUMENT_PNG)
+      render:UNIVERSAL_RENDER|render:UNIVERSAL_BUDDY|files:UNIVERSAL_DOCUMENTS|files:UNIVERSAL_DOCUMENT_JSON|files:UNIVERSAL_DOCUMENT_GLB|files:UNIVERSAL_DOCUMENT_PNG|files:UNIVERSAL_DOC_PROVIDER|files:UNIVERSAL_DOC_OPEN|files:UNIVERSAL_DOC_FIRST_FRAME|files:UNIVERSAL_DOC_COMMAND|files:UNIVERSAL_DOC_EDIT_RECEIPT|files:UNIVERSAL_DOC_EDIT_FRAME|files:UNIVERSAL_DOC_MENU|files:UNIVERSAL_DOC_SHELF|files:UNIVERSAL_DOC_SAVE|files:UNIVERSAL_DOC_REOPEN|files:UNIVERSAL_DOC_REOPEN_PART)
         stage="${stages[0]}" ;;
     esac
   fi
