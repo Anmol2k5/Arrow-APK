@@ -75,6 +75,7 @@ bash phone-guide/tests/voice-launch/run.sh 2>&1 | tee "$report/voice-launch-poli
   if command -v javac >/dev/null; then javac=(javac); fi
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
     "$drawing/main/java/dev/arrow/apk/drawing/BoardGeometry.java" \
+    "$drawing/main/java/dev/arrow/apk/drawing/PartMesh.java" \
     "$drawing/main/java/dev/arrow/apk/drawing/Scene3D.java" \
     "$drawing/test/java/dev/arrow/apk/drawing/Scene3DSelfTest.java" \
     "$drawing/test/java/dev/arrow/apk/drawing/BoardGeometrySelfTest.java"

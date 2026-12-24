@@ -100,7 +100,7 @@ class ArrowDrawingBoardView(context: Context, appContext: AppContext) : ExpoView
     private var pending: String? = null
     private var running = false
     fun submit(frame:String) {
-      if (frame.length > 160) return
+      if (frame.length > 1800) return
       pending = frame
       resume()
     }
@@ -109,7 +109,7 @@ class ArrowDrawingBoardView(context: Context, appContext: AppContext) : ExpoView
       val frame = pending ?: return
       pending = null
       val fields = frame.split(',')
-      if (fields.size != 5 || fields[0] !in listOf("cube","water","piston","gears","spring")) return
+      if (fields.size != 5 || (!fields[0].startsWith("parts;") && fields[0] !in listOf("cube","water","piston","gears","spring"))) return
       val values = fields.drop(1).map { it.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return }
       running = true
       worker.execute {

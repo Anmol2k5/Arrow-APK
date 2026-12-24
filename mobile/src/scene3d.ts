@@ -1,4 +1,4 @@
-export type Model='piston'|'water'|'cube'|'spring'|'gears';
+export type Model='custom'|'piston'|'water'|'cube'|'spring'|'gears';
 export type View3D={model:Model;yaw:number;pitch:number;zoom:number;phase:number;playing:boolean};
 export function initial3D(model:Model='piston'):View3D{
   return {model,yaw:-.54,pitch:.32,zoom:1,phase:.9,playing:false};
@@ -20,8 +20,8 @@ export function advance3D(s:View3D,seconds:number){
   // One full cycle of both gear markers takes two turns of the smaller wheel.
   return mechanism(s.model)?{...s,phase:(s.phase+seconds*2)%(4*Math.PI)}:orbit(s,seconds*.75,0);
 }
-export function modelFrame(s:View3D){
-  return [s.model,s.yaw.toFixed(5),s.pitch.toFixed(5),s.zoom.toFixed(5),s.phase.toFixed(5)].join(',');
+export function modelFrame(s:View3D,parts?:string){
+  return [s.model==='custom'?parts:s.model,s.yaw.toFixed(5),s.pitch.toFixed(5),s.zoom.toFixed(5),s.phase.toFixed(5)].join(',');
 }
 export function speak3D(s:View3D,raw:string):View3D|null{
   if(raw.length>90)return null;

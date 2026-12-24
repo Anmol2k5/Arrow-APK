@@ -69,7 +69,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   function stopPlayback(){if(playback.current){clearInterval(playback.current);playback.current=null;}setCursor(null);}
   useIslandActivity(active&&playing?'drawing':null,stopPlayback);
   function cancelStroke(){drag.current=null;live.current=null;setPreview([]);}
-  function suspend(){generation.current++;cancelStroke();stopPlayback();setMode('edit');setExplanation(null);setVoice(false);setReplacement(null);}
+  function suspend(){generation.current++;cancelStroke();stopPlayback();setMode(m=>m==='3d'?m:'edit');setExplanation(null);setVoice(false);setReplacement(null);}
   useEffect(()=>{
     mounted.current=true;
     const blur=()=>{focus.current=false;suspend();};

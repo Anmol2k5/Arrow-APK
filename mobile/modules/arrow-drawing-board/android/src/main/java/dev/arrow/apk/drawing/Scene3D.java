@@ -20,7 +20,7 @@ public final class Scene3D {
         V cross(V b){return new V(y*b.z-z*b.y,z*b.x-x*b.z,x*b.y-y*b.x);}
         V unit(){return times(1/sqrt(dot(this)));}
     }
-    private V view(V p){
+    V view(V p){
         double z=cy*p.z-sy*p.x;
         return new V(cy*p.x+sy*p.z,cp*p.y-sp*z,sp*p.y+cp*z);
     }
@@ -32,7 +32,7 @@ public final class Scene3D {
         return min(255,(int)((base&255)*diffuse+highlight));
     }
     private static final V LIGHT=new V(-.45,.72,.63).unit(), HALF=LIGHT.plus(new V(0,0,1)).unit();
-    private void face(V a,V b,V c,int color){
+    void face(V a,V b,V c,int color){
         V n=b.minus(a).cross(c.minus(a));
         if(n.dot(n)<1e-14)return;
         n=n.unit();
@@ -183,6 +183,8 @@ public final class Scene3D {
             }
         }
     }
+    private String lastPacket;
+    private PartMesh lastMesh;
     int[] pixels(){return pixels;}
     public int[] render(String model,double yaw,double pitch,double zoom,double phase){
         java.util.Arrays.fill(depth,0);
@@ -190,6 +192,14 @@ public final class Scene3D {
         if(!Double.isFinite(yaw)||!Double.isFinite(pitch)||!Double.isFinite(zoom)||!Double.isFinite(phase))return pixels;
         cy=cos(yaw);sy=sin(yaw);cp=cos(pitch);sp=sin(pitch);
         focal=SIZE*1.60*max(.6,min(2.3,zoom));
+        if(model.startsWith("parts;")){
+            if(!model.equals(lastPacket)){
+                lastMesh=PartMesh.read(model);
+                lastPacket=lastMesh==null?null:model;
+            }
+            if(lastMesh!=null)lastMesh.draw(this);
+            return pixels;
+        }
         switch(model){
             case "water":water();break;
             case "piston":piston(phase);break;

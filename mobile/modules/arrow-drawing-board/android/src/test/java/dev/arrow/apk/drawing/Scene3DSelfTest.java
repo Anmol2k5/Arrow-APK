@@ -25,6 +25,20 @@ public class Scene3DSelfTest {
             assert coverage(engine.render(model,Double.NaN,0,1,0))==0;
             for(int i=0;i<12;i++)engine.render(model,i*.5,1.5,2.3,i*.5);
         }
+        String dims=":1:0:0:0:70:90:80:0:0:15";
+        for(int id=0;id<10;id++){
+            String packet="parts;"+id+dims;
+            int[] first=engine.render(packet,-.54,.32,1,0).clone();
+            assert coverage(first)>5000 : "empty shape "+id;
+            assert Arrays.equals(first,engine.render(packet,-.54,.32,1,0));
+            assert !Arrays.equals(first,engine.render(packet,.22,.7,1,0));
+        }
+        String single="parts;0"+dims;
+        for(String bad:new String[]{"parts;","parts;10"+dims,single+";unknown",single+";",
+            single.replace(":70:",":0:"),single.replace(":70:",":-1:"),single.replace(":70:",":NaN:"),
+            "parts"+(";1"+dims).repeat(19)}){
+            assert coverage(engine.render(bad,0,0,1,0))==0;
+        }
         engine.render("unknown",0,0,1,0);
         assert coverage(engine.pixels())==0;
         for(double z:new double[]{.1,.5,.2}){

@@ -30,6 +30,11 @@ const reply={
     {id:'beam',kind:'arrow',color:'amber',startMs:500,durationMs:600,x1:.54,y1:.4,x2:.86,y2:.22},
   ],
 };
+const modelRequests=[];
+let modelStops=0;
+const plan={available:async()=>true,login:async()=>['test-model'],
+  ask:(model,text)=>new Promise(resolve=>modelRequests.push({model,text,resolve})),
+  stop:async()=>{modelStops++},clear:async()=>{}};
 const fixtureSends=[],dictations=[],stopped=[];
 const speech={
   dictate:(language,id)=>new Promise(resolve=>dictations.push({language,id,resolve})),
@@ -46,7 +51,7 @@ Module._load=function(r,...args) {
   if(r==='react')return React;
   if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
   if(r==='react-native')return rn;
-  if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowLocalAssistantVoice'?speech:null,requireNativeView:()=>'SceneCanvas'};
+  if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowLocalAssistantVoice'?speech:name==='ArrowChatGptPlan'?plan:null,requireNativeView:()=>'SceneCanvas'};
   if(r==='expo-audio')return{getRecordingPermissionsAsync:async()=>({granted:true})};
   if(r==='expo-secure-store')return{};
   if(r==='expo/fetch')return{fetch:(url,opts)=>new Promise(resolve=>fixtureSends.push({url,opts,resolve}))};
@@ -74,6 +79,31 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
 
   await tap('Open Sketch Studio');
   assert.match(allText(ui.root),/Blank sketch/);
+  await tap('Canvas 3D');await tap('Rocket');
+  const frame=()=>canvas()[0].props.modelFrame;
+  const rocket=frame();assert.match(rocket,/^parts;/);
+  await tap('Separate parts');assert.notEqual(frame(),rocket);
+  await tap('Assemble');assert.equal(frame(),rocket);
+  await tap('Inspect parts');await tap('Hide 2 cone');assert.notEqual(frame(),rocket);
+  await tap('Show all');assert.equal(frame(),rocket);
+  await tap('Build with AI');await tap('Connect ChatGPT');
+  await input('3D description','a tower');await tap('Review 3D request');
+  assert.equal(modelRequests.length,0);
+  await tap('Send and build');assert.equal(modelRequests[0].model,'test-model');
+  assert.match(modelRequests[0].text,/a tower/);
+  const reply3d='[["cone","red",0,0,0,60,90,60,0,0,0]]';
+  await tap('Stop building');
+  await Renderer.act(async()=>modelRequests[0].resolve(reply3d));
+  assert.equal(modelStops,1);assert.ok(field('3D description'));
+  await tap('Review 3D request');await tap('Send and build');
+  await Renderer.act(async()=>emit('blur'));
+  await Renderer.act(async()=>{modelRequests[1].resolve(reply3d);emit('focus')});
+  assert.equal(modelStops,2);assert.ok(field('3D description'));
+  await tap('Review 3D request');await tap('Send and build');
+  await Renderer.act(async()=>modelRequests[2].resolve(reply3d));
+  assert.match(frame(),/^parts;3:1:/);
+  await tap('Previous model');assert.equal(frame(),rocket);
+  await tap('Back to sketch');
   await tap('Arrow');
   await Renderer.act(async()=>drawingTarget().props.onLayout({nativeEvent:{layout:{width:320,height:180}}}));
   await Renderer.act(async()=>{

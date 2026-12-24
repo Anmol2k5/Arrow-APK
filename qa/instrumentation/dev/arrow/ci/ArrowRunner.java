@@ -55,6 +55,14 @@ public final class ArrowRunner extends Instrumentation {
             stage = "CANVAS_3D_OPEN";
             awaitVisible("Open Sketch Studio", true, true);
             awaitVisible("Canvas 3D", true, true);
+            stage = "CANVAS_3D_PARTS";
+            awaitVisible("Rocket", true, true);
+            awaitVisible("Separate parts", true, true);
+            awaitVisible("Assemble", true, true);
+            awaitVisible("Inspect parts", true, true);
+            awaitVisible("Hide 2 cone", true, true);
+            awaitVisible("Show all", true, true);
+            awaitVisible("Close parts", true, true);
             stage = "CANVAS_3D_MODEL";
             awaitVisible("Gears", true, true);
             awaitVisible("Next step", true, true);
