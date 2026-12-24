@@ -24,6 +24,10 @@ public final class UniversalPixelsSelfTest {
         JSONObject cube=node("cube","#20FF30",2,1,1,1).put("parentId","group");
         JSONObject doc=new JSONObject().put("version",1).put("id","test").put("title","test").put("nodes",new JSONArray().put(beam).put(cube).put(group));
         UniversalPrepared m=new UniversalPrepared(doc.toString(),0);
+        check(!m.mayInstance,"different materials should not turn on shared-primitive hint");
+        JSONObject repeated=new JSONObject(doc.toString());
+        repeated.getJSONArray("nodes").put(node("copy","#20FF30",3,2,1,1));
+        check(new UniversalPrepared(repeated.toString(),0).mayInstance,"shared primitive hint absent");
         check(m.hasAnimation,"motion missing");check(m.byId.get("cube").world[12]==8,"group scale changed child translation");
         UniversalOrbit orbit=new UniversalOrbit();orbit.frame(m.center[0],m.center[1],m.center[2],m.radius,false);
         UniversalSoftware initial=render(m,orbit,false,0),moving=render(m,orbit,false,.83);
@@ -39,6 +43,13 @@ public final class UniversalPixelsSelfTest {
         orbit.orbit(40,20);check(!Arrays.equals(initial.pixels,render(m,orbit,false,0).pixels),"orbit");
         beam.put("visible",false);UniversalPrepared hidden=new UniversalPrepared(doc.toString(),0);UniversalSoftware h=render(hidden,orbit,false,0);
         for(int idx:h.hits)if(idx>=0)check("cube".equals(hidden.nodes[idx].id),"hidden node hit");
+        JSONObject coil=node("coil","#EEA020",0,1.5,2.4,1.5).put("shape","spring").put("turns",3);
+        JSONObject winding=new JSONObject().put("version",1).put("id","coil-demo").put("title","Coil").put("nodes",new JSONArray().put(coil));
+        UniversalPrepared three=new UniversalPrepared(winding.toString(),0);
+        coil.put("turns",12);UniversalPrepared twelve=new UniversalPrepared(winding.toString(),0);
+        check(three.nodes[0].turns==3&&twelve.nodes[0].turns==12,"spring turn count discarded");
+        orbit.frame(0,0,0,2,false);
+        check(!Arrays.equals(render(three,orbit,false,0).pixels,render(twelve,orbit,false,0).pixels),"admitted turn count must alter fallback geometry");
         System.out.println("UniversalSoftware: composed transforms, independent scale, color/depth/picking, animation, projection, orbit and visibility pixels passed.");
     }
 }

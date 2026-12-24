@@ -2,9 +2,11 @@ package dev.arrow.apk.drawing;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.ComponentCallbacks2;
+import android.content.res.Configuration;
 import android.graphics.*;
 
-import android.os.Build;
+
 import android.os.Handler;
 import android.os.Looper;
 import android.view.*;
@@ -32,7 +34,19 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     private UniversalPrepared model; private Future<?> build,softJob;
     private UniversalFilament gpu;private Surface surface;
     private Bitmap softImage;private int[] softHits;private boolean fallback,softwareBusy;
-    private boolean exportable;private long softTicket,firstSubmittedNanos;
+    private boolean callbacksRegistered,lowMemory;
+    private UniversalSoftware spareRaster;
+    private float[][] spareMatrices;
+    private final Runnable suspendIfHidden=()->{if(!visibleStage())suspendRenderer();};
+    private final ComponentCallbacks2 memoryCallbacks=new ComponentCallbacks2(){
+        @Override public void onConfigurationChanged(Configuration ignored){}
+        @Override public void onLowMemory(){trim(true);}
+        @Override public void onTrimMemory(int level){
+            if(level>=TRIM_MEMORY_UI_HIDDEN&&!visibleStage())suspendRenderer();
+            else if(level==TRIM_MEMORY_RUNNING_CRITICAL)trim(true);
+        }
+    };
+    private boolean exportable,softRedrawRequested;private long visualEpoch,rasterEpoch=-1,softTicket,firstSubmittedNanos;
     private boolean pending,disposed,playing,orthographic,reduce, submitted,presented;
     private int generation,reset,pickFrames;
     private long lastTime,lastSoft,unpresentedSince;private double phase,speed=1;
@@ -60,24 +74,24 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     public void setScene(String scene){
         if(disposed||scene==null||scene.equals(raw))return;
         ++generation;cancelBuild();raw=scene;pickFrames=0;
-        if(scene.isEmpty()){cancelSoftware();model=null;loaded="";playing=false;stopFrames();releaseGpu();softImage=null;softHits=null;markers.invalidate();report("idle");return;}
+        if(scene.isEmpty()){invalidatePresentation();spareRaster=null;spareMatrices=null;cancelSoftware();model=null;loaded="";playing=false;stopFrames();releaseGpu();softImage=null;softHits=null;markers.invalidate();report("idle");return;}
         if(scene.length()>512_000){report("invalid");return;}
         if(scene.equals(loaded)&&model!=null&&presented){report(fallback?"software":"ready");return;}
-        if(isAttachedToWindow())prepare();
+        if(visibleStage())prepare();
     }
     public void setAsset(String id){
         if(id==null||id.isEmpty()||disposed)return;
         if(!id.matches("[0-9a-f]{64}")){report("invalid");return;}
         String key="asset:"+id;if(key.equals(raw))return;
-        ++generation;cancelBuild();raw=key;pickFrames=0;if(isAttachedToWindow())prepare();
+        ++generation;cancelBuild();raw=key;pickFrames=0;if(visibleStage())prepare();
     }
     private void cancelBuild(){if(build!=null){build.cancel(true);WORKER.remove((Runnable)build);build=null;}}
     private void prepare(){
-        if(disposed||raw.isEmpty())return;cancelBuild();final int token=generation;final String next=raw;
+        if(disposed||raw.isEmpty())return;cancelBuild();final int token=generation;final String next=raw;final int renderQuality=lowMemory?0:quality;
         report("preparing");
         try{build=WORKER.submit(()->{
             try{UniversalPrepared parsed=next.startsWith("asset:")?
-                    new UniversalPrepared(next,UniversalAssetFiles.read(getContext(),next.substring(6))):new UniversalPrepared(next,quality);
+                    new UniversalPrepared(next,UniversalAssetFiles.read(getContext(),next.substring(6))):new UniversalPrepared(next,renderQuality);
                 if(Thread.currentThread().isInterrupted())return;
                 main.post(()->{if(valid(token)){build=null;install(parsed,next);}});
             }catch(Exception|OutOfMemoryError error){main.post(()->{if(valid(token)){build=null;report("invalid");}});}
@@ -87,9 +101,9 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     private void install(UniversalPrepared next,String nextRaw){
         boolean same=model!=null&&model.id.equals(next.id);
         // setScene("") can deliberately discard the old engine while keeping the TextureView.
-        if(gpu==null&&!fallback&&surface!=null)ensureGpu();
+        if(gpu==null&&!fallback&&surface!=null&&visibleStage())ensureGpu(true);
         if(gpu!=null){try{gpu.load(next);}catch(IllegalArgumentException invalid){report("invalid");return;}catch(RuntimeException|LinkageError e){useSoftware();}}
-        cancelSoftware();model=next;loaded=nextRaw;submitted=false;presented=false;firstSubmittedNanos=0;unpresentedSince=0;softHits=null;softImage=null;
+        cancelSoftware();model=next;loaded=nextRaw;invalidatePresentation();softHits=null;softImage=null;
         if(!same){phase=0;orbit.frame(next.center[0],next.center[1],next.center[2],next.radius,false);orbit.yaw=.65;orbit.pitch=.26;}
         if(!same&&!focus.isEmpty())focus(focus);
         if(exportable)latest=new WeakReference<>(this);if(next.imported&&fallback){report("unavailable");return;}requestFrame();
@@ -104,11 +118,14 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             JSONArray list=obj.optJSONArray("highlight");if(list!=null&&list.length()>128)return;
             LinkedHashSet<String> next=new LinkedHashSet<>();
             if(list!=null)for(int i=0;i<list.length();i++)next.add(list.getString(i));
-            playing=run;speed=rate;orthographic=ortho;reduce=obj.optBoolean("reducedMotion",false);
+            boolean motionReduced=obj.optBoolean("reducedMotion",false);
+            if(playing==run && speed==rate && orthographic==ortho && reduce==motionReduced &&
+                reset==rn && focus.equals(target) && highlights.equals(next))return;
+            playing=run;speed=rate;orthographic=ortho;reduce=motionReduced;
             highlights.clear();highlights.addAll(next);
             if(rn!=reset&&model!=null){orbit.frame(model.center[0],model.center[1],model.center[2],model.radius,false);orbit.yaw=.65;orbit.pitch=.26;}
             reset=rn;if(!focus.equals(target)){focus=target;focus(target);}
-            lastTime=0;requestFrame();
+            lastTime=0;invalidatePresentation();requestFrame();
         }catch(JSONException ignored){}
     }
     private void focus(String id){
@@ -118,36 +135,83 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
         double radius=Math.sqrt(n.s[0]*n.s[0]+n.s[1]*n.s[1]+n.s[2]*n.s[2])*.65;
         orbit.frame(n.world[12],n.world[13],n.world[14],Math.max(model.radius*.045,radius),!reduce);
     }
-    private void ensureGpu(){
-        if(disposed||gpu!=null||surface==null||fallback)return;
+    private boolean visibleStage(){return !disposed && isAttachedToWindow() && isShown() && getWindowVisibility()==VISIBLE;}
+    private boolean supportedGpu(){
+        ActivityManager am=(ActivityManager)getContext().getSystemService(Context.ACTIVITY_SERVICE);
+        return isHardwareAccelerated()&&(am==null||am.getDeviceConfigurationInfo().reqGlEsVersion>=0x30000);
+    }
+    private void invalidatePresentation(){
+        ++visualEpoch;submitted=false;presented=false;firstSubmittedNanos=0;unpresentedSince=0;
+    }
+    private void ensureGpu(boolean installing){
+        if(!visibleStage()||gpu!=null||surface==null||!surface.isValid()||fallback||(!installing&&model==null))return;
         try{
-            gpu=new UniversalFilament();gpu.create(surface,quality);gpu.resize(getWidth(),getHeight());
-            if(model!=null){gpu.load(model);if(model.imported)orbit.frame(model.center[0],model.center[1],model.center[2],model.radius,false);}
+            if(!supportedGpu()){useSoftware();return;}
+            gpu=new UniversalFilament();gpu.create(surface,lowMemory?0:quality);gpu.resize(getWidth(),getHeight());
+            if(model!=null){
+                if(loaded.equals(raw))report("preparing");
+                boolean needFit=model.imported&&!model.measuredImportBounds;
+                gpu.load(model);
+                if(needFit)orbit.frame(model.center[0],model.center[1],model.center[2],model.radius,false);
+            }
+            invalidatePresentation();
         }catch(RuntimeException|LinkageError e){useSoftware();}
     }
-    private void releaseGpu(){if(gpu!=null){try{gpu.close();}catch(RuntimeException ignored){}gpu=null;}}
-    private void useSoftware(){releaseGpu();fallback=true;submitted=false;presented=false;texture.setAlpha(0);lastSoft=0;requestFrame();}
+    private void releaseGpu(){if(gpu!=null){UniversalFilament old=gpu;gpu=null;try{old.close();}catch(RuntimeException|LinkageError ignored){}}}
+    private void useSoftware(){releaseGpu();fallback=true;invalidatePresentation();texture.setAlpha(0);lastSoft=0;requestFrame();}
     @Override public void onSurfaceTextureAvailable(SurfaceTexture st,int w,int h){
-        if(disposed)return;if(surface!=null)surface.release();
-        surface=new Surface(st);ensureGpu();requestFrame();
+        if(disposed)return;releaseGpu();if(surface!=null)surface.release();
+        surface=new Surface(st);fallback=false;texture.setAlpha(1);invalidatePresentation();ensureGpu(false);requestFrame();
     }
-    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st,int w,int h){if(gpu!=null)gpu.resize(w,h);requestFrame();}
-    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st){stopFrames();releaseGpu();if(surface!=null){surface.release();surface=null;}submitted=false;presented=false;firstSubmittedNanos=0;return true;}
+    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st,int w,int h){
+        if(gpu!=null)gpu.resize(w,h);invalidatePresentation();requestFrame();
+    }
+    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st){
+        stopFrames();releaseGpu();cancelSoftware();
+        if(surface!=null){surface.release();surface=null;}invalidatePresentation();return true;
+    }
     @Override public void onSurfaceTextureUpdated(SurfaceTexture st){
-        if(!disposed&&gpu!=null&&submitted&&model!=null&&loaded.equals(raw)&&st.getTimestamp()>=firstSubmittedNanos){presented=true;submitted=false;unpresentedSince=0;report("ready");}
+        if(visibleStage()&&gpu!=null&&submitted&&model!=null&&loaded.equals(raw)&&
+            texture.getSurfaceTexture()==st&&st.getTimestamp()>=firstSubmittedNanos){
+            presented=true;submitted=false;unpresentedSince=0;report("ready");
+        }
     }
     @Override protected void onAttachedToWindow(){super.onAttachedToWindow();if(disposed)return;
-        ActivityManager am=(ActivityManager)getContext().getSystemService(Context.ACTIVITY_SERVICE);
-        if(!isHardwareAccelerated()||(am!=null&&am.getDeviceConfigurationInfo().reqGlEsVersion<0x30000))useSoftware();
-        if(!raw.isEmpty()&&!raw.equals(loaded))prepare();ensureGpu();requestFrame();}
-    @Override protected void onDetachedFromWindow(){
-        cancelBuild();generation++;stopFrames();releaseGpu();cancelSoftware();super.onDetachedFromWindow();
+        if(!callbacksRegistered){getContext().getApplicationContext().registerComponentCallbacks(memoryCallbacks);callbacksRegistered=true;}
+        wakeRenderer();
     }
-    @Override protected void onWindowVisibilityChanged(int v){super.onWindowVisibilityChanged(v);if(v==VISIBLE)requestFrame();else stopFrames();}
-    @Override protected void onVisibilityChanged(android.view.View changed,int visibility){super.onVisibilityChanged(changed,visibility);if(visibility==VISIBLE)requestFrame();else stopFrames();}
-    private void cancelSoftware(){softTicket++;if(softJob!=null){softJob.cancel(true);WORKER.remove((Runnable)softJob);softJob=null;}softwareBusy=false;}
+    private void unregisterMemory(){if(callbacksRegistered){getContext().getApplicationContext().unregisterComponentCallbacks(memoryCallbacks);callbacksRegistered=false;}}
+    @Override protected void onDetachedFromWindow(){
+        main.removeCallbacks(suspendIfHidden);unregisterMemory();suspendRenderer();super.onDetachedFromWindow();
+    }
+    private void suspendRenderer(){
+        cancelBuild();generation++;stopFrames();cancelSoftware();releaseGpu();invalidatePresentation();
+        softImage=null;softHits=null;spareRaster=null;spareMatrices=null;
+    }
+    private void trim(boolean constrained){
+        if(disposed)return;if(!visibleStage()){suspendRenderer();return;}
+        if(constrained&&!lowMemory){
+            lowMemory=true;cancelSoftware();spareRaster=null;spareMatrices=null;
+            // Keep the user's recipe, camera, and local edits; reconstruct its GPU with low-RAM options.
+            releaseGpu();invalidatePresentation();ensureGpu(false);requestFrame();
+        }
+    }
+    private void wakeRenderer(){
+        if(!visibleStage())return;main.removeCallbacks(suspendIfHidden);
+        if(!raw.isEmpty()&&!raw.equals(loaded)&&build==null)prepare();
+        ensureGpu(false);requestFrame();
+    }
+    private void visibilityChanged(){
+        if(main==null||texture==null||disposed)return;
+        if(visibleStage())wakeRenderer();
+        else {stopFrames();main.removeCallbacks(suspendIfHidden);main.postDelayed(suspendIfHidden,1200);}
+    }
+    @Override protected void onWindowVisibilityChanged(int v){super.onWindowVisibilityChanged(v);visibilityChanged();}
+    @Override protected void onVisibilityChanged(android.view.View changed,int visibility){super.onVisibilityChanged(changed,visibility);visibilityChanged();}
+    private void cancelSoftware(){softRedrawRequested=false;softTicket++;if(softJob!=null){softJob.cancel(true);WORKER.remove((Runnable)softJob);softJob=null;}softwareBusy=false;}
     public void release(){
-        disposed=true;++generation;cancelBuild();cancelSoftware();stopFrames();releaseGpu();listener=null;
+        if(disposed)return;disposed=true;main.removeCallbacks(suspendIfHidden);unregisterMemory();suspendRenderer();
+        if(surface!=null){surface.release();surface=null;}listener=null;
         if(latest.get()==this)latest.clear();model=null;raw="";loaded="";softImage=null;softHits=null;
     }
     private boolean runnable(){return !disposed&&model!=null&&isAttachedToWindow()&&isShown()&&getWindowVisibility()==VISIBLE&&getWidth()>0&&getHeight()>0;}
@@ -156,10 +220,10 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     @Override public void doFrame(long time){
         pending=false;if(!runnable()||(!fallback&&gpu==null))return;
         double dt=lastTime==0?0:Math.max(0,Math.min(.08,(time-lastTime)*1e-9));lastTime=time;
-        boolean animate=playing&&!reduce&&model.hasAnimation&&speed>0;
+        boolean animate=playing&&!reduce&&(model.hasAnimation||(gpu!=null&&gpu.hasImportedClip()))&&speed>0;
         if(animate)phase+=dt*speed;orbit.advance(dt);
         if(fallback&&model.imported){report("unavailable");return;}
-        if(fallback&&softwareBusy){requestFrame();return;}
+        if(fallback&&softwareBusy){softRedrawRequested=true;return;}
         model.evaluate(phase);updateViewProjection();
         if(fallback){
             if(lastSoft==0||time-lastSoft>=50_000_000){drawSoftware();lastSoft=time;}
@@ -171,7 +235,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
                     if(unpresentedSince==0)unpresentedSince=time;
                     else if(time-unpresentedSince>8_000_000_000L){useSoftware();return;}
                 }
-                if(!gpu.frame(time,model,orbit,orthographic)){requestFrame();return;}
+                if(!gpu.frame(time,model,orbit,orthographic,phase)){requestFrame();return;}
                 if(firstSubmittedNanos==0)firstSubmittedNanos=time;submitted=true;
             }catch(RuntimeException|LinkageError error){useSoftware();return;}
         }
@@ -187,19 +251,24 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     }
     private void drawSoftware(){
         if(softwareBusy)return;final int token=generation;UniversalPrepared data=model;
-        float[][] transforms=new float[data.nodes.length][16];
+        final float[][] transforms=spareMatrices!=null&&spareMatrices.length==data.nodes.length?
+            spareMatrices:new float[data.nodes.length][16];spareMatrices=null;
+        final UniversalSoftware raster=spareRaster!=null?spareRaster:new UniversalSoftware();spareRaster=null;
         for(int i=0;i<transforms.length;i++)UniversalMatrices.multiply(transforms[i],vp,data.nodes[i].world);
-        softwareBusy=true;final long ticket=++softTicket;
+        softwareBusy=true;final long ticket=++softTicket,epoch=visualEpoch;
         try{softJob=WORKER.submit(()->{
-            UniversalSoftware raster=new UniversalSoftware();boolean ok=true;
+            boolean ok=true;
             try{raster.render(data,transforms);}catch(RuntimeException e){ok=false;}
             final boolean success=ok;
             main.post(()->{
-                if(ticket!=softTicket)return;softwareBusy=false;softJob=null;if(!valid(token)||model!=data){requestFrame();return;}
+                if(ticket!=softTicket)return;softwareBusy=false;softJob=null;if(!valid(token)||model!=data||epoch!=visualEpoch){requestFrame();return;}
                 if(!success){report("unavailable");return;}
                 if(softImage==null)softImage=Bitmap.createBitmap(UniversalSoftware.SIZE,UniversalSoftware.SIZE,Bitmap.Config.ARGB_8888);
                 softImage.setPixels(raster.pixels,0,UniversalSoftware.SIZE,0,0,UniversalSoftware.SIZE,UniversalSoftware.SIZE);
-                softHits=raster.hits;markers.invalidate();
+                if(softHits==null||softHits.length!=raster.hits.length)softHits=new int[raster.hits.length];
+                System.arraycopy(raster.hits,0,softHits,0,softHits.length);
+                spareRaster=raster;spareMatrices=transforms;rasterEpoch=epoch;markers.invalidate();
+                if(softRedrawRequested){softRedrawRequested=false;requestFrame();}
             });
         });}catch(RejectedExecutionException e){softwareBusy=false;report("busy");}
     }
@@ -208,10 +277,10 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
         private final Rect bounds=new Rect();
         Markers(Context c){super(c);setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
         @Override protected void onDraw(Canvas canvas){
-            super.onDraw(canvas);if(model==null)return;
+            super.onDraw(canvas);if(model==null){canvas.drawColor(UniversalSoftware.BG);return;}
             if(fallback&&softImage!=null){
                 p.setStyle(Paint.Style.FILL);p.setColor(Color.WHITE);bounds.set(0,0,getWidth(),getHeight());canvas.drawBitmap(softImage,null,bounds,p);
-                if(loaded.equals(raw)&&!presented){final int token=generation;presented=true;post(()->{if(valid(token)&&fallback&&presented&&loaded.equals(raw))report("software");});}
+                if(loaded.equals(raw)&&!presented&&rasterEpoch==visualEpoch){final int token=generation;presented=true;post(()->{if(valid(token)&&fallback&&presented&&loaded.equals(raw))report("software");});}
             }
             float density=getResources().getDisplayMetrics().density;
             for(String id:highlights){
@@ -225,10 +294,34 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             }
         }
     }
+    private static UniversalSurface exactPresented(String exact){
+        UniversalSurface s=latest.get();
+        return Looper.myLooper()==Looper.getMainLooper()&&s!=null&&s.exportable&&s.runnable()&&s.presented&&
+            exact!=null&&exact.equals(s.raw)&&exact.equals(s.loaded)?s:null;
+    }
+    /** Seven finite numeric camera values and projection; no scene contents or surface pixels. */
+    public static String cameraBookmark(String exactScene){
+        UniversalSurface s=exactPresented(exactScene);if(s==null)return null;
+        try{
+            JSONArray view=new JSONArray();for(double v:s.orbit.bookmark())view.put(v);
+            return new JSONObject().put("version",1).put("projection",s.orthographic?"orthographic":"perspective").put("view",view).toString();
+        }catch(JSONException bad){return null;}
+    }
+    public static boolean restoreCamera(String exactScene,String bookmark){
+        UniversalSurface s=exactPresented(exactScene);if(s==null||bookmark==null||bookmark.length()>1024)return false;
+        try{
+            JSONObject obj=new JSONObject(bookmark);Object v=obj.get("version");
+            if(obj.length()!=3||!(v instanceof Integer)||((Integer)v)!=1)return false;
+            String projection=obj.getString("projection");if(!"perspective".equals(projection)&&!"orthographic".equals(projection))return false;
+            JSONArray view=obj.getJSONArray("view");if(view.length()!=7)return false;
+            double[] values=new double[7];for(int i=0;i<7;i++){Object n=view.get(i);if(!(n instanceof Number))return false;values[i]=((Number)n).doubleValue();}
+            if(!s.orbit.restore(values))return false;
+            s.orthographic="orthographic".equals(projection);s.invalidatePresentation();s.requestFrame();return true;
+        }catch(JSONException malformed){return false;}
+    }
     /** Must be called on main thread in the foreground, before the user picks an export location. */
     public static Bitmap presentedBitmap(String exactScene){
-        UniversalSurface s=latest.get();
-        if(s==null||!s.runnable()||!s.presented||!exactScene.equals(s.raw)||!exactScene.equals(s.loaded))return null;
+        UniversalSurface s=exactPresented(exactScene);if(s==null)return null;
         float factor=Math.min(1,1280f/Math.max(s.getWidth(),s.getHeight()));int w=Math.max(1,(int)(s.getWidth()*factor)),h=Math.max(1,(int)(s.getHeight()*factor));
         Bitmap b=s.fallback?Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888):s.texture.getBitmap(w,h);
         if(b==null)return null;Canvas c=new Canvas(b);c.scale((float)w/s.getWidth(),(float)h/s.getHeight());s.markers.draw(c);return b;
@@ -241,11 +334,11 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
         if(act==MotionEvent.ACTION_POINTER_DOWN){multi=true;oldSpan=0;return true;}
         if(act==MotionEvent.ACTION_POINTER_UP){oldSpan=0;int left=event.getActionIndex()==0?1:0;px=event.getX(left);py=event.getY(left);return true;}
         if(act==MotionEvent.ACTION_MOVE){
-            float x=event.getX(),y=event.getY();
+            float x=event.getX(),y=event.getY();boolean changed=false;
             if(n>1){float bx=event.getX(1),by=event.getY(1),span=(float)Math.hypot(x-bx,y-by);x=(x+bx)*.5f;y=(y+by)*.5f;
-                if(oldSpan>1&&span>1){orbit.pan(x-px,y-py,getWidth(),getHeight());orbit.zoom(span/oldSpan);}oldSpan=span;
-            }else if(dragged||Math.hypot(x-downX,y-downY)>slop){dragged=true;orbit.orbit(x-px,y-py);}
-            px=x;py=y;requestFrame();return true;
+                if(oldSpan>1&&span>1){orbit.pan(x-px,y-py,getWidth(),getHeight());orbit.zoom(span/oldSpan);changed=true;}oldSpan=span;
+            }else if(dragged||Math.hypot(x-downX,y-downY)>slop){dragged=true;orbit.orbit(x-px,y-py);changed=true;}
+            px=x;py=y;if(changed){invalidatePresentation();requestFrame();}return true;
         }
         if(act==MotionEvent.ACTION_UP||act==MotionEvent.ACTION_CANCEL){getParent().requestDisallowInterceptTouchEvent(false);
             if(act==MotionEvent.ACTION_UP&&!multi&&!dragged&&Math.hypot(event.getX()-downX,event.getY()-downY)<=slop){performClick();select(event.getX(),event.getY());}return true;

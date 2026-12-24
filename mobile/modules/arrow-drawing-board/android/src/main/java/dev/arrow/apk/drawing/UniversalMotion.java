@@ -24,6 +24,7 @@ final class UniversalMotion {
     private static double pos(double v,double period){return ((v%period)+period)%period;}
     static boolean applies(String scene,String node){
         if(scene==null||node==null)return false;
+        if("attention".equals(scene))return "dataPulse".equals(node);
         if("jetEngine".equals(scene))return "coreFlow".equals(node)||"bypassFlow".equals(node);
         if("heart".equals(scene))return "bloodTracer".equals(node);
         if("pendulum".equals(scene))return "pendulumSwing".equals(node);
@@ -49,6 +50,7 @@ final class UniversalMotion {
             else deltaRot[2]=Math.cos(2*Math.PI*t)>=0?0:180;
             return true;
         }
+        if("attention".equals(scene)){deltaPos[1]=(float)(8.55*pos(seconds,5.5)/5.5);return true;}
         if("jetEngine".equals(scene)){
             double t=pos(seconds,"coreFlow".equals(node)?4.2:3.2)/("coreFlow".equals(node)?4.2:3.2);
             deltaPos[0]=(float)(-11.6*t);

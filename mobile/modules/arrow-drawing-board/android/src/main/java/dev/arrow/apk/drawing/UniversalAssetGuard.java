@@ -10,8 +10,8 @@ import org.json.*;
 /** Restricted offline glTF 2 importer. Never hand original untrusted JSON to the GPU
  * loader. Only a fully range-checked, bounded, canonical self-contained copy is returned.
  * Supports indexed triangle meshes, static PBR factors, single-scene TRS/matrix hierarchies,
- * bounded embedded 8-bit PNG PBR textures, and linear rotation clips. No external images, extension handlers,
- * sparse/compressed data, animation weights, skins, unknown vertex streams or network IO. */
+ * bounded embedded PNG and opaque sRGB palette-tile UASTC textures, linear rotation clips, and bounded single skinning rigs. No external images, arbitrary extensions,
+ * sparse/mesh-compressed data, morph weights, unbounded skeletons, unknown vertex streams or network IO. */
 public final class UniversalAssetGuard {
     public static final int MAX_INPUT=8*1024*1024;
     static final int MAX_JSON=1024*1024,MAX_BINARY=7*1024*1024;
@@ -40,7 +40,7 @@ public final class UniversalAssetGuard {
             }else{json=utf8(input,0,input.length);bin=null;}
             UniversalGlb.guardJson(json,glb?MAX_JSON:MAX_INPUT);JSONObject root=new JSONObject(json);
             JSONObject asset=root.getJSONObject("asset");
-            only(root,"asset","scene","scenes","nodes","meshes","materials","buffers","bufferViews","accessors","animations","images","samplers","textures","extras");
+            only(root,"asset","scene","scenes","nodes","meshes","materials","buffers","bufferViews","accessors","animations","skins","images","samplers","textures","extensionsUsed","extensionsRequired","extras");
             // Extras can carry names or app content, never pass these arbitrary objects to gltfio.
             root.remove("extras");only(asset,"version","minVersion","generator","copyright");
             require("2.0".equals(asset.get("version"))&&(!asset.has("minVersion")||"2.0".equals(asset.get("minVersion"))));
@@ -119,13 +119,52 @@ public final class UniversalAssetGuard {
         return(long)width*height;
     }
     private static int paeth(int a,int b,int c){int p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;}
+    // Narrow KHR_texture_basisu profile for color swatches, engineering decals, and teaching diagrams.
+    // Every 4x4 UASTC tile must be the fixed-size solid-color mode 8, not a variable-length general block.
+    // No supercompression/decompression, external bytes, multiple levels, layers, cubemaps or arbitrary metadata.
+    private static final String BASIS="KHR_texture_basisu";
+    private static final byte[] IDENT={(byte)0xab,0x4b,0x54,0x58,0x20,0x32,0x30,(byte)0xbb,0x0d,0x0a,0x1a,0x0a};
+    private static final byte[] OPAQUE_SRGB_UASTC_DFD={
+        44,0,0,0,0,0,0,0,2,0,40,0,(byte)166,1,2,0,3,3,0,0,16,0,0,0,0,0,0,0,0,0,127,0,0,0,0,0,0,0,0,0,-1,-1,-1,-1};
+    static long ktxPalette(byte[] data,int off,int len,long budget){
+        require(len>=160);ByteBuffer b=ByteBuffer.wrap(data,off,len).slice().order(ByteOrder.LITTLE_ENDIAN);
+        for(int i=0;i<IDENT.length;i++)require(b.get(i)==IDENT[i]);
+        int w=b.getInt(20),h=b.getInt(24);
+        require(b.getInt(12)==0&&b.getInt(16)==1&&w>=4&&w<=1024&&h>=4&&h<=1024&&(w&3)==0&&(h&3)==0&&(long)w*h<=budget);
+        require(b.getInt(28)==0&&b.getInt(32)==0&&b.getInt(36)==1&&b.getInt(40)==1&&b.getInt(44)==0);
+        require(b.getInt(48)==104&&b.getInt(52)==44&&b.getLong(64)==0&&b.getLong(72)==0);
+        for(int i=0;i<44;i++)require(b.get(104+i)==OPAQUE_SRGB_UASTC_DFD[i]);
+        int kv=b.getInt(56),kvLen=b.getInt(60),end=148;
+        require(kvLen>=0&&kvLen<=1024&&(kvLen&3)==0);
+        if(kvLen==0)require(kv==0);else{
+            require(kv==148&&kv+kvLen<=len);end=kv+kvLen;Set<String> keys=new HashSet<>();
+            for(int pos=kv;pos<end;){
+                require(end-pos>=4);int n=b.getInt(pos);pos+=4;require(n>=3&&n<=256&&n<=end-pos);
+                int sep=0;while(sep<n&&b.get(pos+sep)!=0)sep++;
+                require(sep>0&&sep<n-1&&b.get(pos+n-1)==0);
+                for(int i=0;i<n-1;i++)if(i!=sep)require(b.get(pos+i)>=32&&b.get(pos+i)<=126);
+                String key=new String(data,off+pos,sep,StandardCharsets.US_ASCII),val=new String(data,off+pos+sep+1,n-sep-2,StandardCharsets.US_ASCII);
+                require(keys.add(key));if(key.equals("KTXorientation"))require(val.equals("rd"));
+                else require(key.equals("KTXwriter")||key.equals("KTXwriterScParams"));
+                int next=(pos+n+3)&~3;require(next<=end);for(int i=pos+n;i<next;i++)require(b.get(i)==0);pos=next;
+            }
+        }
+        int at=(end+15)&~15,payload=w*h;require(b.getLong(80)==at&&b.getLong(88)==payload&&b.getLong(96)==payload&&at+payload==len);
+        for(int i=end;i<at;i++)require(b.get(i)==0);
+        for(int i=at;i<len;i+=16){
+            require((b.get(i)&31)==0x17&&((b.getLong(i)>>>29)&255)==255);
+            // Mode prefix (5), RGB+A (32), optional transcode hints (21); unused upper 70 bits zero.
+            require((b.get(i+7)&0xfc)==0&&b.getLong(i+8)==0);
+        }
+        return (long)w*h;
+    }
     static final class Slice {int at,length,stride,target;}
     static final class Acc {int type,width,shape,start,stride,count;double[] min,max;boolean used;}
     private static final class Check {
-        JSONObject root; ByteBuffer bin;Slice[] slices;Acc[] ac;int meshCount,drawnTris,textureCount;boolean[] textured;
-        int[] meshTris,parent,meshIndex;double[][] meshBounds,transforms;
+        JSONObject root; ByteBuffer bin;Slice[] slices;Acc[] ac;int meshCount,drawnTris,textureCount;boolean[] textured,compressedTextures;
+        int[] meshTris,parent,meshIndex,meshMaxJoint;boolean[] weightedMesh;double[][] meshBounds,transforms;
         Check(JSONObject root,byte[] bin){this.root=root;this.bin=ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN);}
-        void check()throws JSONException{views();accessors();textures();int mats=materials();meshes(mats);nodes();animations();for(Acc a:ac)require(a.used);}
+        void check()throws JSONException{views();accessors();textures();int mats=materials();meshes(mats);nodes();skins();animations();for(Acc a:ac)require(a.used);}
         void views()throws JSONException{
             JSONArray views=array(root,"bufferViews",1,4096);slices=new Slice[views.length()];
             for(int i=0;i<slices.length;i++){JSONObject o=views.getJSONObject(i);only(o,"name","buffer","byteOffset","byteLength","byteStride","target");
@@ -142,7 +181,8 @@ public final class UniversalAssetGuard {
                 if(o.has("normalized"))require(Boolean.FALSE.equals(o.get("normalized")));
                 Acc a=new Acc();ac[i]=a;a.type=integer(o.get("componentType"),5121,5126);require(a.type==5121||a.type==5123||a.type==5125||a.type==5126);
                 a.width=a.type==5121?1:a.type==5123?2:4;
-                a.shape=switch(o.getString("type")){case "SCALAR"->1;case "VEC2"->2;case "VEC3"->3;case "VEC4"->4;default->throw bad();};
+                a.shape=switch(o.getString("type")){case "SCALAR"->1;case "VEC2"->2;case "VEC3"->3;case "VEC4"->4;case "MAT4"->16;default->throw bad();};
+                if(a.shape==16)require(a.type==5126);
                 a.count=integer(o.get("count"),1,1_200_000);budget+=(long)a.count*a.shape;require(budget<=3_000_000);
                 Slice s=slices[integer(o.get("bufferView"),0,slices.length-1)];int rel=opt(o,"byteOffset",0,0,s.length);
                 a.start=s.at+rel;a.stride=s.stride==0?a.width*a.shape:s.stride;
@@ -157,27 +197,35 @@ public final class UniversalAssetGuard {
         }
         double val(Acc a,int row,int j){int at=a.start+a.stride*row+a.width*j;return switch(a.type){case 5121->bin.get(at)&255;case 5123->bin.getShort(at)&65535;case 5125->Integer.toUnsignedLong(bin.getInt(at));default->bin.getFloat(at);};}
         void textures()throws JSONException {
-            if(!root.has("textures")){require(!root.has("images")&&!root.has("samplers"));return;}
-            JSONArray images=array(root,"images",1,8), ts=array(root,"textures",1,16);textureCount=ts.length();long pixels=0;
+            boolean basis=root.has("extensionsUsed");require(basis==root.has("extensionsRequired"));
+            if(basis)for(String key:new String[]{"extensionsUsed","extensionsRequired"})require(BASIS.equals(array(root,key,1,1).get(0)));
+            if(!root.has("textures")){require(!basis&&!root.has("images")&&!root.has("samplers"));return;}
+            JSONArray images=array(root,"images",1,8), ts=array(root,"textures",1,16);textureCount=ts.length();boolean[] ktx=new boolean[images.length()],usedKtx=new boolean[images.length()];compressedTextures=new boolean[textureCount];boolean any=false;long pixels=0;
             for(int i=0;i<images.length();i++){JSONObject v=images.getJSONObject(i);only(v,"name","bufferView","mimeType");optionalString(v,"name",240);
-                require("image/png".equals(v.get("mimeType")));Slice b=slices[integer(v.get("bufferView"),0,slices.length-1)];
+                ktx[i]="image/ktx2".equals(v.get("mimeType"));require(ktx[i]?basis:"image/png".equals(v.get("mimeType")));any|=ktx[i];Slice b=slices[integer(v.get("bufferView"),0,slices.length-1)];
                 require(b.stride==0&&b.target==0&&b.length>=57&&b.length<=4*1024*1024);
-                pixels+=png(bin.array(),b.at,b.length,4_194_304-pixels);require(pixels<=4_194_304);
+                pixels+=ktx[i]?ktxPalette(bin.array(),b.at,b.length,4_194_304-pixels):png(bin.array(),b.at,b.length,4_194_304-pixels);require(pixels<=4_194_304);
             }
-            int samplers=0;if(root.has("samplers")){JSONArray sam=array(root,"samplers",1,16);samplers=sam.length();
+            require(any==basis);int samplers=0;boolean[] completeFilter=new boolean[16];if(root.has("samplers")){JSONArray sam=array(root,"samplers",1,16);samplers=sam.length();
                 for(int i=0;i<sam.length();i++){JSONObject v=sam.getJSONObject(i);only(v,"name","magFilter","minFilter","wrapS","wrapT");optionalString(v,"name",240);
                     int mag=opt(v,"magFilter",9729,9728,9729),min=opt(v,"minFilter",9729,9728,9987);
-                    require(mag==9728||mag==9729);require(min==9728||min==9729||min>=9984);
+                    require(mag==9728||mag==9729);require(min==9728||min==9729||min>=9984);completeFilter[i]=v.has("minFilter")&&(min==9728||min==9729);
                     for(String key:new String[]{"wrapS","wrapT"}){int t=opt(v,key,10497,0,33648);require(t==10497||t==33071||t==33648);}
                 }
             }
-            for(int i=0;i<ts.length();i++){JSONObject t=ts.getJSONObject(i);only(t,"name","sampler","source");optionalString(t,"name",240);
-                integer(t.get("source"),0,images.length()-1);if(t.has("sampler"))integer(t.get("sampler"),0,samplers-1);}
+            for(int i=0;i<ts.length();i++){JSONObject t=ts.getJSONObject(i);only(t,"name","sampler","source","extensions");optionalString(t,"name",240);
+                if(t.has("extensions")){
+                    require(basis&&!t.has("source"));JSONObject ext=t.getJSONObject("extensions");only(ext,BASIS);
+                    JSONObject ref=ext.getJSONObject(BASIS);only(ref,"source");int img=integer(ref.get("source"),0,images.length()-1);
+                    require(ktx[img]&&t.has("sampler")&&completeFilter[integer(t.get("sampler"),0,samplers-1)]);usedKtx[img]=true;compressedTextures[i]=true;
+                }else require(!ktx[integer(t.get("source"),0,images.length()-1)]);
+                if(t.has("sampler"))integer(t.get("sampler"),0,samplers-1);}
+            for(int i=0;i<ktx.length;i++)require(!ktx[i]||usedKtx[i]);
         }
         boolean tex(JSONObject o,String key,String extra)throws JSONException{
             if(!o.has(key))return false;JSONObject t=o.getJSONObject(key);
             if(extra==null)only(t,"index","texCoord");else only(t,"index","texCoord",extra);
-            integer(t.get("index"),0,textureCount-1);require(opt(t,"texCoord",0,0,0)==0);
+            int index=integer(t.get("index"),0,textureCount-1);require(!compressedTextures[index]||key.equals("baseColorTexture")||key.equals("emissiveTexture"));require(opt(t,"texCoord",0,0,0)==0);
             if(extra!=null&&t.has(extra))UniversalGlb.num(t.get(extra),0,extra.equals("scale")?8:1);return true;
         }
         int materials()throws JSONException{
@@ -198,14 +246,31 @@ public final class UniversalAssetGuard {
         }
         static double[] emptyBounds(){return new double[]{1e20,1e20,1e20,-1e20,-1e20,-1e20};}
         void meshes(int mats)throws JSONException{
-            JSONArray raw=array(root,"meshes",1,1024);meshCount=raw.length();meshTris=new int[meshCount];meshBounds=new double[meshCount][];long geometryChecks=0;
+            JSONArray raw=array(root,"meshes",1,1024);meshCount=raw.length();meshTris=new int[meshCount];meshMaxJoint=new int[meshCount];weightedMesh=new boolean[meshCount];meshBounds=new double[meshCount][];long geometryChecks=0;
             for(int i=0;i<raw.length();i++){JSONObject o=raw.getJSONObject(i);only(o,"name","primitives");optionalString(o,"name",256);
                 double[] bs=emptyBounds();meshBounds[i]=bs;
                 JSONArray prim=array(o,"primitives",1,64);
                 for(int j=0;j<prim.length();j++){JSONObject p=prim.getJSONObject(j);only(p,"mode","indices","attributes","material");
                     require(opt(p,"mode",4,4,4)==4);if(p.has("material"))integer(p.get("material"),0,mats-1);
-                    JSONObject attrs=p.getJSONObject("attributes");only(attrs,"POSITION","NORMAL","TEXCOORD_0");
+                    JSONObject attrs=p.getJSONObject("attributes");only(attrs,"POSITION","NORMAL","TEXCOORD_0","JOINTS_0","WEIGHTS_0");
                     Acc pos=ref(attrs,"POSITION",5126,3);require(pos.count<=200_000&&pos.min!=null&&pos.max!=null);
+                    boolean weights=attrs.has("WEIGHTS_0");require(weights==attrs.has("JOINTS_0")&&(j==0||weightedMesh[i]==weights));
+                    weightedMesh[i]=weights;
+                    if(weights){
+                        require(root.has("skins")&&pos.count<=32_768);
+                        Acc joints=ref(attrs,"JOINTS_0",0,4),w=ref(attrs,"WEIGHTS_0",5126,4);
+                        require((joints.type==5121||joints.type==5123)&&joints.count==pos.count&&w.count==pos.count);
+                        geometryChecks+=8L*pos.count;require(geometryChecks<=10_000_000);
+                        int[] seen=new int[4];for(int k=0;k<pos.count;k++){
+                            double sum=0;Arrays.fill(seen,-1);
+                            for(int c=0;c<4;c++){
+                                int joint=(int)val(joints,k,c);double influence=val(w,k,c);
+                                require(joint<64&&influence>=0&&influence<=1);sum+=influence;
+                                if(influence>0){for(int n=0;n<c;n++)require(seen[n]!=joint);seen[c]=joint;}
+                                meshMaxJoint[i]=Math.max(meshMaxJoint[i],joint);
+                            }require(Math.abs(sum-1)<.0001);
+                        }
+                    }
                     Acc ix=ref(p,"indices",0,1);require(ix.type!=5126&&ix.count%3==0);
                     geometryChecks+=(long)pos.count+ix.count;require(geometryChecks<=10_000_000);
                     Acc norm=attrs.has("NORMAL")?ref(attrs,"NORMAL",5126,3):null;
@@ -228,8 +293,11 @@ public final class UniversalAssetGuard {
             JSONObject scene=sceneList.getJSONObject(0);only(scene,"name","nodes");optionalString(scene,"name",256);
             JSONArray ns=array(root,"nodes",1,1536);int count=ns.length();parent=new int[count];meshIndex=new int[count];transforms=new double[count][];
             Arrays.fill(parent,-1);Arrays.fill(meshIndex,-1);
-            for(int i=0;i<count;i++){JSONObject n=ns.getJSONObject(i);only(n,"name","mesh","matrix","translation","rotation","scale","children");optionalString(n,"name",256);
+            for(int i=0;i<count;i++){JSONObject n=ns.getJSONObject(i);only(n,"name","mesh","skin","matrix","translation","rotation","scale","children");optionalString(n,"name",256);
                 if(n.has("mesh"))meshIndex[i]=integer(n.get("mesh"),0,meshCount-1);
+                boolean weighted=meshIndex[i]>=0&&weightedMesh[meshIndex[i]];
+                require(n.has("skin")==weighted);
+                if(weighted){require(integer(n.get("skin"),0,0)==0&&!n.has("matrix")&&!n.has("rotation")&&!n.has("scale")&&!n.has("translation"));}
                 if(n.has("children")){JSONArray ch=array(n,"children",1,1024);for(int k=0;k<ch.length();k++){int id=integer(ch.get(k),0,count-1);require(parent[id]==-1&&id!=i);parent[id]=i;}}
                 if(n.has("matrix")){require(!n.has("translation")&&!n.has("rotation")&&!n.has("scale"));double[] m=tuple(n,"matrix",16,-1e5,1e5);
                     require(m[3]==0&&m[7]==0&&m[11]==0&&m[15]==1);transforms[i]=m;}
@@ -260,6 +328,41 @@ public final class UniversalAssetGuard {
             }require(drawnTris>0);
         }
         double[] mul(double[] a,double[] b){double[] c=new double[16];for(int row=0;row<4;row++)for(int col=0;col<4;col++)for(int k=0;k<4;k++)c[row+4*col]+=a[row+4*k]*b[k+4*col];return c;}
+        // First supported rig profile: one skin, up to 64 unique joints, identity root mesh,
+        // four finite normalized float weights, shared rest hierarchy and bounded invertible binds.
+        // Restrict all joint ancestors to rigid transforms so animation cannot magnify bind bounds.
+        void skins()throws JSONException{
+            if(!root.has("skins"))return;
+            JSONObject skin=array(root,"skins",1,1).getJSONObject(0);only(skin,"name","joints","skeleton","inverseBindMatrices");optionalString(skin,"name",240);
+            JSONArray ids=array(skin,"joints",1,64);Set<Integer> unique=new HashSet<>();int common=-1;
+            JSONArray ns=root.getJSONArray("nodes");
+            int skeleton=opt(skin,"skeleton",-1,0,parent.length-1);
+            for(int i=0;i<ids.length();i++){
+                int idx=integer(ids.get(i),0,parent.length-1);require(unique.add(idx));int p=idx;boolean contains=skeleton<0;
+                for(;;){
+                    JSONObject j=ns.getJSONObject(p);require(!j.has("matrix")&&!j.has("mesh"));
+                    if(j.has("translation"))tuple(j,"translation",3,-1000,1000);
+                    if(j.has("scale"))tuple(j,"scale",3,1,1);
+                    contains|=p==skeleton;if(parent[p]<0)break;p=parent[p];
+                }
+                require(contains&&(common==-1||common==p));common=p;
+            }
+            if(skin.has("inverseBindMatrices")){
+                Acc a=ref(skin,"inverseBindMatrices",5126,16);require(a.count==ids.length()&&a.stride==64);
+                for(int i=0;i<a.count;i++){
+                    double[] m=new double[16];for(int k=0;k<16;k++){m[k]=val(a,i,k);require(Math.abs(m[k])<=1000);}
+                    require(m[3]==0&&m[7]==0&&m[11]==0&&m[15]==1);
+                    double det=m[0]*(m[5]*m[10]-m[6]*m[9])-m[4]*(m[1]*m[10]-m[2]*m[9])+m[8]*(m[1]*m[6]-m[2]*m[5]);
+                    require(Math.abs(det)>.000001&&Math.abs(det)<1000);
+                }
+            }
+            int skinnedInstances=0;
+            for(int i=0;i<parent.length;i++)if(meshIndex[i]>=0&&weightedMesh[meshIndex[i]]){
+                require(parent[i]==-1&&meshMaxJoint[meshIndex[i]]<ids.length()&&++skinnedInstances<=8);
+                for(double v:meshBounds[meshIndex[i]])require(Math.abs(v)<=1000);
+            }
+            require(skinnedInstances>0);
+        }
         void animations()throws JSONException{
             if(!root.has("animations"))return;JSONArray anim=array(root,"animations",1,512);long work=0;
             for(int i=0;i<anim.length();i++){

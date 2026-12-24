@@ -2,10 +2,12 @@
 // each mesh's full local extent, not a multiplier on descendant translations.
 import {paints, parseParts, type Assembly} from './parts3d.ts';
 
-export const universalShapes = ['box','sphere','cylinder','cone','torus','tube','pyramid','capsule','saddle','elbow','spring','gear','airfoil','ring'] as const;
+export const universalShapes = ['box','sphere','cylinder','cone','torus','tube','pyramid','capsule','saddle','elbow','spring','gear','airfoil','ring','fairing','splitCollar'] as const;
 export type UniversalShape = typeof universalShapes[number];
 export type Vec3 = [number,number,number];
-export type UniversalNode = {id:string;name:string;parentId?:string;shape:UniversalShape;color:string;position:Vec3;rotation:Vec3;scale:Vec3;visible:boolean;opacity:number;spin?:Vec3};
+export const universalFinishes=['paint','alloy','copper','rubber','glass','matte'] as const;
+export type UniversalFinish=typeof universalFinishes[number];
+export type UniversalNode = {id:string;name:string;parentId?:string;shape:UniversalShape;color:string;position:Vec3;rotation:Vec3;scale:Vec3;visible:boolean;opacity:number;finish?:UniversalFinish;turns?:number;spin?:Vec3};
 export type UniversalStep = {caption:string;targets:string[]};
 export type UniversalScene = {version:1;id:string;title:string;nodes:UniversalNode[];steps?:UniversalStep[]};
 export const sceneBudgets = {low:96,medium:256,high:512} as const;
@@ -38,12 +40,20 @@ export function validateScene(value:unknown,budget:number=sceneBudgets.medium):U
   if(!Number.isInteger(budget)||budget<1||budget>sceneBudgets.high||d.version!==1||!Array.isArray(d.nodes)||!d.nodes.length||d.nodes.length>budget)return bad();
   const nodes:UniversalNode[]=[], map=new Map<string,UniversalNode>();
   for(const raw of d.nodes){
-    const n=record(raw,[...baseKeys,'parentId','spin'],baseKeys);
+    const n=record(raw,[...baseKeys,'parentId','spin','finish','turns'],baseKeys);
     const nodeId=id(n.id);
     if(map.has(nodeId)||!universalShapes.includes(n.shape as UniversalShape)||typeof n.color!=='string'||!/^#[\da-f]{6}$/i.test(n.color)||typeof n.visible!=='boolean')return bad();
     const node:UniversalNode={id:nodeId,name:str(n.name,80),shape:n.shape as UniversalShape,color:n.color.toUpperCase(),
       position:vec(n.position,-1000,1000),rotation:vec(n.rotation,-3600,3600),scale:vec(n.scale,.001,1000),
       visible:n.visible,opacity:number(n.opacity,0,1)};
+    if(own(n,'turns')){
+      if(node.shape!=='spring'||typeof n.turns!=='number'||!Number.isInteger(n.turns)||n.turns<1||n.turns>200)return bad();
+      node.turns=n.turns;
+    }
+    if(own(n,'finish')){
+      if(!universalFinishes.includes(n.finish as UniversalFinish))return bad();
+      node.finish=n.finish as UniversalFinish;
+    }
     if(own(n,'parentId'))node.parentId=id(n.parentId);
     if(own(n,'spin'))node.spin=vec(n.spin,-720,720);
     nodes.push(node);map.set(node.id,node);

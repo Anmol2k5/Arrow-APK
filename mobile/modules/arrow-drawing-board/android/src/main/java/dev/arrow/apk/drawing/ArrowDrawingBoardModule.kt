@@ -95,6 +95,34 @@ class ArrowDrawingBoardModule : Module() {
         }
       } finally {sketchFiles.end(token)}
     }
+    AsyncFunction("captureUniversalPreview") Coroutine { json:String ->
+      require(json.length in 2..512_000)
+      val captured=withContext(Dispatchers.Main.immediate){
+        foreground()
+        val bookmark=UniversalSurface.cameraBookmark(json)
+        val bitmap=UniversalSurface.presentedBitmap(json)
+        if(bookmark==null || bitmap==null){bitmap?.recycle();null}
+        else Pair(bookmark,bitmap)
+      }
+      if(captured==null)null else withContext(Dispatchers.Default){
+        val (bookmark,bitmap)=captured
+        var small:android.graphics.Bitmap?=null
+        try {
+          val factor=kotlin.math.min(1f,160f/kotlin.math.max(bitmap.width,bitmap.height))
+          val scaled=android.graphics.Bitmap.createScaledBitmap(bitmap,kotlin.math.max(1,(bitmap.width*factor).toInt()),kotlin.math.max(1,(bitmap.height*factor).toInt()),true)
+          small=scaled
+          val data=java.io.ByteArrayOutputStream().use { buf ->
+            check(scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG,74,buf));buf.toByteArray()
+          }
+          check(data.size<=24_000)
+          mapOf("bookmark" to bookmark,"thumbnail" to android.util.Base64.encodeToString(data,android.util.Base64.NO_WRAP))
+        } finally {if(small!==bitmap)small?.recycle();bitmap.recycle()}
+      }
+    }
+    AsyncFunction("restoreUniversalCamera") Coroutine { json:String, bookmark:String ->
+      require(json.length in 2..512_000 && bookmark.length in 2..1024)
+      withContext(Dispatchers.Main.immediate){foreground();UniversalSurface.restoreCamera(json,bookmark)}
+    }
     Name("ArrowDrawingBoard")
     Function("universalNodeBudget") {
       appContext.reactContext?.let { UniversalSurface.nodeBudget(it) } ?: 96

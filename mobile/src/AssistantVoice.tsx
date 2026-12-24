@@ -21,7 +21,7 @@ type VoiceModule = {
 };
 type Pending = VoiceRequest;
 let nextVoiceId = 0;
-export type VoiceControls = { narrate?(text:string,locale?:VoiceLanguage,narrationRate?:SpeechRate):Promise<boolean|undefined>; stop(): void; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
+export type VoiceControls = { narrate?(text:string,locale?:VoiceLanguage,narrationRate?:SpeechRate):Promise<boolean|undefined>; stop(): void; stopAndWait?():Promise<void>; armReply(id: number): VoiceReplyTicket | null; closeConversation(): void };
 
 const voice = Platform.OS === 'android' && Number(Platform.Version) >= 33
   ? requireOptionalNativeModule<VoiceModule>('ArrowLocalAssistantVoice')
@@ -128,6 +128,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   useImperativeHandle(ref, () => ({
     narrate: (text,locale,narrationRate)=>speak(text,locale,narrationRate),
     stop: () => cancel(),
+    stopAndWait: () => {cancel();return stopped.current;},
     closeConversation: () => closeConversation(),
     armReply: (id) => current.current.active && current.current.sessionAllowed && AppState.currentState === 'active'
       ? conversation.current?.arm(id, Date.now()) ?? null : null,

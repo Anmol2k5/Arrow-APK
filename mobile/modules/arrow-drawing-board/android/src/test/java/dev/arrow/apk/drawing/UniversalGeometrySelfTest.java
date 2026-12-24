@@ -39,6 +39,16 @@ public final class UniversalGeometrySelfTest {
                 require(x*n[0]+y*n[1]+z*n[2]>0,"outward "+shape+" "+i);
             }primitiveProfiles++;triangles+=m.indices.length/3;
         }
+        for(int k:new int[]{1,4,8,23,64,199,200})for(int lod=0;lod<=2;lod++){
+            UniversalGeometry.Mesh coil=UniversalGeometry.mesh("spring",lod,k);int nv=coil.positions.length/3;
+            require(nv<=8192&&coil==UniversalGeometry.mesh("spring",lod,k),"bounded coil cache");
+            // The swept tube emits longitudinal rings at v=0; count crossings of the back plane
+            // on those centerline-adjacent samples before the tube wraps its cross-section.
+            int cross=0;float last=coil.positions[2];
+            for(int i=1;i<nv&&coil.uv[2*i+1]==0;i++){float z=coil.positions[3*i+2];
+                if(last<=1e-5&&z>1e-5)cross++;last=z;}
+            require(cross==k,"wrong number of turns: "+k+" counted "+cross);
+        }
         require(UniversalGeometry.cacheBytes()<=3*1024*1024,"memory budget");UniversalGeometry.clearCache();require(UniversalGeometry.cacheBytes()==0,"release");
         String a=node("body","box",null,true,0),b=node("wing","airfoil","body",true,2),c=node("wing2","airfoil","body",true,-2);
         String spin=b.replace("\"visible\":true","\"visible\":true,\"spin\":[0,120,0]");
@@ -49,6 +59,11 @@ public final class UniversalGeometrySelfTest {
         require(glb.getJSONArray("accessors").length()==10&&glb.getJSONArray("animations").length()==1,"spin clip");
         require(!json(UniversalGlb.encode(scene(a,spin,c),1)).has("animations"),"playback driver owns clock");
         require(!json(UniversalGlb.encode(scene(a.replace("true","false"),b,c),1)).has("meshes"),"hidden subtree");
+        String paint=a.replace("\"visible\":true","\"visible\":true,\"finish\":\"paint\""),
+          rubber=a.replace("\"visible\":true","\"visible\":true,\"finish\":\"rubber\"").replace("\"id\":\"body\"","\"id\":\"wheel\"");
+        JSONArray pbr=json(UniversalGlb.encode(scene(paint,rubber),1)).getJSONArray("materials");require(pbr.length()==2,"same color different finish");
+        require(pbr.getJSONObject(1).getJSONObject("pbrMetallicRoughness").getDouble("roughnessFactor")>.85,"rubber is rough");
+        reject(scene(paint.replace("\"paint\"","\"https://shader.invalid\"")));
         reject(scene(a,a));reject(scene(node("a","box","b",true,0),node("b","box","a",true,0)));
         reject(scene(node("a","box","unused",true,0)));reject(scene(a.replace("\"box\"","\"superMesh\"")));
         reject(scene(a.replace("\"opacity\":0.65","\"opacity\":true")));reject(scene(a.replace("[3,2,1]","[3,-2,1]")));

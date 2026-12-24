@@ -61,6 +61,13 @@ jobs:
           EXPO_NO_TELEMETRY: '1'
         run: |
           npx --no-install expo prebuild --platform android --no-install
+          git diff --exit-code -- package.json package-lock.json
+          python3 ../scripts/ci/pin-gradle-wrapper.py android/gradle/wrapper/gradle-wrapper.properties
+          # The verification step below inspects the registered module by exact class
+          # name. Preserve that verification identity through release R8 shrinking,
+          # consistently with the main release jobs; do not disable minification.
+          printf '\n' >> android/app/proguard-rules.pro
+          cat ../scripts/ci/apk-verification.pro >> android/app/proguard-rules.pro
           npx --no-install expo-modules-autolinking resolve --platform android > "$RUNNER_TEMP/arrow-autolink.txt"
           grep -F dev.arrow.apk.PhoneGuideModule "$RUNNER_TEMP/arrow-autolink.txt"
           grep -F dev.arrow.apk.LocalAssistantVoice "$RUNNER_TEMP/arrow-autolink.txt"
@@ -94,10 +101,13 @@ jobs:
           ./gradlew :app:assembleRelease --no-daemon --console=plain -PreactNativeArchitectures=arm64-v8a "-ParrowEnableLocalOcr=$ARROW_LOCAL_OCR"
       - name: Verify signature, contents and manifest
         run: |
+          set -euo pipefail
           apk=android/app/build/outputs/apk/release/app-release.apk
           tools="$ANDROID_HOME/build-tools/37.0.0"
           test -s "$apk"
-          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/arrow-companion-signature.log"
+          test "$(python3 ../scripts/ci/apk-signer-fingerprint.py "$RUNNER_TEMP/arrow-companion-signature.log")" = \
+            'fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c'
           apkanalyzer manifest print "$apk" > "$RUNNER_TEMP/arrow-manifest.xml"
           python3 - "$apk" "$RUNNER_TEMP/arrow-manifest.xml" <<'PY'
           import os, re, sys, zipfile
@@ -134,8 +144,8 @@ jobs:
               assert any(n.startswith('lib/arm64-v8a/') and n.endswith('.so') for n in names)
               assert not any(re.match(r'lib/(x86_64|x86|armeabi-v7a)/', n) for n in names)
               dex = [z.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
-              assert any(b'Ldev/arrow/apk/LocalAssistantVoice;' in item for item in dex)
-              assert any(b'openApprovedSetting' in item for item in dex)
+              assert any(b'Ldev/arrow/apk/LocalAssistantVoice;' in item for item in dex), 'Release APK lacks expected registered voice module name'
+              assert any(b'openApprovedSetting' in item for item in dex), 'Missing reviewed settings bridge'
               models = [n for n in names if n.startswith('assets/mlkit-google-ocr-models/')]
               if os.environ['ARROW_LOCAL_OCR'] == 'true':
                   for script in ('/Latn_ctc/', '/Deva_ctc/'):

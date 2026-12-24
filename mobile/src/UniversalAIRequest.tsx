@@ -24,7 +24,7 @@ function drop(s:Scope|null){
 }
 export function disableUniversalAI(){drop(cached);}
 export function universalAIEnabled(){return !!cached&&cached.until>Date.now();}
-export function UniversalAIRequest({active,initial,source,accept,close}:{active:boolean;initial:string;source?:UniversalScene;accept(scene:UniversalScene):void;close():void}){
+export function UniversalAIRequest({active,initial,source,selectedId,budget,accept,close}:{active:boolean;initial:string;source?:UniversalScene;selectedId?:string;budget?:number;accept(scene:UniversalScene):void;close():void}){
   const {colors:c}=useArrowTheme();const [idea,write]=useState(initial);
   const [models,list]=useState<string[]>([]),[index,select]=useState(0),model=models[index]??'';
   const [available,avail]=useState(false),[busy,setBusy]=useState(''),[notice,say]=useState('');
@@ -73,8 +73,13 @@ export function UniversalAIRequest({active,initial,source,accept,close}:{active:
     const owns=()=>mount.current&&ticket.current===t&&scope===cached&&scope.until>Date.now()&&fg.owns();
     try{
       const result=await run.current.run({ask:prompt=>plan.askScene(scope.handle,prompt),stop:()=>{void plan.stopScene(scope.handle).catch(()=>{});}},
-        {idea,source},owns);
+        {idea,source,selectedId,budget},owns);
       if(!owns())return;
+      // A foreground account sign-out/model change may have invalidated native
+      // consent while the provider was responding. Never publish a stale reply.
+      const valid=await plan.sceneConsentValid(scope.handle);
+      if(!owns())return;
+      if(!valid){drop(scope);setEnabled(false);say('3D consent changed. Previous scene was kept.');return;}
       if(result.kind==='scene'){accept(result.scene);}
       else say(result.message);
     }catch(e){
@@ -100,9 +105,9 @@ export function UniversalAIRequest({active,initial,source,accept,close}:{active:
   const localUsed=useRef(false);
   useEffect(()=>{
     if(!fg.ready||source||localUsed.current||!initial.trim())return;
-    localUsed.current=true;const local=proceduralSceneForPrompt(initial);
+    localUsed.current=true;const local=proceduralSceneForPrompt(initial,budget);
     if(local&&fg.owns()){usedAuto.current=true;accept(local);}
-  },[fg.ready,source,initial]);
+  },[fg.ready,source,initial,budget]);
   // Only voice-routed creation is automatic. Shared project edits always start with a visible action.
   useEffect(()=>{
     if(initial.trim()&&!source&&enabled&&cached&&fg.ready&&!usedAuto.current&&!locking.current&&idea===initial){
@@ -111,8 +116,8 @@ export function UniversalAIRequest({active,initial,source,accept,close}:{active:
   },[enabled,fg.ready,initial,source,idea]);
   function request(){
     if(!fg.owns()||locking.current)return;
-    const local=source?null:proceduralSceneForPrompt(idea);if(local){accept(local);return;}
-    try{planSceneRequest({idea,source});}catch{say('Use a short subject without private details, links or credentials.');return;}
+    const local=source?null:proceduralSceneForPrompt(idea,budget);if(local){accept(local);return;}
+    try{planSceneRequest({idea,source,selectedId,budget});}catch{say('Use a short subject without private details, links or credentials.');return;}
     if(enabled&&cached&&cached.until>Date.now()&&cached.model===model)void generate(cached);
     else {drop(cached);setEnabled(false);setReview(true);say('');}
   }

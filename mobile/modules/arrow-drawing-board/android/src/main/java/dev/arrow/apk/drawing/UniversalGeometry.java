@@ -11,7 +11,7 @@ import static java.lang.Math.*;
 public final class UniversalGeometry {
     private UniversalGeometry() {}
     public static final String[] SHAPES = {"box","sphere","cylinder","cone","torus","tube","pyramid",
-        "capsule","saddle","elbow","spring","gear","airfoil","ring"};
+        "capsule","saddle","elbow","spring","gear","airfoil","ring","fairing","splitCollar"};
     public static final class Mesh {
         public final float[] positions, normals, uv;
         public final short[] indices;
@@ -26,9 +26,10 @@ public final class UniversalGeometry {
     private static int bytes;
     public static synchronized void clearCache(){CACHE.clear();bytes=0;}
     public static synchronized int cacheBytes(){return bytes;}
-    public static synchronized Mesh mesh(String shape,int quality) {
-        if(quality<0||quality>2||shape==null||shape.length()>16)throw new IllegalArgumentException("Unsupported mesh");
-        String key=shape+"/"+quality;
+    public static Mesh mesh(String shape,int quality){return mesh(shape,quality,5);}
+    public static synchronized Mesh mesh(String shape,int quality,int turns) {
+        if(quality<0||quality>2||shape==null||shape.length()>16||turns<1||turns>200||(!"spring".equals(shape)&&turns!=5))throw new IllegalArgumentException("Unsupported mesh");
+        String key=shape+"/"+quality+"/"+turns;
         Mesh hit=CACHE.get(key); if(hit!=null)return hit;
         int n=new int[]{12,24,40}[quality];
         Builder b=new Builder();
@@ -41,11 +42,18 @@ public final class UniversalGeometry {
               annulus(b,n,.34,.5,.5,true);annulus(b,n,.34,.5,-.5,false);break;
           case "torus":ring(b,n,max(8,n/2),false,false);break;
           case "ring":ring(b,n*2,8,false,true);break;
-          case "spring":ring(b,n*5,max(8,n/2),true,false);break;
+          case "spring":{
+              // Every requested turn is present at every level. Bound both circumference
+              // samples and tube cross-section independently to fit our 8192-vertex budget.
+              int cross=max(4,min(max(8,n/2),7700/(turns*8)-1));
+              int each=min(n,7700/((cross+1)*turns));
+              ring(b,turns*each,cross,true,false,turns);break;}
           case "box": box(b);break;
           case "pyramid":pyramid(b);break;
           case "gear":gear(b,n);break;
           case "airfoil":airfoil(b,n);break;
+          case "fairing":fairing(b,n);break;
+          case "splitCollar":splitCollar(b,n);break;
           case "elbow":elbow(b,n);break;
           case "saddle":saddle(b,n);break;
           default:throw new IllegalArgumentException("Unknown mesh");
@@ -92,8 +100,9 @@ public final class UniversalGeometry {
         });
     }
     // A tube swept in an orthonormal frame tangent to a closed ring or open helix.
-    private static void ring(Builder b,int steps,int cross,boolean helix,boolean thin){
-        double R=thin?.493:helix?.40:.35,r=thin?.0065:helix?.042:.15,turn=helix?10*PI:2*PI,rise=helix?.88:0;
+    private static void ring(Builder b,int steps,int cross,boolean helix,boolean thin){ring(b,steps,cross,helix,thin,5);}
+    private static void ring(Builder b,int steps,int cross,boolean helix,boolean thin,int turns){
+        double R=thin?.493:helix?.40:.35,r=thin?.0065:helix?min(.042,.33/turns):.15,turn=helix?2*turns*PI:2*PI,rise=helix?.88:0;
         Vertex form=(u,v)->{
             double a=u*turn,t=2*PI*v,c=cos(a),s=sin(a),l=hypot(turn*R,rise);
             double nx=c*cos(t)-s*rise/l*sin(t),ny=-turn*R/l*sin(t),nz=s*cos(t)+c*rise/l*sin(t);
@@ -158,6 +167,29 @@ public final class UniversalGeometry {
         for(int end=0;end<2;end++){final int e=end;double a=e*PI/2,sign=e==0?-1:1;
             grid(b,n,1,(u,v)->{double[] p=f.at(e,u);
                 return new double[]{R*cos(a)+v*(p[0]-R*cos(a)),R*sin(a)+v*(p[1]-R*sin(a)),v*p[2],-sign*sin(a),sign*cos(a),0};});}
+    }
+    // Generic X-axis streamlined shell, round core through midbody with smooth end tapers.
+    private static void fairing(Builder b,int n){
+        grid(b,2*n,n,(u,v)->{
+            double x=2*u-1,center=x<0?.34:.58,reach=1-center,ax=abs(x);
+            double t=max(0,(ax-center)/reach),r=sqrt(max(0,1-t*t)),a=2*PI*v;
+            double dx=ax<=center?0:copySign(t/reach,x);
+            return new double[]{x*.5,r*.5*cos(a),r*.5*sin(a),dx,r*cos(a),r*sin(a)};
+        });
+    }
+    // 168-degree hollow contact shoe around the Y axis, with two closed insulating gap faces.
+    private static void splitCollar(Builder b,int n){
+        double start=PI/30,sweep=PI-2*start,inner=.35,outer=.5;
+        for(int f=0;f<4;f++){final int side=f;
+            grid(b,n,1,(u,v)->{double a=start+sweep*u,c=cos(a),s=sin(a);
+                double r=side<2?(side==0?outer:inner):inner+(outer-inner)*v;
+                double y=side<2?v-.5:side==2?.5:-.5,sgn=side==0?1:-1;
+                return new double[]{r*c,y,r*s,side<2?sgn*c:0,side<2?0:side==2?1:-1,side<2?sgn*s:0};
+            });
+        }
+        for(int end=0;end<2;end++){final double a=start+sweep*end,c=cos(a),s=sin(a),k=end==0?-1:1;
+            grid(b,1,1,(u,v)->{double r=inner+(outer-inner)*u;return new double[]{r*c,v-.5,r*s,-k*s,0,k*c};});
+        }
     }
     private static void saddle(Builder b,int n){
         grid(b,n,n,(u,v)->{double x=u-.5,z=v-.5;return new double[]{x,x*x-z*z,z,-2*x,1,2*z};});

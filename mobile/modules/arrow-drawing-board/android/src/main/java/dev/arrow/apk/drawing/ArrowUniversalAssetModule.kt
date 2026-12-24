@@ -99,16 +99,20 @@ class ArrowUniversalAssetModule:Module(){
       }finally{end(t)}
     }
     AsyncFunction("openCatalogAsset") Coroutine { assetId:String ->
-      require(assetId=="rotation-axes"){"Unknown bundled asset"}
+      val catalog=when(assetId){
+        "rotation-axes" -> arrayOf("rotation-axes.gltf","e03c667bb6c00f44d3172d5219adb3e406c4428fa5aaf275e8b45e6589795427","Rotation axes","Orientation Test · Khronos · CC BY 4.0")
+        "joint-animation" -> arrayOf("joint-animation.gltf","ab50835c678af3c6eb4335ba0a50d462300ee198fe307dbf886e74d6a2501ff9","Two-joint ribbon","Simple Skin · Marco Hutter · CC0 1.0")
+        else -> throw IllegalArgumentException("Unknown bundled asset")
+      }
       val a=withContext(Dispatchers.Main.immediate){focused()};val t=begin()
       try { withContext(Dispatchers.IO){
         // Closed catalogue identifier: no path, external URL, remote request or arbitrary file lookup.
-        val data=read(a,t,a.assets.open("catalog/rotation-axes.gltf"),48_000)
-        check(UniversalAssetFiles.sha(data)=="e03c667bb6c00f44d3172d5219adb3e406c4428fa5aaf275e8b45e6589795427")
+        val data=read(a,t,a.assets.open("catalog/"+catalog[0]),48_000)
+        check(UniversalAssetFiles.sha(data)==catalog[1])
         val verified=UniversalAssetGuard.inspect(data);check(actual(a,t))
         val id=UniversalAssetFiles.store(a,verified);check(actual(a,t))
         mapOf("id" to id,"bytes" to verified.glb.size,"meshes" to verified.meshes,"triangles" to verified.triangles,
-          "title" to "Rotation axes","credit" to "Orientation Test · Khronos · CC BY 4.0")
+          "title" to catalog[2],"credit" to catalog[3])
       }}finally{end(t)}
     }
     AsyncFunction("exportScene") Coroutine { json:String,quality:Int ->

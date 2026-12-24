@@ -32,13 +32,18 @@ export function lessonIdFor(input:string):LessonId|null{
  return (Object.keys(aliases) as LessonId[]).find(id=>normalized(id)===s||aliases[id].includes(s))??null;
 }
 export const universalLessonIds=Object.freeze(Object.keys(aliases) as LessonId[]);
-type Note=Partial<Pick<UniversalNode,'parentId'|'opacity'|'spin'>>;
+type Note=Partial<Pick<UniversalNode,'parentId'|'opacity'|'spin'|'finish'|'turns'>>;
 class Build{
  nodes:UniversalNode[]=[];steps:{caption:string;targets:string[]}[]=[];
  readonly hi:boolean;readonly simple:boolean;
  readonly id:LessonId;readonly o:LessonOptions; constructor(id:LessonId,o:LessonOptions){this.id=id;this.o=o;this.hi=o.language==='hi';this.simple=o.level==='beginner'||o.level==='school';}
  n(id:string,name:string,shape:UniversalShape,color:string,position:Vec3,scale:Vec3,rotation:Vec3=zero(),extra:Note={}){
-  this.nodes.push({id,name,shape,color,position,scale,rotation,visible:true,opacity:1,...extra});return id;
+  const finish=color===C.copper?'copper':color===C.steel?'alloy':this.id==='heart'||this.id==='solar'||this.id==='attention'?'matte':'paint';
+  this.nodes.push({id,name,shape,color,position,scale,rotation,visible:true,opacity:1,finish,...extra});return id;
+ }
+ link(id:string,name:string,a:Vec3,z:Vec3,color:string,width:number,extra:Note={}) {
+  const pose=segmentPose(a,z);
+  this.n(id,name,'cylinder',color,[(a[0]+z[0])/2,(a[1]+z[1])/2,(a[2]+z[2])/2],[width,pose.length,width],pose.rotation,extra);
  }
  step(en:string,hi:string,targets:string[],simple?:[string,string]){
   this.steps.push({caption:this.simple&&simple?simple[this.hi?1:0]:this.hi?hi:en,targets});
@@ -47,13 +52,13 @@ class Build{
 }
 function plane(b:Build){
  // Positive X is forward, +Y is up, positive Z is starboard.
- b.n('fuselage','Passenger fuselage','sphere',C.ice,[0,2,0],[17,2.2,2.45]);
+ b.n('fuselage','Passenger fuselage','fairing',C.ice,[0,2,0],[17,2.2,2.45]);
  b.n('nose','Rounded nose','sphere',C.ice,[6.9,.02,0],[3.9,1.75,2],zero(),{parentId:'fuselage'});
- b.n('cockpit','Cockpit glazing','sphere',C.navy,[6.6,.47,0],[2.5,.66,1.88],zero(),{parentId:'fuselage'});
+ b.n('cockpit','Cockpit glazing','sphere',C.navy,[6.6,.47,0],[2.55,.80,1.99],zero(),{parentId:'fuselage',finish:'glass'});
  for(const [side,k] of [['left',-1],['right',1]] as const){
   for(let i=0;i<13;i++){
-   const x=4.8-i*.79,z=k*1.19*Math.sqrt(Math.max(0,1-(x/8.5)**2-.25**2));
-   b.n(side+'Window'+i,side+' cabin window '+(i+1),'sphere',C.blue,[x,.25,z],[.34,.34,.11],zero(),{parentId:'fuselage'});
+   const x=4.8-i*.79,u=x/8.5,c=u<0?.34:.58,t=Math.max(0,(Math.abs(u)-c)/(1-c)),z=k*1.225*Math.sqrt(Math.max(0,1-t*t-(.25/1.10)**2));
+   b.n(side+'Window'+i,side+' cabin window '+(i+1),'sphere',C.blue,[x,.25,z],[.32,.34,.14],zero(),{parentId:'fuselage',finish:'glass'});
   }
   const w=side+'Wing',mount=side+'Pylon',eng=side+'Engine',fan=side+'Fan';
   b.n(w,side+' wing','airfoil',C.ice,[-.8,1.72,3.88*k],[4.0,.42,7.3],(k>0?[2,20,180]:[-2,200,0]));
@@ -64,14 +69,20 @@ function plane(b:Build){
   for(let j=0;j<9;j++){
    const a=j*2*pi/9;b.n(side+'Blade'+j,side+' fan blade '+(j+1),'airfoil',C.ice,[.40*Math.cos(a),0,.40*Math.sin(a)],[.46,.09,.14],[0,-deg(a)-14,0],{parentId:fan});
   }
+  b.n(side+'InletLip',side+' intake lip','torus',C.steel,[0,1.40,0],[1.69,.16,1.69],zero(),{parentId:eng});
+  b.n(side+'CoreShaft',side+' engine shaft','cylinder',C.steel,[0,0,0],[.20,1.93,.20],zero(),{parentId:eng});
+  b.n(side+'Nozzle',side+' exhaust plug','cone',C.dark,[0,-1.05,0],[.76,.87,.76],[180,0,0],{parentId:eng});
   b.n(side+'Turbine',side+' turbine disc','gear',C.copper,[0,-.76,0],[1.04,.17,1.04],zero(),{parentId:eng,spin:[0,110,0]});
   b.n(side+'Stabilizer',side+' horizontal stabilizer','airfoil',C.navy,[-6.55,2.30,1.85*k],[2,.25,3.65],(k>0?[0,24,180]:[0,204,0]));
-  for(let j=0;j<2;j++) b.n(side+'Wheel'+j,side+' main gear wheel '+(j+1),'cylinder',C.dark,[-1.24+j*.68,-.62,k*1.74],[.68,.23,.68],[90,0,0]);
+  for(let j=0;j<2;j++) b.n(side+'Wheel'+j,side+' main gear wheel '+(j+1),'cylinder',C.dark,[-1.24+j*.68,-.62,k*1.74],[.68,.23,.68],[90,0,0],{finish:'rubber'});
   b.n(side+'Strut',side+' main gear strut','cylinder',C.steel,[-1,.25,k*1.68],[.16,1.5,.16]);
  }
  b.n('fin','Vertical tail fin','airfoil',C.blue,[-6.63,3.74,0],[2.88,.27,3.0],[90,0,-16]);
+ b.n('bulkheadA','Forward cabin pressure bulkhead','cylinder',C.steel,[5.34,0,0],[1.9,.09,2.05],[0,0,90],{parentId:'fuselage'});
+ b.n('cabinFloor','Internal cabin floor','box',C.gold,[0,-.23,0],[10.7,.09,1.9],zero(),{parentId:'fuselage'});
+ for(let i=0;i<4;i++)for(const k of [-1,1])b.n('seat'+i+(k<0?'L':'R'),'Seat row '+(i+1)+(k<0?' port':' starboard'),'box',C.teal,[3.16-2.03*i,-.02,.57*k],[.55,.35,.52],zero(),{parentId:'fuselage'});
  b.n('noseStrut','Nose gear strut','cylinder',C.steel,[5.3,.17,0],[.17,1.4,.17]);
- b.n('noseWheel','Nose wheel','cylinder',C.dark,[5.35,-.57,0],[.60,.29,.60],[90,0,0]);
+ b.n('noseWheel','Nose wheel','cylinder',C.dark,[5.35,-.57,0],[.60,.29,.60],[90,0,0],{finish:'rubber'});
  b.step('Look along the swept wings. A pressure difference across each wing and the downward change in air momentum are two ways of describing its lift.','पीछे की ओर झुके पंखों को देखें। पंख के ऊपर और नीचे दबाव का अंतर और हवा का नीचे मुड़ना, लिफ्ट को समझने के दो तरीके हैं।',['leftWing','rightWing'],['Wings redirect air downward. The air pushes the plane upward.','पंख हवा को नीचे मोड़ते हैं। हवा विमान को ऊपर धकेलती है।']);
  b.step('Each nacelle holds a fan. The fan accelerates air toward the tail; the reaction on the engine is forward thrust.','हर इंजन के खोल में एक पंखा है। पंखा हवा को पीछे भेजता है और प्रतिक्रिया विमान को आगे धकेलती है।',['leftEngine','leftFan','rightEngine','rightFan']);
  b.step('The tail fin helps stabilize yaw. The horizontal tail and its moving surfaces help control pitch. Roll is mainly controlled at the wings, not by the fin.','खड़ी पूँछ दाएँ-बाएँ दिशा की स्थिरता में मदद करती है। क्षैतिज पूँछ नाक ऊपर या नीचे करती है। रोल मुख्यतः पंखों से नियंत्रित होता है।',['fin','leftStabilizer','rightStabilizer']);
@@ -89,6 +100,15 @@ function jet(b:Build){
  for(let j=0;j<3;j++)disc('compressor'+j,2.15-j*.83,1.36-j*.07,7,C.steel);
  b.n('combustor','Combustion region','torus',C.gold,[-1.28,0,0],[2.30,1.1,2.30],[0,0,-90]);
  disc('turbine',-2.85,1.18,8,C.copper);
+ // Stationary guide vanes alternate with rotating compressors. The asymmetric lobe makes motion visible.
+ for(let stage=0;stage<2;stage++){
+  const x=1.76-.83*stage;
+  for(let i=0;i<6;i++){const a=i*pi/3;
+   b.n('stator'+stage+'Vane'+i,'Fixed guide vane '+(stage+1)+'-'+(i+1),'airfoil',C.gold,[x,.87*Math.cos(a),.87*Math.sin(a)],[.23,.55,.17],[deg(a),-9,-8]);}
+ }
+ b.n('inletCowl','Rounded inlet rim','torus',C.steel,[5.78,0,0],[5.18,.31,5.18],[0,0,-90]);
+ b.n('innerSpool','Inner spool shaft','cylinder',C.copper,[-.30,0,0],[.49,6.6,.49],[0,0,-90]);
+ b.n('nozzleRim','Exhaust rim','torus',C.dark,[-5.51,0,0],[2.9,.20,2.9],[0,0,-90]);
  b.n('exhaust','Core exhaust','cone',C.dark,[-4.6,0,0],[1.6,2.2,1.6],[0,0,90]);
  b.n('bypassFlow','Illustrative bypass airflow marker','sphere',C.teal,[5.8,1.94,0],[.31,.31,.31]);
  b.n('coreFlow','Illustrative core airflow marker','sphere',C.gold,[5.8,.77,.12],[.31,.31,.31]);
@@ -104,7 +124,11 @@ function power(b:Build){
  const t=idealTransformer(b.o.primaryTurns??8,b.o.secondaryTurns??4,b.o.inputVoltage??12);
  for(const [id,x] of [['primary',-3],['secondary',3]] as const){
   b.n(id+'Leg',id+' core limb','box',C.dark,[x,0,0],[1.06,5.5,1.38]);
-  b.n(id+'Coil',id+' winding ('+(id==='primary'?t.primaryTurns:t.secondaryTurns)+' turns)','spring',id==='primary'?C.copper:C.blue,[x,0,0],[2.65,4.55,2.6]);
+  b.n(id+'Coil',id+' winding ('+(id==='primary'?t.primaryTurns:t.secondaryTurns)+' turns)','spring',id==='primary'?C.copper:C.blue,[x,0,0],[2.65,4.55,2.6],zero(),{turns:id==='primary'?t.primaryTurns:t.secondaryTurns});
+  for(let j=0;j<2;j++){const fy=j?2.48:-2.48;
+   b.link(id+'Lead'+j,id+' winding lead '+(j+1),[x+.98,j?2.14:-2.14,0],[x+(j?1:-1),fy,1.1],id==='primary'?C.copper:C.blue,.10);
+   b.n(id+'Bushing'+j,id+' insulating bushing '+(j+1),'torus',C.ice,[x+(j?1:-1),fy,1.0],[.55,.14,.55],[90,0,0],{finish:'matte'});
+  }
   for(let j=0;j<2;j++)b.n(id+'Terminal'+j,id+' terminal '+(j+1),'sphere',C.gold,[x+(j?1:-1),j?2.48:-2.48,1.1],[.42,.42,.42]);
  }
  for(const [key,y] of [['upper',3],['lower',-3]] as const){
@@ -122,7 +146,7 @@ function power(b:Build){
  b.n('voltageCursor','AC graph time cursor','box',C.mint,[-3.4,-6.13,.07],[.054,4.25,.055]);
  if(t.inputVoltage>0)b.n('fluxSign','Magnetic flux direction indicator','cone',C.sun,[0,3,.94],[.28,1.25,.28],[0,0,-90]);
  b.step('Apply alternating voltage to the primary winding. The changing magnetic flux links both coils through the laminated core.','प्राथमिक कुंडली को एसी वोल्टेज दें। बदलता चुंबकीय फ्लक्स परतदार कोर से होकर दोनों कुंडलियों को जोड़ता है।',['primaryCoil','primaryLeg','upperLayer2']);
- b.step('The two copper circuits are electrically separate. An alternating flux induces voltage in the secondary winding. The drawn helices are schematic, not a count of actual turns.','दोनों विद्युत परिपथ अलग हैं। बदलते फ्लक्स से द्वितीयक कुंडली में वोल्टेज प्रेरित होता है। चित्र की कुंडलियाँ सांकेतिक हैं।',['primaryCoil','secondaryCoil','secondaryLeg']);
+ b.step('The two copper circuits are electrically separate. An alternating flux induces voltage in the secondary winding. The helices have the chosen number of turns. Wire spacing and insulation are schematic.','दोनों विद्युत परिपथ अलग हैं। बदलते फ्लक्स से द्वितीयक कुंडली में वोल्टेज प्रेरित होता है। चित्र में चुने हुए चक्कर दिखते हैं। तार का अंतर और इन्सुलेशन सांकेतिक हैं।',['primaryCoil','secondaryCoil','secondaryLeg']);
  b.step(`Ideal turns ratio: Vs / Vp = Ns / Np. With ${t.primaryTurns} primary turns, ${t.secondaryTurns} secondary turns and ${t.inputVoltage} V AC input, the secondary is ${t.outputVoltage} V AC. This neglects losses.`,`आदर्श अनुपात: Vs / Vp = Ns / Np। प्राथमिक में ${t.primaryTurns} और द्वितीयक में ${t.secondaryTurns} चक्कर, इनपुट ${t.inputVoltage} वोल्ट एसी है, तो आउटपुट ${t.outputVoltage} वोल्ट एसी होगा। हानि शामिल नहीं है।`,['primaryCoil','secondaryCoil','primaryWave4','secondaryWave4','voltageCursor']);
 }
 export function attentionWeights(query:readonly number[],keys:readonly (readonly number[])[]):number[]{
@@ -143,6 +167,14 @@ function attention(b:Build){
   const ws=attentionWeights(keys[j],keys);
   for(let i=0;i<3;i++)b.n('w'+j+i,words[j]+' attention to '+words[i]+': '+ws[i].toFixed(2),'box',C.blue,[x[i]*.51,.05+j*.54,0],[1.46,.42,ws[i]*3.4]);
  }
+ // Show concrete value mixing for the first query, rather than just naming an FFN block.
+ const values=[[1,0],[0,1],[1,1]],w=attentionWeights(keys[0],keys);
+ const mix=values[0].map((_,c)=>values.reduce((sum,v,i)=>sum+w[i]*v[c],0));
+ for(let c=0;c<2;c++)b.n('mix'+c,'First head output component '+(c+1)+': '+mix[c].toFixed(2),'box',C.copper,[-2.45+c*.75,2.65,0],[.42,.55,mix[c]*1.52]);
+ for(let i=0;i<3;i++)b.link('embedLink'+i,'Embedding to projection '+(i+1),[x[i],-2.70,0],[x[i],-1.98,0],C.steel,.085);
+ b.link('skipIn','Residual branch input',[3.37,-2.95,0],[5.39,-2.37,0],C.gold,.13);
+ b.link('skipOut','Residual branch sum',[5.39,4.8,0],[3.4,4.37,0],C.gold,.13);
+ b.n('dataPulse','Illustrative token passage','sphere',C.sun,[0,-4.2,1.05],[.31,.31,.31]);
  b.n('head1','Attention head one','box',C.teal,[-2,2.1,0],[3.4,.48,.95]);
  b.n('head2','Attention head two','box',C.mint,[2,2.1,0],[3.4,.48,.95]);
  b.n('residual','Residual path','tube',C.gold,[5.40,1.22,0],[.30,7.2,.30]);
@@ -166,6 +198,12 @@ function solar(b:Build){
   b.n(id+'Path',name+' schematic orbit','ring',C.steel,[0,-.03,0],[2*r,.035,2*r],zero(),{opacity:.60});
   b.n(id,name,'sphere',col,[r,0,0],[d,d,d],zero(),{parentId:id+'Orbit',spin:[0,i===1?-9:15,0]});
   if(id==='saturn')b.n('saturnRing','Saturn rings','torus',C.ice,[0,0,0],[1.70,.06,1.70],[18,0,22],{parentId:id});
+  if(id==='jupiter')for(let j=0;j<3;j++){const h=(j-1)*.192,diam=2*Math.sqrt((d*.502)**2-h*h);
+   b.n('jupiterBelt'+j,'Jovian cloud belt '+(j+1),'ring',j===1?C.ice:C.gold,[0,h,0],[diam,.054,diam],zero(),{parentId:id});}
+  if(id==='earth'){
+   b.n('lunarPivot','Lunar orbital frame','sphere',C.blue,[r,0,0],[.015,.015,.015],zero(),{parentId:'earthOrbit',spin:[0,9*365/27.3,0]});
+   b.n('moon','Moon (enlarged)','sphere',C.steel,[.55,0,0],[.14,.14,.14],zero(),{parentId:'lunarPivot',finish:'matte'});
+  }
   if(id==='earth')b.n('earthMark','Earth rotation marker','sphere',C.mint,[.193,.09,.10],[.095,.10,.07],zero(),{parentId:id});
  });
  b.step('The Sun is the central star. The inner rocky planets, in order, are Mercury, Venus, Earth and Mars. Sizes and distances use separate illustrative scales so that all planets remain visible.','सूर्य केंद्र में तारा है। भीतर के चट्टानी ग्रह क्रम से बुध, शुक्र, पृथ्वी और मंगल हैं। सभी ग्रह दिखाने के लिए आकार और दूरी अलग सांकेतिक पैमानों पर हैं।',['sun','mercury','venus','earth','mars']);
@@ -187,6 +225,8 @@ function piston(b:Build){
  b.n('cylinder','Cutaway cylinder','tube',C.steel,[0,1.8,0],[3.1,4.3,3.1],zero(),{opacity:.14});
  b.n('piston','Piston','cylinder',C.ice,[0,s.wristY+.11,0],[2.48,.85,2.48]);
  b.n('ring','Piston ring','torus',C.dark,[0,.24,0],[2.5,.08,2.5],zero(),{parentId:'piston'});
+ b.n('oilRing','Oil-control piston ring','torus',C.dark,[0,-.22,0],[2.50,.09,2.50],zero(),{parentId:'piston'});
+ for(let i=0;i<3;i++)b.n('cylinderFin'+i,'Cooling fin '+(i+1),'torus',C.steel,[0,1.87+i*.45,0],[3.45,.14,3.45],zero(),{opacity:.32});
  b.n('wrist','Wrist pin','cylinder',C.steel,[0,s.wristY,0],[.38,1.65,.38],[90,0,0]);
  b.n('rod','Connecting rod','box',C.copper,[s.pinX/2,(s.pinY+s.wristY)/2,0],[.35,s.rodLength,.31],[0,0,s.rodAngle]);
  b.n('crankshaft','Crankshaft','cylinder',C.navy,[0,-2.7,0],[.45,2.3,.45],[90,0,0]);
@@ -198,6 +238,8 @@ function piston(b:Build){
   b.n(id+'Valve',id+' valve head','cylinder',color,[x,3.74-lift,0],[.83,.13,.83]);
   b.n(id+'Stem',id+' valve stem','cylinder',C.steel,[0,.47,0],[.14,.89,.14],zero(),{parentId:id+'Valve'});
  }
+ b.link('inletPort','Intake port',[-.76,4.01,0],[-2.05,4.44,0],C.blue,.55);
+ b.link('exhaustPort','Exhaust port',[.76,4.01,0],[2.05,4.44,0],C.red,.55);
  b.n('sparkPlug','Spark plug','capsule',s.spark?C.sun:C.ice,[0,4.15,0],[.25,.86,.25]);
  b.step('Intake: the piston travels down as the intake valve opens. The diagram shows an ideal four-stroke cycle, with no valve overlap.','प्रवेश: इनटेक वाल्व खुलता है और पिस्टन नीचे जाता है। यह बिना वाल्व ओवरलैप का आदर्श चार स्ट्रोक चक्र है।',['intakeValve','piston','cylinder']);
  b.step('Compression: both valves close, and the piston moves up. Near the top, the spark plug ignites the compressed mixture.','संपीड़न: दोनों वाल्व बंद हैं। पिस्टन ऊपर जाकर मिश्रण दबाता है। ऊपरी सिरे के पास स्पार्क प्लग मिश्रण जलाता है।',['piston','sparkPlug']);
@@ -223,6 +265,11 @@ function heart(b:Build){
   ['tricuspid','Tricuspid valve',-1.27,.25,1.25,C.mint],['pulmonic','Pulmonary valve',-.46,.78,1.47,C.gold],
   ['mitral','Mitral valve',1.24,.23,.53,C.mint],['aortic','Aortic valve',.49,1.49,.41,C.gold]
  ] as const)b.n(id,name,'torus',c,[x,y,z],[.87,.14,.87],[35,0,0]);
+ // Systemic outflow branches and septum are schematic, not a diagnostic anatomical model.
+ for(const [i,x] of [-.2,.20,.55].entries())b.link('archBranch'+i,['Brachiocephalic trunk','Left common carotid artery','Left subclavian artery'][i],[x,3.15,-.38],[x+.15*i,3.72+.08*i,-.38],C.red,.21);
+ b.n('septum','Interventricular septum','sphere',C.pink,[.10,-1.08,.53],[.26,2.73,1.66],[0,0,15]);
+ b.link('coronaryProx','Schematic coronary artery',[.38,1.59,1.18],[-.24,.33,1.67],C.red,.15);
+ b.link('coronaryDist','Coronary artery, anterior branch',[-.24,.33,1.67],[.25,-1.71,1.40],C.red,.11);
  b.n('lungBed','Schematic lung circuit','sphere',C.mint,[-3.68,2.50,-.42],[.46,.46,.46]);
  b.n('bodyBed','Schematic body circuit','sphere',C.mint,[2.8,-3.7,-.6],[.46,.46,.46]);
  b.n('bloodTracer','Route of a blood cell','sphere',C.sun,[-2.02,3.4,.1],[.35,.35,.35]);
@@ -239,7 +286,10 @@ function motor(b:Build){
  b.n('rotor','Rotor','cylinder',C.dark,[0,0,0],[2.61,4.0,2.61],zero(),{parentId:'rotorPivot',spin:[0,90,0]});
  b.n('shaft','Output shaft','cylinder',C.ice,[0,0,0],[.5,7.6,.5],zero(),{parentId:'rotor'});
  b.n('winding','Armature winding','spring',C.copper,[0,0,0],[3.05,3.7,3.05],zero(),{parentId:'rotor'});
- b.n('commutator','Commutator','cylinder',C.copper,[0,2.52,0],[1.1,.8,1.1],zero(),{parentId:'rotor'});
+ b.n('commutator','Commutator insulator','cylinder',C.dark,[0,2.52,0],[.85,.8,.85],zero(),{parentId:'rotor',finish:'rubber'});
+ for(let i=0;i<2;i++)b.n('contact'+i,'Copper commutator half '+(i+1),'splitCollar',C.copper,[0,0,(i?-.266:.266)],[1.1,.79,.53],[0,i?180:0,0],{parentId:'commutator'});
+ for(let i=0;i<2;i++)b.n('bearing'+i,'Fixed shaft bearing '+(i+1),'torus',C.steel,[0,0,i?3.23:-2.76],[.96,.27,.96],[90,0,0]);
+ b.n('mountFoot','Mounting foot','box',C.steel,[0,-3.25,0],[4.3,.32,3.65]);
  b.n('brushA','Brush A','box',C.dark,[.85,0,2.5],[.67,.42,.71]);
  b.n('brushB','Brush B','box',C.dark,[-.85,0,2.5],[.67,.42,.71]);
  for(let i=0;i<3;i++)b.n('field'+i,'Field direction arrow '+(i+1),'cone',C.gold,[-.1,1.8+i*.42,0],[.25,.78,.25],[0,0,-90]);
@@ -380,14 +430,14 @@ export function tuneUniversalLesson(scene:UniversalScene,text:string,language:Le
   const reserved=(id:string)=>/^(?:primaryWave|secondaryWave)(?:Axis|[0-9]+)$/.test(id)||id==='fluxSign'||id==='primaryCoil'||id==='secondaryCoil';
   for(const [id,old] of b){
    if(!reserved(id))continue;const cur=actual.get(id);
-   if(!cur||cur.shape!==old.shape||cur.name!==old.name||cur.parentId!==old.parentId||
+   if(!cur||cur.shape!==old.shape||cur.name!==old.name||cur.parentId!==old.parentId||(cur.turns!==undefined&&cur.turns!==old.turns)||
     JSON.stringify([cur.position,cur.rotation,cur.scale])!==JSON.stringify([old.position,old.rotation,old.scale]))
     return bad('A graph or winding was re-shaped. Its geometry was not overwritten.');
   }
   const nodes:UniversalNode[]=scene.nodes.flatMap(n=>{
    if(!reserved(n.id))return [n];const next=a.get(n.id);if(!next)return [];
    if(!b.has(n.id))throw Error('reserved');
-   return [{...n,name:next.name,position:next.position,rotation:next.rotation,scale:next.scale}];
+   return [{...n,...(next.turns!==undefined?{turns:next.turns}:{}),name:next.name,position:next.position,rotation:next.rotation,scale:next.scale}];
   });
   for(const [id,v] of a)if(reserved(id)&&!b.has(id))nodes.push(v);
   const targetIds=new Set(nodes.map(n=>n.id));

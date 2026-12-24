@@ -12,6 +12,7 @@ from apk_overlay_profile import validate_overlay_manifest
 from apk_wake_profile import validate_wake_manifest
 from apk_secret_guard import verify_no_obvious_secrets
 from apk_fixture_isolation import verify_fixture_isolation
+from apk_renderer_payload import verify_renderer_payload
 
 apk, manifest, inspector, *flags = sys.argv[1:]
 mode = flags[0] if flags else 'base'
@@ -137,9 +138,14 @@ with zipfile.ZipFile(apk) as archive:
     assert archive.read(notice) == source.read_bytes(), 'Missing or modified Freedive MIT notice'
     filament_notice = 'assets/licenses/Filament-Apache-2.0.txt'
     assert archive.read(filament_notice) == (source.parent / 'Filament-Apache-2.0.txt').read_bytes(), 'Missing or modified Filament license notice'
+    third_party = 'Filament-third-party.txt'
+    assert archive.read('assets/licenses/' + third_party) == (source.parent / third_party).read_bytes(), 'Missing Filament component notices'
     axes_license = 'assets/licenses/Rotation-Axes-CC-BY-4.0.txt'
     assert archive.read(axes_license) == (source.parent / 'Rotation-Axes-CC-BY-4.0.txt').read_bytes(), 'Missing or modified rotation axes attribution'
     assert hashlib.sha256(archive.read('assets/catalog/rotation-axes.gltf')).hexdigest() == 'e03c667bb6c00f44d3172d5219adb3e406c4428fa5aaf275e8b45e6589795427', 'Missing or modified bundled rotation axes'
+    skin_license = 'assets/licenses/SimpleSkin-CC0.txt'
+    assert archive.read(skin_license) == (source.parent / 'SimpleSkin-CC0.txt').read_bytes(), 'Missing or modified joint animation attribution'
+    assert hashlib.sha256(archive.read('assets/catalog/joint-animation.gltf')).hexdigest() == 'ab50835c678af3c6eb4335ba0a50d462300ee198fe307dbf886e74d6a2501ff9', 'Missing or modified bundled joint animation'
     with archive.open('assets/index.android.bundle') as bundle:
         assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
     libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]
@@ -149,6 +155,7 @@ with zipfile.ZipFile(apk) as archive:
         with archive.open(name) as lib:
             elf = lib.read(20)
         assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == {'arm64-v8a': 183, 'x86_64': 62}[abi], name
+    verify_renderer_payload(archive, abi)
     dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
     verify_fixture_isolation(dex, abi)
     for marker in (

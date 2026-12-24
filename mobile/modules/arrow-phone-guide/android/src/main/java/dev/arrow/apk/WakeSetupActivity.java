@@ -5,6 +5,7 @@ import android.widget.*;import java.util.Arrays;
 
 /** Enrollment + arming surface. No network, tracking, invisible launch or persisted opt-in. */
 public final class WakeSetupActivity extends Activity {
+ private Button speakNow;
  private Button grant,overlay;private boolean buddy,handsFree,asked,providerSetup;private android.content.ComponentName selectedProvider;
  private TextView state,instructions;private Button record,arm;private CheckBox continuous;private WakeAcoustic.Model draft;
  private final Handler main=new Handler(Looper.getMainLooper());private final Object io=new Object();
@@ -15,6 +16,7 @@ public final class WakeSetupActivity extends Activity {
    ScrollView scroll=new ScrollView(this);scroll.setFilterTouchesWhenObscured(true);scroll.addView(layout);setContentView(scroll);setTitle("Hey Arrow · Local wake word");
    TextView title=text(layout,"Hey Arrow");title.setTextSize(24);
    buddy=getIntent().getBooleanExtra("buddy",false);
+   new BuddyPreferences(this).addTo(layout);
    if(buddy){
      handsFree=getIntent().getBooleanExtra("handsFree",false);
      providerSetup=getIntent().getBooleanExtra("chooseSpeechProvider",false);
@@ -49,6 +51,13 @@ public final class WakeSetupActivity extends Activity {
        if(providerSetup?WakeService.startBuddyWithProvider(this,getIntent().getBooleanExtra("verifySearch",false),selectedProvider):WakeService.startBuddy(this,getIntent().getBooleanExtra("verifySearch",false),getIntent().getBooleanExtra("followUp",false),handsFree))instructions.setText("Starting…");
        else instructions.setText(providerSetup?"Could not start with this provider. Check mic and notification access and try again.":"Check offline speech, audio input and Bluetooth-only settings.");
      });
+     if(!providerSetup&&!handsFree){
+       speakNow=button(layout,"Start and listen now",v->{
+         boolean started=WakeService.startLocalBuddy(this,getIntent().getBooleanExtra("verifySearch",false),
+             getIntent().getBooleanExtra("followUp",false),false,true);
+         instructions.setText(started?"Wait for the listening waveform.":"Check offline speech, microphone and notification access.");
+       });
+     }
      text(layout,handsFree?"Hey Arrow is on for this session. Say it, or tap Buddy, then wait for Speak now. Stop anytime in Buddy or the notification.":"Tap Start, then tap Buddy. Wait for Speak now before giving a command. No wake phrase or voice enrollment is needed. The microphone is idle between commands.");
      return;
    }
@@ -93,6 +102,7 @@ public final class WakeSetupActivity extends Activity {
      overlay.setVisibility(allowed&&has&&!ready?0:8);
      record.setVisibility(allowed&&!has?0:8);record.setEnabled(!recording&&!active);
      record.setText(recording?"Recording…":"Record example "+(n+1)+" of 3");
+     if(speakNow!=null){speakNow.setVisibility(allowed&&has&&ready?0:8);speakNow.setEnabled(!recording&&!active);}
      arm.setVisibility(allowed&&has&&ready?0:8);arm.setEnabled(!recording&&!active&&(!providerSetup||selectedProvider!=null));
      return;
    }

@@ -1,0 +1,8 @@
+Two-joint ribbon (Simple Skin)
+Marco Hutter, 2017. Public domain dedication: CC0-1.0.
+Original and license declaration:
+https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/SimpleSkin
+https://creativecommons.org/publicdomain/zero/1.0/legalcode
+Arrow changes: combined embedded buffers, split vertex views, normalized rounded
+animation quaternions, added planar normals and a green double-sided material.
+No remote resource lookup is performed when this model is used.

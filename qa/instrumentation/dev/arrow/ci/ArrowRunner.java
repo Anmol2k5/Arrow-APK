@@ -14,11 +14,13 @@ public final class ArrowRunner extends Instrumentation {
     private static final String APP = "com.arrowcompanion.apk";
 
     private boolean frontCameraOnly, universalOnly, overlay;
+    private String fileMode;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         overlay=arguments!=null && "overlay".equals(arguments.getString("profile"));
         frontCameraOnly=arguments!=null && "true".equals(arguments.getString("frontCameraOnly"));
         universalOnly=arguments!=null && "true".equals(arguments.getString("universalOnly"));
+        fileMode=arguments==null?null:arguments.getString("controlledFiles");
         start();
     }
 
@@ -41,6 +43,38 @@ public final class ArrowRunner extends Instrumentation {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             Activity homeActivity=startActivitySync(launch);
             awaitVisible("Home", false);
+            if(fileMode!=null){
+                stage="UNIVERSAL_DOCUMENTS";
+                if(!overlay||!("save".equals(fileMode)||"reinstall".equals(fileMode)))throw new AssertionError("U3D_DOCUMENT_PROFILE");
+                Class<?> buddy=target.getClassLoader().loadClass("dev.arrow.apk.UniversalVoiceCheck");
+                try{buddy.getMethod("open",Activity.class).invoke(null,homeActivity);}
+                catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
+                awaitVisible("Passenger aeroplane",false,true);awaitVisible("Hardware 3D",false,true);
+                if("save".equals(fileMode)){
+                    sceneCommand("add a blue box");
+                    awaitVisible("Added blue box 1.",false,true);
+                }
+                awaitVisible("More",true,true);awaitVisible("Saved scenes",true,true);
+                if("save".equals(fileMode)){
+                    setFixtureText("Project name","Arrow QA Airliner");awaitVisible("Save project",true,true);
+                    awaitVisible("Saved on this device.",false,true);
+                    for(String type:new String[]{"json","glb","png"}){
+                        stage="UNIVERSAL_DOCUMENT_"+type.toUpperCase(java.util.Locale.ROOT);
+                        awaitVisible("Export "+type.toUpperCase(java.util.Locale.ROOT),true,true);
+                        SceneDocumentsCheck.saveToDownloads(this,type);
+                        awaitVisible(type.toUpperCase(java.util.Locale.ROOT)+" exported to your selected file.",false,true);
+                    }
+                    result.putString("arrow_result","PASS: actual Android Files export receipts and named scene");
+                }else{
+                    // The test AVD was blank. Open the actual saved project, not the
+                    // identically shaped showcase routed above. Show one saved row only.
+                    awaitVisible("Arrow QA Airliner",false,true);awaitVisible("Open",true,true);
+                    awaitVisible("Hardware 3D",false,true);awaitVisible("Passenger aeroplane",false,true);
+                    awaitVisible("Parts",true,true);awaitVisible("blue box 1",false,true);
+                    result.putString("arrow_result","PASS: saved scene reopened after same-APK over-install");
+                }
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(universalOnly) {
                 stage = "UNIVERSAL_RENDER";
                 try {
@@ -57,14 +91,27 @@ public final class ArrowRunner extends Instrumentation {
                     catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
                     awaitVisible("Passenger aeroplane",false,true);
                     awaitVisible("Hardware 3D",false,true);
-                    try{
-                        String png=(String)target.getClassLoader().loadClass("dev.arrow.apk.drawing.UniversalRenderCheck")
-                            .getMethod("showcasePng",Instrumentation.class,Activity.class).invoke(null,this,homeActivity);
-                        result.putString("arrow_showcase_png",png);
-                    }catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
+                    java.lang.reflect.Method capture=target.getClassLoader().loadClass("dev.arrow.apk.drawing.UniversalRenderCheck")
+                        .getMethod("showcasePng",Instrumentation.class,Activity.class);
+                    String first=showcase(capture,homeActivity);
+                    result.putString("arrow_showcase_png",first);
+                    // Synthetic recognized text uses Buddy's normal route above. Subsequent
+                    // commands use Arrow's real, app-owned editable field, not hidden app state.
+                    sceneCommand("make it blue");
+                    awaitVisible("Passenger aeroplane",false,true);
+                    awaitVisible("Hardware 3D",false,true);
+                    String blue=changedShowcase(capture,homeActivity,first);
+                    result.putString("arrow_aircraftblue_png",blue);
+                    sceneCommand("undo");
+                    awaitVisible("Passenger aeroplane",false,true);
+                    awaitVisible("Hardware 3D",false,true);
+                    String restored=restoredShowcase(capture,homeActivity,first,blue);
+                    result.putString("arrow_aircraftundo_png",restored);
+                    sceneCommand("stop");
+                    awaitVisible("Stopped. Your model is unchanged.",false,true);
                     awaitVisible("Close 3D",true,true);
                     assertNeverGranted(target,"android.permission.RECORD_AUDIO");
-                    result.putString("arrow_buddy","PASS: synthetic transcript to production native scene; no microphone");
+                    result.putString("arrow_buddy","PASS: synthetic transcript to production native scene, real typed recolor, undo and Stop; no microphone");
                 }
                 result.putString("arrow_result","PASS: actual Filament pixels, scene and playback updates, surface recreation");
                 finish(Activity.RESULT_OK,result); return;
@@ -173,6 +220,58 @@ public final class ArrowRunner extends Instrumentation {
         }
     }
 
+    private String showcase(java.lang.reflect.Method capture,Activity home) throws Throwable {
+        try{return (String)capture.invoke(null,this,home);}
+        catch(java.lang.reflect.InvocationTargetException failure){throw failure.getCause();}
+    }
+    private static int[] sampleColors(String png){
+        byte[] encoded=android.util.Base64.decode(png,android.util.Base64.NO_WRAP);
+        android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeByteArray(encoded,0,encoded.length);
+        if(b==null||b.getWidth()!=128||b.getHeight()!=128)throw new AssertionError("U3D_AIRCRAFT_BITMAP");
+        try{int[] rgb=new int[128*128];b.getPixels(rgb,0,128,0,0,128,128);return rgb;}
+        finally{b.recycle();}
+    }
+    private static int changedColors(int[] a,int[] b){
+        int n=0;for(int i=0;i<a.length;i++){
+            int u=a[i],v=b[i];
+            if(Math.abs((u&255)-(v&255))+Math.abs(((u>>8)&255)-((v>>8)&255))+Math.abs(((u>>16)&255)-((v>>16)&255))>64)n++;
+        }return n;
+    }
+    private String changedShowcase(java.lang.reflect.Method capture,Activity home,String first) throws Throwable {
+        int[] reference=sampleColors(first);long end=SystemClock.elapsedRealtime()+12000;
+        do{String current=showcase(capture,home);
+            if(changedColors(reference,sampleColors(current))>80)return current;
+            SystemClock.sleep(100);
+        }while(SystemClock.elapsedRealtime()<end);throw new AssertionError("U3D_AIRCRAFT_RECOLOR_PIXELS");
+    }
+    private String restoredShowcase(java.lang.reflect.Method capture,Activity home,String first,String blue)throws Throwable{
+        int[] reference=sampleColors(first),edited=sampleColors(blue);int delta=changedColors(reference,edited);
+        long end=SystemClock.elapsedRealtime()+12000;
+        do{String current=showcase(capture,home);int[] pixels=sampleColors(current);
+            if(changedColors(reference,pixels)<delta/2&&changedColors(edited,pixels)>delta/2)return current;
+            SystemClock.sleep(100);
+        }while(SystemClock.elapsedRealtime()<end);throw new AssertionError("U3D_AIRCRAFT_UNDO_PIXELS");
+    }
+    private void sceneCommand(String command) {
+        // Only the fixed public, synthetic fixture strings from this test are used.
+        setFixtureText("3D command",command);awaitVisible("Apply",true,true);
+    }
+    private void setFixtureText(String label,String command){
+        awaitVisible(label,false,true);
+        long end=SystemClock.elapsedRealtime()+6000;boolean set=false;
+        do{
+            AccessibilityNodeInfo tree=getUiAutomation().getRootInActiveWindow();
+            if(tree!=null&&APP.contentEquals(String.valueOf(tree.getPackageName()))){
+                AccessibilityNodeInfo field=find(tree,label,0);
+                if(field!=null&&field.isEditable()&&field.isEnabled()){
+                    Bundle args=new Bundle();args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,command);
+                    set=field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,args);
+                }
+            }
+            if(!set)SystemClock.sleep(120);
+        }while(!set&&SystemClock.elapsedRealtime()<end);
+        if(!set)throw new AssertionError("U3D_SCENE_COMMAND_FIELD");
+    }
     private static void verifyExports(Context target) throws Exception {
         String packet="[{\"start\":0,\"duration\":900,\"width\":4,\"color\":\"#1D4ED8\","
                 + "\"paths\":[[[20,30],[220,30]]]},"
@@ -250,6 +349,7 @@ public final class ArrowRunner extends Instrumentation {
 
     private void awaitVisible(String label, boolean click, boolean reveal) {
         long nextScroll=SystemClock.elapsedRealtime()+750;
+        boolean reverse=false; int steps=0;
         long deadline = SystemClock.elapsedRealtime() + 24000;
         while (SystemClock.elapsedRealtime() < deadline) {
             AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
@@ -262,7 +362,10 @@ public final class ArrowRunner extends Instrumentation {
                         target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
                     } else if(!label.equals("Pause lesson")) {
                         AccessibilityNodeInfo scroller=scrollContainer(root,0);
-                        if(scroller!=null)scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                        if(scroller!=null){
+                            boolean did=scroller.performAction(reverse?AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD:AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                            if((fileMode!=null||universalOnly)&&(!did||++steps>=7)){reverse=!reverse;steps=0;}
+                        }
                     }
                     nextScroll=SystemClock.elapsedRealtime()+1000;
                 }
