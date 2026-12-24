@@ -52,6 +52,18 @@ public final class ArrowRunner extends Instrumentation {
             awaitVisible("Skills", true);
             awaitVisible("Teaching whiteboard", false);
             awaitSkill("Offline Calculator");
+            stage = "CANVAS_3D";
+            awaitVisible("Open Sketch Studio", true, true);
+            awaitVisible("Canvas 3D", true, true);
+            awaitVisible("Water", true, true);
+            awaitVisible("Two hydrogen atoms flank the red oxygen atom at an angle of 104.5°.", false, true);
+            awaitVisible("Zoom in", true, true);
+            awaitVisible("Rotate right", true, true);
+            awaitVisible("Play", true, true);
+            awaitVisible("Pause", true, true);
+            awaitVisible("Back to sketch", true, true);
+            awaitVisible("Blank sketch", false, true);
+            stage = "OFFLINE_SKILLS";
             awaitVisible("Settings", true);
             awaitVisible("Appearance", false);
             stage = "EXPORTS";
@@ -74,7 +86,7 @@ public final class ArrowRunner extends Instrumentation {
             } catch(java.lang.reflect.InvocationTargetException failure) {
                 throw failure.getCause();
             }
-            result.putString("arrow_result", "PASS: reviewed calculator app launch, cancel and Back; synthetic two-step Brain route, stale, duplicate and cancelled approvals; catalog private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
+            result.putString("arrow_result", "PASS: 3D model switch, zoom, orbit, playback and return; reviewed calculator app launch, cancel and Back; synthetic two-step Brain route, stale, duplicate and cancelled approvals; catalog private dialog and delayed tap/search/scroll; embedded launcher, tabs, offline skills, play/pause/replay, PNG pixels, SVG geometry, opt-in permissions");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable t) {
             result.putString("arrow_stage", stage);
