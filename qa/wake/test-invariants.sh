@@ -7,8 +7,9 @@ if command -v javac >/dev/null; then jc=(javac); else jc=(java -m jdk.compiler/c
 java -cp "$t" dev.arrow.apk.BuddyEndpointTest
 java -cp "$t" dev.arrow.apk.WakeInvariants
 java -cp "$t" dev.arrow.apk.WakeActivationV14Test
-"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{BuddyAccess,VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyPause,BuddyScene,BuddyPipTicket,BuddyTaskContext,BuddyCheckedTransfer}.java "$here/qa/wake/"{BuddyRouteTest,BuddyPauseTest,BuddySceneTest,BuddyPipTicketTest,BuddyTaskContextTest}.java
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{ManualVoiceStep,BuddyAccess,VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyPause,BuddyScene,BuddyPipTicket,BuddyTaskContext,BuddyCheckedTransfer}.java "$here/qa/wake/"{ManualVoiceStepTest,BuddyRouteTest,BuddyPauseTest,BuddySceneTest,BuddyPipTicketTest,BuddyTaskContextTest}.java
 java -ea -cp "$t" dev.arrow.apk.BuddyRouteTest
+java -ea -cp "$t" dev.arrow.apk.ManualVoiceStepTest
 java -ea -cp "$t" dev.arrow.apk.BuddyPauseTest
 java -ea -cp "$t" dev.arrow.apk.BuddySceneTest
 java -ea -cp "$t" dev.arrow.apk.BuddyPipTicketTest

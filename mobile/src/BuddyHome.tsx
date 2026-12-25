@@ -5,8 +5,8 @@ import {BuddyPortrait} from './BuddyPortrait';
 import {hydrateBuddyMusic} from './buddyPreferredMusic';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={accessHint?:string;backgroundRestricted?:boolean;supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
-type Bridge={setBuddyVideoTopics?(enabled:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
+type Status={manualVoice?:boolean;accessHint?:string;backgroundRestricted?:boolean;supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
+type Bridge={setManualVoice?(enabled:boolean):Promise<boolean>;setBuddyVideoTopics?(enabled:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
 export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{active:boolean;voice:()=>void;tools:boolean;toggle:()=>void;guide?:()=>void;optionsRequest?:number}){
@@ -125,6 +125,19 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         {running||other?'Stop':!supported?'Open voice controls':info.speech?'Start':'Set up speech'}
       </Text>
     </Pressable>
+    {supported&&info?.manualVoice&&<Text style={[s.hint,{color:c.accent}]}>Mode A · Local commands · No AI key needed</Text>}
+    {options&&supported&&!!bridge?.setManualVoice&&!running&&!other&&!starting&&
+      <Pressable accessibilityRole="switch" accessibilityState={{checked:!!info?.manualVoice}} disabled={busy} style={s.link}
+        onPress={async()=>{
+          if(!active||lock.current||AppState.currentState!=='active')return;
+          lock.current=true;setBusy(true);
+          try{await bridge.setManualVoice?.(!info?.manualVoice);await refresh();}
+          catch{setError('Stop Buddy before changing modes.');}
+          finally{lock.current=false;setBusy(false);}
+        }}>
+        <Text style={{color:c.accent,fontWeight:'600'}}>Mode A · One step at a time · {info?.manualVoice?'On':'Off'}</Text>
+        <Text style={[s.hint,{color:c.muted}]}>Open an app or search. For taps, scrolling, Back and typing in Search, start reviewed discovery in Phone Agent. Turn off for V3 workflows.</Text>
+      </Pressable>}
     {options&&supported&&!!info?.backgroundRestricted&&
       <Text style={[s.hint,{color:c.muted}]}>Android restricts background activity. Check Arrow → App info → Battery usage if Buddy stops when switching apps.</Text>}
     {options&&running&&bridge?.setBuddyVideoTopics&&(info.screenReady||info.videoTopics)&&

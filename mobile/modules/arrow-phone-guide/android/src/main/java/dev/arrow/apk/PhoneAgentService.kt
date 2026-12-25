@@ -1730,6 +1730,54 @@ class PhoneAgentService : AccessibilityService() {
     /** This tool never dispatches directly. A spoken request opens a local goal preview; each
      * proposed scroll uses the exact same one-use native review, executor and directional proof
      * as a normal action. Finding the control leaves the final tap to its own review. */
+    // Only local Buddy finals enter here. Never replace a pending native review.
+    private var manualCard=-1
+    private fun manualStep(kind:String,value:String):String {
+        if(!canNavigate() || journey!=null || manualCard==generation)
+            return "Finish the current review or start Assist discovery"
+        val owner=deviceEngine.session() ?: return "Start reviewed discovery"
+        val run=plan ?: return "Choose an app first"
+        val epoch=windowRevision
+        fun scoped()=assistDiscoveryActive() && plan===run && deviceEngine.session()==owner &&
+            windowRevision==epoch && navigation==null && journey==null && scrollSearch==null && demonstration==null
+        if(!scoped())return "App changed · try again"
+        when(kind){
+            "BACK" -> {
+                val before=deviceEngine.observe() ?: return "No current screen"
+                if(before.protected || before.multiWindow)return "Screen unavailable"
+                val request=DeviceActionRequest(sessionId=owner,actionId=java.util.UUID.randomUUID().toString(),
+                    observationId=before.id,targetPackage=pkg,type=DeviceActionType.BACK)
+                if(!presentDeviceReview(request,{},::scoped))return "Back unavailable on this screen"
+            }
+            "SCROLL" -> {
+                val dir=DeviceScrollSearch.singleDirection(value) ?: return "Say scroll up or down"
+                val request=DeviceScrollSearch.single(owner,deviceEngine.observe(),dir,now())
+                    ?: return "No single scrollable list"
+                if(!presentDeviceReview(request,{},::scoped))return "Scroll unavailable"
+            }
+            "TAP","TYPE" -> {
+                val input=kind=="TYPE"
+                if(input && !Policy.permittedQuery(value))return "Use a short public search phrase"
+                if(!input && !Policy.permittedLabel(value))return "Control unavailable for voice"
+                val screen=AgentScreen.scan(this,pkg) ?: return "No current screen"
+                if(!scoped() || screen.loading || screen.dialogVisible || screen.context.multiWindow)
+                    return "Wait for a stable screen"
+                val verb=if(input)"type" else "tap"
+                val label=if(input)"Search" else value
+                val index=screen.resolveLabel(verb,label)
+                    ?: return if(input)"Focus one empty Search field" else "No unique accessible match"
+                val target=screen.targets[index]
+                val step=runCatching { AgentStep(verb,target.label,if(input)value else "") }.getOrNull()
+                    ?: return "Unsupported text"
+                if(screen.resolveLabel(verb,target.label)!=index)return "Ambiguous control"
+                review(screen,index,step)
+            }
+            else -> return "Unsupported action"
+        }
+        manualCard=generation
+        return "Check Phone Agent for review"
+    }
+
     private fun offerSpokenScroll(direction:DeviceActionType):Boolean {
         if(!canNavigate())return false
         val run=plan ?: return false
@@ -2001,6 +2049,23 @@ class PhoneAgentService : AccessibilityService() {
             if(Looper.myLooper()!=Looper.getMainLooper())return false
             service.previewVoiceChoice(cohort,label)
         }.getOrDefault(false)
+
+        @JvmStatic fun manualVoice(kind:String,value:String):String {
+            if(Looper.myLooper()!=Looper.getMainLooper())return "Open Phone Agent"
+            val service=live ?: return "Enable Phone Agent"
+            var message="Start reviewed discovery for this app"
+            service.guard { message=service.manualStep(kind,value) }
+            return message
+        }
+        @JvmStatic fun cancelManualVoice(){
+            val service=live ?: return
+            if(Looper.myLooper()!=Looper.getMainLooper() || service.manualCard!=service.generation || service.inFlight)return
+            service.guard {
+                service.manualCard=-1
+                service.cancelDeviceOffer("Voice cancelled")
+                service.discover("Review cancelled. ")
+            }
+        }
 
         @JvmStatic fun proposeNavigation(phrase: String,localVoice:Boolean): Boolean {
             val service = live ?: return false

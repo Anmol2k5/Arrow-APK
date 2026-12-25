@@ -270,7 +270,7 @@ internal object AgentScreenPolicy {
             fun accepted(options:List<Target>):Int?=options.singleOrNull()?.let{targets.indexOf(it).takeIf{i->i>=0}}
             // Reserved selectors always have structural meaning. A control's
             // own label "first video" or "top right menu" cannot impersonate it.
-            val ordinal=q in setOf("first result","second result","first video","second video")
+            val ordinal=q in setOf("first result","second result","third result","first video","second video","third video")
             val corner=q in setOf("top-right menu","top right menu","upper right menu")
             if(!ordinal && !corner)
                 matching{ q.isEmpty() || normalized(it.label)==q }.let { if(it.isNotEmpty())return accepted(it) }
@@ -281,7 +281,7 @@ internal object AgentScreenPolicy {
                 return accepted(matching{ normalized(it.label) in setOf("menu","more options","open menu") &&
                     AgentGuidePosition.describe(nodes[it.index].box,frame)=="upper right" })
             if(!ordinal)return null
-            val row=indexedRow(if(q.startsWith("first"))0 else 1,q.endsWith("video"),guideOnly=false) ?: return null
+            val row=indexedRow(when(q.substringBefore(" ")){"first"->0;"second"->1;else->2},q.endsWith("video"),guideOnly=false) ?: return null
             return accepted(matching { val path=nodes[it.index].path; path==row.path || path.startsWith(row.path+"/") })
         }
 
@@ -414,7 +414,7 @@ internal object AgentScreenPolicy {
          * must expose a single matching vertical collection with explicit indices from
          * zero. Clipped/recycled or nested rows and conflicting list kinds fail closed. */
         fun indexedRow(position:Int,video:Boolean,guideOnly:Boolean=true):Node? {
-            if(position !in 0..1 || dialogVisible || loading || context.multiWindow || context.keyboardVisible)return null
+            if(position !in 0..2 || dialogVisible || loading || context.multiWindow || context.keyboardVisible)return null
             val resultNames=if(guideOnly)setOf("results","search results","खोज परिणाम","खोज के नतीजे") else setOf("results","search results")
             val videoNames=if(guideOnly)setOf("video results","videos","वीडियो","वीडियो परिणाम") else setOf("video results","videos")
             val want=if(video)videoNames else resultNames

@@ -447,10 +447,16 @@ class PhoneGuideModule : Module() {
     AsyncFunction("setBuddyFollowUp") { enabled:Boolean ->
       WakeService.setFollowUp(requireLaunchActivity(),enabled)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("setManualVoice") { enabled:Boolean ->
+      val a=requireLaunchActivity()
+      check(!WakeService.buddyActive())
+      a.getSharedPreferences("wake-local",0).edit().putBoolean("manualVoice",enabled).apply()
+      true
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("buddyStatus") {
       val c=checkNotNull(appContext.reactContext)
       val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
-      mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),"handsFree" to WakeService.handsFreeEnabled(),
+      mapOf("manualVoice" to c.getSharedPreferences("wake-local",0).getBoolean("manualVoice",true),"supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),"handsFree" to WakeService.handsFreeEnabled(),
         "videoTopics" to WakeService.videoTopicsEnabled(),"screenReady" to PhoneAgentService.buddyConnected(),
         "accessHint" to (if(supported) WakeService.access(c).message else ""),
         "backgroundRestricted" to (supported && c.getSystemService(android.app.ActivityManager::class.java)?.isBackgroundRestricted==true),

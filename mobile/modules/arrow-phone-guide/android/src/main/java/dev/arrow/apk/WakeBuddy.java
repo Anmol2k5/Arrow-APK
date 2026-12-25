@@ -28,6 +28,7 @@ final class WakeBuddy implements AutoCloseable {
     private final BuddySession session=new BuddySession(new BuddySession.Events(){});
     private long voiceTurn;
     private final BuddyPreferences preferences;
+    private final boolean manual;
     private final BuddyCues cues;
     private SpeechRecognizer speech;
     private AudioFocusRequest focus;
@@ -224,6 +225,7 @@ final class WakeBuddy implements AutoCloseable {
         this.verifySearch=verifySearch;
         service=owner;
         preferences=new BuddyPreferences(owner);
+        manual=owner.getSharedPreferences("wake-local",0).getBoolean("manualVoice",true);
         BuddyShortcutShelf.warm(owner);
         Display display=owner.getSystemService(android.hardware.display.DisplayManager.class)
             .getDisplay(Display.DEFAULT_DISPLAY);
@@ -1292,10 +1294,17 @@ final class WakeBuddy implements AutoCloseable {
                         forgetSessionReferences(privacy==BuddyTaskContext.PrivacyRequest.PRIVATE);
                         done(privateMemory?"Private Buddy · no cross-turn memory until Stop":"This conversation forgotten");return;
                     }
+                    if(BuddySession.cancelWord(wordsHeard)||WakeCommand.cancelled(wordsHeard)){
+                        if(manual)PhoneAgentService.cancelManualVoice();
+                        forgetTask();recentApp.clear();done("Cancelled");return;
+                    }
                     if((topic||conversation.following())&&mediaPlaying()){
                         service.holdAutomaticInput();done("Media playing · Tap to speak");return;
                     }
-                    if(BuddySession.cancelWord(wordsHeard)||WakeCommand.cancelled(wordsHeard)){forgetTask();recentApp.clear();done("Cancelled");return;}
+                    if(manual){
+                        if(!session.submit(voiceTurn,wordsHeard)){done("No speech heard");return;}
+                        manualTurn(wordsHeard,ticket);return;
+                    }
                     if(!topic&&BuddyTaskContext.continuationRequested(wordsHeard)){
                         if(!session.submit(voiceTurn,"Continue reviewed task")){done("No speech heard");return;}
                         resumeContinuation(ticket);return;
@@ -1434,21 +1443,7 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     ui.removeCallbacksAndMessages(null);release();
                     WakeCommand selected=command!=null?command:inferred;
-                    // Both forms of remembered context (another manual tap or an opted-in
-                    // conversational turn) must use the same destination review boundary.
-                    boolean contextual=BuddyRoute.usesSearchContext(selected,wordsHeard,topic,saved!=null);
-                    int window=contextual&&verifySearch?PhoneAgentService.buddyForegroundWindow(selected.target.pkg):-1;
-                    switch(BuddyRoute.searchGate(contextual,verifySearch,window)){
-                        case CANCEL -> done("App changed or unavailable · search cancelled");
-                        case CURRENT_WINDOW -> launchNow(selected,ticket,window);
-                        case EXPLICIT -> launchNow(selected,ticket,-1);
-                        case REVIEW -> {
-                            service.buddyPhase("Review search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-                            reviewPrompt("Tap here to search "+selected.target.label+"\n"+selected.query,false,()->{
-                                launchNow(selected,ticket,-1);
-                            });
-                        }
-                    }
+                    dispatchLaunch(selected,wordsHeard,topic,saved!=null,ticket);
                 }
             });
             // Android enforces microphone permissions; proactively end this turn if our
@@ -1470,6 +1465,59 @@ final class WakeBuddy implements AutoCloseable {
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
     }
+    private void dispatchLaunch(WakeCommand selected,String wordsHeard,boolean topic,boolean saved,long ticket){
+        // Both forms of remembered context (another manual tap or an opted-in
+        // conversational turn) must use the same destination review boundary.
+        boolean contextual=BuddyRoute.usesSearchContext(selected,wordsHeard,topic,saved);
+        int window=contextual&&verifySearch?PhoneAgentService.buddyForegroundWindow(selected.target.pkg):-1;
+        switch(BuddyRoute.searchGate(contextual,verifySearch,window)){
+            case CANCEL -> done("App changed or unavailable · search cancelled");
+            case CURRENT_WINDOW -> launchNow(selected,ticket,window);
+            case EXPLICIT -> launchNow(selected,ticket,-1);
+            case REVIEW -> {
+                service.buddyPhase("Review search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                reviewPrompt("Tap here to search "+selected.target.label+"\n"+selected.query,false,()->{
+                    launchNow(selected,ticket,-1);
+                });
+            }
+        }
+    }
+
+    // One final, one local operation. Never send unmatched speech to a provider.
+    private void manualTurn(String words,long ticket){
+        ui.removeCallbacksAndMessages(null);
+        release();
+        if(!permitted()||closed||ticket!=serial){done("Cancelled");return;}
+        ManualVoiceStep step=ManualVoiceStep.parse(words);
+        switch(step.kind){
+            case INVALID: done("Say one short command");return;
+            case HOME:
+                recentApp.clear();conversation.forgetDestination();
+                reviewPrompt("Return to Home? Tap to confirm",false,()->{
+                    try{
+                        service.startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        done("Home requested · check screen");
+                    }catch(RuntimeException blocked){done("Home unavailable");}
+                });
+                return;
+            case ROUTE:
+                if(BuddyPause.requested(step.value)){pauseMedia(ticket);return;}
+                if(DeviceOwnedSearch.submitRequested(step.value)){
+                    done(PhoneAgentService.proposeNavigation(step.value,true)?"Review Search in Phone Agent":"No verified Search field");return;
+                }
+                WakeCommand inferred=recentApp.takeSearch(words,SystemClock.elapsedRealtime());
+                WakeCommand selected=WakeCommand.resolve(words,null,false);
+                if(selected==null)selected=inferred;
+                if(selected!=null){dispatchLaunch(selected,words,false,false,ticket);return;}
+                if(DeviceVoiceLaunch.query(step.value)!=null){lookupApp(ticket,step.value,null);return;}
+                done("Try Open, Tap, Type, Scroll, Back or Home");return;
+            default:
+                recentApp.clear();conversation.forgetDestination();
+                done(PhoneAgentService.manualVoice(step.kind.name(),step.value));
+        }
+    }
+
     private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review){ lookupApp(ticket,phrase,review,false); }
     private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review,boolean guide){
         long started=SystemClock.elapsedRealtime();
