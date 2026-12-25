@@ -90,7 +90,7 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
     return ()=>{clock.current=null;engine.dispose();narrator.dispose();};
   },[lesson]);
   const run=['playing','startingVoice','waitingVoice'].includes(frame.status);
-  useIslandActivity(active&&run?'teaching':null,()=>clock.current?.pause());
+  useIslandActivity(active&&run?'teaching':null,()=>{frameRead.current++;suspend();setEditing(false);},undefined,undefined,active);
   useEffect(()=>{
     if(!run)return;
     const handle=setInterval(()=>{if(foreground())clock.current?.tick();else clock.current?.pause();},50);

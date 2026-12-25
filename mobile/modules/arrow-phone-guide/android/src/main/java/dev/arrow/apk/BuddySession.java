@@ -20,11 +20,34 @@ final class BuddySession {
     private long turn;
     private State state = State.IDLE;
     private boolean paused;
+    static final class Review {
+        final long turn, offeredAt;
+        private Review(long turn,long offeredAt){this.turn=turn;this.offeredAt=offeredAt;}
+    }
+    private Review review;
+    private static final long REVIEW_READY_MS=650, REVIEW_TTL_MS=12000;
+    // Main-thread observers may synchronously reenter. Fence a close before notifying.
+    private boolean closing;
 
     BuddySession(Events events) { this.events = events; }
 
     long listen() {
-        if (paused || state == State.STOPPED) return -1;
+        if (paused || closing || !(state == State.IDLE || state == State.SUCCESS || state == State.ERROR)) return -1;
+        state = State.LISTENING;
+        return ++turn;
+    }
+
+    /** A visible external route offer is a new reviewed task, never simulated ASR. */
+    long beginReviewedRequest(){
+        if(paused||closing||!(state==State.IDLE||state==State.SUCCESS||state==State.ERROR))return -1;
+        state=State.THINKING;
+        return ++turn;
+    }
+
+    /** Explicit local missing-topic follow-up, not a second concurrent command.
+     * The caller already reviewed the mic turn or holds opt-in conversation authority. */
+    long listenClarification(long previous) {
+        if (paused || closing || previous != turn || state != State.THINKING) return -1;
         state = State.LISTENING;
         return ++turn;
     }
@@ -36,22 +59,50 @@ final class BuddySession {
         return true;
     }
 
+    private boolean owns(String session,long ticket){
+        return id.equals(session)&&ticket==turn&&!paused&&!closing;
+    }
+
     boolean update(String session, long ticket, State next) {
-        if (!id.equals(session) || ticket != turn || paused || state == State.STOPPED
-                || state == State.IDLE || state == State.SUCCESS || state == State.ERROR) return false;
-        state = next;
+        if(!owns(session,ticket)||!(state==State.THINKING||state==State.EXECUTING)||
+            !(next==State.EXECUTING||next==State.SUCCESS||next==State.ERROR))return false;
+        // A progress callback cannot restart speech on the captured ASR ticket,
+        // bypass a displayed review, or reactivate an idle/cancelled owner.
+        state=next;
         return true;
     }
 
-    void confirm(boolean approved) {
-        if (state != State.AWAITING_CONFIRMATION) return;
-        state = approved ? State.THINKING : State.IDLE;
-        events.onConfirmation(id, approved);
+    Review beginReview(String session,long ticket,long now){
+        if(!owns(session,ticket)||now<0||!(state==State.THINKING||state==State.EXECUTING))return null;
+        state=State.AWAITING_CONFIRMATION;
+        review=new Review(turn,now);
+        return review;
+    }
+
+    boolean ownsReview(Review offered){
+        return !paused&&!closing&&state==State.AWAITING_CONFIRMATION&&offered!=null&&
+            review==offered&&offered.turn==turn;
+    }
+
+    boolean reviewReady(Review offered,long now){
+        return ownsReview(offered)&&now>=offered.offeredAt&&
+            now-offered.offeredAt>=REVIEW_READY_MS&&now-offered.offeredAt<REVIEW_TTL_MS;
+    }
+
+    boolean confirm(Review offered,long now) {
+        if(!reviewReady(offered,now))return false;
+        // Consume before notification. Same-turn sequential cards still need
+        // distinct receipts; stale UI callbacks cannot approve a newer card.
+        review=null;
+        state=State.THINKING;
+        events.onConfirmation(id,true);
+        return owns(id,offered.turn)&&state==State.THINKING&&review==null;
     }
 
     void finishTurn() {
         if (state != State.STOPPED) {
             ++turn;
+            review=null;
             state = State.IDLE;
         }
     }
@@ -59,26 +110,39 @@ final class BuddySession {
     void cancel() {
         if (state == State.STOPPED || state == State.IDLE) return;
         ++turn;
+        review=null;
         state = State.IDLE;
-        events.onCancel(id);
+        boolean outer = closing;
+        closing = true;
+        try { events.onCancel(id); } finally { closing = outer; }
     }
 
     void pause() {
         if (paused || state == State.STOPPED) return;
-        cancel();
+        boolean outer = closing;
+        closing = true;
         paused = true;
-        events.onPause(id);
+        try {
+            cancel();
+            if (state != State.STOPPED) events.onPause(id);
+        } finally { closing = outer; }
     }
 
     void resume() {
-        if (!paused || state == State.STOPPED) return;
+        if (!paused || closing || state == State.STOPPED) return;
         paused = false;
         events.onResume(id);
     }
 
     void stop() {
-        cancel();
+        if (state == State.STOPPED) return;
+        boolean active = state != State.IDLE;
+        ++turn;
+        review=null;
         state = State.STOPPED;
+        // Even if the observer throws, listens, resumes, or calls Stop again,
+        // the old ticket and the entire stopped owner are already inert.
+        if (active) events.onCancel(id);
     }
 
     static int timeout(int seconds) {

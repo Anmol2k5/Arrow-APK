@@ -103,6 +103,10 @@ fun main() {
     expect(verify(q=base.copy(expected=DeviceExpected(screenChanged=true))),S.EXECUTED_UNVERIFIED)
     val results=elem("1","Results","heading").copy(resourceId="results",clickable=false)
     val resultPage=obs("n",190,"B",results)
+    for(changed in listOf(obs("n",190,"B",results,window=2),resultPage.copy(rotation=2),resultPage.copy(widthPx=301))) {
+        val oldTap=base.copy(expected=DeviceExpected(elementLabel="Results",elementGone="Search"))
+        expect(verify(q=oldTap,n=changed),S.EXECUTED_UNVERIFIED)
+    }
     expect(verify(q=base.copy(expected=DeviceExpected(elementLabel="Results",elementGone="Search",screenChanged=true)),n=resultPage),S.VERIFIED)
     expect(verify(q=base.copy(expected=DeviceExpected(elementLabel="Results",keyboardVisible=true)),n=resultPage),S.EXECUTED_UNVERIFIED)
     expect(verify(q=base.copy(expected=DeviceExpected(elementGone="Search")),n=obs("n",190,"B")),S.EXECUTED_UNVERIFIED)

@@ -122,12 +122,30 @@ final class BuddyScene {
     }
 
     private static String pending;
-    private static long issued;
-    static synchronized void offer(String value,long now){pending=value;issued=now;}
-    static synchronized String take(long now){
-        String value=pending;
-        pending=null;
-        return now>=issued&&now-issued<15000?value:null;
+    private static long issued, generation;
+    static synchronized void offer(String value,long now){pending=value;issued=now;generation++;}
+    static synchronized long pendingVersion(long now){
+        if(pending==null)return -1;
+        if(now<issued||now-issued>=15000){clear();return -1;}
+        return generation;
     }
-    static synchronized void clear(){pending=null;}
+    static synchronized String takeIf(long version,long now){
+        if(version<0||pendingVersion(now)!=version)return null;
+        String value=pending;clear();return value;
+    }
+    static synchronized String take(long now){return takeIf(pendingVersion(now),now);}
+    static synchronized void clear(){pending=null;generation++;}
+}
+
+/** A local intent may reach React just before its selected Activity gains focus.
+ * Wait only within the exact original Activity and Stop epoch, never on a
+ * protected/locked screen and never for a replacement owner. */
+final class OwnAppReceiptFocus {
+    enum State { WAIT, READY, REJECT }
+    private final long start,epoch;
+    OwnAppReceiptFocus(long start,long epoch){this.start=start;this.epoch=epoch;}
+    State state(long now,long currentEpoch,boolean sameOwner,boolean active,boolean focused,boolean locked){
+        if(now<start||now-start>=600||currentEpoch!=epoch||!sameOwner||!active||locked)return State.REJECT;
+        return focused?State.READY:State.WAIT;
+    }
 }

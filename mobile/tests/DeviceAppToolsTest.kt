@@ -29,6 +29,35 @@ fun main(){
     check(DeviceVoiceLaunch.query("फोटो गैलरी ऐप ओपन करो") == "फोटो गैलरी ऐप")
     check(DeviceVoiceLaunch.matches(apps, "फोटो गैलरी ऐप") == listOf(hindi))
     check(DeviceVoiceLaunch.matches(apps, "Browser app").size == 2)
+    // Unknown-app launch + optional Guide only. No wildcard compound instruction or private action.
+    for(phrase in listOf("open Field Atlas and show me its controls","launch Field Atlas and guide me",
+        "Field Atlas kholo aur guide karo","फील्ड ऐप खोलो और इसके कंट्रोल दिखाओ")){
+        val base=checkNotNull(DeviceVoiceLaunch.guideLaunch(phrase));check(DeviceVoiceLaunch.query(base)!=null)
+    }
+    for(phrase in listOf("open Field Atlas and send a message","open LastPass and show me its controls and unlock it",
+        "open Calendar and pay and guide me","open Atlas\n and guide me","open Atlas and tap the first result"))
+        check(DeviceVoiceLaunch.guideLaunch(phrase)==null)
+    val custom=DeviceVoiceLaunch.Target(worker,300,7000)
+    val geo=AgentScreenPolicy.WindowContext(rotation=0,screenWidth=420,screenHeight=840)
+    val lease=checkNotNull(DeviceVoiceLaunch.GuideScope.open(custom,4,geo,9,1000))
+    check(lease.matches(1001,custom,4,geo,9))
+    check(!lease.matches(1001,custom,4,geo,10) && !lease.matches(1001,custom,6,geo,9))
+    check(!lease.matches(1001,custom,4,geo.copy(rotation=2),9) && !lease.matches(1001,custom,4,geo.copy(multiWindow=true),9))
+    check(!lease.matches(1001,custom.copy(updated=301),4,geo,9) && !lease.matches(1001,custom.copy(uid=8),4,geo,9))
+    check(!lease.matches(1001,null,4,geo,9) && !lease.matches(23000,custom,4,geo,9))
+    check(DeviceVoiceLaunch.GuideScope.open(custom,4,geo.copy(keyboard=AgentScreenPolicy.Box(0,450,420,840)),9,1000)==null)
+    val frame=AgentScreenPolicy.Box(0,0,420,840)
+    val library=AgentScreenPolicy.Node("r/1","android.widget.Button","library",AgentScreenPolicy.Box(20,20,200,60),listOf("Library"),tap=true)
+    val secret=library.copy(path="r/2",id="",labels=listOf("Unpublished work"),box=AgentScreenPolicy.Box(20,80,200,120))
+    fun guide(vararg node:AgentScreenPolicy.Node)=DeviceVoiceLaunch.guideChoices(AgentScreenPolicy.Page(worker.packageName,4,frame,node.toList(),1000,geo))
+    check(guide(library,secret)==listOf("Library"))
+    for (local in listOf("Library","लाइब्रेरी")) {
+        val p=AgentScreenPolicy.Page(worker.packageName,4,frame,listOf(library.copy(labels=listOf(local)),secret),1000,geo)
+        val q=checkNotNull(DeviceVoiceLaunch.guideQuestion(p,"Library"))
+        check(AgentBuddyScreen.answer(p,q)?.box==library.box)
+    }
+    check(guide(library,library.copy(path="r/3")).isEmpty() && guide(secret).isEmpty())
+    check(guide(library,secret.copy(role="android.webkit.WebView")).isEmpty())
     val literalApp=worker.copy(label="Browser App")
     check(DeviceVoiceLaunch.matches(apps+literalApp, "Browser app")==listOf(literalApp))
     check(DeviceVoiceLaunch.matches(apps, "Browser").size == 2)

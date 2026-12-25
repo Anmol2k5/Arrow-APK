@@ -19,3 +19,5 @@ These figures measure policy and projection only, not Android binder reads, devi
 inference, screen-to-speech time or battery. JIT and CPU contention affect timings. The
 main reproducible improvement is fewer allocations; target uniqueness, withheld ancestors,
 editable-value exclusion and per-snapshot freshness remain enforced.
+
+The V3 bench additionally measures two operations on **separately constructed fresh** 146-node unfamiliar catalogs (48 indexed rows, one selected, no input field): conservative scene recognition, and “item below the selected one” → current revision-bound element. It requires the actual returned row to equal index 23 and the ID to belong to the measured revision. Warm-up is 60 iterations; the next 150 per operation are reported. It makes no inference calls, touches no Android service, captures no screen and measures no user or device activity.

@@ -7,6 +7,11 @@ type Polynomial = Readonly<{formula:string; kind:'linear'|'quadratic'|'cubic'; c
 /** A complete explicit equation only; no free-text-to-code conversion or evaluation. */
 export function videoEquation(cue:VideoExcerpt):Polynomial|null {
   let text:string;try{text=validateVideoExcerpt(cue).text;}catch{return null;}
+  return parseSpokenPolynomial(text);
+}
+/** Local bounded grammar shared by a reviewed spoken subject and an excerpt; provenance stays separate. */
+export function parseSpokenPolynomial(text:string):Polynomial|null {
+  if(typeof text!=='string'||text.length>320)return null;
   const clean=text.replace(/^[ \t]*(?:(?:equation|graph|समीकरण|ग्राफ)\s*:\s*)?/iu,'')
     .replace(/\s*[।.]$/u,'').trim().replace(/[०-९]/gu,c=>String(c.charCodeAt(0)-0x966))
     .replace(/[−–]/g,'-').replace(/²/g,'^2').replace(/³/g,'^3').replace(/×/g,'*');

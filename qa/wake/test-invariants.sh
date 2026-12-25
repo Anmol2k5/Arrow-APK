@@ -13,8 +13,9 @@ java -ea -cp "$t" dev.arrow.apk.BuddyPauseTest
 java -ea -cp "$t" dev.arrow.apk.BuddySceneTest
 java -ea -cp "$t" dev.arrow.apk.BuddyPipTicketTest
 java -ea -cp "$t" dev.arrow.apk.BuddyTaskContextTest
-"${jc[@]}" -source 17 -target 17 -d "$t" -cp "$t" "$native/BuddySession.java" "$here/qa/wake/BuddySessionTest.java"
+"${jc[@]}" -source 17 -target 17 -d "$t" -cp "$t" "$native/BuddySession.java" "$here/qa/wake/BuddySessionTest.java" "$here/qa/wake/BuddyCancellationReentrancy.java"
 java -ea -cp "$t" dev.arrow.apk.BuddySessionTest
+java -ea -cp "$t" dev.arrow.apk.BuddyCancellationReentrancy
 "${jc[@]}" -source 17 -target 17 -d "$t" "$here/mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/UniversalCardGeometry.java" "$here/qa/wake/UniversalCardGeometryTest.java"
 java -ea -cp "$t" dev.arrow.apk.drawing.UniversalCardGeometryTest
 "${jc[@]}" -source 17 -target 17 -d "$t" "$native/BuddySceneCue.java" "$here/qa/wake/BuddySceneCueTest.java"
@@ -25,3 +26,6 @@ java -ea -cp "$t" dev.arrow.apk.VoiceFocusFenceTest
 
 "${jc[@]}" -source 17 -target 17 -d "$t" "$native/BuddyOrganizerDraft.java" "$here/qa/wake/BuddyOrganizerDraftTest.java"
 java -ea -cp "$t" dev.arrow.apk.BuddyOrganizerDraftTest
+
+"${jc[@]}" -source 17 -target 17 -cp "$t" -d "$t" "$native/BuddySkillRouter.java" "$here/qa/wake/BuddySkillRouterV3Test.java"
+java -ea -cp "$t" dev.arrow.apk.BuddySkillRouterV3Test

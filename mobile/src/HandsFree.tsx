@@ -67,15 +67,17 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false,planC
   const lease=useRef<AbortController|null>(null),id=useRef(0),currentReply=useRef<AbortController|null>(null),speaking=useRef(0);
   const mediaLock=useRef(false),mediaRevision=useRef(0);
   const state=useRef({active,relay});state.current={active,relay};
-  function stop(message='Voice session stopped.',manual=false){
+  function stop(message='Voice session stopped.',manual=false,sendNative=manual){
     const run=lease.current;lease.current=null;run?.abort();
     void stopPhoneSpeech(voice,id.current);id.current=0;speaking.current=0;currentReply.current=null;setReply(null);setMicId(0);
     if(manual){
       ++mediaRevision.current;setContextUntil(0);setReview(null);
       // Voice Stop reaches the same native global stop as Settings/Island. Its
       // event subscriber only cancels this local lease and never sends Stop back.
-      if(guide?.stopAssistantParticipants)void guide.stopAssistantParticipants().catch(()=>false);
-      else void guide?.stopWake?.().catch(()=>false);
+      if(sendNative){
+        if(guide?.stopAssistantParticipants)void guide.stopAssistantParticipants().catch(()=>false);
+        else void guide?.stopWake?.().catch(()=>false);
+      }
     }
     setStage(null);setHeardStep(false);setPartial('');setLevel(undefined);setNote(message);
   }
@@ -90,7 +92,7 @@ export function HandsFree({active,relay,beforeStart,retainLocalDraft=false,planC
     setMicId(0);
     void voice.finishDictation?.(micId).catch(()=>{if(id.current===micId)stop('Could not finish dictation.');});
   }:undefined;
-  useIslandActivity(stage==='waiting'||stage==='speaking'?stage:stage?'listening':null,()=>stop(undefined,true),level,finish);
+  useIslandActivity(stage==='waiting'||stage==='speaking'?stage:stage?'listening':null,()=>stop(undefined,true,false),level,finish,active);
   useEffect(()=>{
     function clear(){++mediaRevision.current;stop('');setOpen(false);setContextUntil(0);setReview(null);setTurn(['','']);}
     // In-app picker dialogs also blur Chat. Retain inert draft editors there;

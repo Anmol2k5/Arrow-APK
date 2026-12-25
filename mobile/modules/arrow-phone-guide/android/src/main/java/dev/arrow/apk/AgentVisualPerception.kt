@@ -71,17 +71,23 @@ internal object AgentVisualPerception {
             }
         }
         val wanted = requested(query)
-        if (wanted == null) {
+        val colour=query.equals("Blue button",ignoreCase=true)
+        if (!colour && wanted == null) {
             readText(null)
             return
         }
         val main = Handler(Looper.getMainLooper())
         try {
             Thread({
-                val hint = try { pixelHint(bitmap, page, wanted) }
+                val hint = try { if(colour)colorHint(bitmap,page) else pixelHint(bitmap, page, checkNotNull(wanted)) }
                 catch (_: RuntimeException) { null }
                 catch (_: OutOfMemoryError) { null }
-                if (!main.post { readText(hint) }) release()
+                if (!main.post {
+                    if(colour && hint==null){
+                        release()
+                        if(current())done(AgentVisualHint.Evidence("No single blue button can be distinguished. Nothing marked.",null,0,0))
+                    } else readText(hint)
+                }) release()
             }, "ArrowLocalIcon").start()
         } catch (_: RuntimeException) {
             release()
@@ -90,6 +96,25 @@ internal object AgentVisualPerception {
             release()
             if (current()) done(AgentVisualHint.Evidence("Visual lookup unavailable. Check the screen manually.",null,0,0))
         }
+    }
+
+    private fun colorHint(bmp:Bitmap,page:AgentScreenPolicy.Page):AgentVisualHint.Evidence? {
+        val frame=page.frame
+        if(bmp.width!=frame.right-frame.left || bmp.height!=frame.bottom-frame.top)return null
+        var match:AgentVisualHint.Evidence?=null
+        for(n in AgentBuddyScreen.colorButtons(page)){
+            val b=n.box;val x=b.left-frame.left;val y=b.top-frame.top;val w=b.right-b.left;val h=b.bottom-b.top
+            if(w !in 12..512 || h !in 12..256 || x<2 || y<2 || x+w+2>bmp.width || y+h+2>bmp.height)return null
+            val patch=IntArray((w+4)*(h+4))
+            val score=try{bmp.getPixels(patch,0,w+4,x-2,y-2,w+4,h+4);IconPerception.blueButtonFace(patch,w+4,h+4)}
+                finally{patch.fill(0)}
+            if(score<0)return null // competing partly blue surface: do not silently drop it
+            if(score==0)continue
+            if(match!=null)return null
+            match=AgentVisualHint.Evidence("One visible button has a blue fill. Check its function yourself. No input sent.",
+                AgentVisualHint.Bounds(x,y,x+w,y+h),bmp.width,bmp.height,AgentVisualHint.Basis.COLOR,score)
+        }
+        return match
     }
 
     private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,want:IconPerception.Glyph):AgentVisualHint.Evidence? {
@@ -110,7 +135,8 @@ internal object AgentVisualPerception {
             val row=arrayOf("upper","middle","lower")[(y*2+h)*3/(2*bmp.height)]
             val col=arrayOf("left","center","right")[(x*2+w)*3/(2*bmp.width)]
             match=AgentVisualHint.Evidence(
-                "Possible "+want.name.lowercase(Locale.ROOT).replace('_',' ')+" icon in the "+row+" "+col+" of this window. Check manually; no tap was sent.",
+                "Possible "+(if(want==IconPerception.Glyph.MORE)"three-dot (overflow-style)" else want.name.lowercase(Locale.ROOT).replace('_',' '))+
+                    " icon in the "+row+" "+col+" of this window. Its function is not verified. No tap was sent.",
                 AgentVisualHint.Bounds(x,y,x+w,y+h),bmp.width,bmp.height,
                 AgentVisualHint.Basis.SHAPE,classification.similarity)
         }

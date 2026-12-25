@@ -26,9 +26,15 @@ internal object DeviceScreenObservation {
         val actions=n.actionList.map { it.id }
         i to DeviceScreenProjection.Extra(n.isFocused,n.isLongClickable,Info.ACTION_LONG_CLICK in actions,
             Info.AccessibilityAction.ACTION_SCROLL_LEFT.id in actions,Info.AccessibilityAction.ACTION_SCROLL_RIGHT.id in actions,
-            Info.AccessibilityAction.ACTION_IME_ENTER.id in actions,n.hintText?.takeIf{it.length in 1..40}?.toString(),
-            n.stateDescription?.takeIf{it.length in 1..12}?.toString())
+            n.isFocused && singleLineSearchInput(n.inputType) && Info.AccessibilityAction.ACTION_IME_ENTER.id in actions,n.hintText?.takeIf{it.length in 1..40}?.toString(),
+            n.stateDescription?.takeIf{it.length in 1..12}?.toString(),
+            n.isEditable && Info.ACTION_SET_TEXT in actions && n.viewIdResourceName?.startsWith("${n.packageName}:id/")==true)
     }.toMap()
+
+    internal fun singleLineSearchInput(type:Int):Boolean =
+        (type and InputType.TYPE_MASK_CLASS)==InputType.TYPE_CLASS_TEXT &&
+        (type and InputType.TYPE_MASK_VARIATION) in setOf(InputType.TYPE_TEXT_VARIATION_NORMAL,InputType.TYPE_TEXT_VARIATION_FILTER) &&
+        (type and (InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE))==0
 
     private fun permittedInput(n:Info):Boolean {
         if(!n.isEditable)return true
@@ -106,6 +112,39 @@ internal object DeviceScreenObservation {
         inspect(service,selectedPackage,before,elementId,stillAuthorized){e,n->
             action.name in e.actions && stillAuthorized() && use(n)
         }
+
+    /** Only the approved query in a trusted selected app is compared. The redacted
+     * after-observation must still match this distinct fresh scan. No title or input
+     * value is returned or sent; no second operation is dispatched. */
+    fun matchesSubmittedResult(service:AccessibilityService,selectedPackage:String,after:DeviceObservation,
+                               expected:String,stillAuthorized:()->Boolean):Boolean {
+        if(!P.permittedQuery(expected) || after.keyboardVisible || after.packageName!=selectedPackage ||
+            selectedPackage !in AgentSearchResultCheck.supported)return false
+        val field=after.elements.filter{it.editable}.singleOrNull()?.takeIf {
+            it.role=="search_field" && DeviceOwnedSearch.eligibleId(selectedPackage,it.resourceId)
+        } ?: return false
+        val index=indexForId(after,field.id) ?: return false
+        var matched=false
+        scan(service,selectedPackage,stillAuthorized){page,nodes->
+            if(page.loading || page.context.keyboardVisible || !stillAuthorized() || page.nodes.count{it.edit}!=1)return@scan
+            val fresh=DeviceScreenProjection.snapshot(page,extra(nodes),true,after.id) ?: return@scan
+            if(!DeviceScreenProjection.matches(after,fresh,SystemClock.elapsedRealtime()))return@scan
+            val native=nodes.getOrNull(index) ?: return@scan
+            if(!native.isEditable || !native.isEnabled || !native.isVisibleToUser || native.isPassword ||
+                native.packageName?.toString()!=selectedPackage || native.windowId!=after.windowId ||
+                native.viewIdResourceName!="$selectedPackage:id/${field.resourceId}" ||
+                native.isShowingHintText || (Build.VERSION.SDK_INT>=34 && native.isAccessibilityDataSensitive) ||
+                !permittedInput(native) || !uncovered(service,after.windowId,field.bounds))return@scan
+            if(!stillAuthorized() || !DeviceActionExecutor.exactWords(native.text,expected))return@scan
+            val bound=page.nodes.toMutableList()
+            bound[index]=bound[index].copy(value=expected)
+            val row=AgentSearchResultCheck.matchingRow(P.Page(page.pkg,page.window,page.frame,bound,page.time,page.context),expected)
+                ?: return@scan
+            matched=uncovered(service,after.windowId,DeviceBounds(row.left,row.top,row.right,row.bottom)) &&
+                stillAuthorized() && DeviceScreenProjection.currentRead(page.time,SystemClock.elapsedRealtime())
+        }
+        return matched
+    }
 
     /** Local postcondition, not a text reader. Never transfer, persist, log or return field
      * contents. Requires the same single search control and the exact after-observation. */

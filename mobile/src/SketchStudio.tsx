@@ -37,9 +37,9 @@ const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:7};
 const help:Record<StudioTool,string>={select:'Tap to select an object or drag it to move.',smooth:'Draw a softly rounded stroke.',pen:'Draw on the board with your finger.',line:'Drag from one endpoint to the other.',
   arrow:'Drag from tail to tip.',rect:'Drag between opposite corners.',ellipse:'Drag to size the oval.',
   label:'Enter your label, then tap to place it.',erase:'Tap or sweep across marks to remove them as one undoable edit.'};
-function Studio({active,onClose}:{active:boolean;onClose():void}){
+export function SketchSession({active,onClose,initialScene}:{active:boolean;onClose():void;initialScene?:DrawingScene}){
   const {colors:c}=useArrowTheme();
-  const [state,setState]=useState(editor),[preview,setPreview]=useState<Point[]>([]),[brush,setBrush]=useState<DrawingColor>('ink');
+  const [state,setState]=useState(()=>editor(initialScene)),[preview,setPreview]=useState<Point[]>([]),[brush,setBrush]=useState<DrawingColor>('ink');
   const [tool,setTool]=useState<StudioTool>('pen'),[width,setWidth]=useState(4),[label,setLabel]=useState(''),[selected,setSelected]=useState<string|null>(null);
   const [name,setName]=useState(''),[saveId,setSaveId]=useState<number|undefined>(),[shelf,setShelf]=useState<SketchShelf|null>(null);
   const [mode,setMode]=useState<'edit'|'generate'|'diagrams'|'explain'|'3d'>('edit'),[replacement,setReplacement]=useState<DrawingScene|null>(null);
@@ -71,7 +71,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   const context=useMemo(()=>oneMark&&mark?{...scene,elements:[mark]}:scene,[scene,oneMark,mark]);
   const t=cursor??drawingDurationMs(shown);
   function stopPlayback(){if(playback.current){clearInterval(playback.current);playback.current=null;}setCursor(null);}
-  useIslandActivity(active&&playing?'drawing':null,stopPlayback);
+  useIslandActivity(active&&playing?'drawing':null,suspend,undefined,undefined,active);
   function cancelStroke(){drag.current=null;live.current=null;setPreview([]);}
   function suspend(){generation.current++;cancelStroke();stopPlayback();setMode(m=>m==='3d'?m:'edit');setExplanation(null);setVoice(false);setReplacement(null);}
   useEffect(()=>{
@@ -359,7 +359,7 @@ export function SketchStudio({active,requested}:{active:boolean;requested?:boole
   if(Platform.OS!=='android')return null;
   return <View style={{borderRadius:16,padding:14,backgroundColor:c.paper,borderColor:c.border,borderWidth:1,gap:10}}>
     <Text accessibilityRole="header" style={{color:c.text,fontWeight:'700',fontSize:18}}>Sketch Studio</Text>
-    {open?<Studio active={active} onClose={()=>setOpen(false)}/>:<>
+    {open?<SketchSession active={active} onClose={()=>setOpen(false)}/>:<>
       <Text style={{color:c.muted}}>Draw or generate a diagram, edit its marks, then replay, save or export the sketch.</Text>
       <TeachButton primary label="Open Sketch Studio" disabled={!active} onPress={()=>{if(active&&AppState.currentState==='active')setOpen(true);}}/>
     </>}

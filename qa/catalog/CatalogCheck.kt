@@ -52,6 +52,8 @@ object CatalogCheck {
         try {
             stepCode = "REVIEWED_PLACE"
             checkPublicPlace(context,ui,pkg)
+            stepCode = "V3_SCOPED_VISIBLE_GOAL"
+            checkScopedVisibleGoal(context,ui,pkg)
             stepCode = "DEMONSTRATED_TAB_JOURNEY"
             checkDemonstratedTabJourney(context,ui,pkg)
             stepCode = "VISION_GUIDE"
@@ -273,6 +275,37 @@ object CatalogCheck {
             SystemClock.sleep(180)
         }
         check(verified){"Typed place detail not verified after fixture tap"}
+    }
+
+    /** V3 brain receives real Android accessibility snapshots from a controlled activity.
+     * Seeing an already-visible public tab twice is proof of presence, not permission to tap it.
+     * Changing the selected tab between samples must restart stabilization. There is no
+     * arbitrary gesture, account, microphone, provider call or real third-party app here. */
+    private fun checkScopedVisibleGoal(context:Context,ui:UiAutomation,pkg:String){
+        context.startActivity(Intent().setClassName(pkg,"$pkg.TabPracticeActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val src:()->AccessibilityNodeInfo?={ui.rootInActiveWindow?.takeIf {it.packageName?.toString()==pkg}}
+        fun observation(selected:String):DeviceObservation{
+            val p=awaitPage(src,pkg){page->page.nodes.count { it.selected && selected in it.labels }==1}
+            return checkNotNull(DeviceScreenProjection.snapshot(p))
+        }
+        val owner="controlled-v3-visible-tab"
+        val g=checkNotNull(DeviceScrollSearch.spoken("scroll down until you see Library"))
+        val a=observation("Music")
+        val task=checkNotNull(DeviceScrollSearch.start(owner,a,g,SystemClock.elapsedRealtime()))
+        check(task.observe(owner,a,SystemClock.elapsedRealtime())==DeviceScrollSearch.Step.Stabilize)
+        // Test driver simulates manual navigation. It never clicks the requested Library target.
+        clickFixtureControl(src,"Albums");SystemClock.sleep(300)
+        val b=observation("Albums")
+        check(a.windowId==b.windowId && a.fingerprint!=b.fingerprint)
+        check(task.observe(owner,b,SystemClock.elapsedRealtime())==DeviceScrollSearch.Step.Stabilize)
+        SystemClock.sleep(320)
+        val c=observation("Albums")
+        check(task.observe(owner,c,SystemClock.elapsedRealtime())==DeviceScrollSearch.Step.Found)
+        check(task.confirmedScrolls==0 && c.elements.single { it.label=="Library" }.selected!=true)
+        val stopped=checkNotNull(DeviceScrollSearch.start(owner,c,g,SystemClock.elapsedRealtime()))
+        stopped.cancel()
+        check(stopped.observe(owner,observation("Albums"),SystemClock.elapsedRealtime()) is DeviceScrollSearch.Step.Stop)
     }
 
     /** Real platform views, two independently read snapshots per manual selection, then a

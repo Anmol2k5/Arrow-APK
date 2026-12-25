@@ -4,6 +4,7 @@ import android.app.Activity
 import expo.modules.kotlin.activityresult.AppContextActivityResultLauncher
 import expo.modules.kotlin.functions.Coroutine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import android.content.ComponentName
 import android.content.Intent
@@ -41,13 +42,20 @@ class PhoneGuideModule : Module() {
   private val joyride = JoyrideHandoff()
   private val voiceLaunch = VoiceLaunchController()
   private val launchHandler = Handler(Looper.getMainLooper())
+  private var forgetMusic:Runnable?=null
+  private fun revokeMusic(){
+    forgetMusic?.let(launchHandler::removeCallbacks);forgetMusic=null;BuddyTaskContext.MusicPreference.active.clear()
+  }
   private fun onMain(work: () -> Unit) {
     if (Looper.myLooper() === Looper.getMainLooper()) work() else launchHandler.post { work() }
   }
   private val emergencyStopListener = Runnable {
     val epoch=ArrowIslandSessions.stopEpoch()
     onMain {
-      BuddyOrganizerDraft.clear()
+      BuddyOrganizerDraft.clear();BuddySkillRouter.clear();BuddyScene.clear()
+      ArrowShortcutOverlayService.revokeDestination() // revoke an unconsumed own-app shortcut
+      revokeMusic()
+      LearnedRoutes.cancelRepair()
       // A native Buddy/Island Stop is authoritative even before React processes its event.
       DeviceIntentReview.cancel()
       BuddySceneCue.cancel()
@@ -140,6 +148,23 @@ class PhoneGuideModule : Module() {
     return if(WakeService.startBuddy(a,verify,followUp,handsFree)) "started" else "blocked"
   }
 
+  // A same-Activity focus transition can briefly lag delivery of an own-app
+  // intent. Never wait across replacement, lock, background teardown or Stop.
+  private suspend fun awaitOwnReceiptFocus(epoch:Long):Boolean {
+    val owner=appContext.currentActivity ?: return false
+    val guard=OwnAppReceiptFocus(SystemClock.elapsedRealtime(),epoch)
+    repeat(13){
+      when(guard.state(SystemClock.elapsedRealtime(),ArrowIslandSessions.stopEpoch(),
+          owner===appContext.currentActivity,!owner.isFinishing&&!owner.isDestroyed,
+          owner.hasWindowFocus(),WakeService.locked(owner))){
+        OwnAppReceiptFocus.State.READY -> return true
+        OwnAppReceiptFocus.State.REJECT -> return false
+        OwnAppReceiptFocus.State.WAIT -> delay(50L)
+      }
+    }
+    return false
+  }
+
   override fun definition() = ModuleDefinition {
     Name("ArrowPhoneGuide")
     RegisterActivityContracts { videoStudy=registerForActivityResult(LocalVideoStudyContract()) }
@@ -212,12 +237,14 @@ class PhoneGuideModule : Module() {
     AsyncFunction("confirmVoiceLaunch") { token: String ->
       voiceLaunch.confirm(appContext.currentActivity, token)
     }.runOnQueue(Queues.MAIN)
-    OnActivityEntersBackground { onMain { BuddyOrganizerDraft.clear();leaveSceneCue();voiceLaunch.stop() } }
-    OnActivityDestroys { onMain { BuddyOrganizerDraft.clear();leaveSceneCue();DeviceIntentReview.cancel();PhoneAgentService.stop(); voiceLaunch.clear() } }
+    OnActivityEntersBackground { onMain { BuddyOrganizerDraft.clear();BuddySkillRouter.clear();BuddyScene.clear();leaveSceneCue();voiceLaunch.stop() } }
+    OnActivityDestroys { onMain { BuddyOrganizerDraft.clear();BuddySkillRouter.clear();BuddyScene.clear();leaveSceneCue();DeviceIntentReview.cancel();PhoneAgentService.stop(); voiceLaunch.clear() } }
     OnDestroy {
       onMain {
         leaveSceneCue()
         ArrowIslandSessions.removeStopListener(emergencyStopListener)
+        revokeMusic()
+        LearnedRoutes.cancelRepair()
         DeviceIntentReview.cancel()
         CalendarReminderReview.cancel()
         pairedMic?.let(::releasePairedMic)
@@ -225,8 +252,21 @@ class PhoneGuideModule : Module() {
       }
     }
 
-    AsyncFunction("takeShortcutDestination") {
-      ArrowShortcutOverlayService.takeDestination()
+    AsyncFunction("takeShortcutDestination") Coroutine { ->
+      withContext(Dispatchers.Main.immediate){
+        val epoch=ArrowIslandSessions.stopEpoch()
+        val receipt=ArrowShortcutOverlayService.pendingDestinationVersion(SystemClock.elapsedRealtime(),epoch)
+        if(receipt<0L)return@withContext null
+        if(!awaitOwnReceiptFocus(epoch)){
+          ArrowShortcutOverlayService.discardDestinationIf(receipt)
+          return@withContext null
+        }
+        val activity=appContext.currentActivity
+        val focused=activity!=null&&!activity.isFinishing&&!activity.isDestroyed&&
+          activity.hasWindowFocus()&&!WakeService.locked(activity)
+        val result=ArrowShortcutOverlayService.takeDestinationIf(receipt,SystemClock.elapsedRealtime(),ArrowIslandSessions.stopEpoch(),focused)
+        result.takeIf { ArrowIslandSessions.stopEpoch()==epoch }
+      }
     }
     AsyncFunction("openAgentMedia") {
       AgentMediaActivity.open(requireLaunchActivity())
@@ -277,6 +317,13 @@ class PhoneGuideModule : Module() {
     AsyncFunction("learnedRoutes") { pkg:String ->
       LearnedRoutes.settings(requireLaunchActivity(),pkg)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("prepareLearnedRouteRepair") { pkg:String,from:String,to:String ->
+      LearnedRoutes.prepareRepair(requireLaunchActivity(),pkg,from,to)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("confirmLearnedRouteRepair") { pkg:String,token:String ->
+      LearnedRoutes.confirmRepair(requireLaunchActivity(),pkg,token)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("dismissLearnedRouteRepair") { token:String -> LearnedRoutes.dismissRepair(token) }.runOnQueue(Queues.MAIN)
     AsyncFunction("changeLearnedRoutes") { pkg:String, operation:String ->
       LearnedRoutes.change(requireLaunchActivity(),pkg,operation)
     }.runOnQueue(Queues.MAIN)
@@ -353,8 +400,46 @@ class PhoneGuideModule : Module() {
         mapOf("kind" to it.kind,"title" to it.title,"due" to it.due,"time" to it.time)
       }
     }.runOnQueue(Queues.MAIN)
-    AsyncFunction("takeBuddyScene") {
-      BuddyScene.take(android.os.SystemClock.elapsedRealtime())
+    AsyncFunction("takeBuddySkillDraft") Coroutine { key:String ->
+      withContext(Dispatchers.Main.immediate){
+        val epoch=ArrowIslandSessions.stopEpoch()
+        if(!awaitOwnReceiptFocus(epoch))return@withContext null
+        BuddySkillRouter.take(key,SystemClock.elapsedRealtime(),epoch,true)?.let { mapOf("skill" to it.skill.id,"topic" to it.input) }
+      }
+    }
+    AsyncFunction("takeBuddyScene") Coroutine { ->
+      withContext(Dispatchers.Main.immediate){
+        val epoch=ArrowIslandSessions.stopEpoch()
+        val receipt=BuddyScene.pendingVersion(SystemClock.elapsedRealtime())
+        if(receipt<0L||!awaitOwnReceiptFocus(epoch))return@withContext null
+        BuddyScene.takeIf(receipt,SystemClock.elapsedRealtime())
+      }
+    }
+    // The only long-lived copy is the user's encrypted, opt-in first-party settings.
+    // This is a revocable enum, never a permission, transcript, package or address.
+    AsyncFunction("beginBuddyMusicPreference") {
+      val a=requireLaunchActivity()
+      check(a.hasWindowFocus()&&!WakeService.locked(a))
+      forgetMusic?.let(launchHandler::removeCallbacks);forgetMusic=null
+      BuddyTaskContext.MusicPreference.active.begin(SystemClock.elapsedRealtime()).toDouble()
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("applyBuddyMusicPreference") { token:Double,value:String ->
+      val a=appContext.currentActivity
+      val grant=token.toLong()
+      val loaded=a!=null&&!a.isFinishing&&!a.isDestroyed&&a.hasWindowFocus()&&!WakeService.locked(a)&&
+        token.isFinite()&&token==grant.toDouble()&&
+        BuddyTaskContext.MusicPreference.active.load(grant,value,SystemClock.elapsedRealtime())
+      if(loaded&&value.isNotEmpty()){
+        val purge=Runnable{BuddyTaskContext.MusicPreference.active.expire(grant,SystemClock.elapsedRealtime())}
+        forgetMusic=purge;launchHandler.postDelayed(purge,BuddyTaskContext.MusicPreference.TTL)
+      }
+      loaded
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("revokeBuddyMusicPreference") {
+      revokeMusic();true
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("revokeBuddyPersonalMemory") {
+      revokeMusic();WakeService.revokeBuddyPersonalMemory();true
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("setBuddyVideoTopics") { enabled:Boolean ->
       WakeService.setVideoTopics(requireLaunchActivity(),enabled)
@@ -435,11 +520,12 @@ class PhoneGuideModule : Module() {
     AsyncFunction("assistantStopEpoch") { ArrowIslandSessions.stopEpoch().toDouble() }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopAssistantParticipants") {
       val context = checkNotNull(appContext.reactContext)
+      // Revoke the shared epoch before any owner can invoke cleanup callbacks.
+      ArrowIslandSessions.stopAll()
       WakeService.stop(context)
       voiceLaunch.stop()
       clearAppLaunch()
       PhoneAgentService.stop()
-      ArrowIslandSessions.stopAll()
       true
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("systemShortcutStatus") {

@@ -46,7 +46,18 @@ internal object AgentScreenPolicy {
 
     // Closed-vocabulary status evidence only. A SeekBar or unlabeled progress bar
     // may represent playback/volume; neither is an application-loading receipt.
-    fun isDialogClass(name:String)=name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("dialog","alertdialog","popupwindow")
+    private val modalClasses=setOf("dialog","alertdialog","popupwindow","dialoglayout","popupdecorview",
+        "popupwindow\$popupdecorview","menupopupwindow\$menudropdownlistview")
+    private val modalIds=setOf("alert_dialog_root","dialog_root","modal_sheet","modal_bottom_sheet",
+        "design_bottom_sheet","permission_dialog","alerttitle","alert_title")
+    private val frameworkModalIds=setOf("android:id/parentpanel","android:id/buttonpanel")
+    fun isDialogClass(name:String)=name.substringAfterLast('.').lowercase(Locale.ROOT) in modalClasses
+    // An Android alert sheet can expose only a FrameLayout/LinearLayout rather than
+    // an actual Dialog class. These exact known IDs are *withholding* evidence, never
+    // authority for interaction. Do not infer any text or purpose from them.
+    fun opaqueSurface(klass:String,rawId:String):Boolean=isDialogClass(klass) ||
+        rawId.substringAfterLast('/').lowercase(Locale.ROOT) in modalIds ||
+        rawId.lowercase(Locale.ROOT) in frameworkModalIds
     fun loadingAnnouncement(value:CharSequence?):Boolean {
         if(value==null || value.length !in 2..40)return false
         return normalized(value.toString()).trim().trimEnd('.', '…', '।').trimEnd() in setOf(
@@ -73,6 +84,13 @@ internal object AgentScreenPolicy {
         else -> CollectionAxis.NONE
     }
     private val revisions=java.util.concurrent.atomic.AtomicLong()
+    private val toggles=setOf("switch","togglebutton","checkbox","radiobutton")
+    private val dropdowns=setOf("spinner","autocompletepopupwindow","dropdownmenu")
+    private val listKinds=setOf("listview","recyclerview","scrollview","horizontalscrollview")
+    private val transparentClasses=setOf("android.view.ViewGroup","android.widget.FrameLayout","android.widget.LinearLayout",
+        "android.widget.RelativeLayout","androidx.constraintlayout.widget.ConstraintLayout",
+        "androidx.compose.ui.platform.AndroidComposeView","android.view.View")
+
     // Keep bounded, in-memory metadata only. No Android node is retained.
     data class Node(
         val path: String, val role: String, val id: String, val box: Box,
@@ -85,20 +103,26 @@ internal object AgentScreenPolicy {
         // A curated read-only label. It never creates an action target.
         val guideOnlyName:String?=null,
         val announcesLoading:Boolean=false,
+        // True only for a resource explicitly namespaced to the observed application.
+        // Unnamespaced Compose semantics may still supply structural evidence, not ID proof.
+        val appOwnedId:Boolean=false,
+        // True when a reported accessibility rectangle needed clipping to its window.
+        // Bounds may already have been clipped by an app/Android before they reach us.
+        val clippedAtWindow:Boolean=false,
     ) {
         val kind:Role = run {
             val klass=role.substringAfterLast('.').lowercase(Locale.ROOT)
             when {
-                isDialogClass(role) -> Role.DIALOG
+                opaqueSurface(role,id) -> Role.DIALOG
                 edit && labels.any { normalized(it)=="search" } -> Role.SEARCH_FIELD
                 edit -> Role.OTHER_FIELD
-                checked!=null || klass in setOf("switch","togglebutton","checkbox","radiobutton") -> Role.TOGGLE
-                klass in setOf("spinner","autocompletepopupwindow","dropdownmenu") -> Role.DROPDOWN
+                checked!=null || klass in toggles -> Role.TOGGLE
+                klass in dropdowns -> Role.DROPDOWN
                 klass=="webview" -> Role.WEB_CONTENT
                 forward || backward || collection!=CollectionAxis.NONE ||
-                    klass in setOf("listview","recyclerview","scrollview","horizontalscrollview") -> Role.LIST
+                    klass in listKinds -> Role.LIST
                 heading -> Role.HEADING
-                tap || klass in setOf("button","imagebutton") -> Role.BUTTON
+                tap || (klass=="button" || klass=="imagebutton") -> Role.BUTTON
                 labels.isNotEmpty() -> Role.TEXT
                 else -> Role.OTHER
             }
@@ -112,6 +136,14 @@ internal object AgentScreenPolicy {
         val editable:Boolean,val scrollable:Boolean,val selected:Boolean,val source:Source,
         val visibleText:String?,val description:String?,val parentId:ElementId?=null,
         val collectionRow:Int?=null,val collectionColumn:Int?=null)
+    enum class ScreenRole { UNKNOWN, HOME, SEARCH, SEARCH_RESULTS, CHANNEL, MEDIA_PLAYER, PROFILE,
+        LIST, DETAILS, SETTINGS, MAP, CAMERA, GALLERY, DIALOG, LOADING, ERROR }
+    enum class Basis { OPAQUE, ANNOUNCED_PROGRESS, OWNED_LANDMARK, STRUCTURAL_COMPANION, ORDERED_COLLECTION,
+        SEARCH_EDITOR, SELECTED_TAB, TRANSPORT, RETRY_CONTROL, AMBIGUOUS, RESTRICTED }
+    enum class Confidence { NONE, STRUCTURAL, CORROBORATED, DIRECT }
+    data class Scene(val role:ScreenRole, val confidence:Confidence, val evidence:Set<Basis>)
+    enum class Change { STALE, PACKAGE, WINDOW, DISPLAY, DIALOG, KEYBOARD, LOADING, LIST, GEOMETRY, STATE, CONTENT, STABLE }
+
     class Page(val pkg: String, val window: Int, val frame: Box, nodes: List<Node>, val time: Long,
                val context:WindowContext=WindowContext()) {
         // The source list and Android-derived label buffers belong to the scan.
@@ -125,6 +157,7 @@ internal object AgentScreenPolicy {
         // ancestor, not merely the immediate parent, by bounded path segments.
         private val withheld=this.nodes.filter(Node::unsafe).mapTo(mutableSetOf(),Node::path)
         fun hiddenByAncestor(n:Node):Boolean {
+            if(withheld.isEmpty())return false
             var path=n.path
             while('/' in path){
                 path=path.substringBeforeLast('/')
@@ -143,13 +176,45 @@ internal object AgentScreenPolicy {
         // A local loop brake only. Access requires full equality and a fresh handle.
         val layoutFingerprint:Int get()=((31*window+frame.hashCode())*31+context.hashCode())*31+nodes.hashCode()
         fun element(id:ElementId):Element? {
-            if(id.revision!=revision)return null
-            val n=nodes.getOrNull(id.index)?.takeIf(::readable) ?: return null
+            if(id.revision!=revision || !allowedPackage(pkg) || context.multiWindow)return null
+            val n=nodes.getOrNull(id.index)?.takeIf{readable(it) && it.box.overlaps(frame) &&
+                context.keyboard?.overlaps(it.box)!=true} ?: return null
             return Element(id,pkg,window,n.kind,n.labels,n.id,n.box,true,n.enabled,n.tap,n.edit,n.scrollable,
                 n.selected,Source.ANDROID_ACCESSIBILITY_TREE,n.visibleText,n.description,
                 n.path.substringBeforeLast('/',"").let { byPath[it] }?.takeIf { !nodes[it].unsafe }?.let { ElementId(revision,it) },
                 n.row,n.column)
         }
+        /** All evidence is local and enum-only; never returns an utterance, private label,
+         * unknown resource name or coordinates. Classification is NOT an execution receipt. */
+        val scene:Scene by lazy { classify(this) }
+
+        /** Describe why an observation became unusable. Even STABLE is not a new action
+         * handle. It requires a distinct, ordered snapshot; actions must independently rebind. */
+        fun changeSince(previous:Page):Change {
+            if(this===previous || revision<=previous.revision || time<previous.time)return Change.STALE
+            if(pkg!=previous.pkg)return Change.PACKAGE
+            if(window!=previous.window || context.multiWindow!=previous.context.multiWindow)return Change.WINDOW
+            if(frame!=previous.frame || context.rotation!=previous.context.rotation ||
+                context.screenWidth!=previous.context.screenWidth || context.screenHeight!=previous.context.screenHeight)return Change.DISPLAY
+            if(dialogVisible!=previous.dialogVisible)return Change.DIALOG
+            if(context.keyboard!=previous.context.keyboard)return Change.KEYBOARD
+            if(loading!=previous.loading)return Change.LOADING
+            if(nodes==previous.nodes)return Change.STABLE
+            fun listMarker(n:Node)=n.row!=null || n.column!=null || n.collection!=CollectionAxis.NONE
+            if(nodes.filter(::listMarker)!=previous.nodes.filter(::listMarker))return Change.LIST
+            val old=previous.byPath
+            if(nodes.size==previous.nodes.size && nodes.all{it.path in old}){
+                if(nodes.any{val oldNode=previous.nodes.getValueAt(old,it.path)
+                    it.box!=oldNode.box || it.clippedAtWindow!=oldNode.clippedAtWindow})return Change.GEOMETRY
+                if(nodes.any{val n=previous.nodes.getValueAt(old,it.path)
+                    it.selected!=n.selected || it.checked!=n.checked || it.enabled!=n.enabled ||
+                    it.tap!=n.tap || it.forward!=n.forward || it.backward!=n.backward})return Change.STATE
+            }
+            return Change.CONTENT
+        }
+        private fun List<Node>.getValueAt(paths:Map<String,Int>,path:String)=this[paths.getValue(path)]
+        val loading=nodes.any {readable(it) && it.enabled && it.role=="android.widget.ProgressBar" &&
+            it.announcesLoading && it.box.overlaps(frame)}
         // Static vocabulary only. No labels, package names, IDs, input values or pixels.
         fun compactSummary():String {
             if(dialogVisible)return "dialog present · manual review"
@@ -157,13 +222,15 @@ internal object AgentScreenPolicy {
             return orientation.name.lowercase(Locale.ROOT)+
                 (if(context.multiWindow)" · other window present" else "")+(if(context.keyboardVisible)" · keyboard shown" else "")+
                 (if(nodes.any{ readable(it) && it.enabled && it.role=="android.widget.ProgressBar" && it.announcesLoading })" · loading indicator" else "")+
-                Role.entries.mapNotNull{r->counts[r]?.let{" · "+r.name.lowercase(Locale.ROOT)+" "+it}}.joinToString("")
+                Role.entries.mapNotNull{r->counts[r]?.let{" · "+r.name.lowercase(Locale.ROOT)+" "+it}}.joinToString("")+
+                (if(scene.confidence in setOf(Confidence.CORROBORATED,Confidence.DIRECT))
+                    " · screen: "+scene.role.name.lowercase(Locale.ROOT).replace('_',' ') else "")
         }
         val labels:Set<String> = java.util.Collections.unmodifiableSet(this.nodes.filter(::readable).flatMap { it.labels }.map(::normalized).toSet())
         fun findText(text: String) = clean(text) == text && normalized(text) in labels
 
         private val candidates: List<Target> = buildList {
-            if(dialogVisible)return@buildList
+            if(dialogVisible || loading)return@buildList
             this@Page.nodes.forEachIndexed { index, node ->
                 if (!readable(node) || !node.enabled || context.keyboard?.overlaps(node.box)==true) return@forEachIndexed
                 if (node.edit) {
@@ -218,11 +285,136 @@ internal object AgentScreenPolicy {
             return accepted(matching { val path=nodes[it.index].path; path==row.path || path.startsWith(row.path+"/") })
         }
 
+        /** A relationship has meaning only on this observation. Resolve a unique
+         * selected item and its explicit collection neighbour. Return a read-only ID,
+         * not an action index or a coordinate fallback. Never use raw text ordering. */
+        fun neighbourOfSelection(axis:CollectionAxis,delta:Int):ElementId? {
+            if(axis !in setOf(CollectionAxis.HORIZONTAL,CollectionAxis.VERTICAL) || delta !in setOf(-1,1) ||
+                !allowedPackage(pkg) || loading || dialogVisible || context.multiWindow || context.keyboardVisible ||
+                nodes.any{it.edit || it.kind==Role.WEB_CONTENT} || nodes.map{it.path}.toSet().size!=nodes.size)return null
+            fun contains(a:Box,b:Box)=b.left>=a.left && b.top>=a.top && b.right<=a.right && b.bottom<=a.bottom &&
+                b.left<b.right && b.top<b.bottom
+            fun parentCollection(n:Node):Node? {
+                var path=n.path
+                while('/' in path){
+                    path=path.substringBeforeLast('/')
+                    val ancestor=byPath[path]?.let{nodes[it]} ?: continue
+                    if(ancestor.collection!=CollectionAxis.NONE)return ancestor
+                    if(ancestor.row!=null || ancestor.column!=null)return null
+                }
+                return null
+            }
+            fun ordinal(n:Node)=if(axis==CollectionAxis.VERTICAL)n.row else n.column
+            val anchor=nodes.singleOrNull{it.selected && ordinal(it)!=null} ?: return null
+            val container=parentCollection(anchor) ?: return null
+            if(container.collection!=axis || !readable(container) || !container.enabled)return null
+            val index=ordinal(anchor) ?: return null
+            val peers=nodes.filter{(it.row!=null || it.column!=null) && parentCollection(it)===container}
+            if(!peers.all{if(axis==CollectionAxis.VERTICAL)(it.column?:0)==0 else (it.row?:0)==0})return null
+            if(peers.singleOrNull{ordinal(it)==index}!==anchor)return null
+            val target=peers.singleOrNull{ordinal(it)==index+delta} ?: return null
+            fun eligible(n:Node):Boolean {
+                if(!readable(n) || !n.enabled || !n.tap || n.clippedAtWindow || !contains(frame,n.box) || !contains(container.box,n.box) ||
+                    nodes.any{it.path.startsWith(n.path+"/") && (it.unsafe || it.tap || it.edit)})return false
+                if(axis==CollectionAxis.HORIZONTAL && !(n.appOwnedId && words(n.id).endsWith(" tab") ||
+                    n.role=="android.app.ActionBar\$Tab" || n.role=="android.widget.TabWidget\$TabView"))return false
+                return true
+            }
+            if(!eligible(anchor) || !eligible(target) || peers.any{it!==anchor && it!==target &&
+                (it.box.overlaps(anchor.box) || it.box.overlaps(target.box))})return null
+            val a=anchor.box;val b=target.box
+            if(a.overlaps(b))return null
+            if(axis==CollectionAxis.VERTICAL) {
+                if(maxOf(a.left,b.left)>=minOf(a.right,b.right) || (if(delta>0)b.top<a.bottom else b.bottom>a.top))return null
+            } else if(maxOf(a.top,b.top)>=minOf(a.bottom,b.bottom))return null // logical tab order also permits RTL
+            return byPath[target.path]?.let { ElementId(revision,it) }
+        }
+
+        /** Ordinal among *fully reported visible rows*, not among all search results.
+         * Supports scrolled native indexed lists; for unindexed custom row layouts, only a
+         * known list widget and app-owned, directly parented row semantics are sufficient.
+         * Geometry establishes order but never the identity or existence of a row.
+         * Returns an observation-local Guide ID only. The executor never consumes it. */
+        fun visibleRow(position:Int,video:Boolean):ElementId? {
+            if(position !in 0..9 || !allowedPackage(pkg) || dialogVisible || loading || context.multiWindow ||
+                context.keyboardVisible || nodes.size !in 2..220 ||
+                nodes.any{it.kind==Role.WEB_CONTENT || it.kind==Role.OTHER_FIELD} ||
+                byPath.size!=nodes.size)return null
+            val resultNames=setOf("results","search results","result list","results list","search results list","खोज परिणाम","खोज के नतीजे")
+            val videoNames=setOf("video results","videos","video list","channel videos","वीडियो","वीडियो परिणाम")
+            val wanted=if(video)videoNames else resultNames
+            val opposite=if(video)resultNames else videoNames
+            val widgets=setOf("android.widget.ListView","androidx.recyclerview.widget.RecyclerView")
+            fun inside(a:Box,b:Box)=a.left<=b.left && a.right>=b.right && a.top<=b.top && a.bottom>=b.bottom &&
+                b.right>b.left && b.bottom>b.top
+            fun metadata(n:Node)=n.labels.map(::words)+listOfNotNull(words(n.id).takeIf{n.appOwnedId && n.id.isNotBlank()})
+            val list=nodes.singleOrNull{n->
+                n.kind==Role.LIST && n.collection !in setOf(CollectionAxis.GRID,CollectionAxis.HORIZONTAL) &&
+                (n.collection==CollectionAxis.VERTICAL || n.scrollable && n.role in widgets) &&
+                readable(n) && n.enabled && !n.tap && !n.clippedAtWindow && inside(frame,n.box) &&
+                metadata(n).let{names->names.any(wanted::contains) && names.none(opposite::contains)}
+            } ?: return null
+
+            fun under(n:Node)=n.path.startsWith(list.path+"/")
+            val subtree=nodes.filter(::under)
+            if(subtree.isEmpty() || subtree.any{!readable(it) || it.edit || it.kind==Role.WEB_CONTENT ||
+                    it.collection!=CollectionAxis.NONE || it.scrollable})return null
+            val indexed=subtree.filter{it.row!=null || it.column!=null}
+            val rowIds=if(video)setOf("video item","video renderer","video row","video card","compact video renderer")
+                else setOf("result item","result row","search result item","search result row","search result","result card")
+            fun rowLike(n:Node)=n.appOwnedId && words(n.id) in rowIds && n.tap
+            val candidates=if(indexed.isNotEmpty()){
+                if(indexed.any{it.row==null || (it.column?:0)!=0} ||
+                    indexed.map{it.row}.distinct().size!=indexed.size ||
+                    indexed.any{n->indexed.any{it!==n && n.path.startsWith(it.path+"/")}} ||
+                    subtree.any{n->rowLike(n) && n !in indexed && indexed.none{n.path.startsWith(it.path+"/")}})return null
+                indexed
+            } else {
+                if(list.role !in widgets)return null
+                // Unknown row classes or non-row direct children make an inferred ordering
+                // incomplete. Do not treat a clickable toolbar or an unlabeled card as a video.
+                val direct=subtree.filter {it.path.substringBeforeLast('/',"")==list.path}
+                if(direct.isEmpty() || direct.any{!rowLike(it)})return null
+                direct
+            }
+            // An unassigned sibling could be an omitted row or a floating control.
+            // Permit anonymous hierarchy wrappers around indexed entries, not other content.
+            if(subtree.any{n->candidates.none{c->n===c || n.path.startsWith(c.path+"/") || c.path.startsWith(n.path+"/")}})return null
+            fun linked(r:Node):Boolean {
+                var path=r.path.substringBeforeLast('/',"")
+                while(path!=list.path){
+                    val i=byPath[path] ?: return false
+                    val wrapper=nodes[i]
+                    if(path.isEmpty() || wrapper.tap || wrapper.edit || wrapper.collection!=CollectionAxis.NONE ||
+                        wrapper.row!=null || wrapper.column!=null || !inside(wrapper.box,r.box))return false
+                    path=path.substringBeforeLast('/',"")
+                }
+                return true
+            }
+            if(candidates.any{n->!n.enabled || !n.tap || n.edit || !linked(n) ||
+                subtree.any{it.path.startsWith(n.path+"/") && (it.tap || it.edit)}})return null
+            // Require geometric agreement even for explicit Android row indices. Rows may be
+            // partially visible at the beginning/end of a list, but never skipped internally.
+            val ordered=candidates.sortedBy{it.box.top}
+            if(ordered.zipWithNext().any{(a,b)->a.box.bottom>b.box.top ||
+                    (a.row!=null && b.row!=a.row+1)})return null
+            val left=ordered.maxOf{it.box.left};val right=ordered.minOf{it.box.right}
+            if(right-left<=0 || (right-left).toLong()*2<ordered.maxOf{it.box.right-it.box.left}.toLong())return null
+            val eligible=ordered.indices.filter{i->
+                val r=ordered[i];!r.clippedAtWindow && inside(frame,r.box) && inside(list.box,r.box)
+            }
+            if(eligible.isEmpty() || eligible.zipWithNext().any{(a,b)->b!=a+1})return null
+            val hit=ordered.getOrNull(eligible.getOrNull(position) ?: return null) ?: return null
+            if(nodes.any{n->n!==list && !under(n) && !list.path.startsWith(n.path+"/") &&
+                (n.tap || n.edit || n.scrollable || n.unsafe) && n.box.overlaps(hit.box)})return null
+            return byPath[hit.path]?.let{ElementId(revision,it)}
+        }
+
         /** Read-only structural grounding, not a target or executable action. The tree
          * must expose a single matching vertical collection with explicit indices from
          * zero. Clipped/recycled or nested rows and conflicting list kinds fail closed. */
         fun indexedRow(position:Int,video:Boolean,guideOnly:Boolean=true):Node? {
-            if(position !in 0..1 || dialogVisible || context.multiWindow || context.keyboardVisible)return null
+            if(position !in 0..1 || dialogVisible || loading || context.multiWindow || context.keyboardVisible)return null
             val resultNames=if(guideOnly)setOf("results","search results","खोज परिणाम","खोज के नतीजे") else setOf("results","search results")
             val videoNames=if(guideOnly)setOf("video results","videos","वीडियो","वीडियो परिणाम") else setOf("video results","videos")
             val want=if(video)videoNames else resultNames
@@ -241,12 +433,117 @@ internal object AgentScreenPolicy {
                 // Duplicate/malformed/accessibility-hidden candidates remain ambiguity, not
                 // invisible competition to the first readable one.
                 val n=entries.singleOrNull { it.row==index } ?: return null
-                n.takeIf { readable(it) && it.enabled && (it.column?:0)==0 && inside(container.box,it.box) &&
+                n.takeIf { readable(it) && it.enabled && !it.clippedAtWindow && (it.column?:0)==0 && inside(container.box,it.box) &&
                     nodes.none { child -> child.path.startsWith(n.path+"/") && (child.unsafe || child.edit) } } ?: return null
             }
             if(rows.zipWithNext().any{(first,second)->first.box.bottom>second.box.top})return null
-            return rows.last()
+            val hit=rows.last()
+            if(entries.any{it!==hit && it.box.overlaps(hit.box)})return null
+            return hit
         }
+    }
+
+    /** Classify the current public surface by relationships, never by package alone or a
+     * word in arbitrary screen text. One card's nested player/buttons cannot classify its list.
+     * A semantic fallback requires an indexed collection, not guessed reading order. */
+    private fun classify(p:Page):Scene {
+        fun scene(r:ScreenRole,c:Confidence,vararg b:Basis)=Scene(r,c,b.toSet())
+        fun unknown(vararg b:Basis)=scene(ScreenRole.UNKNOWN,Confidence.NONE,*b)
+        if(!allowedPackage(p.pkg) || p.window<0 || p.context.multiWindow ||
+            p.frame.right<=p.frame.left || p.frame.bottom<=p.frame.top)return unknown(Basis.RESTRICTED)
+        if(p.dialogVisible)return scene(ScreenRole.DIALOG,Confidence.DIRECT,Basis.OPAQUE)
+        if(p.nodes.size !in 1..220 || p.nodes.any{it.kind==Role.OTHER_FIELD || it.kind==Role.WEB_CONTENT ||
+                (!it.edit && isGuideField(it.role,it.id,0))} || p.nodes.map{it.path}.toSet().size!=p.nodes.size)
+            return unknown(Basis.RESTRICTED)
+        if(p.loading)return scene(ScreenRole.LOADING,Confidence.DIRECT,Basis.ANNOUNCED_PROGRESS)
+        val visible=p.nodes.filter{p.readable(it) && it.enabled && it.box.overlaps(p.frame) &&
+            p.context.keyboard?.overlaps(it.box)!=true}
+        val rows=p.nodes.filter{it.row!=null || it.column!=null}.map{it.path}.toSet()
+        fun embedded(n:Node):Boolean {
+            var path=n.path
+            while(true){if(path in rows)return true;if('/' !in path)return false;path=path.substringBeforeLast('/')}
+        }
+        val surface=visible.filterNot(::embedded)
+        fun contained(a:Box,b:Box)=a.left<=b.left && a.right>=b.right && a.top<=b.top && a.bottom>=b.bottom &&
+            b.left<b.right && b.top<b.bottom
+        fun indexed(n:Node)=n.collection!=CollectionAxis.NONE && visible.any { it.path.startsWith(n.path+"/") &&
+            it.row!=null && !it.edit && contained(n.box,it.box) && contained(p.frame,it.box) }
+        val lists=surface.filter{it.kind==Role.LIST && indexed(it)}
+        val owned=surface.filter{it.appOwnedId && it.id.isNotEmpty()}
+        // All fine-grained page kinds require an owned landmark or a search editor.
+        // Skip building landmark maps/sets for unfamiliar read-only catalogs with neither.
+        if(owned.isEmpty() && surface.none{it.kind==Role.SEARCH_FIELD})
+            return if(lists.size==1)scene(ScreenRole.LIST,Confidence.STRUCTURAL,Basis.ORDERED_COLLECTION) else unknown()
+        val names=owned.associate{it.path to words(it.id)}
+        fun id(n:Node)=names[n.path].orEmpty()
+        val landmarks=surface.filter{it.path in names}.groupBy(::id)
+        fun named(n:Node,names:Set<String>)=n.labels.isNotEmpty() && n.labels.all{normalized(it) in names}
+        fun key(vararg ids:String)=ids.flatMap { landmarks[it].orEmpty() }
+        fun scope(n:Node)=n.path.substringBeforeLast('/',"")
+        // Only bind independent evidence within the same pane. Anonymous framework layout
+        // wrappers are common; an explicit large owned content container may span wrappers.
+        val byPublicPath=surface.associateBy{it.path}
+        fun peers(a:Node,b:Node):Boolean {
+            if(a.path==b.path || a.box==b.box || a.box.overlaps(b.box) && !contained(a.box,b.box) && !contained(b.box,a.box))return false
+            val parent=scope(a)
+            if(parent==scope(b) && parent.isNotEmpty())return true
+            fun pane(n:Node):String? {
+                var path=scope(n)
+                while(path.isNotEmpty()){
+                    // Collapse only verified transparent Android/Compose wrappers.
+                    // An anonymous path with a missing ancestor or a named secondary
+                    // pane stops the join; full-page overlap alone is never evidence.
+                    val a=byPublicPath[path] ?: return null
+                    if(a.tap || a.edit || a.row!=null || a.column!=null || a.collection!=CollectionAxis.NONE ||
+                        !contained(a.box,n.box))return null
+                    if(id(a) in setOf("main content","screen content","page content","content pane"))return a.path
+                    if(a.id.isNotEmpty() || a.labels.isNotEmpty() || a.kind!=Role.OTHER ||
+                        a.role !in transparentClasses)return null
+                    path=scope(a)
+                }
+                return null
+            }
+            val paneA=pane(a) ?: return false
+            return paneA==pane(b)
+        }
+        val candidates=mutableMapOf<ScreenRole,Scene>()
+        fun mark(role:ScreenRole,vararg b:Basis){ candidates[role]=scene(role,Confidence.CORROBORATED,*b) }
+        fun pair(role:ScreenRole,anchors:List<Node>,companions:List<Node>,basis:Basis=Basis.STRUCTURAL_COMPANION){
+            val a=anchors.singleOrNull()?:return
+            if(companions.any{peers(a,it)})mark(role,Basis.OWNED_LANDMARK,basis)
+        }
+        val editors=surface.filter{it.kind==Role.SEARCH_FIELD}
+        val searchResults=lists.filter{id(it) in setOf("search results","results list","search result list") ||
+            named(it,setOf("search results","results","खोज परिणाम","खोज के नतीजे"))}
+        if(searchResults.size==1 && (editors+key("search header","query header","search query header")).any{peers(it,searchResults.single())})
+            mark(ScreenRole.SEARCH_RESULTS,Basis.ORDERED_COLLECTION,Basis.SEARCH_EDITOR)
+        else if(editors.size==1 && key("search toolbar","search back","search cancel","search button").any{peers(it,editors.single())})
+            mark(ScreenRole.SEARCH,Basis.SEARCH_EDITOR,Basis.OWNED_LANDMARK)
+
+        val tabs=surface.filter{n->n.tap && n.selected && (id(n).endsWith(" tab") ||
+            n.role=="android.app.ActionBar\$Tab" || n.role=="android.widget.TabWidget\$TabView")}
+        pair(ScreenRole.HOME,key("home header","home feed","home content"),tabs.filter{named(it,setOf("home","होम"))},Basis.SELECTED_TAB)
+        pair(ScreenRole.CHANNEL,key("channel header","channel title","channel name"),
+            surface.filter{it.tap && named(it,setOf("videos","वीडियो")) && id(it) in setOf("videos tab","channel videos tab")})
+        pair(ScreenRole.MEDIA_PLAYER,key("player seek bar","playback seek bar","player timeline","playback progress")
+            .filter{it.role=="android.widget.SeekBar" || it.role=="android.widget.ProgressBar"},
+            surface.filter{it.tap && ((id(it) in setOf("play","play button","player play") &&
+                named(it,setOf("play","प्ले"))) || (id(it) in setOf("pause","pause button","player pause") &&
+                named(it,setOf("pause","पॉज़","पॉज"))))},Basis.TRANSPORT)
+        pair(ScreenRole.PROFILE,key("profile header","profile title"),tabs.filter{named(it,setOf("profile","प्रोफ़ाइल","प्रोफाइल"))},Basis.SELECTED_TAB)
+        pair(ScreenRole.DETAILS,key("details header","details title"),key("details body","detail content","details content"))
+        pair(ScreenRole.SETTINGS,key("settings header","settings title"),surface.filter{it.kind==Role.TOGGLE})
+        pair(ScreenRole.MAP,key("map canvas","map viewport","map view"),key("map compass","map zoom in","map zoom out").filter{it.tap})
+        pair(ScreenRole.CAMERA,key("camera preview","preview surface"),key("shutter","shutter button","camera shutter").filter{it.tap})
+        pair(ScreenRole.GALLERY,key("gallery header","albums header","photos header"),lists.filter{it.collection==CollectionAxis.GRID},Basis.ORDERED_COLLECTION)
+        pair(ScreenRole.ERROR,key("error status","error message","network error","error title").filter{
+            named(it,setOf("something went wrong","couldn’t load","couldn't load","can't load","no connection",
+                "no internet connection","connection error","offline","लोड नहीं हो सका","कोई कनेक्शन नहीं"))},
+            key("retry","retry button","button retry").filter{it.tap && named(it,setOf("retry","try again","फिर कोशिश करें"))},Basis.RETRY_CONTROL)
+        if(candidates.size>1)return unknown(Basis.AMBIGUOUS)
+        if(candidates.size==1)return candidates.values.single()
+        if(lists.size==1)return scene(ScreenRole.LIST,Confidence.STRUCTURAL,Basis.ORDERED_COLLECTION)
+        return unknown()
     }
 
     fun authorized(before: Page, current: Page, index: Int, verb: String, text: String): Boolean {
@@ -258,7 +555,10 @@ internal object AgentScreenPolicy {
     }
 
     fun verified(before: Page, after: Page, index: Int, verb: String, text: String): Boolean {
-        if (!authorized(before,before,index,verb,text) || after.pkg!=before.pkg ||
+        if (!authorized(before,before,index,verb,text) || after.pkg!=before.pkg || after.window!=before.window ||
+            after.context.multiWindow || after.context.rotation!=before.context.rotation ||
+            after.context.screenWidth!=before.context.screenWidth || after.context.screenHeight!=before.context.screenHeight ||
+            after.dialogVisible || after.loading || after.nodes.any{it.kind==Role.WEB_CONTENT || it.kind==Role.OTHER_FIELD} ||
             after.time <= before.time || after.nodes==before.nodes) return false
         val target = before.targets[index]
         val node = before.nodes[target.index]
@@ -328,14 +628,62 @@ internal class AgentReadWait(initial:AgentScreenPolicy.Page, private val step:Ag
             fresh.pkg!=pkg || fresh.window!=window || fresh.frame!=frame || fresh.context!=context ||
             !AgentScreenPolicy.allowedPackage(pkg))return close(Result.CLOSED)
         last=fresh.time
+        if(fresh.dialogVisible)return close(Result.CLOSED)
+        if(fresh.loading){previous=null;return Result.WAITING}
         val entry=fresh.resolveLabel(step.verb,step.label)
         if(entry==null){previous=null;return Result.WAITING}
         val prev=previous
         // Require two distinct, temporally separated fresh observations of the same
         // sanitized layout. Do not trust a token, a hash, stale bounds or text alone.
-        if(prev!=null && fresh.time-prev.time in 250L..1800L && prev.nodes==fresh.nodes)
+        if(prev!=null && fresh.time-prev.time in 250L..1800L && fresh.changeSince(prev)==AgentScreenPolicy.Change.STABLE)
             return close(Result.FOUND)
         previous=fresh
         return Result.WAITING
+    }
+}
+
+/** Metadata-first, bounded, synchronous native-node walker. Do not ask Android for
+ * text, descriptions, hints, or state strings from the gate callback. If a late
+ * sibling is private or a visible dialog, no earlier sibling gets projected either.
+ * Stored handles never leave this scan. No background observation or reusable lease. */
+internal object AgentSafeTraversal {
+    enum class Gate { ALLOW, PRIVATE, OPAQUE_DIALOG }
+    /** Metadata gate for the narrow, signer-pinned public-query equality receipt.
+     * This only certifies that preflight may continue, not that any text may be read:
+     * callers still require a live, scoped window, a complete scan and an exact header. */
+    fun searchReceiptGate(pkg:String,window:Int,owner:String?,actualWindow:Int,resource:String,klass:String,
+                          privateNode:Boolean,inputType:Int,editable:Boolean,knownOwner:(String,String)->Boolean,
+                          publicHeader:(String)->Boolean):Gate {
+        val id=resource.substringAfterLast('/')
+        return if(owner!=pkg || actualWindow!=window || privateNode || WindowInput.privateVariation(inputType) ||
+            WindowInput.privateIdentifier(id) || !knownOwner(resource,pkg) ||
+            AgentScreenPolicy.sensitive(resource) || AgentScreenPolicy.opaqueSurface(klass,resource) ||
+            "suggestion" in id || ((editable || isGuideField(klass,id,inputType)) &&
+              !(resource.startsWith("$pkg:id/") && publicHeader(id))))Gate.PRIVATE else Gate.ALLOW
+    }
+    fun <N:Any> scan(root:N, valid:()->Boolean, gate:(N)->Gate, count:(N)->Int,
+                     child:(N,Int)->N?, opaque:(N)->Unit, project:(N,String)->Boolean):Boolean {
+        val ordered=ArrayList<Pair<N,String>>()
+        var modal:N?=null
+        fun visit(n:N,path:String,depth:Int):Boolean {
+            if(!valid() || depth>22 || ordered.size>=220)return false
+            when(gate(n)){
+                Gate.PRIVATE -> return false
+                Gate.OPAQUE_DIALOG -> {modal=n;return true}
+                Gate.ALLOW -> ordered.add(n to path)
+            }
+            val size=count(n)
+            if(size !in 0..220)return false
+            for(i in 0 until size) {
+                if(modal!=null)break
+                if(!visit(child(n,i) ?: return false,"$path/$i",depth+1))return false
+            }
+            return true
+        }
+        if(!visit(root,"r",0) || !valid())return false
+        val dialog=modal
+        if(dialog!=null){opaque(dialog);return valid()}
+        for((n,path) in ordered)if(!valid() || !project(n,path))return false
+        return valid()
     }
 }

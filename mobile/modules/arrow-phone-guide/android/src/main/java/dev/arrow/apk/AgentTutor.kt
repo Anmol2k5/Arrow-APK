@@ -23,7 +23,7 @@ internal class AgentTutor(
         if(closed || ++polls>50 || page==null || !supported(before) || !supported(page) ||
             now-before.time !in 1L..25_000L || page.time>now || now-page.time>1000L ||
             page.time<=(prev?.time?:before.time) || page.pkg!=before.pkg ||
-            page.window!=before.window || page.frame!=before.frame ||
+            page.window!=before.window || page.frame!=before.frame || !sameDisplay(before.context,page.context) ||
             before.resolveLabel(proposal.step.verb,proposal.step.label)!=proposal.index)
             return finish(Result.CLOSED)
         last=page
@@ -63,7 +63,12 @@ internal class AgentTutor(
 
     companion object {
         fun supported(page:Policy.Page)=Policy.allowedPackage(page.pkg) && !page.context.multiWindow &&
-            page.nodes.none { it.kind==Policy.Role.DIALOG }
+            page.nodes.none { it.kind in setOf(Policy.Role.DIALOG,Policy.Role.OTHER_FIELD,Policy.Role.WEB_CONTENT) }
+
+        // A 180-degree rotation can leave identical frame dimensions. Retire the
+        // old guide/read proof before any correction or new marker on that display.
+        fun sameDisplay(a:Policy.WindowContext,b:Policy.WindowContext)=
+            a.rotation==b.rotation && a.screenWidth==b.screenWidth && a.screenHeight==b.screenHeight
 
         // Never speak labels, app text or queries. The region is derived from geometry.
         fun hint(page:Policy.Page,proposal:AgentPlanner.Proposal):String {
@@ -85,6 +90,7 @@ internal class AgentControlTour(first:Policy.Page, private val start:Long) {
     private val pkg=first.pkg
     private val window=first.window
     private val frame=first.frame
+    private val geometry=first.context
     private var last=-1L
     private var closed=false
     private var samples=0
@@ -103,6 +109,7 @@ internal class AgentControlTour(first:Policy.Page, private val start:Long) {
     fun read(p:Policy.Page?,now:Long):View? {
         if(closed || ++samples>90 || now-start !in 0L until 45_000L || p==null ||
             p.pkg!=pkg || p.window!=window || p.frame!=frame || !AgentTutor.supported(p) ||
+            !AgentTutor.sameDisplay(geometry,p.context) ||
             p.time<start-500 || p.time<last || now-p.time !in 0L..500L){
             stop();return null
         }
@@ -110,7 +117,7 @@ internal class AgentControlTour(first:Policy.Page, private val start:Long) {
         return View(p.targets.mapIndexedNotNull { targetIndex,t ->
             val n=p.nodes.getOrNull(t.index) ?: return@mapIndexedNotNull null
             val v=t.verbs.firstOrNull() ?: return@mapIndexedNotNull null
-            if(n.unsafe || !n.enabled || !Policy.permittedLabel(t.label) ||
+            if(n.unsafe || !n.enabled || n.clippedAtWindow || !Policy.permittedLabel(t.label) ||
                 (n.edit && n.value!="") || p.context.keyboard?.overlaps(n.box)==true ||
                 n.box.left<frame.left || n.box.top<frame.top || n.box.right>frame.right ||
                 n.box.bottom>frame.bottom || n.box.right<=n.box.left || n.box.bottom<=n.box.top ||

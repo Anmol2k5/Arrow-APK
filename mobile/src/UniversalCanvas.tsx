@@ -114,16 +114,16 @@ export function UniversalCanvas({request,active,close,localScene}:{request:strin
     narration.stop();narrator.current?.stop();setSpokenTokens(null);setSpokenStep(-1);setTeaching(false);setPlaying(false);
   }
   function stop(){
-    setPartChoice(null);
+    ++epoch.current;setPartChoice(null);
     bootLibrary.current=null;++ioCancel.current;assets?.cancel?.();void pip?.stop().catch(()=>{});pause();disableUniversalAI();closeAI();setImported(null);setVoiceKey(++voiceReset.current);
-    setNotice('Stopped. Your model is unchanged.');
+    setNotice('Stopped pending work. Completed model edits are kept.');
   }
   const fg=useSketchForeground(active,()=>{
     bootLibrary.current=null;++epoch.current;setPartChoice(null);pause();setVoiceKey(++voiceReset.current);
     // An explicit sign-in picker can background the app; its own scoped
     // provider session handles consent/cancellation. Nothing may auto-render on return.
   });
-  useIslandActivity(fg.ready&&teaching?'teaching':fg.ready&&playing&&!reduceMotion?'drawing':null,stop);
+  useIslandActivity(fg.ready&&teaching?'teaching':fg.ready&&playing&&!reduceMotion?'drawing':null,stop,undefined,undefined,active);
   useEffect(()=>{
     mounted.current=true;
     const sub=AccessibilityInfo.addEventListener('reduceMotionChanged',setReduceMotion);

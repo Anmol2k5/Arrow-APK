@@ -59,6 +59,33 @@ fun main(){
     check(NavigationJourney.requestedName("Morning Study workflow chalao")=="Morning Study")
     check(NavigationJourney.requestedName("run My Study")=="My Study")
     check(NavigationJourney.requestedName("run Unknown Code")==null)
+    check(NavigationJourney.requestedName("सुबह संगीत वर्कफ़्लो चलाओ")=="सुबह संगीत")
+    check(NavigationJourney.requestedName("दैनिक पढ़ाई वर्कफ्लो चलाओ")=="दैनिक पढ़ाई")
+    check(VerifiedRoute.nameKey("दैनिक पढ़ाई")==VerifiedRoute.nameKey("Daily Study"))
+    check(VerifiedRoute.nameKey("Morning Music")==VerifiedRoute.nameKey("सुबह संगीत"))
+    check(VerifiedRoute.nameKey("सुबह Bob")==null && VerifiedRoute.nameKey("Morning संगीत")==null)
+    val sample=listOf(VerifiedRoute.Entry("AL",100,"Morning Music"),VerifiedRoute.Entry("VL",110))
+    check(VerifiedRoute.rename(sample,"VL","सुबह संगीत")==null)
+    check(VerifiedRoute.rename(sample,"AL","सुबह संगीत")?.first()?.name=="सुबह संगीत")
+    val hira=VerifiedRoute.Entry("AL",110,"सुबह संगीत");check(VerifiedRoute.read(listOf(hira.record()),150,true)==listOf(hira))
+    check(NavigationJourney.requestedName("सुबह संगीत फिर भेजो वर्कफ्लो चलाओ")==null)
+
+    val repaired=VerifiedRoute.repair(sample,"AL","VL")!!
+    check(repaired==listOf(VerifiedRoute.Entry("AL",100),VerifiedRoute.Entry("VL",110,"Morning Music")))
+    check(VerifiedRoute.repair(sample,"AL","AL")==null && VerifiedRoute.repair(sample,"AL","VLX")==null)
+    fun denied(shape:String)=VerifiedRoute.repair(listOf(sample[0],VerifiedRoute.Entry(shape,1)),"AL",shape)==null
+    check(denied("AA") && denied("QF") && denied("FVL") && denied("1V"))
+    check(VerifiedRoute.repair(repaired,"AL","VL")==null)
+    check(VerifiedRoute.repair(sample+VerifiedRoute.Entry("VA",150,"सुबह संगीत"),"AL","VL")==null)
+    check(VerifiedRoute.repair(listOf(sample[0],sample[1].copy(name="Daily Study")),"AL","VL")==null)
+    fun repairReview()=VerifiedRoute.RepairReview.prepare("version:tabs",sample,"AL","VL",2,10)!!
+    val ticket=repairReview();check(ticket.consume("version:tabs",sample,2,11)==repaired)
+    check(ticket.consume("version:tabs",sample,2,12)==null)
+    for(i in 0..4){
+        val old=repairReview();check(old.consume(if(i==0)"other:tabs" else "version:tabs",
+            if(i==1)repaired else sample,if(i==2)3 else 2,when(i){3->9;4->30010;else->11})==null)
+        check(old.consume("version:tabs",sample,2,12)==null)
+    }
     val source=NavigationJourney.Source("Morning Music","AL","enrollment")
     check(NavigationJourney.start(goals,s,5,source)!=null && NavigationJourney.start(goals,s,5,source.copy(shape="AV"))==null)
     check(VerifiedRoute.tabOrder("QF")==null && VerifiedRoute.tabOrder("AL")==goals)

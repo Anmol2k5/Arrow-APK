@@ -1,5 +1,5 @@
 import { HandsFree } from './HandsFree';
-import { useIslandActivity } from './ActivityIsland';
+import { useAssistantStopParticipant, useIslandActivity } from './ActivityIsland';
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { requireOptionalNativeModule } from 'expo';
 import {
@@ -136,8 +136,9 @@ export function AssistantChat({ active, attachmentScope = false, externalDraft, 
 
   const [outcome,setOutcome]=useState<'stopped'|'failed'|'done'|null>(null);
   useEffect(()=>{if(!active)setOutcome(null);},[active]);
+  useAssistantStopParticipant(active,()=>stop());
   useIslandActivity(!active?null:working?(entries.at(-1)?.content?'replying':'waiting'):outcome,
-    working?()=>stop():undefined);
+    working?()=>stop():undefined,undefined,undefined,false);
 
   function stop(text = 'Reply stopped.') {
     const request = operation.current;

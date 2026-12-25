@@ -42,7 +42,7 @@ export function UniversalAIRequest({active,initial,source,selectedId,budget,acce
     if(login.current)return;
     stop();disableUniversalAI();setEnabled(false);
   });
-  useIslandActivity(busy==='Generating your scene…'?'drawing':null,()=>{stop();say('Stopped. Your previous model is unchanged.');});
+  useIslandActivity(busy==='Generating your scene…'?'drawing':null,()=>{stop();disableUniversalAI();setEnabled(false);say('Stopped. Your previous model is unchanged.');},undefined,undefined,active);
   useEffect(()=>{mount.current=true;
     return ()=>{mount.current=false;ticket.current++;locking.current=false;run.current.stop();if(login.current)void plan?.stopScene(login.current).catch(()=>{});login.current=null;};
   },[]);

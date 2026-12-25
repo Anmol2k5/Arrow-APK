@@ -4,6 +4,36 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+/** Per-root-goal ownership shared by provider/local worker turns and Buddy media objectives.
+ * This is not a permission: a reservation never activates a control. The trusted capability
+ * must perform its own Android policy, approval and independent postcondition checks.
+ * Tokens are opaque object identities, not mutable labels, coordinates or matching strings.
+ * Only the currently outstanding identity is retained; a closed task drops it synchronously. */
+internal class NativeGoalGate(private val started:Long,private val runtime:Long,private val limit:Int) {
+    init{require(started>=0 && runtime in 1L..90_000L && limit in 1..24)}
+    private var closed=false
+    private var held:Any?=null
+    private var approved=false
+    var offered:Int=0;private set
+    @Synchronized fun live(now:Long)=!closed && now>=started && now-started < runtime
+    @Synchronized fun available(now:Long)=live(now)&&held==null&&offered<limit
+    @Synchronized fun reserve(token:Any,now:Long):Boolean{
+        if(!available(now))return false
+        held=token;approved=false;offered++;return true
+    }
+    @Synchronized fun confirm(token:Any,now:Long):Boolean{
+        if(!live(now)||held!==token||approved)return false
+        approved=true;return true
+    }
+    @Synchronized fun awaits(token:Any,now:Long,requiresRecordedApproval:Boolean)=
+        live(now)&&held===token&&(!requiresRecordedApproval||approved)
+    @Synchronized fun settle(token:Any,now:Long,requiresRecordedApproval:Boolean):Boolean{
+        if(!awaits(token,now,requiresRecordedApproval))return false
+        held=null;approved=false;return true
+    }
+    @Synchronized fun close(){closed=true;held=null;approved=false}
+}
+
 /**
  * One short-lived, user-authorized conversation. Run turns on a worker, cancel from any thread.
  * Only the device owns executable arguments. The model can select one offered index or abstain.
@@ -35,8 +65,69 @@ internal class AgentBrain(
     data class Receipt(val request: Request, val outcome: Outcome,
         val expected:Postcondition?=null,val evidence:Postcondition?=null)
 
+    /** Native adapters select their own bounds, never provider text, parsed screen labels or JS.
+     * A leg of a hierarchical itinerary has its own policy in addition to the parent deadline.
+     * No increase here can extend a device grant, review, native verification or provider grant. */
+    enum class GoalKind { GENERAL_REVIEW, DESTINATION, NOMINATE }
+    data class Budget(val actions:Int,val observations:Int,val providerCalls:Int,val replan:Int,
+        val consecutiveFailures:Int,val sameScreen:Int,val scrolls:Int,val runtimeMs:Long) {
+        init {
+            require(actions in 1..24 && observations in actions+1..32 && providerCalls in 1..12)
+            require(replan in 0..6 && consecutiveFailures in 0..3 && sameScreen in 1..6 &&
+                scrolls in 0..4 && runtimeMs in 2_000L..90_000L)
+        }
+    }
+    data class Contract(val kind:GoalKind,val budget:Budget) {
+        companion object {
+            // Basic Device implementations retain the closed action set. The named production
+            // adapters below use considerably smaller bounds matched to actual accepted effects.
+            val GENERAL=Contract(GoalKind.GENERAL_REVIEW,Budget(9,10,10,3,2,4,2,90_000))
+            val DESTINATION=Contract(GoalKind.DESTINATION,Budget(3,5,3,2,2,3,1,90_000))
+            val NOMINATE=Contract(GoalKind.NOMINATE,Budget(1,2,1,0,0,1,0,20_000))
+        }
+    }
+    enum class Phase { IDLE, UNDERSTANDING, OBSERVING, PLANNING, WAITING_FOR_USER, EXECUTING, VERIFYING,
+        RECOVERING, COMPLETED, CANCELLED, FAILED, LIMIT }
+    /** Redacted live state: no queries, visible labels, text, window IDs or coordinates. */
+    data class Progress(val taskId:String,val kind:GoalKind,val phase:Phase,val actionAttempts:Int,
+        val actionsVerified:Int,val providerCalls:Int,val remainingActions:Int,val failureCount:Int,
+        val stepCount:Int,val elapsedMs:Long,val nativeApprovals:Int,val nativeDispatches:Int,
+        val promptBytes:Int,val observationMs:Long,val providerMs:Long,val firstProposalMs:Long?)
+    private data class Run(val id:String,val contract:Contract,val start:Long,var phase:Phase=Phase.UNDERSTANDING,
+        val gate:NativeGoalGate=NativeGoalGate(start,contract.budget.runtimeMs,contract.budget.actions),var verified:Int=0,var calls:Int=0,var failures:Int=0,var observations:Int=0,
+        var scrolls:Int=0,var stoppedAt:Long?=null,var pendingRequest:Request?=null,
+        var approvals:Int=0,var dispatches:Int=0,var promptBytes:Int=0,var sampleMs:Long=0,
+        var providerMs:Long=0,var firstProposalMs:Long?=null){
+        val attempts:Int get()=gate.offered
+    }
+    private var trace:Run?=null
+    @Synchronized fun progress():Progress? = trace?.let{
+        Progress(it.id,it.contract.kind,it.phase,it.attempts,it.verified,it.calls,
+            (it.contract.budget.actions-it.attempts).coerceAtLeast(0),it.failures,it.observations,
+            ((it.stoppedAt ?: now())-it.start).coerceAtLeast(0),it.approvals,it.dispatches,it.promptBytes,
+            it.sampleMs,it.providerMs,it.firstProposalMs)
+    }
+    /** Telemetry-only hooks. These observations can neither approve nor trigger an action.
+     * The native UI is the source of approval; the executor is the source of dispatch. */
+    @Synchronized fun nativeApproved(id:String)=trace?.let{
+        val pending=it.pendingRequest
+        if(!stopped && pending!=null && pending.action==id && it.stoppedAt==null && it.phase==Phase.WAITING_FOR_USER &&
+            it.gate.confirm(pending,now())){
+            it.approvals++;it.phase=Phase.EXECUTING;true
+        }else false
+    } ?: false
+    @Synchronized fun nativeDispatched(id:String)=trace?.let{
+        if(!stopped && it.pendingRequest?.action==id && it.stoppedAt==null && it.phase==Phase.EXECUTING && it.gate.live(now())){
+            it.dispatches++;it.phase=Phase.VERIFYING;true
+        }else false
+    } ?: false
+    private inline fun update(run:Run, f:(Run)->Unit) = synchronized(this) {
+        if(!stopped && trace===run && run.stoppedAt==null)f(run)
+    }
+
     enum class Result { COMPLETE, CLARIFY, LIMIT, CANCELLED, REVIEW, UNVERIFIED, BLOCKED, FAILED, BUSY }
     interface Device {
+        fun contract(goal:String):Contract=Contract.GENERAL
         // Local only. Bind goal to the available tools and withhold private or protected data.
         fun observe(session: String, goal: String): Frame?
         // Must revalidate scope, freshness, cancellation and policy atomically before dispatch.
@@ -92,6 +183,12 @@ internal class AgentBrain(
             awaitingModel = false
             lastTool=null
             history.clear()
+            trace?.let {
+                it.gate.close();it.pendingRequest=null
+                // Revocation ends future work; never rewrite an already witnessed outcome as
+                // cancelled/undone. Only the still-running turn receives a Stop tombstone.
+                if(it.stoppedAt==null){it.phase=Phase.CANCELLED;it.stoppedAt=now()}
+            }
         }
         try { device.cancel(session) } finally { model.cancel() }
         return true
@@ -101,6 +198,7 @@ internal class AgentBrain(
 
     fun turn(goal: String): Result {
         val start = now()
+        val run:Run
         synchronized(this) {
             if (stopped || !model.active()) return Result.CANCELLED
             if (running) return Result.BUSY
@@ -112,10 +210,12 @@ internal class AgentBrain(
             }
             lastRetry=null;lastProviderIssue=null;lastTool=null
             turns++
+            run=Run(UUID.randomUUID().toString(),device.contract(goal),start)
+            trace=run
             running = true
         }
-        return try {
-            val result = runTurn(goal, start)
+        val outcome = try {
+            val result = runTurn(goal, run)
             if (stopped || !model.active()) Result.CANCELLED else result
         } catch(e:ProviderException) {
             if(stopped || !model.active())Result.CANCELLED else {
@@ -125,11 +225,31 @@ internal class AgentBrain(
         } catch (_: Exception) {
             if (stopped || !model.active()) Result.CANCELLED else Result.FAILED
         } finally {
-            synchronized(this) { last = now(); running = false }
+            synchronized(this) { last=now() }
+        }
+        // Publish the terminal state and release this worker together, never letting a late
+        // result replace a Stop tombstone (or another turn's statistics).
+        return synchronized(this){
+            val final=if(stopped || !model.active()) Result.CANCELLED else outcome
+            if(trace===run && run.stoppedAt==null){
+                run.stoppedAt=now();run.pendingRequest=null;run.gate.close()
+                run.phase=when(final){
+                    Result.COMPLETE->Phase.COMPLETED
+                    Result.CANCELLED->Phase.CANCELLED
+                    Result.REVIEW,Result.CLARIFY->Phase.WAITING_FOR_USER
+                    Result.LIMIT->Phase.LIMIT
+                    else->Phase.FAILED
+                }
+            }
+            running=false
+            final
         }
     }
 
-    private fun runTurn(goal: String, start: Long): Result {
+    private fun runTurn(goal: String, run:Run): Result {
+        val budget=run.contract.budget
+        val visits=mutableMapOf<String,Int>()
+        var consecutive=0
         val past = synchronized(this) { history.toList() }
         val attempts = JSONArray()
         val seen = mutableSetOf<Triple<String,Tool,String>>()
@@ -137,7 +257,7 @@ internal class AgentBrain(
         var onlyPreDispatch = true
         val refreshed = mutableSetOf<Triple<String,Tool,String>>()
         var proof: Pair<Receipt,String>? = null
-        fun expired() = now()-start !in 0L..90_000L
+        fun expired() = !run.gate.live(now())
         fun complete(evidence: String): Result = synchronized(this) {
             if (stopped || !model.active()) return@synchronized Result.CANCELLED
             if (expired()) return@synchronized Result.LIMIT
@@ -145,15 +265,24 @@ internal class AgentBrain(
             if (history.size > 3) history.removeAt(0)
             Result.COMPLETE
         }
-        repeat(10) { step ->
+        repeat(budget.observations) {
             if (stopped || !model.active()) return Result.CANCELLED
             if (expired()) return Result.LIMIT
-            val frame = device.observe(session, goal) ?: return Result.BLOCKED
+            update(run){it.phase=Phase.OBSERVING;it.observations++}
+            val sampleStart=now()
+            val frame = try { device.observe(session, goal) } finally {
+                update(run){it.sampleMs+=(now()-sampleStart).coerceAtLeast(0)}
+            } ?: return Result.BLOCKED
             if (stopped || !model.active()) return Result.CANCELLED
+            if (expired()) return Result.LIMIT
             val offered = frame.options.toList()
             require(frame.id.length in 1..256 && frame.id.isNotBlank() && frame.fingerprint.isNotBlank())
             if (!safe(frame.app, 64)) return Result.BLOCKED
             if (!observations.add(frame.id)) return Result.UNVERIFIED
+            val visitsHere=(visits[frame.fingerprint] ?: 0)+1
+            if(visitsHere>budget.sameScreen)return Result.LIMIT
+            visits[frame.fingerprint]=visitsHere
+            update(run){it.phase=Phase.PLANNING}
             require(offered.size <= 32 && offered.map { it.key }.distinct().size == offered.size)
             require(offered.all { it.key.isNotBlank() })
             if (offered.any { !safe(it.description, 96) }) return Result.BLOCKED
@@ -208,10 +337,17 @@ internal class AgentBrain(
                 val prompt=modelPrompt()
                 synchronized(this) {
                     if (stopped || !model.active()) return Result.CANCELLED
+                    if(run.calls>=budget.providerCalls)throw ProviderException(ProviderIssue.BUDGET)
+                    run.calls++
+                    run.promptBytes+=prompt.toByteArray(Charsets.UTF_8).size
                     awaitingModel=true
                 }
+                val modelStart=now()
                 val answer = try { model.choose(prompt) }
-                    finally { synchronized(this) { awaitingModel=false } }
+                    finally {
+                        synchronized(this) { awaitingModel=false }
+                        update(run){it.providerMs+=(now()-modelStart).coerceAtLeast(0)}
+                    }
                 if (stopped || !model.active()) return Result.CANCELLED
                 if (expired()) return Result.LIMIT
                 parse(answer, offered.size) ?: throw ProviderException(ProviderIssue.INVALID_REPLY)
@@ -222,7 +358,7 @@ internal class AgentBrain(
                 if (!device.goalMet(goal, latest, frame.id) || expired()) return Result.UNVERIFIED
                 return complete(verified)
             }
-            if (step == 9) return Result.LIMIT
+            if (run.attempts >= budget.actions || run.observations>=budget.observations) return Result.LIMIT
             if (choice-1 !in options) return Result.LIMIT
             val option = offered[choice-1]
             seen.add(signature(option))
@@ -231,14 +367,24 @@ internal class AgentBrain(
             if (expired()) return Result.LIMIT
             synchronized(this) {
                 if (stopped || !model.active()) return Result.CANCELLED
+                if(option.tool==Tool.FORWARD || option.tool==Tool.BACKWARD){
+                    if(run.scrolls>=budget.scrolls)return Result.LIMIT
+                    run.scrolls++
+                }
+                if(!run.gate.reserve(request,now()))return Result.LIMIT
                 actionEverProposed=true
+                run.phase=Phase.WAITING_FOR_USER
+                run.pendingRequest=request
+                if(run.firstProposalMs==null)run.firstProposalMs=(now()-run.start).coerceAtLeast(0)
             }
             val receipt = device.execute(request)
             if (stopped || !model.active()) return Result.CANCELLED
-            if (receipt.request != request) return Result.UNVERIFIED
+            if (expired()) return Result.UNVERIFIED // may already have dispatched; never retry
+            update(run){it.phase=Phase.VERIFYING;it.pendingRequest=null}
+            if (receipt.request != request || !run.gate.settle(request,now(),requiresRecordedApproval=false))return Result.UNVERIFIED
             if(receipt.evidence!=null && (receipt.outcome!=Outcome.VERIFIED || receipt.evidence!=receipt.expected))
                 return Result.UNVERIFIED
-            val progress=ToolProgress(session,request.action,option.tool,receipt.outcome,receipt.expected,receipt.evidence,
+            val progress=ToolProgress(run.id,request.action,option.tool,receipt.outcome,receipt.expected,receipt.evidence,
                 when(receipt.outcome){
                     Outcome.VERIFIED -> Next.OBSERVE
                     Outcome.STALE_OBSERVATION,Outcome.TARGET_NOT_FOUND,Outcome.NO_CHANGE -> Next.REPLAN_FRESH
@@ -259,9 +405,15 @@ internal class AgentBrain(
             if (receipt.outcome !in setOf(Outcome.STALE_OBSERVATION, Outcome.TARGET_NOT_FOUND))
                 onlyPreDispatch = false
             when (receipt.outcome) {
-                Outcome.VERIFIED -> proof = receipt to (option.tool.name + " " + option.description)
+                Outcome.VERIFIED -> {
+                    consecutive=0
+                    update(run){it.verified++}
+                    proof=receipt to (option.tool.name + " " + option.description)
+                }
                 Outcome.STALE_OBSERVATION, Outcome.TARGET_NOT_FOUND, Outcome.NO_CHANGE -> {
-                    if (++failures > 2) return Result.LIMIT
+                    failures++;consecutive++
+                    update(run){it.phase=Phase.RECOVERING;it.failures++}
+                    if(failures>budget.replan || consecutive>budget.consecutiveFailures)return Result.LIMIT
                     lastRetry=Retry(failures,receipt.outcome)
                 }
                 Outcome.CONFIRMATION_REQUIRED -> return Result.REVIEW

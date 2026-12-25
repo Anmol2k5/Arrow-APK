@@ -67,6 +67,25 @@ public final class BuddySceneTest {
         BuddyScene.offer("cancel",10);
         BuddyScene.clear();
         assert BuddyScene.take(11)==null;
+        // A late first-Activity callback is not allowed to consume the second
+        // user's staged scene after waiting for focus.
+        BuddyScene.offer("make|airplane",100);
+        long oldVersion=BuddyScene.pendingVersion(100);
+        BuddyScene.offer("make|motor",120);
+        assert BuddyScene.takeIf(oldVersion,121)==null;
+        long newer=BuddyScene.pendingVersion(121);
+        assert "make|motor".equals(BuddyScene.takeIf(newer,122));
+        assert BuddyScene.takeIf(newer,123)==null;
+        var focus=new OwnAppReceiptFocus(100,9);
+        assert focus.state(100,9,true,true,false,false)==OwnAppReceiptFocus.State.WAIT;
+        assert focus.state(150,9,true,true,true,false)==OwnAppReceiptFocus.State.READY;
+        assert focus.state(150,10,true,true,true,false)==OwnAppReceiptFocus.State.REJECT;
+        assert focus.state(150,9,false,true,true,false)==OwnAppReceiptFocus.State.REJECT;
+        assert focus.state(150,9,true,false,true,false)==OwnAppReceiptFocus.State.REJECT;
+        assert focus.state(150,9,true,true,true,true)==OwnAppReceiptFocus.State.REJECT;
+        assert focus.state(700,9,true,true,true,false)==OwnAppReceiptFocus.State.REJECT;
+        assert focus.state(90,9,true,true,true,false)==OwnAppReceiptFocus.State.REJECT;
+
         System.out.println("PASS Buddy 3D commands, context boundaries and one-time handoff");
     }
 }

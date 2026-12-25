@@ -38,4 +38,23 @@ fun main() {
     times.sort();allocations.sort()
     println(String.format(Locale.ROOT,"147-node page + native DTO projection; JVM only; trials=%d p50=%.3fms p95=%.3fms p50 allocated=%.1fKiB",
         times.size,times[75]/1e6,times[142]/1e6,allocations[75]/1024.0))
+
+    // A different unfamiliar catalog does not expose a text editor. Time only the actual
+    // scene classifier and revision-bound relative grounding, on fresh pages each time.
+    // Includes deep rows; test labels are synthetic and never used for target ordering.
+    val catalog=data.filterNot{it.edit}.map{if(it.row!=null)it.copy(selected=(it.row==22)) else it}
+    val roleTimes=LongArray(150);val groundTimes=LongArray(150)
+    for(i in -60 until 150) {
+        val page=P.Page("org.unseen.catalog",81,frame,catalog,100L+i,ctx)
+        val t=System.nanoTime();val role=page.scene;val afterScene=System.nanoTime()
+        val evidence=page.neighbourOfSelection(P.CollectionAxis.VERTICAL,1)?.let(page::element)
+        val afterGround=System.nanoTime()
+        check(role.role==P.ScreenRole.LIST && evidence!=null && evidence.collectionRow==23 && evidence.id.revision==page.revision)
+        if(i>=0){roleTimes[i]=afterScene-t;groundTimes[i]=afterGround-afterScene}
+    }
+    for((what,measurements) in listOf("scene only" to roleTimes,"relative row + revision-bound lookup" to groundTimes)) {
+        measurements.sort()
+        println(String.format(Locale.ROOT,"%d-node unfamiliar catalog %s; JVM only; trials=%d p50=%.3fms p95=%.3fms",
+            catalog.size,what,measurements.size,measurements[75]/1e6,measurements[142]/1e6))
+    }
 }

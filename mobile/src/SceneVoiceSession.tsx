@@ -1,3 +1,4 @@
+import {requestAssistantEmergencyStop,useAssistantStopParticipant} from './assistantStop';
 import {useEffect,useRef,useState} from 'react';
 import {AppState,Platform,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
@@ -33,9 +34,10 @@ export function SceneVoiceSession(props:Props){
   if(!loop.current)loop.current=createSceneVoiceLoop({
     now:()=>performance.now(),later:setTimeout,clear:clearTimeout,allowed,busy:()=>!!current.current.busy,
     listen:id=>voice!.dictateScene(lang.current,id),stopRequest:id=>voice!.stopSceneRequest(id),
-    command:text=>current.current.onCommand(text),stopScene:()=>current.current.onStop(),state:s=>{if(mounted.current)set(s);},
+    command:text=>current.current.onCommand(text),stopScene:()=>{current.current.onStop();void requestAssistantEmergencyStop();},state:s=>{if(mounted.current)set(s);},
   });
   function halt(notice?:string){session.current++;locked.current=false;if(mounted.current)check(false);loop.current!.stop(notice);}
+  useAssistantStopParticipant(props.active,()=>{halt('Stopped. Tap Talk again when ready.');});
   useEffect(()=>{
     mounted.current=true;
     const leave=()=>{focused.current=false;halt();};

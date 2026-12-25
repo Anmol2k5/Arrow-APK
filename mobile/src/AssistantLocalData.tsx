@@ -5,21 +5,16 @@ import type { OrganizerEntry } from './organizerCore';
 import type {TimerChange} from './OrganizerTimer';
 import { discardBuddyOrganizerDraft } from './buddyOrganizerDraft';
 import { MemoryCards } from './MemoryCards';
+import { repository } from './assistantLocalRepository';
+import { beginMusicChange, hydrateBuddyMusic, changesMusicPreference } from './buddyPreferredMusic';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import {
-  ASSISTANT_LOCAL_DATA_KEY, AssistantLocalDataError, assistantLanguages, assistantResponseStyles,
-  createAssistantLocalData, formatRedactedActivity, assistantLocalActivityStatuses, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
+  AssistantLocalDataError, assistantLanguages, assistantResponseStyles,
+  formatRedactedActivity, assistantLocalActivityStatuses, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
   type LocalActivityStatus,
 } from './assistantLocalDataCore';
-
-const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const repository = createAssistantLocalData({
-  read: () => SecureStore.getItemAsync(ASSISTANT_LOCAL_DATA_KEY, secureOptions),
-  write: (value) => SecureStore.setItemAsync(ASSISTANT_LOCAL_DATA_KEY, value, secureOptions),
-  erase: () => SecureStore.deleteItemAsync(ASSISTANT_LOCAL_DATA_KEY, secureOptions),
-});
 
 export const recordAssistantLocalActivity = (kind: LocalActivityKind, status: LocalActivityStatus) =>
   repository.record(kind, status);
@@ -141,9 +136,15 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
     setBusy(true);
     setError('');
     setNotice('');
+    let music: ReturnType<typeof beginMusicChange> | undefined;
     try {
       if (!await SecureStore.isAvailableAsync()) throw new AssistantLocalDataError('Encrypted device storage is not available.');
       if (!isForeground() || revision !== epoch.current) return false;
+      if(changesMusicPreference(mutation)){
+        music=beginMusicChange(mutation==='erase'||mutation.kind==='privacy'||mutation.kind==='memory');
+        await music.revoke();
+        if (!isForeground() || revision !== epoch.current) return false;
+      }
       // Revoke pending alert generations before privacy/item mutation. Never leave a stale alert after an erase.
       if (organizerReminderNative) {
         const cancellation=alertCancellation(mutation as Parameters<typeof alertCancellation>[0]);
@@ -155,6 +156,13 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
         }
       }
       const next = mutation === 'erase' ? await repository.erase() : await repository.mutate(mutation);
+      if(music){
+        music.end();music=undefined;
+        // The canonical write completed. If the settings panel left, the old
+        // native lease stays revoked; the next explicit Buddy start may read again.
+        if (next.preferences.musicApp && revision===epoch.current && isForeground())
+          await hydrateBuddyMusic(isForeground);
+      }
       if (revision === epoch.current && isForeground()) {
         setState(next);
         if (success) setNotice(success);
@@ -165,6 +173,7 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
         setError(failure instanceof AssistantLocalDataError ? failure.message : 'Local data could not be changed.');
       }
     } finally {
+      music?.end();
       queueing.current = false;
       setBusy(false);
     }
@@ -197,9 +206,10 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
 
   function confirm(title: string, explanation: string, button: string, operation: AssistantLocalMutation | 'erase', success: string) {
     if (!isForeground() || queueing.current) return;
+    const generation=epoch.current;
     Alert.alert(title, explanation, [
       { text: 'Cancel', style: 'cancel' },
-      { text: button, style: 'destructive', onPress: () => { void run(operation, success); } },
+      { text: button, style: operation!=='erase'&&operation.kind==='preferences'&&!!operation.patch.musicApp?'default':'destructive', onPress: () => { if(generation===epoch.current&&isForeground())void run(operation, success); } },
     ]);
   }
 
@@ -270,6 +280,12 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
                   disabled={busy} checked={state.preferences.responseStyle === value}
                   onPress={() => { void run({ kind: 'preferences', patch: { responseStyle: value } }, 'Response style saved on this device.'); }} />)}
               </View>
+              <Text style={styles.label}>Music search with Buddy</Text>
+              <Text style={styles.body}>Optional. Say “Find a song called …” or “Open my music app”. Buddy shows the exact app for review. No app contents are saved. Removing this choice cancels pending uses.</Text>
+              {(['youtube','spotify'] as const).map(app=><Action key={app} title={'Use '+(app==='youtube'?'YouTube':'Spotify')+' for music requests'} disabled={busy}
+                checked={state.preferences.musicApp===app} onPress={()=>confirm('Remember music application?', 'Save this choice on this phone for reviewed Buddy requests.', 'Save preference',
+                  {kind:'preferences',patch:{musicApp:app}},'Music application saved on this phone.')}/>)}
+              {state.preferences.musicApp&&<Action title="Delete music application preference" disabled={busy} onPress={()=>void run({kind:'preferences',patch:{musicApp:null}},'Music application forgotten.')}/>}
               {state.preferences.language !== null && <Action title="Delete language preference" disabled={busy}
                 onPress={() => { void run({ kind: 'preferences', patch: { language: null } }, 'Language preference deleted.'); }} />}
               {state.preferences.responseStyle !== null && <Action title="Delete response style" disabled={busy}

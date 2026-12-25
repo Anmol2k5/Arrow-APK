@@ -3,6 +3,7 @@ package dev.arrow.apk
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -22,7 +23,7 @@ internal object DeviceIntentReview {
     // Distinct never-reused request codes stop late results from crossing native review sessions.
     private var nextPhoneRequestCode = 0x5100
     private val main by lazy { Handler(Looper.getMainLooper()) }
-    private class Pending(val activity:Activity,val id:String,val pkg:String,val until:Long,
+    private class Pending(val activity:Activity,val id:String,val pkg:String,val until:Long,val epoch:Long,
                           val done:(DeviceActionResult)->Unit) {
         lateinit var tools:DeviceAppTools
         lateinit var request:DeviceActionRequest
@@ -33,10 +34,18 @@ internal object DeviceIntentReview {
         var pickerCode=0
         var timeout:Runnable?=null
     }
-    private var pending:Pending?=null
-    private var chooser:AlertDialog?=null
-    private fun current(p:Pending)=pending === p && SystemClock.elapsedRealtime()<p.until &&
-        !p.activity.isDestroyed && !p.activity.isFinishing
+    @Volatile private var pending:Pending?=null
+    private class Chooser(val activity:Activity,val returnGate:NativePickerReturn<DeviceInstalledApp>,
+                          val done:(DeviceInstalledApp?)->Unit) {
+        var dialog:AlertDialog?=null
+        var callback:Application.ActivityLifecycleCallbacks?=null
+        var expire:Runnable?=null
+        var deliver:Runnable?=null
+    }
+    @Volatile private var chooser:Chooser?=null
+    private fun locked(activity:Activity)=activity.getSystemService(KeyguardManager::class.java)?.isDeviceLocked!=false
+    private fun current(p:Pending)=pending === p && p.epoch==ArrowIslandSessions.stopEpoch() && SystemClock.elapsedRealtime()<p.until &&
+        !p.activity.isDestroyed && !p.activity.isFinishing && !locked(p.activity)
     private fun end(p:Pending,s:DeviceStatus,reason:String,result:DeviceActionResult?=null) {
         if(pending !== p) return
         pending=null
@@ -46,12 +55,23 @@ internal object DeviceIntentReview {
         p.done(result ?: DeviceActionResult(p.id,p.request.actionId,s,reason=reason))
     }
     fun cancel() {
-        if(Looper.myLooper()!=Looper.getMainLooper()){main.post { cancel() };return}
-        chooser?.cancel(); chooser=null
-        pending?.let{end(it,DeviceStatus.CANCELLED,"Review cancelled")}
+        val oldChooser=chooser
+        val oldPending=pending
+        val endOwned=Runnable {
+            oldChooser?.let{endChooser(it,null)}
+            oldPending?.let{end(it,DeviceStatus.CANCELLED,"Review cancelled")}
+        }
+        // If ever called off-main, queue cancellation of the captured owners,
+        // never whichever unrelated review happens to be newer at delivery.
+        if(Looper.myLooper()!=Looper.getMainLooper())main.post(endOwned) else endOwned.run()
     }
     fun pickingFor(activity:Activity)=pending?.let{it.activity===activity && it.picking && current(it)}==true
-    fun cancelFor(activity:Activity){pending?.takeIf{it.activity===activity}?.let{end(it,DeviceStatus.CANCELLED,"Private review closed")}}
+    fun cancelFor(activity:Activity){
+        val oldChooser=chooser?.takeIf{it.activity===activity}
+        val oldPending=pending?.takeIf{it.activity===activity}
+        oldChooser?.let{endChooser(it,null)}
+        oldPending?.let{end(it,DeviceStatus.CANCELLED,"Private review closed")}
+    }
     private fun lifecycle(p:Pending) = object:Application.ActivityLifecycleCallbacks{
         override fun onActivityCreated(a:Activity,b:Bundle?){}
         override fun onActivityStarted(a:Activity){}
@@ -91,13 +111,18 @@ internal object DeviceIntentReview {
         reviewInternal(activity,type,targetPackage,args,null,done)
     private fun reviewInternal(activity:Activity,type:String,targetPackage:String,args:Map<String,String>,spokenHint:String?,done:(DeviceActionResult)->Unit) {
         val fixed=args.toMap()
-        if(Looper.myLooper()!=Looper.getMainLooper()){ main.post{reviewInternal(activity,type,targetPackage,fixed,spokenHint,done)}; return }
+        // Every production bridge and Activity calls this on Main. An off-main
+        // request must not appear later after Stop as an unsolicited native review.
+        if(Looper.myLooper()!=Looper.getMainLooper()){
+            done(DeviceActionResult(UUID.randomUUID().toString(),UUID.randomUUID().toString(),DeviceStatus.BLOCKED,
+                reason="Foreground native review unavailable"));return
+        }
         val kind=DeviceActionType.values().firstOrNull{it.name==type && it in kinds}
         val id=UUID.randomUUID().toString()
         val action=UUID.randomUUID().toString()
         if(kind==null || !Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+").matches(targetPackage) ||
             targetPackage.length>255 || pending!=null || chooser!=null || activity.isDestroyed || activity.isFinishing ||
-            !activity.hasWindowFocus() || fixed.size>4 || fixed.any{it.key.length>32 || it.value.length>500} ||
+            !activity.hasWindowFocus() || locked(activity) || fixed.size>4 || fixed.any{it.key.length>32 || it.value.length>500} ||
             fixed.containsKey("contactId")){
             done(DeviceActionResult(id,action,DeviceStatus.BLOCKED,reason="Unsupported request or foreground native review unavailable"));return
         }
@@ -109,7 +134,7 @@ internal object DeviceIntentReview {
         if(kind==DeviceActionType.PREPARE_WHATSAPP_DRAFT && (!viaPicker || targetPackage!="com.whatsapp" || !DeviceAppMatch.draft(fixed["text"].orEmpty()))){
             done(DeviceActionResult(id,action,DeviceStatus.BLOCKED,reason="User-selected contact and valid draft required"));return
         }
-        val p=Pending(activity,id,targetPackage,SystemClock.elapsedRealtime()+120_000,done)
+        val p=Pending(activity,id,targetPackage,SystemClock.elapsedRealtime()+120_000,ArrowIslandSessions.stopEpoch(),done)
         p.request=DeviceActionRequest(sessionId=id,actionId=action,observationId=null,targetPackage=targetPackage,
             type=kind,arguments=fixed-"pickContact")
         p.tools=DeviceAppTools(activity,{if(current(p))setOf(targetPackage) else emptySet()},{it==id && current(p)})
@@ -172,61 +197,92 @@ internal object DeviceIntentReview {
         val contact=p.tools.readPickedContact(p.id,uri)
         if(contact==null){end(p,DeviceStatus.BLOCKED,"Selected number was unavailable");return true}
         p.request=p.request.copy(arguments=p.request.arguments+("contactId" to contact.id))
-        val deadline=SystemClock.elapsedRealtime()+2000
+        val returnedAt=SystemClock.elapsedRealtime()
         fun waitForForeground(){
-            if(!current(p))return
-            if(activity.hasWindowFocus()){p.picking=false;p.returning=false;present(p);return}
-            if(SystemClock.elapsedRealtime()>=deadline){end(p,DeviceStatus.CANCELLED,"Return to Arrow to review");return}
-            main.postDelayed({waitForForeground()},50)
+            // The same deadline check as the application chooser: even if the
+            // Handler runs late, observed focus cannot revive a cancelled owner.
+            when(NativePickerReturn.focusReturn(returnedAt,SystemClock.elapsedRealtime(),2_000L,current(p),activity.hasWindowFocus())){
+                NativePickerReturn.Focus.CANCEL->end(p,DeviceStatus.CANCELLED,"Contact review changed or expired")
+                NativePickerReturn.Focus.READY->{p.picking=false;p.returning=false;present(p)}
+                NativePickerReturn.Focus.WAIT->if(!main.postDelayed({waitForForeground()},50))
+                    end(p,DeviceStatus.CANCELLED,"Contact review unavailable") else Unit
+            }
         }
-        main.post { waitForForeground() };return true
+        if(!main.post { waitForForeground() })end(p,DeviceStatus.CANCELLED,"Contact review unavailable")
+        return true
     }
+    private fun endChooser(owner:Chooser,selected:DeviceInstalledApp?){
+        if(chooser!==owner)return
+        // Fence the exact owner before unregister, dismiss, or callback reentry.
+        chooser=null
+        owner.returnGate.cancel()
+        owner.expire?.let(main::removeCallbacks)
+        owner.deliver?.let(main::removeCallbacks)
+        owner.callback?.let{runCatching{owner.activity.application.unregisterActivityLifecycleCallbacks(it)}}
+        owner.dialog?.let{runCatching{it.setOnDismissListener(null);it.dismiss()}}
+        owner.done(selected)
+    }
+
     /** Native-only selector. No inventory crosses this boundary; success returns only a user-picked component. */
     fun pickApp(activity:Activity,query:String,onPicked:(DeviceInstalledApp?)->Unit){
         if(Looper.myLooper()!=Looper.getMainLooper() || pending!=null || chooser!=null || activity.isDestroyed ||
-            activity.isFinishing || !activity.hasWindowFocus()){onPicked(null);return}
+            activity.isFinishing || !activity.hasWindowFocus() || locked(activity)){onPicked(null);return}
+        val epoch=ArrowIslandSessions.stopEpoch()
         val launch=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val rows=runCatching {
             val visible=activity.packageManager.queryIntentActivities(launch,0).mapNotNull{it.activityInfo?.packageName}
                 .filter{AgentScreenPolicy.allowedPackage(it)}.toSet()
             DeviceAppTools(activity,{visible},{false}).discover(query)
         }.getOrDefault(emptyList())
-        if(rows.isEmpty()){onPicked(null);return}
-        var sent=false
-        var selected:DeviceInstalledApp?=null
-        fun answer(v:DeviceInstalledApp?){if(!sent){sent=true;onPicked(v)}}
+        if(rows.isEmpty()||chooser!=null||pending!=null||epoch!=ArrowIslandSessions.stopEpoch()||
+            !activity.hasWindowFocus()||activity.isDestroyed||activity.isFinishing||locked(activity)){onPicked(null);return}
+        val owner=Chooser(activity,NativePickerReturn(SystemClock.elapsedRealtime(),epoch),onPicked)
+        chooser=owner
         try{
             val dialog=AlertDialog.Builder(activity).setTitle("Choose the exact application")
-                .setItems(rows.map{"${it.label}\n${it.component}"}.toTypedArray()){_,i->selected=rows.getOrNull(i)}
-                .setNegativeButton("Cancel"){_,_->answer(null)}.create()
-            chooser=dialog
+                .setItems(rows.map{"${it.label}\n${it.component}"}.toTypedArray()){_,i->
+                    val row=rows.getOrNull(i)
+                    if(chooser===owner&&row!=null)owner.returnGate.select(row,SystemClock.elapsedRealtime(),ArrowIslandSessions.stopEpoch())
+                }
+                .setNegativeButton("Cancel"){_,_->endChooser(owner,null)}.create()
+            owner.dialog=dialog
             val lifecycle=object:Application.ActivityLifecycleCallbacks{
                 override fun onActivityCreated(a:Activity,b:Bundle?){}
                 override fun onActivityStarted(a:Activity){}
                 override fun onActivityResumed(a:Activity){}
-                override fun onActivityPaused(a:Activity){if(a===activity){selected=null;dialog.cancel()}}
-                override fun onActivityStopped(a:Activity){}
+                override fun onActivityPaused(a:Activity){if(a===activity)endChooser(owner,null)}
+                override fun onActivityStopped(a:Activity){if(a===activity)endChooser(owner,null)}
                 override fun onActivitySaveInstanceState(a:Activity,b:Bundle){}
-                override fun onActivityDestroyed(a:Activity){if(a===activity){selected=null;dialog.cancel()}}
+                override fun onActivityDestroyed(a:Activity){if(a===activity)endChooser(owner,null)}
             }
-            val expire=Runnable { selected=null;dialog.cancel() }
+            val expire=Runnable { endChooser(owner,null) }
+            owner.expire=expire
             dialog.setOnDismissListener{
+                if(chooser!==owner)return@setOnDismissListener
                 main.removeCallbacks(expire)
-                activity.application.unregisterActivityLifecycleCallbacks(lifecycle)
-                if(chooser===dialog)chooser=null
-                val until=SystemClock.elapsedRealtime()+1000
-                fun deliver(){
-                    if(selected==null || activity.isFinishing || activity.isDestroyed)answer(null)
-                    else if(activity.hasWindowFocus())answer(selected)
-                    else if(SystemClock.elapsedRealtime()>=until)answer(null)
-                    else main.postDelayed({deliver()},40)
+                if(!owner.returnGate.dismiss(SystemClock.elapsedRealtime(),ArrowIslandSessions.stopEpoch())){
+                    endChooser(owner,null);return@setOnDismissListener
                 }
-                main.post{deliver()}
+                // Keep chooser ownership and lifecycle watcher until delivery.
+                // No newer native review can start while this handoff is waiting.
+                val deliver=object:Runnable {
+                    override fun run(){
+                        if(chooser!==owner)return
+                        when(val result=owner.returnGate.poll(SystemClock.elapsedRealtime(),ArrowIslandSessions.stopEpoch(),
+                            !activity.isFinishing&&!activity.isDestroyed&&!locked(activity),activity.hasWindowFocus())){
+                            NativePickerReturn.Poll.Waiting->if(!main.postDelayed(this,40))endChooser(owner,null) else Unit
+                            is NativePickerReturn.Poll.Done->endChooser(owner,result.value)
+                        }
+                    }
+                }
+                owner.deliver=deliver
+                if(!main.post(deliver))endChooser(owner,null)
             }
             dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            dialog.show();dialog.listView.filterTouchesWhenObscured=true
             activity.application.registerActivityLifecycleCallbacks(lifecycle)
-            main.postDelayed(expire,30_000)
-        }catch(_:RuntimeException){chooser=null;answer(null)}
+            owner.callback=lifecycle
+            dialog.show();dialog.listView.filterTouchesWhenObscured=true
+            if(!main.postDelayed(expire,30_000))endChooser(owner,null)
+        }catch(_:RuntimeException){endChooser(owner,null)}
     }
 }

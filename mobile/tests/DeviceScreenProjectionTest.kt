@@ -40,6 +40,11 @@ fun main(){
     expect(mapper.matches(a,fresh.copy(createdAtMs=9_000),9_035))
     val changed=checkNotNull(mapper.snapshot(page(list,button.copy(box=button.box.copy(top=51)),private,field,time=18),extra,true,a.id))
     expect(!mapper.matches(a,changed,18))
+    // Even if clipping produces the same public bounds, a native card from the
+    // prior fully reported layout is not a fresh observation.
+    val clipped=checkNotNull(mapper.snapshot(page(list,button.copy(clippedAtWindow=true),private,field,time=18),extra,true,a.id))
+    expect(!mapper.matches(a,clipped,18) && clipped.elements==a.elements)
+
     val hiddenChange=checkNotNull(mapper.snapshot(page(list,button,private.copy(labels=listOf("Another surname")),field,time=18),extra,true,a.id))
     expect(hiddenChange.elements==a.elements && !mapper.matches(a,hiddenChange,18))
     expect(!mapper.matches(a,a.copy(windowId=5),16) && !mapper.matches(a,a.copy(packageName="org.other.app"),16))

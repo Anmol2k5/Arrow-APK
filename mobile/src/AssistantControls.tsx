@@ -3,7 +3,7 @@ import { getRecordingPermissionsAsync } from 'expo-audio';
 import { assistantPermissions } from './assistantControlStatus';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { stopCurrentIslandActivity } from './ActivityIsland';
+import { attachNativeAssistantStop, stopCurrentIslandActivity } from './ActivityIsland';
 import { useArrowTheme } from './arrowTheme';
 
 type WakeStatus = Readonly<{ available: boolean; state: string }>;
@@ -32,10 +32,11 @@ const labels: Readonly<Record<string, string>> = {
 };
 
 export function subscribeToAssistantStop() {
+  const detach=native?.stopAssistantParticipants?attachNativeAssistantStop(()=>native.stopAssistantParticipants!()):undefined;
   try {
     const subscription = native?.addListener?.('onAssistantEmergencyStop', stopCurrentIslandActivity);
-    return () => subscription?.remove();
-  } catch { return undefined; }
+    return () => { subscription?.remove(); detach?.(); };
+  } catch { return detach; }
 }
 
 export function usePhoneAgentAvailable(active: boolean):boolean {

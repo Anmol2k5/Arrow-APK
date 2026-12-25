@@ -23,6 +23,17 @@ class GuardTests(unittest.TestCase):
                     self.assertEqual(p.returncode, 2)
                     self.assertFalse(output.exists())
 
+    def test_local_heap_is_bounded_before_tooling_or_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            output = Path(d) / "output"
+            for raw in ("-1", "1499", "2301", "9000", "2000 -Dfoo=bar", "01500", "$(pwd)"):
+                with self.subTest(raw=raw):
+                    p = self.run_command(["0"*40, str(output)],
+                                         dict(os.environ, ARROW_LOCAL_GRADLE_HEAP_MB=raw))
+                    self.assertEqual(p.returncode, 2)
+                    self.assertIn("1500..2300", p.stderr)
+                    self.assertFalse(output.exists())
+
     def test_missing_prerequisites_dont_start_network_or_gradle(self):
         with tempfile.TemporaryDirectory() as d:
             p = self.run_command(["--check"], dict(os.environ, ANDROID_HOME=d, JAVA_HOME=d))

@@ -76,6 +76,24 @@ final class ScreenTextTargetsTest {
         assert ScreenTextTargets.fuse("Menu",List.of(hit,new ScreenTextTargets.Line("Menu",-1,0,4,6)),
             "Menu\nMenu",96,96,null,false).state()==ScreenTextTargets.GuideState.INCOMPLETE;
         assert ScreenTextTargets.fuse("Menu",same,"Menu",96,96,new ScreenTextTargets.Box(-1,0,3,3),false).box()==null;
+        // Same production whole-window fusion used by the one-shot Blue button read.
+        var blueLabel=new ScreenTextTargets.Line("Blue button",45,12,54,21);
+        var elsewhere=new ScreenTextTargets.Line("Blue button",4,12,14,22);
+        var onlyPixels=ScreenTextTargets.fuse("Blue button",List.of(),"",96,96,iconBox,false);
+        var matched=ScreenTextTargets.fuse("Blue button",List.of(blueLabel),"Blue button",96,96,iconBox,false);
+        assert ScreenTextTargets.colorRegion(onlyPixels,iconBox,77,96,96,96,96);
+        assert ScreenTextTargets.colorRegion(matched,iconBox,93,96,96,96,96);
+        for(var rejected:List.of(
+            ScreenTextTargets.fuse("Blue button",List.of(blueLabel),"Blue button",96,96,null,false),
+            ScreenTextTargets.fuse("Blue button",List.of(elsewhere),"Blue button",96,96,iconBox,false),
+            ScreenTextTargets.fuse("Blue button",List.of(),"Sign in",96,96,iconBox,false),
+            ScreenTextTargets.fuse("Blue button",List.of(),"Blue button",96,96,iconBox,false),
+            ScreenTextTargets.fuse("Blue button",List.of(),"",96,96,iconBox,true)))
+            assert !ScreenTextTargets.colorRegion(rejected,iconBox,93,96,96,96,96);
+        assert !ScreenTextTargets.colorRegion(onlyPixels,iconBox,76,96,96,96,96);
+        assert !ScreenTextTargets.colorRegion(onlyPixels,iconBox,101,96,96,96,96);
+        assert !ScreenTextTargets.colorRegion(onlyPixels,iconBox,80,96,96,192,96);
+        assert !ScreenTextTargets.colorRegion(onlyPixels,new ScreenTextTargets.Box(1,1,9,9),80,96,96,96,96);
         int[] exact = GuideCore.region(200, 100, new float[]{.75f, .75f}, new float[]{.25f, .25f});
         assert java.util.Arrays.equals(exact, new int[]{50, 25, 150, 75});
         assert GuideCore.region(200, 100, new float[]{.5f, .5f}, new float[]{.5f, .5f}) == null;

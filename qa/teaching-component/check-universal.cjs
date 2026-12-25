@@ -129,8 +129,12 @@ const all=x=>typeof x==='string'?x:(x.children||[]).map(all).join('');
  await R.act(async()=>repeated.resolve(true));assert.equal(state().playing,false);assert.equal(spoken.at(-1).id,repeated.id,'single-step replay should stop after this caption');
  await command('switch to Hindi');assert.match(spoken.at(-1).text,/[\u0900-\u097F]/);
  await command('switch to English');assert.doesNotMatch(spoken.at(-1).text,/[\u0900-\u097F]/);
- const stale=spoken.at(-1);await tap('Stop');await R.act(async()=>stale.resolve(true));assert.equal(state().playing,false);
- assert(all(ui.root).includes('Stopped. Your model is unchanged.'));assert.equal(surf().props.universalScene,inside);
+ const stale=spoken.at(-1),speechCountAtStop=spoken.length,writesAtStop=writes.length;
+ await tap('Stop');await R.act(async()=>stale.resolve(true));assert.equal(state().playing,false);
+ assert(all(ui.root).includes('Stopped pending work. Completed model edits are kept.'));
+ assert.equal(spoken.length,speechCountAtStop,'late TTS completion must not start the next caption');
+ assert.equal(writes.length,writesAtStop,'stopping review is not approval to save');
+ assert.equal(surf().props.universalScene,inside,'completed model edits stay exactly intact after Stop');
  // Source state is actually serialized and reread by the UI, not an assertion that
  // Android's system picker or SAF was operated by this host test.
  await tap('Saved scenes');await tap('Save project');assert(writes.length>0,'save missing');

@@ -22,7 +22,8 @@ internal class AgentBuddyRead(
     private val worker=Executors.newSingleThreadExecutor()
     private val offered=SystemClock.elapsedRealtime()
     @Volatile private var closed=false
-    private var until=0L
+    @Volatile private var until=0L
+    private var publication:AgentGuidePublication?=null
     private var previous:AgentBuddyScreen.Answer?=null
 
     private fun current()=runCatching {
@@ -35,9 +36,17 @@ internal class AgentBuddyRead(
             finish.accept("Window changed or permission expired")
             return
         }
+        val geometry=AgentGuidePublication.initialGeometry({AgentScreen.windowContext(owner,pkg)},::current)
+        if(geometry==null){
+            finish.accept("No stable window to review")
+            return
+        }
         until=now+10000
+        val proof=AgentGuidePublication(pkg,window,geometry,now)
+        publication=proof
         fun active()=!closed && SystemClock.elapsedRealtime()<until
-        fun permitted()=active() && visible.asBoolean && current()
+        fun permitted()=active() && visible.asBoolean && current() &&
+            runCatching{AgentScreen.windowContext(owner,pkg)==geometry}.getOrDefault(false)
         fun end(reason:String){
             if(closed)return
             close()
@@ -50,29 +59,39 @@ internal class AgentBuddyRead(
         fun refresh(){
             if(!permitted()){end("Screen help ended");return}
             worker.execute {
-                val answer=runCatching {
+                val reading=runCatching {
                     if(!active())return@execute
                     owner.clearCache()
                     val page=AgentScreen.scan(
-                        { AgentScreen.focused(owner,pkg)?.takeIf { it.windowId==window } },pkg,
-                        { AgentScreen.windowContext(owner,pkg)?.takeUnless { it.multiWindow || it.keyboardVisible } },
+                        { if(active())AgentScreen.focused(owner,pkg)?.takeIf { it.windowId==window } else null },pkg,
+                        { if(active())AgentScreen.windowContext(owner,pkg)?.takeIf{it==geometry} else null },
                         guideActive={active()})
-                    page?.let { AgentBuddyScreen.answer(it,question) }
+                    page?.let { it to AgentBuddyScreen.answer(it,question) }
                 }.getOrNull()
                 ui.post {
                     if(closed)return@post
                     if(!permitted()){end("Screen help ended");return@post}
-                    if(answer==null){end("Can't read this screen safely");return@post}
-                    if(answer!=previous){
-                        marker.clear()
-                        previous=answer
-                        update.accept(answer.text)
-                        answer.box?.let { b->
-                            marker.show(owner,display,BluetoothObservationPolicy.Pixels(b.left,b.top,b.right,b.bottom),
-                                shape=question.shape) { permitted() && previous==answer }
+                    val state=proof.observe(reading?.first,reading?.second,SystemClock.elapsedRealtime())
+                    when(state.state){
+                        AgentGuidePublication.State.CLOSED -> {end("Can't read this screen safely");return@post}
+                        AgentGuidePublication.State.WITHHOLD -> {
+                            marker.clear()
+                            if(previous!=null){previous=null;update.accept("Screen changed. Rechecking its controls.")}
+                        }
+                        AgentGuidePublication.State.PUBLISH -> {
+                            val answer=checkNotNull(state.answer)
+                            if(answer!=previous){
+                                marker.clear()
+                                previous=answer
+                                update.accept(answer.text)
+                                answer.box?.let { b->
+                                    marker.show(owner,display,BluetoothObservationPolicy.Pixels(b.left,b.top,b.right,b.bottom),
+                                        windowId=window,shape=question.shape) { permitted() && previous==answer }
+                                }
+                            }
                         }
                     }
-                    ui.postDelayed({refresh()},900)
+                    ui.postDelayed({refresh()},750)
                 }
             }
         }
@@ -86,6 +105,7 @@ internal class AgentBuddyRead(
         ui.removeCallbacksAndMessages(null)
         worker.shutdownNow()
         marker.clear()
+        publication?.stop();publication=null
         previous=null
     }
 }

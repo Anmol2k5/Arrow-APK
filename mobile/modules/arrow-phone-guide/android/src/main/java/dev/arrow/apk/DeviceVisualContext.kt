@@ -49,13 +49,19 @@ internal object DeviceVisualContext {
                 f.left!=b.left || f.top!=b.top || f.right!=b.right || f.bottom!=b.bottom ||
                 p.context.rotation!=before.rotation || p.context.screenWidth!=before.widthPx ||
                 p.context.screenHeight!=before.heightPx || p.context.multiWindow || p.context.keyboardVisible ||
-                p.nodes.isEmpty() || p.nodes.any {it.unsafe || (it.edit && it.kind!=AgentScreenPolicy.Role.SEARCH_FIELD)})return null
+                p.dialogVisible || p.loading || p.nodes.isEmpty() || p.nodes.any {it.unsafe ||
+                    it.kind==AgentScreenPolicy.Role.WEB_CONTENT || (it.edit && it.kind!=AgentScreenPolicy.Role.SEARCH_FIELD)})return null
             val fields=p.nodes.filter {it.edit}.map {it.box.let{b->DeviceBounds(b.left,b.top,b.right,b.bottom)}}.sortedBy { it.toString() }
             if(fields!=before.elements.filter { it.editable }.map { it.bounds }.sortedBy {it.toString()})return null
             return p
         }
         val first=scan()
         if(first==null){done(result(DeviceStatus.STALE_OBSERVATION,"Window changed or is private."));return}
+        if(query.equals("Blue button",ignoreCase=true) &&
+            ((request.crop!=null && request.crop!=before.bounds) ||
+            AgentBuddyScreen.colorButtons(first).isEmpty())){
+            done(result(DeviceStatus.BLOCKED,"Full reviewed window with comparable public buttons required. No image read."));return
+        }
         val key=request.sessionId to request.observationId
         spent.entries.removeAll{now-it.value>DeviceVisualGuard.MAX_AGE}
         if(busy || spent.containsKey(key) || spent.size>=32){

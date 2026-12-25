@@ -4,7 +4,7 @@ import {TeachButton} from './TeachingControls';
 import {useArrowTheme} from './arrowTheme';
 import {cueAtTime,cueTime,parseVideoExcerpts,showCueTime,type VideoExcerpt} from './approvedVideoExcerpt';
 
-export function VideoExcerptPicker({pick,close}:{pick(c:VideoExcerpt):void;close():void}){
+export function VideoExcerptPicker({pick,close,seek,ownsDraft}:{pick(c:VideoExcerpt):void;close():void;seek?:'previous'|'current';ownsDraft?():boolean}){
   const {colors:c}=useArrowTheme(),[draft,setDraft]=useState(''),[stamp,setStamp]=useState(''),[notice,setNotice]=useState('');
   const [cues,setCues]=useState<readonly VideoExcerpt[]>([]),[selected,setSelected]=useState(-1);
   const live=useRef(true), latest=useRef<VideoExcerpt|null>(null);
@@ -17,7 +17,7 @@ export function VideoExcerptPicker({pick,close}:{pick(c:VideoExcerpt):void;close
     return()=>{live.current=false;latest.current=null;clearTimeout(t);a.remove();b?.remove();};
   // close is only a parent state setter; don't restart the lease on parent renders.
   },[]);
-  const active=()=>live.current&&AppState.currentState==='active';
+  const active=()=>ownsDraft?.()!==false&&live.current&&AppState.currentState==='active';
   function select(items:readonly VideoExcerpt[],i:number){latest.current=items[i]??null;setSelected(i);}
   function locate(){
     if(!active())return;
@@ -25,7 +25,8 @@ export function VideoExcerptPicker({pick,close}:{pick(c:VideoExcerpt):void;close
     try{const time=cueTime(stamp);if(time===null)throw Error('Enter the playback time you observed, e.g. 1:23.500.');
       const items=parseVideoExcerpts(draft);const i=cueAtTime(items,time);
       if(i<0)throw Error('No supplied cue covers that time. Check the time or paste the missing cue.');
-      setCues(items);select(items,i);setNotice('');
+      if(seek==='previous'&&i===0)throw Error('No earlier supplied cue. Include the preceding subtitle to explain that part.');
+      setCues(items);select(items,seek==='previous'?i-1:i);setNotice('');
     }catch(e){setNotice(e instanceof Error?e.message:'No matching subtitle cue.');}
   }
   const cue=cues[selected];const style={color:c.text,borderWidth:1,borderColor:c.border,borderRadius:9,padding:9,minHeight:44};
@@ -36,7 +37,7 @@ export function VideoExcerptPicker({pick,close}:{pick(c:VideoExcerpt):void;close
       onChangeText={v=>{if(active()){setDraft(v);setCues([]);select([],-1);setNotice('');}}}/>
     <TextInput accessibilityLabel="Observed video time" placeholder="0:12" style={style} maxLength={16} value={stamp}
       onChangeText={v=>{if(active()){setStamp(v);setCues([]);select([],-1);setNotice('');}}}/>
-    <TeachButton label="Read matching cue locally" onPress={locate}/>
+    <TeachButton label={seek==='previous'?'Find the preceding supplied cue locally':'Read matching cue locally'} onPress={locate}/>
     {!!notice&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{notice}</Text>}
     {cue&&<><Text selectable accessibilityLiveRegion="polite" style={{color:c.text}}>
       {showCueTime(cue.startMs)} – {showCueTime(cue.endMs)}: {cue.text}</Text>

@@ -9,12 +9,14 @@ internal object AgentBuddyScreen {
         "what's on this screen","describe this screen","describe screen","read screen","read this screen","explain this screen",
         "what do you see","is screen pe kya hai","screen pe kya hai","is screen par kya hai",
         "इस स्क्रीन पर क्या है","इस स्क्रीन पे क्या है","स्क्रीन पर क्या है","स्क्रीन पे क्या है")
-    private val where = Regex("""(?:where is|where's|find the|show me the|point to|locate) (?:the )?(.+?)(?: button)?""")
+    private val where = Regex("""(?:where is|where are|where's|find the|show me the|point to|locate) (?:the )?(.+?)(?: button)?""")
     private val kahan = Regex("""(.+?)(?: button| बटन)? (?:kahan|kaha|कहाँ|कहां) (?:hai|है)""")
     private val names = linkedMapOf(
         "Search" to setOf("search","search box","search field","search bar","search icon","search button","magnifying glass",
             "magnifier","khojne wala","khojne wala button","खोज","सर्च","खोजें","खोजने वाला","आवर्धक काँच"),
-        "Menu" to setOf("menu","open menu","more options","मेन्यू","मेनू"),
+        "Menu" to setOf("menu","open menu","मेन्यू","मेनू"),
+        "More options" to setOf("more options","overflow","overflow menu","three dots","three-dot menu",
+            "3 dots","3 dot menu","teen dot","teen dots","aur vikalp","और विकल्प","तीन बिंदु","तीन डॉट"),
         "Camera" to setOf("camera","कैमरा"),
         "Gallery" to setOf("gallery","photos","गैलरी","फ़ोटो","फोटो"),
         "Microphone" to setOf("microphone","mic","माइक","माइक्रोफ़ोन"),
@@ -40,7 +42,8 @@ internal object AgentBuddyScreen {
         "search" to "Search","search_button" to "Search","action_search" to "Search",
         "btn_search" to "Search","search_icon" to "Search","search_box" to "Search",
         "button_search" to "Search","search_bar" to "Search",
-        "menu" to "Menu","overflow_menu" to "Menu","more_options" to "Menu",
+        "menu" to "Menu","overflow_menu" to "More options","more_options" to "More options",
+        "more_button" to "More options","overflow_button" to "More options","action_overflow" to "More options",
         "profile_tab" to "Profile","profile_button" to "Profile","home_tab" to "Home",
         "nav_back" to "Back","back_button" to "Back","settings_button" to "Settings",
         "camera_button" to "Camera","camera_icon" to "Camera","gallery_button" to "Gallery",
@@ -56,12 +59,20 @@ internal object AgentBuddyScreen {
         return name.takeIf { (id.isEmpty() || ids[idKey(id)]==name) &&
             raw.all { Policy.clean(it.trim())!=null && category(clean(it))==name } }
     }
-    enum class Detail { LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT }
+    enum class Detail { VISIBLE_RESULT,VISIBLE_VIDEO,LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT, SCREEN_KIND, PREVIOUS_TAB, NEXT_TAB, BELOW_SELECTED }
     data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null,
-                        val detail:Detail?=null,val hindi:Boolean=false)
+                        val detail:Detail?=null,val hindi:Boolean=false,val ordinal:Int?=null)
     // Commands are user input only, never read from the observed screen.
     private val detailQuestions=buildMap<String,Pair<Detail,Boolean>> {
         fun phrases(type:Detail,hindi:Boolean,vararg inputs:String) { for(i in inputs)put(i,type to hindi) }
+        phrases(Detail.PREVIOUS_TAB,false,"where is the previous tab","point to the previous tab")
+        phrases(Detail.PREVIOUS_TAB,true,"pichla tab kahan hai","पिछला टैब कहाँ है")
+        phrases(Detail.NEXT_TAB,false,"where is the next tab","point to the next tab")
+        phrases(Detail.NEXT_TAB,true,"agla tab kahan hai","अगला टैब कहाँ है")
+        phrases(Detail.BELOW_SELECTED,false,"where is the item below the selected one","point to the row below the selected one")
+        phrases(Detail.BELOW_SELECTED,true,"chune hue item ke neeche kya hai","चुनी हुई पंक्ति के नीचे कौन सी है")
+        phrases(Detail.SCREEN_KIND,false,"what kind of screen is this","which screen am i on","what page am i on")
+        phrases(Detail.SCREEN_KIND,true,"ye kaunsi screen hai","main kis screen par hoon","यह कौन सी स्क्रीन है","मैं किस स्क्रीन पर हूँ")
         phrases(Detail.DIAGNOSE,false,"why is this not working","why isn't this working","what went wrong","what is wrong on this screen")
         phrases(Detail.DIAGNOSE,true,"ye kyun nahi chal raha","kya problem hai","यह क्यों नहीं चल रहा","क्या समस्या है")
         phrases(Detail.NEXT_HINT,false,"what should i do next","what can i do next","what can i do on this screen")
@@ -82,6 +93,24 @@ internal object AgentBuddyScreen {
         "pehla video" to Detail.FIRST_VIDEO,"dusra video" to Detail.SECOND_VIDEO,
         "पहला नतीजा" to Detail.FIRST_RESULT,"दूसरा नतीजा" to Detail.SECOND_RESULT,
         "पहला वीडियो" to Detail.FIRST_VIDEO,"दूसरा वीडियो" to Detail.SECOND_VIDEO)
+    // Distinguish logical rank from visible rank: never interpret a scrolled list's
+    // first on-screen entry as the app's first result. Only explicit visibility
+    // wording enters this guide-only resolver; other existing commands are unchanged.
+    private val countWords=listOf(
+        setOf("first","pehla","पहला"),setOf("second","dusra","doosra","दूसरा"),setOf("third","teesra","तीसरा"),
+        setOf("fourth","chautha","चौथा"),setOf("fifth","paanchwa","पाँचवाँ"),setOf("sixth","chhatha","छठा"),
+        setOf("seventh","saatwa","सातवाँ"),setOf("eighth","aathwa","आठवाँ"),setOf("ninth","nauwa","नौवाँ"),setOf("tenth","daswa","दसवाँ"))
+    private fun visibleOrdinal(label:String):Pair<Detail,Int>? {
+        val match=Regex("""(?iu)^([\p{L}\p{M}\p{N}]{1,16}) (?:fully visible|visible|dikh raha|dikhne wala|दिख रहा|दिखने वाला) (result|video|नतीजा|वीडियो)$""")
+            .matchEntire(label) ?: return null
+        val number=match.groupValues[1]
+        val index=countWords.indexOfFirst{number in it}.takeIf{it>=0} ?: (1..10).firstOrNull{i->
+            val suffix=when(i){1->"st";2->"nd";3->"rd";else->"th"}
+            number==i.toString() || number==i.toString()+suffix ||
+                number==i.toString().map{(0x0966+(it-'0')).toChar()}.joinToString("")
+        }?.minus(1) ?: return null
+        return (if(match.groupValues[2] in setOf("video","वीडियो"))Detail.VISIBLE_VIDEO else Detail.VISIBLE_RESULT) to index
+    }
     private val tabIds=mapOf("home_tab" to "Home","library_tab" to "Library","profile_tab" to "Profile",
         "search_tab" to "Search","photos_tab" to "Photos","videos_tab" to "Videos","music_tab" to "Music",
         "explore_tab" to "Explore","history_tab" to "History","albums_tab" to "Albums")
@@ -101,6 +130,57 @@ internal object AgentBuddyScreen {
         val nodes=page.nodes.filter { page.readable(it) && it.enabled && it.box.overlaps(page.frame) }
         fun say(en:String,hi:String,box:Policy.Box?=null)=Answer(if(q.hindi)hi else en,box)
         return when(type) {
+            Detail.VISIBLE_RESULT,Detail.VISIBLE_VIDEO -> {
+                val pos=q.ordinal
+                val hit=pos?.let{page.visibleRow(it,type==Detail.VISIBLE_VIDEO)}?.let(page::element)
+                if(hit==null)say("I can't establish that visible row in a single ordered list. Nothing marked.",
+                    "एक ही क्रमबद्ध सूची में उस दिख रही पंक्ति की पुष्टि नहीं हुई। निशान नहीं लगाया।")
+                else say("This is visible row ${checkNotNull(pos)+1} among the fully reported rows. Its overall result rank is not verified. Nothing opened.",
+                    "दिख रही पूरी पंक्तियों में यह ${checkNotNull(pos)+1}वीं है। पूरी सूची में इसका क्रम सत्यापित नहीं है। कुछ नहीं खोला गया।",hit.region)
+            }
+            Detail.PREVIOUS_TAB,Detail.NEXT_TAB,Detail.BELOW_SELECTED -> {
+                val vertical=type==Detail.BELOW_SELECTED
+                val delta=if(type==Detail.PREVIOUS_TAB)-1 else 1
+                val hit=page.neighbourOfSelection(if(vertical)Policy.CollectionAxis.VERTICAL else Policy.CollectionAxis.HORIZONTAL,delta)
+                    ?.let(page::element)
+                if(hit==null)say("I need one selected item and a clear adjacent item in the same indexed list. Nothing marked.",
+                    "एक ही सूची में चुनी हुई और उससे लगी पंक्ति या टैब स्पष्ट नहीं है। निशान नहीं लगाया।")
+                else if(vertical)say("This is the indexed row below the selection. Nothing opened.",
+                    "यह चयन के नीचे की पंक्ति है। कुछ खोला नहीं गया।",hit.region)
+                else if(delta<0)say("This is the previous tab in the app’s reported order. Nothing opened.",
+                    "ऐप के क्रम में यह पिछला टैब है। कुछ खोला नहीं गया।",hit.region)
+                else say("This is the next tab in the app’s reported order. Nothing opened.",
+                    "ऐप के क्रम में यह अगला टैब है। कुछ खोला नहीं गया।",hit.region)
+            }
+            Detail.SCREEN_KIND -> {
+                val s=page.scene
+                val label=when(s.role){
+                    Policy.ScreenRole.CHANNEL -> "channel" to "चैनल"
+                    Policy.ScreenRole.MEDIA_PLAYER -> "media player" to "मीडिया प्लेयर"
+                    Policy.ScreenRole.SEARCH_RESULTS -> "search results" to "खोज परिणाम"
+                    Policy.ScreenRole.SEARCH -> "search" to "खोज"
+                    Policy.ScreenRole.HOME -> "home" to "होम"
+                    Policy.ScreenRole.PROFILE -> "profile" to "प्रोफ़ाइल"
+                    Policy.ScreenRole.DETAILS -> "details" to "विवरण"
+                    Policy.ScreenRole.SETTINGS -> "app settings" to "ऐप सेटिंग्स"
+                    Policy.ScreenRole.MAP -> "map" to "नक्शा"
+                    Policy.ScreenRole.CAMERA -> "camera preview" to "कैमरा प्रीव्यू"
+                    Policy.ScreenRole.GALLERY -> "photo gallery" to "गैलरी"
+                    Policy.ScreenRole.ERROR -> "app-reported error" to "ऐप की बताई त्रुटि"
+                    else -> null
+                }
+                when {
+                    label!=null -> say("The visible controls suggest a ${label.first} screen.",
+                        "दिख रहे नियंत्रणों के अनुसार यह ${label.second} स्क्रीन लगती है।")
+                    s.role==Policy.ScreenRole.LOADING -> say("The app marks this screen as loading.","ऐप लोडिंग दिखा रहा है।")
+                    s.role==Policy.ScreenRole.LIST -> say("I can identify an indexed list, but not the type of page.",
+                        "क्रमबद्ध सूची दिख रही है, पर पेज का प्रकार स्पष्ट नहीं है।")
+                    Policy.Basis.AMBIGUOUS in s.evidence -> say("The visible controls suggest different page types. I can't distinguish one.",
+                        "नियंत्रण अलग-अलग पेज के संकेत दे रहे हैं। प्रकार स्पष्ट नहीं है।")
+                    else -> say("There isn't enough public screen evidence to identify this page.",
+                        "इस पेज की पहचान के लिए पर्याप्त सार्वजनिक संकेत नहीं हैं।")
+                }
+            }
             Detail.LATEST_VIDEO -> {
                 val row=latestVisibleRow(page,nodes)
                 if(row!=null)say("This is the first visible entry in the list marked Videos with Latest selected. I haven't verified its upload time.",
@@ -253,18 +333,18 @@ internal object AgentBuddyScreen {
     data class Answer(val text:String, val box:Policy.Box?=null,val missing:Boolean=false)
 
     // Only these public locator names can enter the one-window visual fallback.
-    private val visualNames=setOf("Search","Menu","Home","Back","Settings","Next","Play","Pause",
+    private val visualNames=setOf("Search","Menu","More options","Home","Back","Settings","Next","Play","Pause",
         "Camera","Gallery","Microphone","Refresh","Fullscreen")
     fun visualName(question:Question):String? {
         if(question.region!=null)return null
+        if(question.target=="Blue button")return "Blue button"
         val name=question.target?.let(::clean) ?: return null
-        if(name=="more options")return "More options"
         return category(name)?.takeIf { it in visualNames }
     }
 
     // Keep this decision in the local guide. No inferred shape is ever an executable target.
     fun iconNodes(page:Policy.Page):List<Policy.Node> {
-        if(page.context.multiWindow || page.context.keyboardVisible || !Policy.allowedPackage(page.pkg) ||
+        if(page.context.multiWindow || page.context.keyboardVisible || page.loading || !Policy.allowedPackage(page.pkg) ||
             page.nodes.any { it.unsafe || it.kind in setOf(Policy.Role.DIALOG,Policy.Role.WEB_CONTENT,Policy.Role.OTHER_FIELD) })
             return emptyList()
         return page.nodes.filter { n ->
@@ -275,15 +355,39 @@ internal object AgentBuddyScreen {
         }.takeIf { it.size in 1..12 }.orEmpty()
     }
 
+    /** An affordance for a one-shot *review*, not an executable action list.
+     * Withhold the whole lookup if any visible interactive control is obscured,
+     * unchecked/private, nested or not a semantic button that can be compared. */
+    fun colorButtons(page:Policy.Page):List<Policy.Node> {
+        if(page.context.multiWindow || page.context.keyboardVisible || page.dialogVisible || page.loading ||
+            !Policy.allowedPackage(page.pkg) || page.nodes.any{it.unsafe || it.edit || it.checked!=null ||
+                it.kind==Policy.Role.WEB_CONTENT})return emptyList()
+        val taps=page.nodes.filter{it.tap && it.enabled && it.box.overlaps(page.frame)}
+        if(taps.size !in 1..12 || taps.any{n->!page.readable(n) || n.kind!=Policy.Role.BUTTON ||
+            n.role.substringAfterLast('.') !in setOf("Button","ImageButton") ||
+            taps.any{o->o!==n && (o.path.startsWith(n.path+"/") || o.box.overlaps(n.box))}})return emptyList()
+        return taps
+    }
+
     fun fallback(page:Policy.Page,question:Question):String? {
         val name=visualName(question) ?: return null
-        if(answer(page,question)?.missing!=true || iconNodes(page).isEmpty())return null
+        if(answer(page,question)?.missing!=true)return null
+        if(name=="Blue button")return name.takeIf { colorButtons(page).isNotEmpty() }
+        // A labelled hamburger Menu and an overflow are different controls.
+        // Conflicting evidence about a declared overflow must abstain rather
+        // than seek another three-dot shape elsewhere in this same window.
+        if(name=="More options" && page.nodes.any{n->
+            ids[idKey(n.id)]=="More options" || n.labels.any{category(clean(it))=="More options"}})return null
+        if(iconNodes(page).isEmpty())return null
         return name
     }
 
     @JvmStatic fun parse(raw:String?):Question? {
         if(raw==null || raw.length>120 || raw.any { it.isISOControl() })return null
         val text=clean(raw).trimEnd('.','?','!','।').replaceFirst(Regex("^(hey arrow|हे एरो)[, ]+"),"")
+        if(text in setOf("where is the blue button","point to the blue button","blue button kahan hai",
+            "नीला बटन कहाँ है","नीले बटन की जगह दिखाओ"))return Question("Blue button",
+            hindi=text.contains("kahan") || text.any{it.code in 0x0900..0x097f})
         detailQuestions[text]?.let { return Question(null,detail=it.first,hindi=it.second) }
         if(text in overview)return Question(null)
         val scoped=text.removePrefix("is screen par ").removePrefix("is screen pe ").removePrefix("इस स्क्रीन पर ")
@@ -294,13 +398,23 @@ internal object AgentBuddyScreen {
             "bottom right " to "lower right","bottom left " to "lower left")
         val position=positions.keys.firstOrNull { label.startsWith(it) }
         val rawTarget=label.removePrefix(position.orEmpty())
+        visibleOrdinal(rawTarget.removePrefix("the "))?.let{ (detail,index)->
+            if(position!=null)return null
+            return Question(null,mark?.shape ?: InkShape.POINT,detail=detail,
+                hindi=text.contains("kahan") || text.contains("kaha") || text.any{it.code in 0x0900..0x097f},
+                ordinal=index)
+        }
+        if(Regex("""(?iu) (?:fully visible|visible|dikh raha|dikhne wala|दिख रहा|दिखने वाला) (?:result|video|नतीजा|वीडियो)$""").containsMatchIn(rawTarget))return null
         ordinals[rawTarget]?.let { ordinal->
             if(position!=null)return null // never mix a positional guess with an index
             return Question(null,mark?.shape ?: InkShape.POINT,detail=ordinal,
                 hindi=!(rawTarget.startsWith("first ") || rawTarget.startsWith("second ")))
         }
         val base=rawTarget.removeSuffix(" icon").removeSuffix(" आइकन").removeSuffix(" आइकॉन")
-        val target=if(category(base) in visualNames)base else rawTarget
+        // Canonicalize only a closed known shape name, including the natural
+        // numeric "3 dots". A generic numeric identifier remains ineligible.
+        val target=if(category(base.removePrefix("the "))=="More options")"more options"
+            else if(category(base) in visualNames)base else rawTarget
         if(guideLabel(target)==null || target.length !in 2..48 ||
             !Policy.permittedLabel(target) && category(target)!="Download")return null
         return Question(target,mark?.shape ?: InkShape.POINT,position?.let(positions::get))
@@ -316,7 +430,12 @@ internal object AgentBuddyScreen {
         if(page.dialogVisible)return if(question.target!=null)null else Answer(if(question.hindi)
             "ऐप में संवाद खुला है। उसके विकल्प खुद जाँचें।" else "An app dialog is open. Review it yourself before continuing.")
         if(page.nodes.any { it.edit && it.kind!=Policy.Role.SEARCH_FIELD })return null
+        if(page.loading && (question.target!=null || question.detail !in setOf(null,Detail.LOADING,Detail.SCREEN_KIND,Detail.DIAGNOSE,Detail.NEXT_HINT)))
+            return Answer(if(question.hindi)"ऐप अभी लोड हो रहा है। नियंत्रण को अभी चिह्नित नहीं किया।"
+                else "The app is loading. No control marked yet.")
         if(question.detail!=null)return structural(page,question)
+        if(question.target=="Blue button")return Answer(if(question.hindi)
+            "सिर्फ़ लेबल से बटन का रंग पता नहीं चलता।" else "A label alone doesn’t establish a button’s color.",missing=true)
         val nodes=page.nodes.filter { page.readable(it) && it.enabled }
         val choices=page.targets.filter { "tap" in it.verbs && guideLabel(it.label)!=null }
         val wanted=question.target
@@ -355,5 +474,46 @@ internal object AgentBuddyScreen {
         if(nodes.any { it.kind==Policy.Role.TOGGLE })details.add("Toggle")
         if(controls.isNotEmpty())details.add(controls.take(4).joinToString(", "))
         return Answer(details.joinToString(" · ").ifEmpty { "No readable controls" })
+    }
+}
+
+/** No input or marker authority. The bounded standalone Guide worker publishes only a
+ * fresh, stable, independently repeated answer from the originally reviewed window.
+ * A new layout first revokes the old mark; it does not move the previous location. */
+internal class AgentGuidePublication(private val pkg:String,private val window:Int,
+                                     private val geometry:Policy.WindowContext,private val started:Long) {
+    enum class State { WITHHOLD, PUBLISH, CLOSED }
+    data class Result(val state:State,val answer:AgentBuddyScreen.Answer?=null)
+    private var old:Policy.Page?=null
+    private var oldAnswer:AgentBuddyScreen.Answer?=null
+    private var frame:Policy.Box?=null
+    private var closed=false
+
+    companion object {
+        /** Binder can fail after the earlier eligibility check but before the initial
+         * display read; no exception or stale permission may escape the approval. */
+        fun initialGeometry(read:()->Policy.WindowContext?,eligible:()->Boolean):Policy.WindowContext?=
+            runCatching { read()?.takeUnless{it.multiWindow || it.keyboardVisible || it.rotation==null}
+                ?.takeIf{eligible()} }.getOrNull()
+    }
+
+    fun stop(){closed=true;old=null;oldAnswer=null;frame=null}
+    fun observe(page:Policy.Page?,answer:AgentBuddyScreen.Answer?,now:Long):Result {
+        fun close():Result{stop();return Result(State.CLOSED)}
+        if(closed || page==null || answer==null || !Policy.allowedPackage(pkg) ||
+            page.pkg!=pkg || page.window!=window || page.context!=geometry ||
+            geometry.multiWindow || geometry.keyboardVisible || page.context.rotation==null ||
+            now-started !in 0L until 10_000L || page.time !in started..now ||
+            now-page.time !in 0L..450L || (frame!=null && frame!=page.frame))return close()
+        frame=page.frame
+        val bounds=answer.box
+        if(bounds!=null && (page.dialogVisible || page.loading || bounds.left<page.frame.left || bounds.top<page.frame.top ||
+                bounds.right>page.frame.right || bounds.bottom>page.frame.bottom || bounds.left>=bounds.right ||
+                bounds.top>=bounds.bottom))return close()
+        val prior=old
+        if(prior!=null && (page.revision<=prior.revision || page.time<=prior.time))return close()
+        val stable=prior!=null && page.time-prior.time in 250L..1800L && page.changeSince(prior)==Policy.Change.STABLE && oldAnswer==answer
+        old=page;oldAnswer=answer
+        return if(stable)Result(State.PUBLISH,answer) else Result(State.WITHHOLD)
     }
 }

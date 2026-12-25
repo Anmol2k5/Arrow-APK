@@ -11,7 +11,11 @@ rn.Animated={Value:class{setValue(){} interpolate(){return 0;}},View:'AnimatedVi
   loop:()=>({start(){animationStarts++;},stop(){animationStops++;}})};
 let settings=0,starts=0,stops=0,tools=0,setup=0,chats=0,reviews=0;
 let status={supported:true,canVerify:true,speech:true,running:false,state:'off'};
+// Never settling encrypted-read setup cannot stall a legitimate Start or become
+// a second/replacement start after this component receives Stop.
+let attemptedReads=0;
 const guide={
+  beginBuddyMusicPreference:()=>{attemptedReads++;return new Promise(()=>{});},applyBuddyMusicPreference:async()=>false,
   async openBuddySystemSpeechSetup(verify){assert.equal(verify,false);reviews++;return 'setup';},
   async openAgentSettings(){settings++;},
   async setBuddyFollowUp(enabled){status.followUp=enabled;return true;},
@@ -47,7 +51,7 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    await R.act(async()=>reduceListener(true));assert.equal(animationStops,2);
    await press('Screen help');assert.equal(settings,0);await press('Enable Arrow Phone Agent');assert.equal(settings,1);
    await press('Phone tools');assert.equal(tools,1);
-   await press('Start');assert.equal(starts,1);
+   await press('Start');assert.equal(starts,1);assert.equal(attemptedReads,1);
    assert(ui.root.findAllByType('Text').some(t=>t.children.join('').includes('microphone is off while Buddy waits')));
    await press('Voice options');
    const follow=()=>ui.root.findByProps({accessibilityRole:'switch'});

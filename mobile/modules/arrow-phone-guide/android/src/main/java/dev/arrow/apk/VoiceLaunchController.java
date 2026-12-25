@@ -175,6 +175,17 @@ public final class VoiceLaunchController {
     }
     return action.setComponent(resolveSystem(owner,action).component);
   }
+  // Explicit endpoints only: no location permission, current position, arbitrary URL
+  // or dir_action=navigate. Re-resolve a unique installed trusted Maps handler.
+  static Intent buddyDirectionsIntent(android.content.Context owner,String origin,String destination) {
+    String route=DeviceAppMatch.INSTANCE.routeUrl(origin,destination);
+    if(route==null)return null;
+    String pkg=WakeCommand.Target.MAPS.pkg;
+    Intent view=new Intent(Intent.ACTION_VIEW,Uri.parse(route)).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg);
+    List<Choice> options=list(owner,view,PackageManager.MATCH_DEFAULT_ONLY,true);
+    if(options.size()!=1 || !pkg.equals(options.get(0).pkg))return null;
+    return view.setComponent(options.get(0).component);
+  }
   static boolean officialYouTube(PackageManager pm) {
     try {
       android.content.pm.Signature[] signers;

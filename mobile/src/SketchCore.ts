@@ -1,3 +1,4 @@
+import {parseProviderJSON} from './providerJSON.ts';
 // A sketch provider proposes inert marks only. Edit commands are local, bounded,
 // and operate on a uniquely identified mark; spoken text is never provider input.
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
@@ -31,7 +32,7 @@ export function prepareSketchRequest(form:SketchForm):SketchReview {
 export function parseGeneratedSketch(raw:unknown):DrawingScene {
   try {
     if(typeof raw!=='string'||raw.length>8000||SECRET.test(raw))throw Error();
-    const source:unknown=JSON.parse(raw);
+    const source:unknown=parseProviderJSON(raw,{chars:8000,depth:12,fields:512});
     const scene=parseDrawingScene(source);
     if(!scene||INVALID_TEXT.test(scene.title)||scene.elements.length>22||drawingDurationMs(scene)>16000)throw Error();
     let points=0;

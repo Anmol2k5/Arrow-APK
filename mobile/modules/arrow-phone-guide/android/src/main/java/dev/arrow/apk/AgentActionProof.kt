@@ -85,7 +85,8 @@ internal class AgentActionProof(
         val requested=step.label.lowercase(java.util.Locale.ROOT)
         if(requested !in navigationTitles || !target.label.equals(step.label,true))return false
         fun headings(page:Policy.Page)=page.nodes.filter { n ->
-            n.heading && !n.tap && !n.edit && !n.unsafe && n.enabled &&
+            n.heading && !n.tap && !n.edit && n.enabled && page.readable(n) && n.box.overlaps(page.frame) &&
+                page.context.keyboard?.overlaps(n.box)!=true &&
                 n.labels.size==1 && n.labels.first().equals(step.label,true) &&
                 n.box.right>n.box.left && n.box.bottom>n.box.top
         }
@@ -167,19 +168,20 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
         return if(page.time-since>=250L)stop(Result.MATCH) else Result.WAIT
     }
     private fun evidence(page:Policy.Page):Witness? {
-        if(page.context.keyboardVisible || page.nodes.any{n->
+        if(page.context.keyboardVisible || page.context.multiWindow || page.loading || page.dialogVisible ||
+            page.nodes.any{it.kind in setOf(Policy.Role.WEB_CONTENT,Policy.Role.OTHER_FIELD)} || page.nodes.any{n->
             n.id.contains("suggest",true) || n.id.contains("autocomplete",true) ||
                 n.labels.any { it.equals("Suggestions",true) || it.equals("Recent searches",true) }
         })return null
         val field=page.nodes.filter{it.edit}.singleOrNull()?.takeIf {
-            !it.unsafe && it.enabled && it.kind==Policy.Role.SEARCH_FIELD && it.value==query
+            page.readable(it) && it.enabled && it.kind==Policy.Role.SEARCH_FIELD && it.value==query && it.box.overlaps(page.frame)
         } ?: return null
-        val list=page.nodes.singleOrNull{n->n.enabled && !n.unsafe &&
+        val list=page.nodes.singleOrNull{n->n.enabled && page.readable(n) && n.box.overlaps(page.frame) &&
             n.kind==Policy.Role.LIST && n.collection in setOf(Policy.CollectionAxis.VERTICAL,Policy.CollectionAxis.GRID) &&
             n.labels.any { label->resultLabels.any{it.equals(label,true)} } && n.box.top >= field.box.bottom
         } ?: return null
         val rows=page.nodes.filter{n->n.path.startsWith(list.path+"/") && n.row!=null &&
-            n.enabled && !n.unsafe && !n.edit && n.box.overlaps(list.box)}
+            n.enabled && page.readable(n) && !n.edit && n.box.overlaps(list.box) && n.box.overlaps(page.frame)}
         // A title must be inside a semantically indexed accessible result, not a
         // toolbar, suggestion, duplicated field, unrelated text or offscreen child.
         val tokens=Regex("""[\p{L}\p{M}\p{N}]+""")
@@ -188,7 +190,7 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
         if(wanted.isEmpty())return null
         val row=rows.sortedBy{it.row}.firstOrNull{r->
             rows.count{it.row==r.row && it.column==r.column}==1 && page.nodes.any{n->
-                !n.edit && !n.unsafe && n.enabled && n.box.overlaps(r.box) &&
+                !n.edit && page.readable(n) && n.enabled && n.box.overlaps(r.box) && n.box.overlaps(page.frame) &&
                     (n.path==r.path || n.path.startsWith(r.path+"/")) &&
                     n.visibleText?.let{t->Policy.permittedLabel(t) && words(t).windowed(wanted.size).any{it==wanted}}==true
             }
@@ -197,6 +199,12 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
     }
     companion object {
         val supported=setOf("com.spotify.music","com.google.android.apps.maps")
+        /** A single independent local result predicate after the exact native field
+         * value was compared. The caller owns observation age and stable two-read proof. */
+        fun matchingRow(page:Policy.Page,query:String):Policy.Box? =
+            if(page.pkg !in supported || !Policy.permittedQuery(query))null
+            else AgentSearchResultCheck(page.pkg,page.window,page.frame,query,page.time).evidence(page)?.geometry
+        fun matchesOne(page:Policy.Page,query:String)=matchingRow(page,query)!=null
         private val resultLabels=setOf("Search results","Top results","Results","खोज परिणाम","खोज के नतीजे")
     }
 }
@@ -212,6 +220,7 @@ internal class PublicResultStep private constructor(
     }
     private var claimed=false
     private var sent=-1L
+    private var proofConsumed=false
     private var first:Pair<String,Long>?=null
     fun claim(now:Long):Boolean {
         if(claimed)return false
@@ -222,6 +231,7 @@ internal class PublicResultStep private constructor(
     // Two independent fresh snapshots of a typed detail screen. No dispatch receipt
     // or mere disappearance of the tapped button can complete the step.
     fun verified(p:Policy.Page,now:Long):Boolean {
+        if(proofConsumed)return false
         val title=when {
             sent<0L || now-sent !in 1L..4000L || p.time<=sent || now-p.time !in 0L..450L ||
                 p.pkg!=before.pkg || p.window!=before.window || p.context!=before.context || p.frame!=before.frame ||
@@ -237,7 +247,8 @@ internal class PublicResultStep private constructor(
         if(title==null){first=null;return false}
         val last=first
         if(last==null || last.first!=title.path){first=title.path to p.time;return false}
-        return p.time-last.second in 300L..3000L
+        if(p.time-last.second !in 300L..3000L)return false
+        proofConsumed=true;return true
     }
     companion object{
         private val kinds=mapOf(Kind.ARTIST to setOf("artist","कलाकार"),Kind.ALBUM to setOf("album","एल्बम"),
@@ -289,6 +300,114 @@ internal class PublicResultStep private constructor(
                     "tap" in t.verbs && p.resolveLabel("tap",t.label)==i && Policy.authorized(p,p,i,"tap","")
             } ?: return null
             return PublicResultStep(p,index,kind,query)
+        }
+    }
+}
+
+
+/** A typed public place/artist/album outcome. User words only, with scope to an
+ * already supported explicit search action and one human-reviewed exact public row.
+ * The search witness and detail verifier independently own the proof; this parent
+ * neither reads a screen nor grants Android permission nor executes a tool. */
+internal class PublicDetailGoal(
+    private val ticket:Long, val intent:Intent,private val started:Long
+){
+    data class Intent(val kind:PublicResultStep.Kind,val query:String){
+        val pkg get()=kind.pkg
+    }
+    enum class Stage { SEARCH_REVIEW, SEARCH_OBSERVATION, DETAIL_REVIEW, VERIFYING_DETAIL, COMPLETE, STOPPED }
+    var stage=Stage.SEARCH_REVIEW;private set
+    private val gate=NativeGoalGate(started,60_000,1)
+    private var window=-1
+    private var reread=false
+    private fun live(owner:Long,now:Long)=owner==ticket && gate.live(now)
+    fun beginSearch(owner:Long,pkg:String,query:String,now:Long):Boolean {
+        if(!live(owner,now)||pkg!=intent.pkg||query!=intent.query||stage!=Stage.SEARCH_REVIEW)return false
+        stage=Stage.SEARCH_OBSERVATION
+        return true
+    }
+    fun awaitingResults(owner:Long,pkg:String,query:String,now:Long)=
+        live(owner,now)&&stage==Stage.SEARCH_OBSERVATION&&pkg==intent.pkg&&query==intent.query
+    fun results(owner:Long,pkg:String,query:String,frame:Int,now:Long):Boolean {
+        if(!awaitingResults(owner,pkg,query,now)||frame<0)return false
+        window=frame
+        stage=Stage.DETAIL_REVIEW
+        return true
+    }
+    fun inspecting(owner:Long,pkg:String,query:String,frame:Int,now:Long)=
+        live(owner,now)&&stage==Stage.DETAIL_REVIEW&&pkg==intent.pkg&&query==intent.query&&frame==window&&gate.available(now)
+    fun review(owner:Long,receipt:Any,pkg:String,query:String,frame:Int,now:Long)=
+        inspecting(owner,pkg,query,frame,now)&&gate.reserve(receipt,now)
+    fun permitRescan(owner:Long,pkg:String,query:String,frame:Int,now:Long):Boolean {
+        if(reread||!inspecting(owner,pkg,query,frame,now))return false
+        reread=true;return true
+    }
+    fun approve(owner:Long,receipt:Any,pkg:String,frame:Int,now:Long):Boolean {
+        if(!live(owner,now)||stage!=Stage.DETAIL_REVIEW||pkg!=intent.pkg||frame!=window||!gate.confirm(receipt,now))return false
+        stage=Stage.VERIFYING_DETAIL
+        return true
+    }
+    fun awaitingDetail(owner:Long,receipt:Any,pkg:String,frame:Int,now:Long)=
+        live(owner,now)&&stage==Stage.VERIFYING_DETAIL&&pkg==intent.pkg&&frame==window&&gate.awaits(receipt,now,true)
+    fun detail(owner:Long,receipt:Any,pkg:String,frame:Int,now:Long):Boolean {
+        if(!awaitingDetail(owner,receipt,pkg,frame,now)||!gate.settle(receipt,now,true))return false
+        stage=Stage.COMPLETE;gate.close()
+        return true
+    }
+    fun stop(){if(stage!=Stage.COMPLETE)stage=Stage.STOPPED;gate.close()}
+    companion object {
+        private const val NAME="""([\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} &'.-]{0,76}?)"""
+        private const val KIND="""(artist|album|place|कलाकार|एल्बम|जगह|स्थान)"""
+        private const val APP="""(spotify|स्पॉटिफाई|google maps|maps|गूगल मैप्स|मैप्स)"""
+        private val nounRegex=listOf(
+            Regex("""(?:find|look up|search for) (?:the )?$KIND $NAME (?:on|in) $APP(?:,? and(?: then)?|,? then|,) (?:open|show)(?: me)? (?:it|the details|the $KIND)""",RegexOption.IGNORE_CASE),
+            Regex("""(?:find|look up|search for) $NAME (?:on|in) $APP(?:,? and(?: then)?|,? then|,) (?:open|show)(?: me)? (?:the|this) $KIND""",RegexOption.IGNORE_CASE),
+            Regex("""$APP (?:par|pe|mein|पर|पे|में) $NAME (?:search karo|सर्च करो|खोजो)(?:,? (?:aur|phir|और|फिर)|,) $KIND (?:kholo|dikhao|खोलो|दिखाओ)""",RegexOption.IGNORE_CASE),
+            Regex("""(?:open|show me) (?:the )?$KIND $NAME (?:on|in) $APP""",RegexOption.IGNORE_CASE),
+            Regex("""$APP (?:par|pe|mein|पर|पे|में) $KIND $NAME (?:kholo|dikhao|खोलो|दिखाओ)""",RegexOption.IGNORE_CASE)
+        )
+        private fun clean(raw:String)=raw.takeIf{it.length in 6..160&&it.none{c->c.isISOControl()||c.category in setOf(
+            CharCategory.FORMAT,CharCategory.LINE_SEPARATOR,CharCategory.PARAGRAPH_SEPARATOR)}}?.trim()?.trimEnd('.','?','!','।')?.trim()
+        private fun kind(s:String)=when(s.lowercase(java.util.Locale.ROOT)){
+            "artist","कलाकार"->PublicResultStep.Kind.ARTIST
+            "album","एल्बम"->PublicResultStep.Kind.ALBUM
+            "place","जगह","स्थान"->PublicResultStep.Kind.PLACE
+            else->null
+        }
+        private fun app(s:String)=when(s.lowercase(java.util.Locale.ROOT)){
+            "spotify","स्पॉटिफाई"->"com.spotify.music"
+            "maps","google maps","मैप्स","गूगल मैप्स"->"com.google.android.apps.maps"
+            else->null
+        }
+        private val ambiguous=Regex("""(?:^| )(?:and|or|then|not|never|cancel|stop|send|share|call|buy|pay|from here|near me|nearby|current location|my home|my office|my work|aur|ya|phir|nahi|mat|mera ghar|meri location|और|या|फिर|नहीं|मत|मेरा घर|मेरी लोकेशन)(?: |$)""",RegexOption.IGNORE_CASE)
+        private fun query(s:String)=s.trim().takeIf{it==s&&it.length in 2..76&&Policy.permittedQuery(it)&&Policy.permittedLabel(it)&&
+            !ambiguous.containsMatchIn(it)&&it.lowercase(java.util.Locale.ROOT) !in setOf("this","it","that","here","there","same","वही","यह","वहाँ")}
+        @JvmStatic fun interpret(raw:String):Intent?{
+            val text=clean(raw) ?: return null
+            for((i,form) in nounRegex.withIndex()){
+                val m=form.matchEntire(text) ?: continue
+                // The grammar maps distinct semantic roles; never infer a result type from a generic noun.
+                val (ki,qi,ai)=when(i){0,3->Triple(1,2,3);1->Triple(3,1,2);2->Triple(3,2,1);else->Triple(2,3,1)}
+                val k=kind(m.groupValues[ki]) ?: return null
+                val q=query(m.groupValues[qi]) ?: return null
+                val a=app(m.groupValues[ai])
+                if(k.pkg!=a)return null
+                if(i==0 && m.groupValues[4].isNotEmpty()&&kind(m.groupValues[4])!=k)return null
+                return Intent(k,q)
+            }
+            return null
+        }
+        // Own unsupported versions too, without launching anything or sending to a model.
+        // A natural "find an artist then play a song" isn't a request to search for those words.
+        @JvmStatic fun unresolved(raw:String):Boolean {
+            val text=clean(raw) ?: return false
+            // Unsupported or private direct detail requests cannot become a fuzzy installed-app
+            // name or be passed to the public-tab provider nomination.
+            if(Regex("""(?:open|show me) (?:the )?$KIND .+ (?:on|in) $APP""",RegexOption.IGNORE_CASE).matches(text) ||
+                Regex("""$APP (?:par|pe|mein|पर|पे|में) $KIND .+ (?:kholo|dikhao|खोलो|दिखाओ)""",RegexOption.IGNORE_CASE).matches(text))return true
+            return Regex("""(?:^| )$APP(?:[ ,]|$)""",RegexOption.IGNORE_CASE).containsMatchIn(text)&&
+                Regex("""(?:^|[ ,])(?:and(?: then)?|then|aur|phir|और|फिर) +(?:(?:open|show|play|call|start|select|navigate|send)(?: +[\p{L}\p{M}]+){0,3} +(?:artists?|albums?|places?|songs?|tracks?|results?|details|directions|navigation|it|there|messages?)|(?:[\p{L}\p{M}]+ +){0,3}(?:artist|album|place|song|result|कलाकार|एल्बम|जगह|गाना|रिजल्ट) +(?:kholo|dikhao|chalao|खोलो|दिखाओ|चलाओ))(?:[ ,]|$)""",RegexOption.IGNORE_CASE).containsMatchIn(text)&&
+                Regex("""(?:^|[ ,])(?:find|look up|search|खोजो|सर्च)(?:[ ,]|$)""",RegexOption.IGNORE_CASE).containsMatchIn(text)
         }
     }
 }

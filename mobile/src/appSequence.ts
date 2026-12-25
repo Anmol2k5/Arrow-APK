@@ -1,3 +1,4 @@
+import {parseProviderJSON} from './providerJSON.ts';
 const names = {YOUTUBE:'YouTube', MAPS:'Maps', CHROME:'Chrome', SPOTIFY:'Spotify'} as const;
 type App = keyof typeof names;
 export type RouteDraft = ReadonlyArray<{app: App; query: string}>;
@@ -17,7 +18,7 @@ export function parseSequence(input:string,raw:string):RouteDraft|null{
   try{
     sequencePrompt(input);
     if(typeof raw!=='string'||raw.length>800)return null;
-    const values:unknown=JSON.parse(raw);
+    const values:unknown=parseProviderJSON(raw,{chars:800,depth:2,fields:6});
     if(!Array.isArray(values)||values.length<2||values.length>3)return null;
     const seen=new Set<App>(), result:{app:App;query:string}[]=[];
     for(const item of values){

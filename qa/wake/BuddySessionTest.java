@@ -34,9 +34,10 @@ public class BuddySessionTest {
         assert !session.submit(first,"stale");
         assert session.submit(second,"अब मौसम दिखाओ");
         assert !session.update("wrong", second, BuddySession.State.SUCCESS);
-        assert session.update(session.id, second, BuddySession.State.AWAITING_CONFIRMATION);
-        session.confirm(true);
-        session.confirm(true);
+        var review=session.beginReview(session.id,second,100);
+        assert review!=null;
+        assert session.confirm(review,750);
+        assert !session.confirm(review,760);
         session.stop();
         session.stop();
         assert session.listen() == -1 && !session.submit(second,"late");
@@ -60,9 +61,9 @@ public class BuddySessionTest {
         assert BuddySession.recognizerRetry(0,true,true,11)<0;
         assert BuddySession.cancelWord("Cancel karo!") && BuddySession.cancelWord("रद्द करो");
         assert !BuddySession.cancelWord("search for cancel");
-        for(String word:new String[]{"Cancel!","hey arrow, ruk ja","रुक जा।","bas karo","please stop","Cancel karo!","कैंसल करो","रद्द करो","रोक दो"})
+        for(String word:new String[]{"Cancel!","Arrow ruk ja","Arrow bas karo","ऐरो रोक दो","Hey Arrow cancel karo","Arrow, stop!","hey arrow, ruk ja","रुक जा।","bas karo","please stop","Cancel karo!","कैंसल करो","रद्द करो","रोक दो"})
             assert WakeConversation.stop(word);
-        for(String words:new String[]{"play ruk ja","search for cancel","cancel my timer","don't stop","रद्द करने का तरीका समझाओ","search for cancel karo"})
+        for(String words:new String[]{"play ruk ja","search stop signs","pause video","suno mat","Arrow search stop signs","अभी ऐरो रोक दो फिर भेजो","search for cancel","cancel my timer","don't stop","रद्द करने का तरीका समझाओ","search for cancel karo"})
             assert !WakeConversation.stop(words);
         assert BuddySession.timeout(-1)==12000 && BuddySession.timeout(20)==20000;
         // Actual two-turn parser binds only to an explicit public destination and never

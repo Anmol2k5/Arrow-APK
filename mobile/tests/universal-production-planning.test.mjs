@@ -156,3 +156,18 @@ test('typed central operation requests reject invalid axes, stale scopes and dup
  assert.equal((await f.session.invoke(f.req('exportProject',{...scope,format:'glb'}))).status,'accepted');
  f.set({...f.scene,title:'new revision'});assert.equal((await f.session.invoke(f.req('removeObject',{...scope,targetObjectId:'deck'}))).status,'needsClarification');
 });
+
+test('global Stop interrupts foreground 3D operations and context but does not undo a dispatched document mutation',async()=>{
+ const f=setup(),ctx=f.session.reviewSubject('reviewed bridge');let finish,aborted=false;
+ f.run((_,signal)=>{signal.addEventListener('abort',()=>aborted=true);return new Promise(r=>finish=r);});
+ const req=f.req('createScene',{instruction:'a water wheel'});
+ const pending=f.session.invoke(req);f.session.interrupt();f.session.interrupt();
+ assert.equal(aborted,true);assert.equal(f.stops,1);finish({status:'accepted'});
+ assert.equal((await pending).status,'cancelled');assert.equal((await f.session.invoke(req)).status,'failed');
+ assert.equal((await f.session.invoke(f.req('createScene',{subjectContextId:ctx}))).status,'needsConsent');
+ f.run(()=>({status:'accepted'}));const v=(await f.inspect()).summary;
+ const edit=()=>f.req('editScene',{sceneId:v.sceneId,expectedRevision:v.revision,instruction:'make it blue'});
+ assert.equal((await f.session.invoke(edit())).status,'accepted');f.session.interrupt();
+ assert.equal((await f.session.invoke(edit())).status,'unavailable');
+ f.set({...f.scene,title:'Published'});assert.equal((await f.inspect()).summary.subject,'Published');
+});

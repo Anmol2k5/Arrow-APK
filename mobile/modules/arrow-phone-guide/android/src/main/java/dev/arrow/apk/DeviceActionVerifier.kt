@@ -35,7 +35,12 @@ internal object DeviceActionVerifier {
      * compare its accessibility label or placeholder to the user's words, and never export its value. */
     fun verify(request: DeviceActionRequest, before: DeviceObservation, after: DeviceObservation?, dispatched: Boolean,
                startedAtMs: Long, nowMs: Long, matchesText: ((DeviceObservation, String, String) -> Boolean)?,
-               cancelled: () -> Boolean): DeviceActionResult {
+               cancelled: () -> Boolean): DeviceActionResult =
+        verify(request,before,after,dispatched,startedAtMs,nowMs,matchesText,null,cancelled)
+
+    fun verify(request: DeviceActionRequest, before: DeviceObservation, after: DeviceObservation?, dispatched: Boolean,
+               startedAtMs: Long, nowMs: Long, matchesText: ((DeviceObservation, String, String) -> Boolean)?,
+               matchesResults: ((DeviceObservation,String)->Boolean)?, cancelled: () -> Boolean): DeviceActionResult {
         val read = request.type in readOnly
         val executed = dispatched && !read
         val elapsed = if (startedAtMs >= 0 && nowMs >= startedAtMs) nowMs - startedAtMs else 0L
@@ -77,6 +82,19 @@ internal object DeviceActionVerifier {
         fun named(list: List<DeviceElement>, value: String) = list.filter { matches(it,value) }
         val oldTarget = request.targetElementId?.let { id -> old.singleOrNull { it.id == id } }
         val isTargetAction = request.type in textActions || request.type in scrollActions || request.type in clickActions || request.type == DeviceActionType.SUBMIT_SEARCH
+        // A different window, display size or rotation may contain the same public label.
+        // A newly visible "Results" in that replacement context is not proof of the old tap.
+        // OPEN_APP and read-only waits retain their separate explicitly scoped semantics.
+        // The same Android window can grow upward from the IME-resized bottom edge
+        // when Enter is accepted. Keep package/window/display/rotation and other
+        // frame edges fixed; no proof from a different display or arbitrary resize.
+        val submitFrame=request.type==DeviceActionType.SUBMIT_SEARCH && sameWindow && before.keyboardVisible &&
+            !after.keyboardVisible && before.rotation==after.rotation && before.widthPx>0 && before.heightPx>0 &&
+            before.widthPx==after.widthPx && before.heightPx==after.heightPx &&
+            before.bounds.left==after.bounds.left && before.bounds.top==after.bounds.top &&
+            before.bounds.right==after.bounds.right && after.bounds.bottom in before.bounds.bottom..before.heightPx
+        if (isTargetAction && (!sameWindow || (!sameFrame && !submitFrame)))
+            return unproved("Original target window or display geometry changed; review the current screen")
         if (isTargetAction && oldTarget == null) return result(DeviceStatus.TARGET_NOT_FOUND,"No unique safe target in source observation")
         val aligned = oldTarget?.let { original -> if (!sameWindow || !sameFrame) emptyList() else fresh.filter { sameControl(original,it) } }
             ?: emptyList()
@@ -93,6 +111,21 @@ internal object DeviceActionVerifier {
             val status = if (sameWindow && sameFrame && before.fingerprint == after.fingerprint && before.keyboardVisible == after.keyboardVisible)
                 DeviceStatus.NO_CHANGE else if (executed) DeviceStatus.EXECUTED_UNVERIFIED else DeviceStatus.NO_CHANGE
             return result(status, reason, *e.toTypedArray(), alternatives=choices)
+        }
+        if(request.type==DeviceActionType.SUBMIT_SEARCH){
+            val previous=request.arguments["previous"] ?: return unproved("No exact owned search query")
+            val source=oldTarget ?: return unproved("No reviewed search control")
+            val target=fresh.filter{it.editable}.singleOrNull()
+            if(!DeviceOwnedSearch.validArguments(request) || !DeviceOwnedSearch.canSubmit(before,source) ||
+                !before.keyboardVisible || after.keyboardVisible || !sameWindow || (!sameFrame && !submitFrame) ||
+                !screenChanged || target==null || !target.enabled || !sameControl(source,target) ||
+                !uniqueAnchor(source,old,fresh) || matchesResults==null)
+                return unproved("The resulting search screen was not independently verified")
+            val match=try { matchesResults(after,previous) } catch(_:Exception){false}
+            if(!match)return unproved("No visible result list matching the approved query was observed")
+            if(stopped(cancelled))return result(DeviceStatus.CANCELLED,"Session stopped; prior input is not undone")
+            return result(DeviceStatus.VERIFIED,"Visible result list matched the approved search. No result was opened.",
+                "keyboard_hidden","approved_query_and_visible_indexed_result")
         }
         val wait = request.type == DeviceActionType.WAIT_ELEMENT || request.type == DeviceActionType.WAIT_SCREEN
         var goalChange = false
@@ -194,7 +227,7 @@ internal object DeviceActionVerifier {
                     (oldTarget.checked != null && target.checked != null && oldTarget.checked != target.checked))
                 if (toggle) "target_state_changed" else if (goalChange) "requested_ui_postcondition_observed" else return fail("Dispatch or generic screen change is not effect-specific proof")
             }
-            request.type in setOf(DeviceActionType.BACK,DeviceActionType.SUBMIT_SEARCH) && goalChange -> "requested_ui_postcondition_observed"
+            request.type == DeviceActionType.BACK && goalChange -> "requested_ui_postcondition_observed"
             else -> return unproved("No independent outcome witness for this operation")
         }
         if (stopped(cancelled)) return result(DeviceStatus.CANCELLED,"Session stopped; prior input is not undone")
@@ -225,18 +258,9 @@ internal object DeviceActionVerifier {
         }
         return out
     }
-    private fun scrollMoved(t: DeviceActionType, a: DeviceElement, b: DeviceElement, old: List<DeviceElement>, fresh: List<DeviceElement>): Boolean {
-        if (a.bounds != b.bounds) return false
-        val left = descendants(a,old); val right = descendants(b,fresh)
-        // Two independent, uniquely distinguishable rows must move together. A refreshed adapter
-        // binding the same resource name to a different row does not count as the same content.
-        // Real RecyclerView/Compose rows often have an unlabelled clickable wrapper
-        // around the labelled title. Row IDs are recycled. Bind via independently
-        // unique semantic labels and require the row and its witness to translate
-        // together, not just an animated child inside a stationary list item.
-        data class Anchor(val role:String,val klass:String,val id:String,val label:String,val description:String)
-        data class Witness(val node:DeviceElement,val row:DeviceElement)
-        fun witnesses(root:DeviceElement,nodes:List<DeviceElement>):Map<Anchor,List<Witness>> {
+    private data class Anchor(val role:String,val klass:String,val id:String,val label:String,val description:String)
+    private data class Witness(val node:DeviceElement,val row:DeviceElement)
+    private fun witnesses(root:DeviceElement,nodes:List<DeviceElement>):Map<Anchor,List<Witness>> {
             val by=nodes.associateBy{it.id}
             return nodes.asSequence().filter { !it.editable && !it.scrollable &&
                 (it.label.isNotBlank() || it.description.isNotBlank()) }.mapNotNull { n ->
@@ -251,6 +275,27 @@ internal object DeviceActionVerifier {
                 Anchor(n.role,n.className,n.resourceId,n.label,n.description) to Witness(n,row)
             }.groupBy({it.first},{it.second})
         }
+    /** Whether the same movement verifier has two independently identifiable visible rows to track.
+     * A public label can live below a recycled clickable wrapper; never equate duplicate labels
+     * or count two labels in the same row as two witnesses. No coordinates are dispatched. */
+    fun canTrackVerticalRows(o:DeviceObservation,root:DeviceElement):Boolean {
+        val rows=witnesses(root,descendants(root,safe(o))).values.mapNotNull{it.singleOrNull()}.filter{w->
+            w.node.visible && w.node.enabled && w.row.visible && w.row.enabled &&
+            w.node.bounds.valid && w.row.bounds.valid && w.node.bounds.overlaps(w.row.bounds) &&
+            w.row.bounds.left>=root.bounds.left && w.row.bounds.right<=root.bounds.right &&
+            w.row.bounds.top>=root.bounds.top && w.row.bounds.bottom<=root.bounds.bottom
+        }.map{it.row}.distinctBy{it.id}
+        return rows.any{a->rows.any{b->a.id!=b.id && a.bounds.bottom<=b.bounds.top}}
+    }
+    private fun scrollMoved(t: DeviceActionType, a: DeviceElement, b: DeviceElement, old: List<DeviceElement>, fresh: List<DeviceElement>): Boolean {
+        if (a.bounds != b.bounds) return false
+        val left = descendants(a,old); val right = descendants(b,fresh)
+        // Two independent, uniquely distinguishable rows must move together. A refreshed adapter
+        // binding the same resource name to a different row does not count as the same content.
+        // Real RecyclerView/Compose rows often have an unlabelled clickable wrapper
+        // around the labelled title. Row IDs are recycled. Bind via independently
+        // unique semantic labels and require the row and its witness to translate
+        // together, not just an animated child inside a stationary list item.
         val oldRows=witnesses(a,left); val newRows=witnesses(b,right)
         fun travel(x:DeviceBounds,y:DeviceBounds):Pair<Long,Long>? {
             val dx=y.left.toLong()-x.left;val dy=y.top.toLong()-x.top
@@ -279,6 +324,7 @@ internal object DeviceActionVerifier {
      * At most 8 samples; two independently sampled matching semantic states for a stable receipt. */
     class Poll(private val request: DeviceActionRequest, private val before: DeviceObservation, private val dispatched: Boolean,
                private val startedAtMs: Long, private val cancelled: () -> Boolean,
+               private val matchesResults: ((DeviceObservation,String)->Boolean)? = null,
                private val matchesText: ((DeviceObservation,String,String)->Boolean)? = null) {
         private var samples = 0
         private var lastTime = startedAtMs
@@ -291,7 +337,7 @@ internal object DeviceActionVerifier {
         private fun close(r:DeviceActionResult):DeviceActionResult { candidate=null;priorFacts=emptyList();closed=r;return r }
         fun sample(after: DeviceObservation?, nowMs: Long): DeviceActionResult? {
             closed?.let { return it }
-            val r = verify(request,before,after,dispatched,startedAtMs,nowMs,matchesText,cancelled)
+            val r = verify(request,before,after,dispatched,startedAtMs,nowMs,matchesText,matchesResults,cancelled)
             if (r.status !in setOf(DeviceStatus.VERIFIED,DeviceStatus.NO_CHANGE,DeviceStatus.EXECUTED_UNVERIFIED)) return close(r)
             if (nowMs < lastTime || (after != null && (after.createdAtMs <= lastObserved || after.id == lastId)))
                 return close(r.copy(status=DeviceStatus.STALE_OBSERVATION,verified=false,evidence=emptyList(),reason="Out-of-order or repeated observation"))

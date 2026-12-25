@@ -3,6 +3,9 @@ package dev.arrow.apk;
 /** Real Kotlin clause parser -> Java launch grammar -> short-lived verified history. */
 public final class BuddyPipelineTest {
     public static void main(String[] args) {
+        // Production resolves this neutral public word locally, without input data or launching any Intent.
+        if(WakeCommand.search(WakeCommand.Target.MAPS,"Arrow")==null || WakeCommand.search(WakeCommand.Target.SPOTIFY,"Arrow")==null)
+            throw new AssertionError("Owned search handler probe must be a valid launcher resolution");
         for(String speech:new String[]{
             "Hey Arrow, open YouTube and search Ronnie Gaming then open his channel then play his latest video.",
             "YouTube kholo, Ronnie Gaming search karo, uska channel kholo aur uski latest video chalao",

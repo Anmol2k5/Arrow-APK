@@ -26,13 +26,14 @@ export const memorySlotLabels: Record<MemorySlot, string> = {
   preferred_language: 'Preferred language', preferred_voice: 'Preferred voice',
   learning_level: 'Learning level', approved_routine: 'Routine note', saved_shortcut: 'Shortcut note',
 };
-export type LocalPreferencePatch = { language?: Language | null; responseStyle?: ResponseStyle | null };
+export type MusicApp = 'youtube' | 'spotify';
+export type LocalPreferencePatch = { language?: Language | null; responseStyle?: ResponseStyle | null; musicApp?: MusicApp | null };
 export type LocalActivityEntry = { kind: LocalActivityKind; status: LocalActivityStatus; minute: number };
 export type AssistantLocalState = {
   privacyMode: boolean;
   memoryEnabled: boolean;
   activityEnabled: boolean;
-  preferences: { language: Language | null; responseStyle: ResponseStyle | null };
+  preferences: { language: Language | null; responseStyle: ResponseStyle | null; musicApp?:MusicApp };
   activity: LocalActivityEntry[];
   memoryCards?: MemoryCards;
   organizer?: Organizer;
@@ -118,9 +119,10 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
     const withOrganizer=input?.version===3&&(hasShape(input,[...fields,'organizer'])||hasShape(input,[...fields,'memoryCards','organizer']));
     if (!(legacy || current || withOrganizer) || typeof input.privacyMode !== 'boolean'
       || typeof input.memoryEnabled !== 'boolean' || typeof input.activityEnabled !== 'boolean'
-      || !hasShape(input.preferences, ['language', 'responseStyle'])
+      || !(hasShape(input.preferences, ['language', 'responseStyle']) || (input.version !== 1 && hasShape(input.preferences,['language','responseStyle','musicApp'])))
       || !Array.isArray(input.activity) || input.activity.length > MAX_LOCAL_ACTIVITY) throw invalidStore();
-    const { language, responseStyle } = input.preferences;
+    const { language, responseStyle, musicApp } = input.preferences;
+    if ('musicApp' in input.preferences && (!input.memoryEnabled || (musicApp!=='spotify' && musicApp!=='youtube'))) throw invalidStore();
     if (language !== null && !belongs(assistantLanguages, language)) throw invalidStore();
     if (responseStyle !== null && !belongs(assistantResponseStyles, responseStyle)) throw invalidStore();
     if (input.privacyMode && (input.memoryEnabled || input.activityEnabled)) throw invalidStore();
@@ -146,7 +148,7 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
     });
     return {
       privacyMode: input.privacyMode, memoryEnabled: input.memoryEnabled, activityEnabled: input.activityEnabled,
-      preferences: { language, responseStyle }, activity: recent(entries, minute),
+      preferences: { language, responseStyle, ...(musicApp?{musicApp}:{}) }, activity: recent(entries, minute),
       ...(Object.keys(cards).length ? { memoryCards: cards } : {}),
       ...(organizer?{organizer}:{}),
     };
@@ -159,10 +161,13 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
 function updatePreferences(state: AssistantLocalState, patch: LocalPreferencePatch): AssistantLocalState {
   if (state.privacyMode || !state.memoryEnabled) throw lockedMode();
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)
-    || Object.keys(patch).some((key) => key !== 'language' && key !== 'responseStyle')) {
+    || Object.keys(patch).some((key) => key !== 'language' && key !== 'responseStyle' && key !== 'musicApp')) {
     throw new AssistantLocalDataError('Choose a supported preference.');
   }
   const { language, responseStyle } = patch;
+  if (Object.hasOwn(patch,'musicApp') && patch.musicApp!==null && patch.musicApp!=='spotify' && patch.musicApp!=='youtube')
+    throw new AssistantLocalDataError('Choose a supported music application.');
+  const musicApp = Object.hasOwn(patch,'musicApp') ? patch.musicApp : state.preferences.musicApp;
   if (Object.hasOwn(patch, 'language') && language !== null && !belongs(assistantLanguages, language)) {
     throw new AssistantLocalDataError('Choose a supported language.');
   }
@@ -173,6 +178,7 @@ function updatePreferences(state: AssistantLocalState, patch: LocalPreferencePat
     ...state, preferences: {
       language: language === undefined ? state.preferences.language : language,
       responseStyle: responseStyle === undefined ? state.preferences.responseStyle : responseStyle,
+      ...(musicApp?{musicApp}:{}),
     },
   };
 }

@@ -78,7 +78,10 @@ final class WakeConversation {
     }
 
     static boolean stop(String raw) {
-        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|stop this task|cancel this task|stop this workflow|(?:ye|yeh|is) (?:kaam|task) (?:rok do|band karo)|(?:ये|यह|इस) (?:काम|टास्क) (?:रोक दो|बंद करो)|cancel|cancel task|cancel karo|कैंसल करो|कैंसल|रद्द करो|रद्द|stop karo|रोक दो|ruk ja|ruk jao|ruk jaa|रुक जा|रुक जाओ|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+        // Strip one optional assistant address only at the start of the emergency grammar.
+        // This must not reinterpret song titles, search text or a playback/mic pause.
+        String words=normalize(raw).replaceFirst("^(?:(?:hey|हे) )?(?:arrow|ऐरो|एरो)[, ]+","");
+        return words.matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|stop this task|cancel this task|stop this workflow|(?:ye|yeh|is) (?:kaam|task) (?:rok do|band karo)|(?:ये|यह|इस) (?:काम|टास्क) (?:रोक दो|बंद करो)|cancel|cancel task|cancel karo|कैंसल करो|कैंसल|रद्द करो|रद्द|stop karo|रोक दो|ruk ja|ruk jao|ruk jaa|रुक जा|रुक जाओ|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
     }
 
     // A final whole-utterance microphone pause is deliberately not a global Stop
@@ -96,6 +99,16 @@ final class WakeConversation {
         if (text.matches("help|what can you do|kya kar sakte ho|मदद"))
             return "Try Open YouTube, then Search for cricket. Or say Open Maps and search for nearby cafes.";
         return null;
+    }
+
+    // A dispatched command is history of a request, not proof of app or media state.
+    // Never echo its words over a different window/package or a private session.
+    static final String REDACTED_DISPATCH="A recent command was requested. Its words are not available here.";
+    String dispatchOwner(long now){return active(now)&&last!=null?last.target.pkg:null;}
+    String answerForBuddy(String raw,boolean userWordsAllowed){
+        String answer=answer(raw);
+        return !userWordsAllowed && answer!=null && answer.startsWith("You asked for ")
+            ? REDACTED_DISPATCH : answer;
     }
 
     private static final Pattern FILTER = Pattern.compile(

@@ -17,6 +17,17 @@ fun main() {
     val tap=AgentStep("tap","Browse books","")
     fun proof()=AgentActionProof(page(80,listOf(browse)),0,tap,100)
     fun resultProof(switch:P.Node)=AgentActionProof(page(80,listOf(switch)),0,tap,100)
+    val lib=browse.copy(id="library",labels=listOf("Library"))
+    val libStep=AgentStep("tap","Library","")
+    fun checkHeading(ending:List<P.Node>,exact:Boolean){
+        val pr=AgentActionProof(page(80,listOf(lib)),0,libStep,100)
+        pr.sample(page(200,ending),200)
+        check((pr.sample(page(600,ending),600)==R.VERIFIED)==exact)
+    }
+    val libTitle=result.copy(id="title",labels=listOf("Library"),heading=true)
+    checkHeading(listOf(libTitle),true)
+    checkHeading(listOf(libTitle.copy(path="r/8/0"),result.copy(path="r/8",unsafe=true)),false)
+    checkHeading(listOf(libTitle.copy(box=P.Box(420,820,600,850))),false)
     val navigation=proof()
     check(navigation.sample(page(200,listOf(result)),200)==R.WAIT)
     check(navigation.sample(page(300,listOf(result)),300)==R.WAIT)
@@ -149,6 +160,33 @@ private fun checkBoundedVideoTitleReader(){
     var liveChecks=0
     check(attempt(player,title,active={++liveChecks<=3})==null && reads==0)
     check(attempt(player,title,active={reads==0})==null && classified==0)
+    val pause=N("pause_button","ImageButton",text="Pause video")
+    val playing=N("watch_player",kids=arrayOf(pause));val phrase="Solar system orbits"
+    val md=N("watch_metadata",kids=arrayOf(title))
+    var buttons=0
+    fun match(vararg nodes:N,expected:String=phrase):Int{
+        reads=0;buttons=0
+        return AgentVideoTitleReader.matchedPlayer(N(kids=nodes),tree,{true},expected){buttons++;it.text}
+    }
+    check(match(playing,title)==0&&reads==0) // unrelated standalone result/header does not prove a player title
+    check(match(playing,md)==1&&buttons==1&&reads==1)
+    check(match(N("watch_player",kids=arrayOf(N("play_button","ImageButton",text="Play video"))),md)==2)
+    check(match(playing,md,expected="A different title")==0&&reads==1)
+    check(match(playing,md,expected="PIN 123456")==0&&reads==0&&buttons==0)
+    check(match(player,md)==0&&reads==0)
+    check(match(player,pause,md)==0&&reads==0&&buttons==0) // Standalone page button ≠ player state.
+    for(bad in arrayOf(N("ad_badge"),N("sponsored_label"),N("private_badge"),N("watch_title",text=phrase),N("dialog"),N("comment_renderer"),N(owned=false))){
+        check(match(playing,md,bad)==0&&reads==0&&buttons==0)
+    }
+    check(match(N("watch_player",kids=arrayOf(N("play_button","ImageButton",text="Pause video"))),md)==0&&reads==0)
+    val consumed=AgentVideoTitleReader.MatchGate(10);check(consumed.sample(11,true){1}==0)
+    check(consumed.sample(310,true){1}==0);check(consumed.sample(311,true){1}==1)
+    check(consumed.sample(312,true){error("duplicate read")} == -1)
+    for(i in 0..3){
+        val gate=AgentVideoTitleReader.MatchGate(10);check(gate.sample(12,true){2}==0)
+        var meta=false;check(gate.sample(if(i==0)4000 else if(i==1)11 else 330,i!=2){meta=true;1} == -1)
+        check(meta==(i==3));check(gate.sample(340,true){error("stale read")} == -1)
+    }
 }
 
 private fun checkPublicDetailSteps(){
@@ -184,6 +222,7 @@ private fun checkPublicDetailSteps(){
         check(!s.verified(page(detail+f,2400),2400))
         check(!s.verified(page(detail,2500),2500))
         check(s.verified(page(detail,2940),2940))
+        check(!s.verified(page(detail,3050),3050)) // duplicate proof must never advance a later turn
         check(!s.verified(page(listOf(title),3300),3300))
         check(!s.verified(page(listOf(evidence,title.copy(visibleText="Wrong title")),3900),3900))
         check(!s.verified(page(detail,5900),5900))
@@ -193,5 +232,82 @@ private fun checkPublicDetailSteps(){
     check(PublicResultStep.requested("ab album kholo")==PublicResultStep.Kind.ALBUM)
     check(PublicResultStep.requested("अब जगह खोलो")==PublicResultStep.Kind.PLACE)
     check(PublicResultStep.requested("open the place and start navigation")==null)
+    checkPublicDetailGoals()
     println("Scoped artist, album and place selection, ambiguous/sponsored/foreign/unstable refusals and detail receipts passed.")
+}
+
+
+/** Exercises both actual production verification stages, with a human-review/native input
+ * boundary supplied by controlled pages. No real external app is driven by the tests. */
+private fun checkPublicDetailGoals(){
+    val frame=P.Box(0,0,400,800)
+    val examples=listOf(
+        Triple(PublicResultStep.Kind.ARTIST,"Mira Ensemble","Find the artist Mira Ensemble on Spotify and open it"),
+        Triple(PublicResultStep.Kind.ALBUM,"Copper Skies","Find Copper Skies on Spotify and open the album"),
+        Triple(PublicResultStep.Kind.PLACE,"Amber Museum","Find the place Amber Museum on Maps then show it"),
+        Triple(PublicResultStep.Kind.PLACE,"Amber Museum","Open the place Amber Museum on Google Maps"),
+        Triple(PublicResultStep.Kind.ARTIST,"Mira Ensemble","Spotify par Mira Ensemble search karo aur artist kholo"),
+        Triple(PublicResultStep.Kind.ALBUM,"Copper Skies","Spotify par album Copper Skies kholo"),
+        Triple(PublicResultStep.Kind.PLACE,"अम्बर संग्रहालय","मैप्स पर अम्बर संग्रहालय सर्च करो फिर जगह खोलो")
+    )
+    for((kind,query,words) in examples){
+        val goal=PublicDetailGoal(1,checkNotNull(PublicDetailGoal.interpret(words)){words},100)
+        check(goal.intent.query==query&&goal.intent.kind==kind){words}
+        check(!goal.results(1,kind.pkg,query,7,110))
+        check(!goal.beginSearch(1,"other.app",query,110)&&!goal.beginSearch(1,kind.pkg,"Other",110))
+        check(goal.beginSearch(1,kind.pkg,query,115)&&!goal.beginSearch(1,kind.pkg,query,116))
+        val field=P.Node("r/0","EditText","search_query",P.Box(0,0,400,80),listOf("Search"),edit=true,value=query)
+        val list=P.Node("r/1","RecyclerView","results",P.Box(0,81,400,799),listOf("Search results"),collection=P.CollectionAxis.VERTICAL)
+        val row=P.Node("r/1/0","View",kind.noun+"_result",P.Box(2,100,399,190),row=0)
+        val control=P.Node("r/1/0/0","button","result_title",P.Box(3,102,390,174),listOf(query),tap=true,visibleText=query)
+        val type=P.Node("r/1/0/1","TextView","result_kind",P.Box(3,175,390,190),listOf(kind.noun),visibleText=kind.noun)
+        val nodes=listOf(field,list,row,control,type)
+        fun page(ns:List<P.Node>,t:Long,win:Int=7)=P.Page(kind.pkg,win,frame,ns,t)
+        val check=AgentSearchResultCheck(kind.pkg,7,frame,query,120)
+        check(check.sample(page(nodes,300),300)==AgentSearchResultCheck.Result.WAIT)
+        check(check.sample(page(nodes,650),650)==AgentSearchResultCheck.Result.MATCH)
+        check(!goal.results(2,kind.pkg,query,7,650)&&!goal.results(1,kind.pkg,"Other",7,650))
+        check(goal.results(1,kind.pkg,query,7,650)&&!goal.results(1,kind.pkg,query,7,651))
+        val duplicate=nodes+row.copy(path="r/1/1",row=1)+control.copy(path="r/1/1/0")
+        check(PublicResultStep.resolve(page(duplicate,700),kind,query)==null)
+        check(!goal.permitRescan(1,kind.pkg,query,8,700)&&goal.permitRescan(1,kind.pkg,query,7,700)&&
+            !goal.permitRescan(1,kind.pkg,query,7,701))
+        val review=checkNotNull(PublicResultStep.resolve(page(nodes,800),kind,query))
+        check(!goal.review(1,review,kind.pkg,query,8,800))
+        check(goal.review(1,review,kind.pkg,query,7,800)&&!goal.review(1,Any(),kind.pkg,query,7,801))
+        check(!goal.detail(1,review,kind.pkg,7,900))
+        check(!goal.approve(1,Any(),kind.pkg,7,1500)&&goal.approve(1,review,kind.pkg,7,1500)&&review.claim(1500))
+        check(P.authorized(review.before,page(nodes,1501),review.index,"tap",""))
+        check(!goal.awaitingDetail(1,review,kind.pkg,8,1501)&&goal.awaitingDetail(1,review,kind.pkg,7,1501))
+        val title=P.Node("r/2","TextView",kind.noun+"_title",P.Box(8,100,300,180),listOf(query),visibleText=query)
+        val id=when(kind){PublicResultStep.Kind.ARTIST->"artist_discography";PublicResultStep.Kind.ALBUM->"album_tracks";PublicResultStep.Kind.PLACE->"place_overview"}
+        val detail=listOf(title,P.Node("r/3","View",id,P.Box(8,185,300,240)))
+        check(!review.verified(page(detail,1800),1800))
+        check(review.verified(page(detail,2400),2400))
+        check(goal.detail(1,review,kind.pkg,7,2400)&&!goal.detail(1,review,kind.pkg,7,2401))
+        check(goal.stage==PublicDetailGoal.Stage.COMPLETE);goal.stop();check(goal.stage==PublicDetailGoal.Stage.COMPLETE)
+    }
+    val unsafe=listOf("Find the place Amber Museum on Maps and start navigation","Search Spotify for Copper Skies and play the first song",
+        "Find the artist Nora on Spotify and send messages","Spotify par Nora search karo phir album chalao",
+        "Find the album Blue on Spotify and open the artist","Find the artist Noor on Maps and open it",
+        "Find the artist Foo@example.com on Spotify and open it","Find the place my home on Maps and open it","Find the artist A or B on Spotify and open it")
+    for(words in unsafe)check(PublicDetailGoal.interpret(words)==null){words}
+    for(words in unsafe.take(6))check(PublicDetailGoal.unresolved(words)){words}
+    check(PublicDetailGoal.unresolved("Open the artist foo@example.com on Spotify"))
+    check(PublicDetailGoal.interpret("Open the artist foo@example.com on Spotify")==null)
+    for(words in listOf("Search Maps for Amber Museum","Search Spotify for Copper Skies then open Chrome","Open Spotify","Find music on YouTube"))
+        check(!PublicDetailGoal.unresolved(words)){words}
+    val intent=checkNotNull(PublicDetailGoal.interpret(examples.first().third))
+    for(stage in 0..4){
+        val g=PublicDetailGoal(5,intent,10);val r=Any()
+        if(stage>0)check(g.beginSearch(5,intent.pkg,intent.query,15))
+        if(stage>1)check(g.results(5,intent.pkg,intent.query,2,20))
+        if(stage>2)check(g.review(5,r,intent.pkg,intent.query,2,25))
+        if(stage>3)check(g.approve(5,r,intent.pkg,2,30))
+        g.stop()
+        check(!g.awaitingResults(5,intent.pkg,intent.query,35)&&!g.detail(5,r,intent.pkg,2,36))
+    }
+    val expired=PublicDetailGoal(1,intent,100)
+    check(expired.beginSearch(1,intent.pkg,intent.query,120)&&!expired.results(1,intent.pkg,intent.query,1,60_100))
+    println("Typed public detail goals: seven multilingual search→witness→review→verified detail flows, identity/ambiguity/expiry/Stop and no navigation/playback fallback passed.")
 }

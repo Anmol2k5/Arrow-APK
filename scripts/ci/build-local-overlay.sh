@@ -8,6 +8,11 @@ check_only=0
 if [[ $# == 1 && $1 == --check ]]; then check_only=1
 elif [[ $# != 2 || ! $1 =~ ^[0-9a-f]{40}$ ]]; then usage; exit 2; fi
 
+# Local lower-memory recovery: one bounded knob, not arbitrary JVM flags.
+heap_mb=${ARROW_LOCAL_GRADLE_HEAP_MB:-2300}
+if [[ ! "$heap_mb" =~ ^[1-9][0-9]{3}$ ]] || (( heap_mb < 1500 || heap_mb > 2300 )); then
+  echo 'ARROW_LOCAL_GRADLE_HEAP_MB must be an integer 1500..2300.' >&2; exit 2
+fi
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 missing=()
@@ -19,7 +24,7 @@ for path in platforms/android-37/android.jar ndk/27.1.12297006/source.properties
 done
 command -v apkanalyzer >/dev/null || missing+=("apkanalyzer in PATH")
 if (( ${#missing[@]} )); then printf 'Unavailable: %s\n' "${missing[@]}" >&2; exit 3; fi
-echo "Local ARM64 Overlay prerequisites found (no emulator or device verification implied)."
+echo "Local ARM64 Overlay prerequisites found (no emulator or device verification implied); bounded Gradle heap ${heap_mb}m."
 (( check_only == 0 )) || exit 0
 
 sha="$(git -C "$root" rev-parse --verify --end-of-options "$1^{commit}")"
@@ -32,6 +37,7 @@ src="$out/source"; report="$out/reports"; artifact="$out/artifacts"; stage="$out
 mkdir -p -- "$src" "$report" "$stage"
 git -C "$root" archive --format=tar "$sha" | tar --no-same-owner -xf - -C "$src"
 git -C "$root" rev-parse "$sha" "$sha^{tree}" >"$report/git-revision.txt"
+printf '%s\n' "$heap_mb" >"$report/gradle-heap-mb.txt"
 export ANDROID_HOME="$sdk" JAVA_HOME CI=true EXPO_NO_TELEMETRY=1 ARROW_APK_PROFILE=overlay ARROW_ENABLE_ASSISTANT_OVERLAY=1
 export PATH="$JAVA_HOME/bin:$PATH"
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$out/gradle-cache}"
@@ -54,11 +60,14 @@ offline=()
 bash "$src/scripts/ci/run-gradle-release.sh" "$report/gradle-release.log" ./gradlew \
   --init-script "$src/scripts/ci/foojay-portal.init.gradle" --init-script "$src/scripts/ci/local-metro-workers.init.gradle" \
   "${offline[@]}" --no-daemon --console=plain --max-workers=1 \
-  -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs=-Xmx2300m -Pkotlin.compiler.execution.strategy=in-process \
+  -Dorg.gradle.parallel=false "-Dorg.gradle.jvmargs=-Xmx${heap_mb}m" -Pkotlin.compiler.execution.strategy=in-process \
   -PreactNativeArchitectures=arm64-v8a -ParrowEnableLocalOcr=true -ParrowBundleDevanagari=true \
   -ParrowEnableSettingsInspector=true :app:assembleRelease
 grep -Fq ':app:createBundleReleaseJsAndAssets' "$report/gradle-release.log"
 cd "$src"
+release_classes="$src/mobile/modules/arrow-phone-guide/android/build/intermediates/aar_main_jar/release/syncReleaseLibJars/classes.jar"
+test -s "$release_classes"
+bash qa/brain/audit-release.sh "$release_classes" | tee "$report/brain-release-linkage.log"
 bash scripts/ci/package-arrow-apk.sh "$stage" "$report"
 python3 scripts/ci/local_release_receipt.py verify "$sha" "$(git -C "$root" rev-parse "$sha^{tree}")" \
   "$stage/Arrow-AI-Complete-ARM64-Overlay.apk" \

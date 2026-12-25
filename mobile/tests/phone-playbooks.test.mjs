@@ -25,7 +25,7 @@ test('unknown apps, stale formats, private slots and arbitrary steps fail closed
 });
 
 import {playbookPackages,navigationDraft} from '../src/phonePlaybooks.ts';
-import {draftRoute,learnedState} from '../src/learnedRouteCore.ts';
+import {draftRoute,learnedState,repairAlternatives} from '../src/learnedRouteCore.ts';
 import {readFileSync} from 'node:fs';
 test('each playbook maps to a reviewed draft and the native learning registry',()=>{
  const src=readFileSync(new URL('../modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/AgentLearnedRoutes.kt',import.meta.url),'utf8');
@@ -56,7 +56,7 @@ test('each mapped app can review its own navigation followed by a fresh scroll',
  assert.equal(browseDraft('com.unknown'),null);
 });
 
-import {shortcutName,routeTitle} from '../src/learnedRouteCore.ts';
+import {shortcutName,workflowNameKey,routeTitle} from '../src/learnedRouteCore.ts';
 test('new public-tab workflows need separate consent and produce only inert re-resolved target labels',()=>{
  const data={enabled:true,publicTabs:true,routes:['LVQ','PA','ME','TD'],names:{LVQ:'Daily Study'}};
  assert.equal(learnedState(data).routes.length,4);
@@ -80,4 +80,21 @@ test('shortcut names are explicit local vocabulary, not arbitrary text or anothe
  assert.deepEqual(learnedState(data).names,data.names);
  for(const names of [{FB:'secret text'},{FQ:'Daily Routine'},{FB:'Daily Study',BQ:'Daily Study'}])
   assert.equal(learnedState({...data,names}),null);
+});
+
+test('reviewed workflow aliases may be named and recalled bilingually without storing arbitrary speech',()=>{
+ assert.equal(workflowNameKey('सुबह संगीत'),'Morning Music');
+ assert.equal(workflowNameKey('दैनिक पढ़ाई'),'Daily Study');
+ assert.equal(shortcutName('शाम अभ्यास'),'शाम अभ्यास');assert.equal(shortcutName('शाम Someone'),null);
+ assert.equal(shortcutName('सुबह\u200d संगीत'),null);
+ const v={enabled:true,publicTabs:true,routes:['VL','ME'],names:{VL:'सुबह संगीत',ME:'Daily Study'}};
+ assert.deepEqual(learnedState(v)?.names,v.names);
+ assert.equal(learnedState({...v,names:{VL:'सुबह संगीत',ME:'Morning Music'}}),null);
+});
+
+test('workflow repair only proposes already proved unnamed public-tab alternatives',()=>{
+ const valid=learnedState({enabled:true,publicTabs:true,routes:['VL','MA','LA','FQ'],names:{VL:'सुबह संगीत',LA:'Daily Review'}});
+ assert.ok(valid);assert.deepEqual(repairAlternatives(valid,'VL'),['MA']);
+ assert.deepEqual(repairAlternatives(valid,'MA'),[]);assert.deepEqual(repairAlternatives({...valid,publicTabs:false},'VL'),[]);
+ assert.deepEqual(repairAlternatives({...valid,routes:['VL','AA','QF','VL']},'VL'),[]);
 });

@@ -1,6 +1,7 @@
 package dev.arrow.apk
 
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import dev.arrow.apk.ChatGptProtocol as P
 import java.io.InputStream
@@ -128,7 +129,10 @@ internal object PhonePlanning {
     // Caller must obtain separate consent for sharing goals and redacted options.
     @Synchronized fun brain(device: AgentBrain.Device, approvedSelection: NavigationSelection): AgentBrain? {
         val current = access?.takeIf { it.valid() && it.selection === approvedSelection } ?: return null
-        return AgentBrain(device, ChoiceModel(current))
+        val model=ChoiceModel(current)
+        // For voice nomination, the reviewed live cohort owns a one-send lease. Other
+        // selected-app planner sessions retain their own native action/provider bounds.
+        return AgentBrain(device,(device as? BuddyVoiceChoice)?.scopedModel(model) ?: model)
     }
 
     @Synchronized fun navigation(): NavigationPlanner? {
@@ -136,28 +140,53 @@ internal object PhonePlanning {
         return object : NavigationPlanner {
             private val main = Handler(Looper.getMainLooper())
             private var pending: ChoiceModel? = null
-            private var budget = 6
-            override val remaining get() = if (current.valid()) budget else 0
+            private val ledger=NavigationRequestLedger()
+            private var expiry:Runnable?=null
+            override var lastIssue:NavigationProviderIssue?=null
+                private set
+            override val remaining get() = if (current.valid()) ledger.remaining else 0
             override val endpoint = P.resource
             override val provider = "ChatGPT · " + current.model
             override val previewEveryRequest = true
 
             override fun cancel() {
+                ledger.cancel();expiry?.let{main.removeCallbacks(it)};expiry=null
                 pending?.cancel()
                 pending = null
             }
 
             override fun ask(route: AgentRoute, done: (AgentPlanner.Proposal?) -> Unit) {
-                if (remaining <= 0 || pending != null) { done(null); return }
-                budget--
+                if (!current.valid()) {lastIssue=NavigationProviderIssue.CONFIG;done(null);return}
+                if(pending!=null){done(null);return}
+                val lease=ledger.begin(route.prompt,SystemClock.elapsedRealtime())
+                if(lease==null){lastIssue=NavigationProviderIssue.BUDGET;done(null);return}
+                lastIssue=null
                 val request = ChoiceModel(current)
                 pending = request
+                val deadline=Runnable{if(pending===request){cancel();lastIssue=NavigationProviderIssue.TIMEOUT;done(null)}}
+                expiry=deadline;main.postDelayed(deadline,10000L)
                 thread(name="Arrow navigation", isDaemon=true) {
-                    val choice = runCatching { route.resolve(request.choose(route.prompt)) }.getOrNull()
+                    val choice = runCatching { route.providerChoice(request.choose(route.prompt)) }
                     main.post {
                         if (pending === request) {
-                            pending = null
-                            done(choice.takeIf { current.valid() })
+                            pending = null;main.removeCallbacks(deadline);expiry=null
+                            val inTime=ledger.finish(lease,SystemClock.elapsedRealtime())
+                            lastIssue=when{
+                                !inTime->NavigationProviderIssue.TIMEOUT
+                                !current.valid()->NavigationProviderIssue.CONFIG
+                                choice.isFailure->when((choice.exceptionOrNull() as? AgentBrain.ProviderException)?.issue){
+                                    AgentBrain.ProviderIssue.RATE_LIMIT->NavigationProviderIssue.LIMITED
+                                    AgentBrain.ProviderIssue.TIMEOUT->NavigationProviderIssue.TIMEOUT
+                                    AgentBrain.ProviderIssue.NETWORK->NavigationProviderIssue.NETWORK
+                                    AgentBrain.ProviderIssue.SIGN_IN->NavigationProviderIssue.CONFIG
+                                    AgentBrain.ProviderIssue.DENIED->NavigationProviderIssue.DENIED
+                                    AgentBrain.ProviderIssue.TEMPORARY->NavigationProviderIssue.TEMPORARY
+                                    AgentBrain.ProviderIssue.BUDGET->NavigationProviderIssue.BUDGET
+                                    else->NavigationProviderIssue.INVALID
+                                }
+                                else->null
+                            }
+                            done(choice.getOrNull().takeIf {lastIssue==null})
                         }
                     }
                 }

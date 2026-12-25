@@ -69,6 +69,7 @@ final class WakeActivationV14Test {
         BuddyWindowProof p=new BuddyWindowProof(1000);
         yes(!p.sample(1200,2));yes(!p.sample(1400,2));yes(!p.sample(1500,-1));
         yes(!p.sample(1600,2));yes(!p.sample(1900,4));yes(p.sample(2200,4));
+        yes(p.completed());yes(!p.sample(2550,4));
         yes(!p.sample(5000,4));yes(!p.sample(999,4));
         System.out.println("Tap-only enrollment isolation, granted input, stale/duplicate callbacks and bounded stable window: passed");
     }

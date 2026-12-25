@@ -342,12 +342,19 @@ internal object VerifiedRoute {
         return result.toString().takeIf {valid(it,publicTabs)}
     }
     // Closed, user-chosen nicknames. Never persist arbitrary input or free text from an app.
-    private val prefixes=setOf("Morning","Evening","Daily","Quick","Weekend","Project","My")
-    private val names=setOf("Study","Music","Browse","Research","Search","Review","Routine","Practice")
-    fun validName(name:String):Boolean {
-        val words=name.split(' ')
-        return words.size==2 && words[0] in prefixes && words[1] in names
+    private val prefixes=mapOf("Morning" to "सुबह","Evening" to "शाम","Daily" to "दैनिक","Quick" to "त्वरित","Weekend" to "सप्ताहांत","Project" to "प्रोजेक्ट","My" to "मेरा")
+    private val names=mapOf("Study" to "पढ़ाई","Music" to "संगीत","Browse" to "ब्राउज़","Research" to "शोध","Search" to "खोज","Review" to "समीक्षा","Routine" to "दिनचर्या","Practice" to "अभ्यास")
+    /** A language-independent key used only for disambiguating a local, reviewed name.
+     * Keep the exact approved spelling for display. No arbitrary personal text or code. */
+    fun nameKey(name:String?):String? {
+        if(name==null||name.length !in 3..28)return null
+        val words=name.split(' ');if(words.size!=2)return null
+        if(words[0] in prefixes.keys && words[1] in names.keys)return name
+        val p=prefixes.entries.singleOrNull{it.value==words[0]}?.key ?: return null
+        val n=names.entries.singleOrNull{it.value==words[1]}?.key ?: return null
+        return "$p $n"
     }
+    fun validName(name:String)=nameKey(name)!=null
     data class Entry(val shape:String,val created:Long,val name:String?=null) {
         fun record()=if(name==null)"$shape:$created" else "$shape:$created:$name"
     }
@@ -365,8 +372,42 @@ internal object VerifiedRoute {
     }
     fun rename(routes:List<Entry>,shape:String,name:String?):List<Entry>? {
         if(routes.count{it.shape==shape}!=1 || (name!=null && (!validName(name) ||
-            routes.any { it.shape!=shape && it.name==name }))) return null
+            routes.any { it.shape!=shape && nameKey(it.name)==nameKey(name) }))) return null
         return routes.map { if(it.shape==shape) it.copy(name=name) else it }
+    }
+    /** Repair a nickname using an independently demonstrated alternative tab route.
+     * Never invents steps/verification time, never discards the original demonstration,
+     * and cannot silently repurpose another named shortcut. */
+    /** One use. The only mutation payload is a rename between already observed routes.
+     * No approval token from this type can execute an Android action. */
+    class RepairReview private constructor(private val stamp:String,initial:List<Entry>,
+            private val from:String,private val to:String,private val epoch:Long,private val at:Long){
+        private val snapshot=initial.toList()
+        private var spent=false
+        fun consume(liveStamp:String,routes:List<Entry>,stop:Long,now:Long):List<Entry>? {
+            if(spent)return null
+            spent=true
+            if(liveStamp!=stamp || snapshot!=routes || epoch!=stop || now<at || now-at>=30_000L)return null
+            return repair(routes,from,to)
+        }
+        companion object {
+            fun prepare(stamp:String,initial:List<Entry>,from:String,to:String,stop:Long,now:Long):RepairReview? {
+                if(stamp.isBlank()||stop<0||now<0||repair(initial,from,to)==null)return null
+                return RepairReview(stamp,initial,from,to,stop,now)
+            }
+        }
+    }
+    fun repair(routes:List<Entry>,from:String,to:String):List<Entry>? {
+        if(from==to || routes.size !in 2..capacity)return null
+        val before=routes.singleOrNull{it.shape==from} ?: return null
+        val after=routes.singleOrNull{it.shape==to} ?: return null
+        val name=before.name ?:return null
+        if(!validName(name)||after.name!=null||routes.count{nameKey(it.name)==nameKey(name)}!=1)return null
+        for(shape in listOf(from,to)){
+            val tabs=tabOrder(shape) ?:return null
+            if(tabs.zipWithNext().any{(a,b)->a==b})return null
+        }
+        return routes.map { if(it===before)it.copy(name=null) else if(it===after)it.copy(name=name) else it }
     }
     fun remember(routes:List<Entry>,shape:String,now:Long,publicTabs:Boolean=false):List<Entry> {
         require(valid(shape,publicTabs) && now>0)

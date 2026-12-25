@@ -59,21 +59,23 @@ internal object AgentScreen {
         val frame=Rect().also { root.window?.getBoundsInScreen(it) }
         if(frame.isEmpty)return false
         val receipt=AgentBuddyProof.Receipt()
-        var visited=0
-        fun visit(n:Info,depth:Int):Boolean {
-            if(++visited>220 || depth>22 || SystemClock.elapsedRealtime()-started>450 ||
-                n.packageName?.toString()!=pkg || n.windowId!=window || n.isPassword ||
-                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive))return false
+        // Signed/known IDs alone do not grant permission to read a public header
+        // until the *whole* bounded window has passed metadata-only preflight.
+        // In particular, a late foreign/private field or Android dialog invalidates
+        // the earlier header without ever asking Android for its text.
+        fun gate(n:Info)=AgentSafeTraversal.searchReceiptGate(pkg,window,n.packageName?.toString(),n.windowId,
+            n.viewIdResourceName.orEmpty(),n.className?.toString().orEmpty(),n.isPassword ||
+                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive),n.inputType,n.isEditable,
+            AgentVideoTitleReader::knownResourceOwner,AgentBuddyProof::header)
+        val clean=AgentSafeTraversal.scan(root,{SystemClock.elapsedRealtime()-started<=450},::gate,
+            {it.childCount},{n,i->n.getChild(i,0)},{},{n,_->
             val full=n.viewIdResourceName.orEmpty()
             val id=if(full.startsWith("$pkg:id/"))full.substringAfter('/') else ""
-            val cls=n.className?.toString().orEmpty().substringAfterLast('.').lowercase(java.util.Locale.ROOT)
-            if(Policy.sensitive(full) || "suggestion" in id ||
-                cls in setOf("dialog","alertdialog","popupwindow") ||
-                ((n.isEditable || isGuideField(cls,id,n.inputType)) && !AgentBuddyProof.header(id)))return false
             if(n.isVisibleToUser && n.isEnabled && (AgentBuddyProof.header(id) || AgentBuddyProof.searchRow(id))){
                 val box=Rect().also(n::getBoundsInScreen)
                 if(box.intersect(frame) && box.width()>1 && box.height()>1){
                     if(AgentBuddyProof.header(id)){
+                        if(!permitted())return@scan false
                         val value=if(n.isShowingHintText)null else n.text
                         receipt.header(box.bottom,value!=null && value.length==query.length &&
                             value.toString().equals(query,ignoreCase=true))
@@ -81,11 +83,9 @@ internal object AgentScreen {
                         n.actionList.any { it.id==Info.ACTION_CLICK })receipt.row(box.top)
                 }
             }
-            if(n.childCount>220)return false
-            for(i in 0 until n.childCount)if(!visit(n.getChild(i,0) ?: return false,depth+1))return false
-            return true
-        }
-        if(!visit(root,0) || !receipt.complete() || !permitted())return false
+            true
+        })
+        if(!clean || !receipt.complete() || !permitted())return false
         val fresh=focused(service,pkg)?.takeIf { it.windowId==window } ?: return false
         val endFrame=Rect().also { fresh.window?.getBoundsInScreen(it) }
         return endFrame==frame && windowContext(service,pkg)==geometry && SystemClock.elapsedRealtime()-started<=450
@@ -97,7 +97,7 @@ internal object AgentScreen {
              guideActive:(()->Boolean)?=null, strictResourceOwner:Boolean=false, action:((Policy.Page,List<Info>)->Unit)?=null):Policy.Page? {
         if(!Policy.allowedPackage(pkg))return null
         val started=SystemClock.elapsedRealtime()
-        val windowContext=context() ?: return null
+        val windowContext=context()?.takeUnless { it.multiWindow } ?: return null
         val root=source() ?: return null
         if(root.packageName?.toString()!=pkg)return null
         val frame=Rect()
@@ -105,23 +105,28 @@ internal object AgentScreen {
         if(frame.isEmpty)return null
         val nodes=mutableListOf<Policy.Node>()
         val refs=mutableListOf<Info>()
-        var seen=0
-        // A visible app-declared modal is an opaque barrier. Never read the modal's
-        // title, children, input or buttons, nor expose controls underneath it.
-        var modal=false
-        fun visit(n:Info,path:String,depth:Int):Boolean {
-            if(++seen>220 || depth>22 || SystemClock.elapsedRealtime()-started>450)return false
+        fun valid()=SystemClock.elapsedRealtime()-started<=450 && (guideActive?.invoke()!=false)
+        fun gate(n:Info):AgentSafeTraversal.Gate {
+            val id=n.viewIdResourceName.orEmpty()
             if(n.windowId!=root.windowId || n.packageName?.toString()!=pkg || n.isPassword ||
-                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive))return false
+                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive) ||
+                WindowInput.privateVariation(n.inputType) || WindowInput.privateIdentifier(id.substringAfterLast('/')) || Policy.sensitive(id) ||
+                strictResourceOwner && !AgentVideoTitleReader.knownResourceOwner(id,pkg))
+                return AgentSafeTraversal.Gate.PRIVATE
+            val klass=n.className?.toString().orEmpty()
+            val rect=Rect().also(n::getBoundsInScreen)
+            if(n.isVisibleToUser && Policy.opaqueSurface(klass,id) && rect.intersect(frame))
+                return AgentSafeTraversal.Gate.OPAQUE_DIALOG
+            // The scope cannot read forms, web surfaces or fields with a private
+            // semantic ID even when a misleading description calls them "Search".
+            if(guideActive!=null && !n.isEditable && isGuideField(klass,id.substringAfterLast('/'),n.inputType))
+                return AgentSafeTraversal.Gate.PRIVATE
+            return AgentSafeTraversal.Gate.ALLOW
+        }
+        fun project(n:Info,path:String):Boolean {
             val rect=Rect().also(n::getBoundsInScreen)
             val klass=n.className?.toString().orEmpty()
-            if(n.isVisibleToUser && Policy.isDialogClass(klass) && rect.intersect(frame)){
-                nodes.clear();refs.clear();modal=true
-                nodes.add(Policy.Node("r","android.app.Dialog","",rect.box()));refs.add(n)
-                return true
-            }
             val fullId=n.viewIdResourceName.orEmpty()
-            if(strictResourceOwner && !AgentVideoTitleReader.knownResourceOwner(fullId,pkg))return false
             val rawId=fullId.substringAfterLast('/')
             // Do not truncate a private/oversized description into a seemingly safe label.
             if(guideActive!=null){
@@ -141,6 +146,7 @@ internal object AgentScreen {
             if(meta.any(Policy::sensitive))return false
             val edit=n.isEditable
             if(edit && !Policy.searchField(meta))return false
+            val clippedAtWindow=rect.left<frame.left || rect.top<frame.top || rect.right>frame.right || rect.bottom>frame.bottom
             if(n.isVisibleToUser && rect.intersect(frame)){
                 val sourceText=if(guideActive!=null && edit)null else n.text
                 val longText=sourceText!=null && sourceText.length>80
@@ -171,19 +177,20 @@ internal object AgentScreen {
                     visibleText=text.trim().takeIf { !edit && Policy.permittedLabel(it) },
                     description=n.contentDescription?.takeIf{it.length<=80}?.toString()?.trim()
                         ?.takeIf{!edit && Policy.permittedLabel(it)},guideOnlyName=guideOnly,
+                    appOwnedId=id.isNotEmpty() && fullId.startsWith("$pkg:id/"),
+                    clippedAtWindow=clippedAtWindow,
                     announcesLoading=klass=="android.widget.ProgressBar" &&
                         (Policy.loadingAnnouncement(n.stateDescription) || raw.any(Policy::loadingAnnouncement))))
                 refs.add(n)
             }
-            if(n.childCount>220)return false
-            for(i in 0 until n.childCount){
-                if(modal)break
-                val child=n.getChild(i,0) ?: return false
-                if(!visit(child,"$path/$i",depth+1))return false
-            }
             return true
         }
-        if(!visit(root,"r",0))return null
+        if(!AgentSafeTraversal.scan(root,::valid,::gate,{it.childCount},{n,i->n.getChild(i,0)},{n->
+            val rect=Rect().also(n::getBoundsInScreen)
+            if(rect.intersect(frame)){
+                nodes.add(Policy.Node("r","android.app.Dialog","",rect.box()));refs.add(n)
+            }
+        },::project))return null
         val end=source() ?: return null
         val endFrame=Rect()
         end.window?.getBoundsInScreen(endFrame)

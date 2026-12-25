@@ -150,7 +150,9 @@ public final class ArrowRunner extends Instrumentation {
                     String restored=restoredShowcase(capture,homeActivity,first,blue);
                     result.putString("arrow_aircraftundo_png",restored);
                     sceneCommand("stop");
-                    awaitVisible("Stopped. Your model is unchanged.",false,true);
+                    awaitVisible("Stopped pending work. Completed model edits are kept.",false,true);
+                    // Preserve the independently sampled Undo state after Stop; no pixel assertion is relaxed.
+                    restoredShowcase(capture,homeActivity,first,blue);
                     awaitVisible("Close 3D",true,true);
                     assertNeverGranted(target,"android.permission.RECORD_AUDIO");
                     result.putString("arrow_buddy","PASS: synthetic transcript to production native scene, real typed recolor, undo and Stop; no microphone");

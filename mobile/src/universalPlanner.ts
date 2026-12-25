@@ -1,3 +1,4 @@
+import {parseProviderJSON} from './providerJSON.ts';
 import {composeArrangement} from './universalArrangement.ts';
 // Compact declarative recipes, not a program or a URL. One primitive may describe a
 // bounded linear/radial array. All expanded geometry follows the same native scene codec.
@@ -131,7 +132,7 @@ export type PlanResult={kind:'scene';scene:UniversalScene}|{kind:'clarify';messa
 export function decodeScenePlan(raw:string,request:ReturnType<typeof planSceneRequest>):PlanResult {
   if(typeof raw!=='string'||!raw.trim()||raw.length>32000)return invalid();
   const trimmed=raw.trim(),fence=/^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
-  const data=JSON.parse(fence?fence[1]:trimmed);
+  const data=parseProviderJSON(fence?fence[1]:trimmed,{chars:32000,depth:24,fields:4096});
   if(typeof data==='object'&&data!==null&&Object.hasOwn(data,'clarify')){
     const q=obj(data,['clarify'],['clarify']);return {kind:'clarify',message:text(q.clarify,140)};
   }

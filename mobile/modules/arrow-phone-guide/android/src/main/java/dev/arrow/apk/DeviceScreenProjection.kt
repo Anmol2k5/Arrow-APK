@@ -20,7 +20,7 @@ internal object DeviceScreenProjection {
         "Photos|Videos|Camera|Switch camera|Filters|Browse|Browse books|Explore|History|List|Scroll|"+
         "Settings|Profile|Books|Catalog|Details|Overview|Downloads|Trending|Music|Playing|Paused|Loading|Playback|"+
         "खोज|खोजें|सर्च|होम|वापस|मेन्यू|आगे|पीछे|लाइब्रेरी|वीडियो|एल्बम|फ़ोटो|फोटो|संगीत|एक्सप्लोर|ट्रेंडिंग|प्ले|पॉज़").split('|').associateBy { it.lowercase(Locale.ROOT) }
-    private val idParts=("search box field bar input query action btn button home back up menu more options next previous play pause library "+
+    private val idParts=("search src edit text box field bar input query action btn button home back up menu more options next previous play pause library "+
         "gallery albums photos videos camera switch filters browse books explore history list scroll settings profile tab toolbar "+
         "icon item result results container recycler view dropdown checkbox toggle title header details overview catalog music playback media player state status seek progress control").split(' ').toSet()
     private val camelBoundary=Regex("([a-z])([A-Z])")
@@ -32,7 +32,7 @@ internal object DeviceScreenProjection {
     private fun label(s:String?):String? = s?.trim()?.lowercase(Locale.ROOT)?.let(labels::get)
     private fun P.Box.bounds() = DeviceBounds(left,top,right,bottom)
     data class Extra(val focused:Boolean=false,val longClickable:Boolean=false,val longAction:Boolean=false,
-                     val left:Boolean=false,val right:Boolean=false,val imeEnter:Boolean=false,val hint:String?=null,val state:String?=null)
+                     val left:Boolean=false,val right:Boolean=false,val imeEnter:Boolean=false,val hint:String?=null,val state:String?=null,val ownedSetText:Boolean=false)
     fun elementIdForIndex(o:DeviceObservation,i:Int):String? = "${o.id}:$i".takeIf { id -> o.elements.any { it.id==id } }
     fun indexForId(o:DeviceObservation,id:String):Int? {
         if(id.length>100 || !id.startsWith("${o.id}:"))return null
@@ -74,6 +74,12 @@ internal object DeviceScreenProjection {
                     if(x.left)caps+=DeviceActionType.SCROLL_LEFT.name
                     if(x.right)caps+=DeviceActionType.SCROLL_RIGHT.name
                 }
+                if(!page.loading && detailed && fields.singleOrNull()==i && n.edit && !n.unsafe && x.ownedSetText && DeviceOwnedSearch.eligibleId(page.pkg,n.id)){
+                    caps+=DeviceActionType.REPLACE_TEXT.name;caps+=DeviceActionType.CLEAR_TEXT.name
+                    // Still inert until exact native owned-query receipt and user review.
+                    if(page.context.keyboardVisible && n.appOwnedId && x.focused && x.imeEnter && projectedIds[i]==n.id)
+                        caps+=DeviceActionType.SUBMIT_SEARCH.name
+                }
                 if(fields.singleOrNull()==i && t!=null && "type" in t.verbs){
                     caps+=DeviceActionType.TYPE_TEXT.name
 
@@ -109,7 +115,7 @@ internal object DeviceScreenProjection {
             val publicComparison=if(retained[i] && !n.edit && !n.unsafe)n.labels.filter(P::permittedLabel) else emptyList()
             add(publicComparison.size.toString());publicComparison.forEach(::add);add(n.selected.toString());add(n.checked.toString())
             add(n.enabled.toString());add(n.tap.toString());add(n.forward.toString());add(n.backward.toString())
-            add(n.announcesLoading.toString());add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString())
+            add(n.announcesLoading.toString());add(n.clippedAtWindow.toString());add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString())
         }
         for ((i,n) in indices.zip(nodes)){ add(i.toString());add(n.actions.sorted().joinToString(","));add(n.focused.toString())
             add(n.longClickable.toString());add(n.label);add(n.hint);add(n.description) }

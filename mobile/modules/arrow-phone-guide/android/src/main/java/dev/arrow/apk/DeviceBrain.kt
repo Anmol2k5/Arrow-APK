@@ -117,6 +117,82 @@ internal class DeviceBrain(
         private fun meaning(label:String)=DevicePublicNavigation.meaning(label)
     }
 
+    /** The alternative is authorized only for THIS *visible* screen, not for a claim that the
+     * primary is unavailable in the app. Primary present but disabled/ambiguous is not absence. */
+    data class VisibleAlternative(val preferred:String,val otherwise:String,val selectedCondition:String?=null) {
+        init { require(preferred!=otherwise && preferred in goals && otherwise in goals &&
+            (selectedCondition==null || selectedCondition in goals) && "Search" !in listOf(preferred,otherwise,selectedCondition)) }
+        val reviewLabel get()=if(selectedCondition==null)"$preferred if visible, otherwise $otherwise"
+            else "If $selectedCondition is selected, $preferred; otherwise $otherwise"
+        data class Bound(val rule:VisibleAlternative,val owner:String,val pkg:String,val window:Int,val rotation:Int,
+            val viewport:DeviceBounds,val layout:String,val destination:String,val bounds:DeviceBounds,val resource:String)
+        fun bind(session:String,pkg:String,p:DeviceObservation):Bound? {
+            if(session.isBlank() || !AgentScreenPolicy.allowedPackage(pkg) || p.packageName!=pkg || p.windowId<0 ||
+                p.protected || p.multiWindow || p.keyboardVisible || !p.bounds.valid || p.fingerprint.isBlank() ||
+                p.elements.size !in 1..220 || p.elements.distinctBy { it.id }.size!=p.elements.size ||
+                p.elements.any { it.id.isBlank() || it.sensitive || it.packageName!=pkg || it.windowId!=p.windowId ||
+                it.role in setOf("dialog","web_content","other_field","progress") || it.className=="android.widget.ProgressBar" })return null
+            val visible=p.elements.filter { it.visible && it.bounds.valid && it.bounds.overlaps(p.bounds) }
+            fun label(e:DeviceElement)=DevicePublicNavigation.goal(e.label)
+            val first=visible.filter { label(it)==preferred }
+            val usePreferred=if(selectedCondition==null)first.isNotEmpty() else {
+                val indicator=visible.singleOrNull { label(it)==selectedCondition } ?: return null
+                fun trustworthy(e:DeviceElement)=e.enabled && e.role=="button" && e.source=="accessibility" &&
+                    !e.editable && e.checked==null && (e.selected || (e.clickable && "TAP" in e.actions))
+                if(!trustworthy(indicator))return null
+                // A missing selected flag is not proof of the negative branch. Require a unique
+                // positively selected public destination. Conflicting/unknown selections abstain.
+                val selected=visible.singleOrNull { it.selected } ?: return null
+                if(!trustworthy(selected) || label(selected) !in goals)return null
+                selected.id==indicator.id
+            }
+            val candidates=if(usePreferred)first else visible.filter { label(it)==otherwise }
+            val target=candidates.singleOrNull() ?: return null
+            if(!target.enabled || target.editable || target.checked!=null || target.role!="button" ||
+                target.source!="accessibility" || (!target.selected && (!target.clickable || "TAP" !in target.actions)))return null
+            // An overlapping second actionable element may intercept the foreground tap. Container
+            // surface overlap is common, so distinguish actionable buttons from inert layout views.
+            if(visible.any{it.id!=target.id && it.role=="button" && it.clickable && it.enabled && it.bounds.overlaps(target.bounds)})return null
+            return Bound(this,session,pkg,p.windowId,p.rotation,p.bounds,p.fingerprint,
+                if(usePreferred)preferred else otherwise,target.bounds,target.resourceId)
+        }
+        companion object {
+            // Unsupported branches are still conditional: do not drop a predicate and send its
+            // words to a provider or the general launcher as an unconditional command.
+            @JvmStatic fun conditionalRequest(phrase:String):Boolean {
+                val w=voiceWords(phrase) ?: return false
+                val words=w.replace(',', ' ').split(' ').filter(String::isNotEmpty).toSet()
+                return words.any{it in setOf("if","agar","अगर","dikhe","दिखे")} &&
+                    words.any{it in setOf("otherwise","else","warna","वरना")}
+            }
+            fun parse(phrase:String):VisibleAlternative? {
+                val w=voiceWords(phrase) ?: return null
+                val conditional=Regex("""if (?:the )?(.+?)(?: tab)? is selected,? (?:open|select|show) (.+?)(?: tab)?,? (?:otherwise|else) (?:open |select |show )?(.+?)(?: tab)?""").matchEntire(w)
+                    ?: Regex("""(?:agar|अगर) (.+?) (?:selected hai|चुना है|चुना हुआ है) (?:to|तो) (.+?) (?:kholo|खोलो),? (?:warna|वरना) (.+?) (?:kholo|खोलो)""").matchEntire(w)
+                if(conditional!=null){
+                    val labels=conditional.groupValues.drop(1).map{DevicePublicNavigation.goal(it) ?: return null}
+                    return if("Search" !in labels && labels[1]!=labels[2])VisibleAlternative(labels[1],labels[2],labels[0]) else null
+                }
+                val m=Regex("""(?:open|select|show) (.+?)(?: tab)? if visible,? (?:otherwise|else) (?:open |select |show )?(.+?)(?: tab)?""").matchEntire(w)
+                    ?: Regex("""(.+?) (?:dikhe to kholo|दिखे तो खोलो),? (?:warna|वरना) (.+?) (?:kholo|खोलो)""").matchEntire(w)
+                    ?: return null
+                val a=DevicePublicNavigation.goal(m.groupValues[1]) ?: return null
+                val b=DevicePublicNavigation.goal(m.groupValues[2]) ?: return null
+                return if(a!=b && a!="Search" && b!="Search")VisibleAlternative(a,b) else null
+            }
+        }
+    }
+    private var nomination:VoiceChoiceCohort.Binding?=null
+    fun requireVoiceNomination(binding:VoiceChoiceCohort.Binding):Boolean {
+        if(owner!=null||nomination!=null||condition!=null||preference!=null||
+            !binding.matchesOwner(engineSession,pkg)||destination !in binding.labels)return false
+        nomination=binding;return true
+    }
+    private var condition:VisibleAlternative.Bound?=null
+    fun requireVisible(bound:VisibleAlternative.Bound):Boolean {
+        if(owner!=null || nomination!=null || condition!=null || bound.owner!=engineSession || bound.pkg!=pkg || bound.destination!=destination)return false
+        condition=bound;return true
+    }
     /** Only these reviewed public alternatives and opaque scope metadata cross to the local panel. */
     data class RouteChoice(val owner:String,val pkg:String,val goal:String,val window:Int,
         val rotation:Int,val bounds:DeviceBounds,val fingerprint:String,val alternatives:List<String>)
@@ -142,6 +218,7 @@ internal class DeviceBrain(
     @Volatile private var proofWindow = -1
     fun verifiedWindow() = if(cancelled) -1 else proofWindow
 
+    override fun contract(goal:String)=AgentBrain.Contract.DESTINATION
     override fun cancel(session: String) { cancelled = true }
     // Runs on the planner worker. A visible loading indicator can leave stale controls
     // underneath it. Spend at most four short waits per goal without sending a model request.
@@ -171,6 +248,10 @@ internal class DeviceBrain(
                 it.role in setOf("dialog","web_content","other_field") || !it.id.startsWith(page.id + ":") } ||
             page.elements.distinctBy { it.id }.size != page.elements.size ||
             liveReads.size >= 32 || !liveReads.add(page.id)) return null
+        val offered=nomination
+        if(!couldHaveDispatched && offered!=null && !offered.matches(engineSession,page))return null
+        val bound=condition
+        if(!couldHaveDispatched && bound!=null && bound.rule.bind(engineSession,pkg,page)!=bound)return null
         newestRead = page.createdAtMs
         return page
     }

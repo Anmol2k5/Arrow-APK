@@ -84,7 +84,12 @@ internal object LearnedRoutes {
     private fun read(c:Context,pkg:String):Enrollment? {
         val file=store(c,pkg)
         if(!file.baseFile.exists())return null
-        val bytes=file.readFully()
+        // Do not allocate an unbounded buffer on a damaged private file.
+        val bytes=file.openRead().use { input ->
+            val out=java.io.ByteArrayOutputStream();val chunk=ByteArray(128)
+            while(true){val n=input.read(chunk);if(n<0)break;require(n>0&&out.size()+n<=512);out.write(chunk,0,n)}
+            out.toByteArray()
+        }
         require(bytes.size in 1..512)
         val rows=bytes.decodeToString().lines()
         val prefix=version(c,pkg)
@@ -115,7 +120,47 @@ internal object LearnedRoutes {
             "names" to state?.routes.orEmpty().mapNotNull { route->route.name?.let { route.shape to it } }.toMap())
     }
 
+    /** A second, previously verified demonstration can repair a nickname after a layout
+     * change. Private, one-use, main queue only. This operation never runs the workflow. */
+    private data class Repair(val owner:android.app.Activity,val pkg:String,val review:VerifiedRoute.RepairReview,
+        val token:String,val clear:()->Unit)
+    private var repair:Repair?=null
+    fun cancelRepair(){
+        val r=repair;repair=null;r?.clear?.invoke()
+    }
+    fun dismissRepair(token:String){if(repair?.token==token)cancelRepair()}
+    fun prepareRepair(owner:android.app.Activity,pkg:String,from:String,to:String):String? {
+        cancelRepair()
+        if(!owner.hasWindowFocus()||owner.isDestroyed||owner.isFinishing||WakeService.locked(owner))return null
+        val s=read(owner,pkg)?.takeIf{it.publicTabs} ?:return null
+        val review=VerifiedRoute.RepairReview.prepare(s.stamp,s.routes,from,to,ArrowIslandSessions.stopEpoch(),android.os.SystemClock.elapsedRealtime()) ?:return null
+        val token=java.util.UUID.randomUUID().toString()
+        val tree=owner.window.decorView.viewTreeObserver
+        if(!tree.isAlive)return null
+        val lost=android.view.ViewTreeObserver.OnWindowFocusChangeListener { focus->if(!focus&&repair?.token==token)cancelRepair() }
+        val handler=android.os.Handler(android.os.Looper.getMainLooper())
+        val expiry=Runnable{if(repair?.token==token)cancelRepair()}
+        tree.addOnWindowFocusChangeListener(lost)
+        repair=Repair(owner,pkg,review,token){
+            handler.removeCallbacks(expiry);if(tree.isAlive)tree.removeOnWindowFocusChangeListener(lost)
+        }
+        handler.postDelayed(expiry,30_000)
+        return token
+    }
+    fun confirmRepair(owner:android.app.Activity,pkg:String,token:String):Boolean {
+        val r=repair?.takeIf{it.token==token} ?:return false
+        cancelRepair()
+        if(r.owner!==owner || r.pkg!=pkg || !owner.hasWindowFocus() || owner.isDestroyed || owner.isFinishing ||
+            WakeService.locked(owner))return false
+        val s=read(owner,pkg)?.takeIf{it.publicTabs} ?:return false
+        val updated=r.review.consume(s.stamp,s.routes,ArrowIslandSessions.stopEpoch(),android.os.SystemClock.elapsedRealtime()) ?:return false
+        val changed=Enrollment(version(owner,pkg)+System.nanoTime()+":tabs",updated)
+        write(owner,pkg,changed)
+        return read(owner,pkg)==changed
+    }
+
     fun change(c:Context,pkg:String,operation:String):Boolean {
+        cancelRepair()
         val file=store(c,pkg)
         when(operation){
             "enable" -> if(read(c,pkg)==null){
@@ -145,12 +190,14 @@ internal object LearnedRoutes {
                     val fields=operation.split(':')
                     if(fields.size!=3 || !VerifiedRoute.valid(fields[1],state.publicTabs))return false
                     val renamed=VerifiedRoute.rename(state.routes,fields[1],fields[2].takeUnless(String::isEmpty)) ?: return false
-                    write(c,pkg,state.copy(routes=renamed))
+                    // Rename → delete → recreate must not revive a previously shown review.
+                    if(renamed!=state.routes)write(c,pkg,Enrollment(version(c,pkg)+System.nanoTime()+(if(state.publicTabs)":tabs" else ""),renamed))
                     return true
                 }
                 val shape=operation.removePrefix("delete:")
                 if(operation==shape || !VerifiedRoute.valid(shape,state.publicTabs))return false
-                write(c,pkg,state.copy(routes=state.routes.filterNot{it.shape==shape}))
+                val kept=state.routes.filterNot{it.shape==shape}
+                if(kept!=state.routes)write(c,pkg,Enrollment(version(c,pkg)+System.nanoTime()+(if(state.publicTabs)":tabs" else ""),kept))
             }
         }
         return true
@@ -165,10 +212,11 @@ internal object LearnedRoutes {
         if(pkg !in apps || !VerifiedRoute.validName(name))return null
         return runCatching {
             val state=read(c,pkg)?.takeIf { it.publicTabs } ?: return null
-            val entry=state.routes.singleOrNull { it.name==name } ?: return null
+            val key=VerifiedRoute.nameKey(name) ?: return null
+            val entry=state.routes.singleOrNull { VerifiedRoute.nameKey(it.name)==key } ?: return null
             val order=VerifiedRoute.tabOrder(entry.shape) ?: return null
             if(!NavigationJourney.permitted(order))return null
-            NavigationJourney.Source(name,entry.shape,state.stamp)
+            NavigationJourney.Source(entry.name ?:return null,entry.shape,state.stamp)
         }.getOrNull()
     }
 

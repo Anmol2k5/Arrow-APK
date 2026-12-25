@@ -89,6 +89,7 @@ internal class NavigationJourney private constructor(private val destinations:Li
                 s.startsWith("run ") -> s.removePrefix("run ").removeSuffix(" workflow")
                 s.endsWith(" workflow chalao") -> s.removeSuffix(" workflow chalao").removePrefix("mera ").removePrefix("meri ")
                 s.endsWith(" वर्कफ़्लो चलाओ") -> s.removeSuffix(" वर्कफ़्लो चलाओ")
+                s.endsWith(" वर्कफ्लो चलाओ") -> s.removeSuffix(" वर्कफ्लो चलाओ")
                 else -> return null
             }
             fun canonical(value:String)=value.split(' ').joinToString(" "){ it.replaceFirstChar(Char::uppercaseChar) }

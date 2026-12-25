@@ -20,6 +20,65 @@ internal object DeviceVoiceLaunch {
         }
     }
 
+    /** Closed handoff suffix, not a transcription of an arbitrary second action. The query
+     * still goes through the ordinary unique launcher and exact app review. */
+    @JvmStatic fun guideLaunch(phrase:String):String?{
+        if(phrase.length !in 8..120 || phrase.any{it.isISOControl() || it.category==CharCategory.FORMAT})return null
+        val s=phrase.trim().trimEnd('?','!','.','।')
+        val match=Regex("""(?iu)^(.+?) (?:and (?:show me its controls|guide me|help me use it)|aur (?:uske controls dikhao|guide karo)|और (?:इसके कंट्रोल दिखाओ|मुझे गाइड करो))$""").matchEntire(s) ?:return null
+        return match.groupValues[1].takeIf {query(it)!=null}
+    }
+    /** No screenshot or node data; binds a local Guide offer to the verified installation,
+     * window and display. This is not itself authorization for a read, tap or other effect. */
+    class GuideScope private constructor(val target:Target,val window:Int,private val context:AgentScreenPolicy.WindowContext,
+            private val epoch:Long,private val start:Long){
+        fun matches(now:Long,app:Target?,win:Int,geometry:AgentScreenPolicy.WindowContext?,stopEpoch:Long)=
+            now-start in 0L until 22_000L && app==target && win==window && geometry==context && stopEpoch==epoch
+        companion object {
+            fun open(target:Target,win:Int,geometry:AgentScreenPolicy.WindowContext?,stopEpoch:Long,now:Long):GuideScope?{
+                if(win<0 || now<0 || stopEpoch<0 || geometry==null || geometry.multiWindow || geometry.keyboardVisible ||
+                    geometry.rotation !in 0..3 || (geometry.screenWidth ?:0)<1 || (geometry.screenHeight ?:0)<1 ||
+                    !DeviceActionPolicy.allowedPackage(target.app.packageName) || target.uid<0 || target.updated<0)return null
+                return GuideScope(target,win,geometry,stopEpoch,now)
+            }
+        }
+    }
+    /** Safe clarification options for an unfamiliar selected app. Return only app-independent
+     * public names that are unique, accessible and actionable now, never raw labels/IDs/values. */
+    fun guideChoices(p:AgentScreenPolicy.Page):List<String>{
+        if(!DeviceActionPolicy.allowedPackage(p.pkg) || p.context.multiWindow || p.context.keyboardVisible)return emptyList()
+        val o=DeviceScreenProjection.snapshot(p) ?: return emptyList()
+        return DevicePublicNavigation.words.keys.filter{goal->guideQuestion(p,o,goal)!=null}.take(4)
+    }
+    fun guideQuestion(p:AgentScreenPolicy.Page,goal:String):AgentBuddyScreen.Question? {
+        if(!DeviceActionPolicy.allowedPackage(p.pkg) || p.context.multiWindow || p.context.keyboardVisible)return null
+        return guideQuestion(p,DeviceScreenProjection.snapshot(p) ?: return null,goal)
+    }
+    private fun guideQuestion(p:AgentScreenPolicy.Page,o:DeviceObservation,goal:String):AgentBuddyScreen.Question? {
+        if(goal !in DevicePublicNavigation.words)return null
+        val match=o.elements.singleOrNull{DevicePublicNavigation.goal(it.label)==goal} ?:return null
+        if(!DevicePublicNavigation.eligible(match,goal))return null
+        // Use only the matched, closed-vocabulary localized label. The Guide resolver (not
+        // the action resolver) must independently agree on that same currently visible box.
+        val question=AgentBuddyScreen.Question(match.label.lowercase(java.util.Locale.ROOT))
+        val box=AgentBuddyScreen.answer(p,question)?.box ?:return null
+        return question.takeIf{DeviceBounds(box.left,box.top,box.right,box.bottom)==match.bounds}
+    }
+    /** Query package metadata for the one named installed launcher, not the installed-app list. */
+    fun installedGuide(context:Context,original:Target):Target?=runCatching {
+        val pkg=original.app.packageName
+        if(pkg==context.packageName || !DeviceActionPolicy.allowedPackage(pkg))return null
+        val component=ComponentName.unflattenFromString(original.app.component)?.takeIf{it.packageName==pkg} ?: return null
+        val pm=context.packageManager
+        @Suppress("DEPRECATION") val app=pm.getPackageInfo(pkg,0)
+        @Suppress("DEPRECATION") val launcher=pm.getActivityInfo(component,0)
+        val info=app.applicationInfo ?: return null
+        val system=android.content.pm.ApplicationInfo.FLAG_SYSTEM or android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+        if(!info.enabled || info.flags and system !=0 || info.uid!=original.uid || app.lastUpdateTime!=original.updated ||
+            !launcher.enabled || !launcher.exported || launcher.packageName!=pkg || !launcher.permission.isNullOrEmpty())return null
+        return original
+    }.getOrNull()
+
     fun matches(apps: List<DeviceInstalledApp>, query: String): List<DeviceInstalledApp> {
         fun exact(label: String): List<DeviceInstalledApp> {
             val key = DeviceAppMatch.key(label).replace(" ", "")

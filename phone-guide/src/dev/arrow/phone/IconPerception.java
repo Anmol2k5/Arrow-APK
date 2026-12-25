@@ -68,6 +68,33 @@ public final class IconPerception {
             return stable(contrast,w,h,(peak*37+50)/100,(peak*49+50)/100,(peak*62+50)/100,76);
         } finally {Arrays.fill(contrast,0);}
     }
+    /** Input: one declared BUTTON with an additional two-pixel border on all sides.
+     * Returns measured percent of blue face pixels, 0 if not blue, -1 if inconclusive.
+     * Detects solid high-chroma blue fills, not border accents, blue captions, images
+     * or all-blue screen backgrounds. This is read-only location evidence. */
+    public static int blueButtonFace(int[] crop,int w,int h) {
+        if(w<16||h<16||w>516||h>260||crop==null||crop.length!=w*h)return -1;
+        int l=2+(w-4)/8, r=w-l, t=2+(h-4)/8,b=h-t;
+        int outer=0,outerBlue=0,inside=0,blue=0;
+        int[] quadrant=new int[4],total=new int[4];
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++) {
+            int c=crop[y*w+x]; if(c>>>24!=255)return -1;
+            int red=c>>>16&255,green=c>>>8&255,bl=c&255;
+            // In HSV degrees, a blue fill from ~206 through 254 degrees.
+            int range=bl-Math.min(red,green);
+            boolean match=range>=48 && bl>=75 && 3*range>=bl &&
+                60*(red-green)>=-34*range && 60*(red-green)<=14*range;
+            if(x<2||y<2||x>=w-2||y>=h-2){outer++;if(match)outerBlue++;}
+            else if(x>=l&&x<r&&y>=t&&y<b) {
+                int q=(x>=w/2?1:0)+(y>=h/2?2:0);inside++;total[q]++;
+                if(match){blue++;quadrant[q]++;}
+            }
+        }
+        if(blue*100<inside*32)return 0;
+        if(outerBlue*100>outer*12 || blue*100<inside*77)return -1;
+        for(int q=0;q<4;q++)if(total[q]==0 || quadrant[q]*100<total[q]*59)return -1;
+        return blue*100/inside;
+    }
     private static Result stable(int[] contrast,int w,int h,int lo,int mid,int hi,int minimum) {
         Result center=match(contrast,w,h,mid);
         if(center.glyph==Glyph.UNKNOWN || center.similarity<minimum)return UNKNOWN;
@@ -80,7 +107,17 @@ public final class IconPerception {
         boolean[] mask=new boolean[w*h];
         for(int i=0;i<mask.length;i++)mask[i]=contrast[i]>=threshold;
         boolean[] norm=normalize(mask,w,h,true);
-        if(norm==null) return UNKNOWN;
+        // The ordinary area floor intentionally rejects sparse marks. Three tiny,
+        // isolated glyph dots in a large public icon-button can be legitimate though.
+        // Do not lower that floor for any other class; require a complete independent
+        // ellipsis geometry fit before using the normalized sparse silhouette at all.
+        boolean sparse=norm==null;
+        double dots=sparse?fitDots(mask,w,h):0;
+        if(sparse){
+            if(dots<.84)return UNKNOWN;
+            norm=normalize(mask,w,h,false);
+            if(norm==null)return UNKNOWN;
+        }
         int pieces=componentCount(mask,w,h);
         long[] bits=pack(norm);
         double[] scores=new double[Glyph.values().length];
@@ -96,16 +133,145 @@ public final class IconPerception {
             }
             if(union>0) scores[proto.glyph.ordinal()]=Math.max(scores[proto.glyph.ordinal()],intersect/(double)union);
         }
+        // A lens + handle has a measurable topology independent of theme/stroke
+        // width. Fit the shape to the observed enclosed background, never a label or
+        // location on the screen. A conflicting class/negative exemplar still vetoes it.
+        if(pieces==1 && scores[Glyph.SEARCH.ordinal()]>=.50) {
+            double lens=fitLens(norm);
+            if(lens>=.80)scores[Glyph.SEARCH.ordinal()]=Math.max(scores[Glyph.SEARCH.ordinal()],lens);
+        }
+        if(pieces==3 && scores[Glyph.MORE.ordinal()]>=.46) {
+            if(!sparse)dots=fitDots(mask,w,h);
+            if(dots>=.84)scores[Glyph.MORE.ordinal()]=Math.max(scores[Glyph.MORE.ordinal()],dots);
+        }
         int winner=0;double second=0;
         for(int i=1;i<scores.length;i++) {
             if(scores[i]>scores[winner]){second=scores[winner];winner=i;}
             else second=Math.max(second,scores[i]);
         }
         // A similar rejected exemplar (e.g. a crossed-out camera) vetoes a close match.
-        if(winner==0)return UNKNOWN;
+        if(winner==0 || sparse && (winner!=Glyph.MORE.ordinal() || dots<.84))return UNKNOWN;
         Glyph glyph=Glyph.values()[winner];
         double floor=(glyph==Glyph.MORE||glyph==Glyph.MENU||glyph==Glyph.MICROPHONE||glyph==Glyph.CHECK)?.72:.69;
         return scores[winner]>=floor && scores[winner]-second>=(scores[winner]>.86?.055:.10) ? new Result(glyph,scores[winner]) : UNKNOWN;
+    }
+    /** Match three distinct, compact, nearly equal dots with regular pitch on a
+     * horizontal or vertical axis. Measured on the original pixels, not stretched
+     * to fill a template. Any fourth speck, drag-handle grid, long bar, clipped
+     * border, skewed centre, uneven spacing or strongly mismatched component rejects.
+     * Returns actual disk-mask IoU; describes an overflow-like shape, not a button's
+     * guaranteed meaning. The existing template margin/negative exemplars still apply. */
+    private static double fitDots(boolean[] mask,int w,int h) {
+        int minX=w,minY=h,maxX=-1,maxY=-1;
+        for(int i=0;i<mask.length;i++)if(mask[i]){
+            int x=i%w,y=i/w;minX=Math.min(minX,x);maxX=Math.max(maxX,x);
+            minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+        }
+        int xSpan=maxX-minX+1,ySpan=maxY-minY+1;
+        int major=Math.max(xSpan,ySpan),minor=Math.min(xSpan,ySpan);
+        if(minX<2||minY<2||maxX>w-3||maxY>h-3||major<10||minor<2||
+            major<minor*3.1||major>minor*9.5)return 0;
+        boolean vertical=ySpan>xSpan;
+        boolean[] seen=new boolean[mask.length];int[] q=new int[mask.length];
+        // Dot descriptor: centre along major/minor axes, diameter, area, bbox.
+        double[][] ds=new double[3][4]; int found=0,total=0;
+        for(int i=0;i<mask.length;i++)if(mask[i]&&!seen[i]){
+            if(found>=3)return 0;
+            int size=1,l=w,r=-1,t=h,b=-1;long sx=0,sy=0;
+            q[0]=i;seen[i]=true;
+            for(int head=0;head<size;head++){
+                int k=q[head],x=k%w,y=k/w;sx+=x;sy+=y;
+                l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
+                for(int yy=Math.max(0,y-1);yy<=Math.min(h-1,y+1);yy++)
+                    for(int xx=Math.max(0,x-1);xx<=Math.min(w-1,x+1);xx++){
+                        int next=yy*w+xx;
+                        if(mask[next]&&!seen[next]){seen[next]=true;q[size++]=next;}
+                    }
+            }
+            int dw=r-l+1,dh=b-t+1;
+            if(dw<2||dh<2||Math.max(dw,dh)>Math.min(dw,dh)*1.5||size<4||
+                size<dw*dh*.62)return 0;
+            double diameter=(dw+dh)*.5;
+            ds[found++]=new double[]{(vertical?sy:sx)/(double)size,(vertical?sx:sy)/(double)size,diameter,size};
+            total+=size;
+        }
+        if(found!=3)return 0;
+        Arrays.sort(ds,java.util.Comparator.comparingDouble(a->a[0]));
+        double a=ds[1][0]-ds[0][0],b=ds[2][0]-ds[1][0];
+        double dmin=Double.POSITIVE_INFINITY,dmax=0,amin=Double.POSITIVE_INFINITY,amax=0;
+        for(double[] d:ds){dmin=Math.min(dmin,d[2]);dmax=Math.max(dmax,d[2]);
+            amin=Math.min(amin,d[3]);amax=Math.max(amax,d[3]);}
+        if(dmax>dmin*1.4||amax>amin*1.75||Math.min(a,b)<dmax*1.15||
+            Math.max(a,b)>dmin*4.3||Math.abs(a-b)>Math.max(1,(a+b)*.077))return 0;
+        for(double[] d:ds)if(Math.abs(d[1]-ds[1][1])>Math.max(.55,dmin*.23))return 0;
+        double best=0;
+        for(double scale:new double[]{.90,1,1.12}){
+            int intersection=0,union=total;
+            for(int y=minY-1;y<=maxY+1;y++)for(int x=minX-1;x<=maxX+1;x++){
+                boolean expected=false;
+                for(double[] d:ds){
+                    double u=(vertical?y:x)-d[0],v=(vertical?x:y)-d[1],r=d[2]*.5*scale;
+                    if(u*u+v*v<=r*r){expected=true;break;}
+                }
+                if(expected){if(mask[y*w+x])intersection++;else union++;}
+            }
+            best=Math.max(best,intersection/(double)union);
+        }
+        return best;
+    }
+    /** Returns an overlap score only for a single enclosed, near-circular counter with
+     * a diagonal stroke extending materially beyond its annulus. Crops are normalized
+     * to 24x24; there is no model initialization, image or feature retention. */
+    private static double fitLens(boolean[] bits) {
+        boolean[] seen=new boolean[N*N];int[] q=new int[N*N];int holes=0;
+        int xl=0,xr=0,yt=0,yb=0;
+        for(int i=0;i<bits.length;i++)if(!bits[i]&&!seen[i]){
+            int count=1,l=N,r=-1,t=N,b=-1;boolean edge=false;
+            seen[i]=true;q[0]=i;
+            for(int head=0;head<count;head++){
+                int k=q[head],x=k%N,y=k/N;
+                edge|=x==0||x==N-1||y==0||y==N-1;
+                l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
+                if(x>0&&!bits[k-1]&&!seen[k-1]){seen[k-1]=true;q[count++]=k-1;}
+                if(x+1<N&&!bits[k+1]&&!seen[k+1]){seen[k+1]=true;q[count++]=k+1;}
+                if(y>0&&!bits[k-N]&&!seen[k-N]){seen[k-N]=true;q[count++]=k-N;}
+                if(y+1<N&&!bits[k+N]&&!seen[k+N]){seen[k+N]=true;q[count++]=k+N;}
+            }
+            if(!edge){
+                if(++holes>1 || count<21)return 0;
+                int w=r-l+1,h=b-t+1;
+                if(Math.max(w,h)>Math.min(w,h)*1.3 || count<(w*h)*.64 || count>(w*h)*.93)return 0;
+                xl=l;xr=r;yt=t;yb=b;
+            }
+        }
+        if(holes!=1)return 0;
+        double cx=(xl+xr)*.5,cy=(yt+yb)*.5,inner=((xr-xl+1)+(yb-yt+1))*.25;
+        int left=N,top=N,far=-1;double dist=0;
+        for(int k=0;k<bits.length;k++)if(bits[k]){
+            int x=k%N,y=k/N;left=Math.min(left,x);top=Math.min(top,y);
+            double d=(x-cx)*(x-cx)+(y-cy)*(y-cy);
+            if(d>dist){dist=d;far=k;}
+        }
+        double rx=cx-left+.5,ry=cy-top+.5,outer=(rx+ry)*.5;
+        if(Math.abs(rx-ry)>1.7 || outer-inner<1 || outer-inner>outer*.65 || far<0)return 0;
+        double dx=far%N-cx,dy=far/N-cy,len=Math.sqrt(dist);
+        if(dx<=0 || dy<=0 || dx/dy<.65 || dx/dy>1.55 ||
+            len<outer*1.46 || len>outer*2.65)return 0;
+        double ux=dx/len,uy=dy/len,best=0;
+        for(double dr:new double[]{-.5,0,.5})for(double factor:new double[]{.46,.62,.81}){
+            double width=(outer-inner)*factor,ro=outer+dr;
+            if(width<.75)continue;
+            int intersection=0,union=0;
+            for(int k=0;k<bits.length;k++){
+                double x=k%N-cx,y=k/N-cy,r2=x*x+y*y,along=x*ux+y*uy,across=x*uy-y*ux;
+                boolean expected=r2<=ro*ro && r2>=inner*inner ||
+                    along>=ro-width && along<=len && Math.abs(across)<=width;
+                if(expected && bits[k])intersection++;
+                if(expected || bits[k])union++;
+            }
+            best=Math.max(best,intersection/(double)union);
+        }
+        return best;
     }
     private static int componentCount(boolean[] mask,int w,int h) {
         // Count 8-connected blobs on the original crop. A check inside a solid circle

@@ -1,7 +1,279 @@
 package dev.arrow.apk;
 
 public class BuddyTaskContextTest {
+    private static void historyAndCorrections(){
+        var m=new BuddyTaskContext.Readback();var live=new BuddyTaskContext();
+        var yt=WakeCommand.Target.YOUTUBE;var sp=WakeCommand.Target.SPOTIFY;var maps=WakeCommand.Target.MAPS;
+        WakeCommand first=WakeCommand.search(yt,"Cricket");
+        WakeCommand second=WakeCommand.search(maps,"Mumbai");
+        m.foreground(WakeCommand.Target.GMAIL,1);
+        assert m.answer("what app was i using",1,true).startsWith("No recent");
+        m.search(first,false,1);
+        assert m.answer("what did I last search for",2,true).equals("Verified YouTube search: Cricket");
+        assert m.wordOwner("what did I last search for",3).equals(yt.pkg);
+        assert m.wordOwner("what is his password",3)==null;
+        assert m.answer("what did I last search for",3,false).equals("Verified YouTube search.");
+        m.search(first,true,4);
+        assert m.answer("Which channel did I open?",5,true).endsWith("channel: Cricket");
+        assert m.answer("What was I watching?",6,true).startsWith("No recent");
+        m.witnessed(BuddyTaskContext.Readback.Kind.PLAYING,sp,"Cricket",7);
+        assert m.answer("What did I watch?",8,false).startsWith("No recent");
+        m.witnessed(BuddyTaskContext.Readback.Kind.PLAYING,yt,null,9);
+        assert m.answer("What did I watch?",10,true).contains("playing. Video title not retained");
+        m.witnessed(BuddyTaskContext.Readback.Kind.PAUSED,yt,null,11);
+        assert m.answer("What did I watch?",12,true).contains("paused.");
+        m.search(second,false,13);
+        assert m.answer("what app was i using",14,true).equals("Last verified app: Google Maps.");
+        assert m.answer("पिछली ऐप कौन सी थी",14,true).equals("Previous verified app: YouTube.");
+        m.foreground(maps,14); assert m.answer("which app did I use before this",14,false).endsWith("YouTube.");
+        assert m.answer("What was my previous search?",14,true).endsWith("YouTube search: Cricket");
+        assert m.answer("Which result did I open?",15,true).startsWith("No recent");
+        m.witnessed(BuddyTaskContext.Readback.Kind.PLACE,maps,"Different",16);
+        assert m.answer("which place did i open",17,true).startsWith("No recent");
+        m.witnessed(BuddyTaskContext.Readback.Kind.PLACE,maps,"Mumbai",18);
+        assert m.answer("which place did i open",19,true).endsWith("place: Mumbai");
+        assert m.answer("which channel did i open",19,true).startsWith("No recent");
+        assert m.wordOwner("which channel did i open",19)==null;
+        assert m.answer("which result did i open",19,false).equals("Verified Google Maps place.");
+        var spoken=new WakeConversation();spoken.start(1);spoken.advance(first,2);
+        assert spoken.dispatchOwner(3).equals(yt.pkg)&&spoken.dispatchOwner(180001)==null;
+        assert spoken.answerForBuddy("what did I ask",false).equals("A recent command was requested. Its words are not available here.");
+        assert spoken.answerForBuddy("what did I ask",true).contains("Cricket");
+        assert spoken.answerForBuddy("help",false).contains("Try Open YouTube");
+        assert m.answer("actually open maps",18,true)==null;
+        assert m.answer("what was my previous search",60001,true).startsWith("No recent");
+        assert m.answer("what did I watch",60011,true).startsWith("No recent");
+        m.clear();assert m.answer("what did I last search for",20,true).startsWith("No recent");
+        assert BuddyTaskContext.proposedTitle("Remember this video title: Solar system orbits").equals("Solar system orbits");
+        assert BuddyTaskContext.proposedTitle("check video title: pin 12345")==null && BuddyTaskContext.asksTitleCheck("check video title: pin 12345");
+        assert !BuddyTaskContext.asksTitleCheck("search for check video title");
+        assert BuddyTaskContext.wantsToKeepTitle("Remember YouTube title: Solar system orbits");
+        assert !BuddyTaskContext.wantsToKeepTitle("Check YouTube title: Solar system orbits");
+        m.rememberMatchedTitle("Solar system orbits",8,1,21);
+        assert m.wordOwner("What was I watching",22).equals(yt.pkg);
+        assert !m.titleWindowMatches("What was I watching",9) && m.titleWindowMatches("What was I watching",8);
+        assert m.answer("What was I watching",22,true).endsWith("Your matched title: Solar system orbits");
+        assert !m.answer("What was I watching",22,false).contains("Solar system orbits");
+        assert m.answer("What was I watching",60021,true).startsWith("No recent");
+        m.rememberMatchedTitle("Solar system orbits",8,2,60022);
+        m.witnessed(BuddyTaskContext.Readback.Kind.PLAYING,yt,null,60023);
+        assert m.answer("What was I watching",60024,true).contains("Video title not retained");
+        m.rememberMatchedTitle("Solar system orbits",8,1,60025);m.forgetTitle();assert m.wordOwner("What was I watching",60026)==null;
+        assert BuddyTaskContext.forgetTitleRequested("forget that video title");
+        live.verified(second,7,20,false);
+        for(String phrase:new String[]{"Actually, Navi Mumbai","Actually I meant Navi Mumbai","I meant Navi Mumbai","मेरा मतलब था नवी मुंबई"}){
+            var c=live.correct(phrase,7,21);assert c!=null:phrase;
+            assert live.consume(c,7,22)==c.replacement;
+            assert live.consume(c,7,22)==null;
+        }
+        for(String u:new String[]{"actually, open Gmail","actually, password","actually, Mumbai then send it","actually, Mumbai","actually, OTP 4567"})
+            assert live.correct(u,7,22)==null:u;
+        assert live.correct("actually, Delhi",8,22)==null;
+        var old=live.correct("i meant Delhi",7,23);assert old!=null;
+        live.verified(second,7,24,false);assert live.consume(old,7,25)==null;
+        var moved=live.correct("i meant Delhi",7,25);assert live.consume(moved,8,26)==null&&live.consume(moved,7,27)==null;
+        var expired=live.correct("i meant Delhi",7,27);assert live.consume(expired,7,60024)==null;
+    }
+    private static void preferredMusic(){
+        var pref=new BuddyTaskContext.MusicPreference(); var other=new BuddyTaskContext.MusicPreference();
+        assert BuddyTaskContext.privacyRequest("start private session")==BuddyTaskContext.PrivacyRequest.PRIVATE;
+        assert BuddyTaskContext.privacyRequest("यह बातचीत भूल जाओ")==BuddyTaskContext.PrivacyRequest.FORGET;
+        assert BuddyTaskContext.privacyRequest("search for private session")==BuddyTaskContext.PrivacyRequest.NONE;
+        assert pref.propose("find a song called Rain",1)==null;
+        for(var s:new String[]{"What is my saved music app?","Which music app did I choose?","Mera music app kaunsa hai","मेरा म्यूजिक ऐप कौन सा है"})
+            assert BuddyTaskContext.MusicPreference.asksPreference(s):s;
+        assert !BuddyTaskContext.MusicPreference.asksPreference("search for what is my saved music app");
+        assert pref.recall(1).startsWith("No current");
+        var gc=new BuddyTaskContext.MusicPreference();
+        long stale=gc.begin(1);assert gc.load(stale,"youtube",3);long latest=gc.begin(5);assert gc.load(latest,"spotify",6);
+        gc.expire(stale,1_800_004);assert gc.recall(1_800_004).equals("Your saved music app is Spotify.");
+        gc.expire(latest,1_800_006);assert gc.recall(1_800_006).startsWith("No current");
+        long lease=pref.begin(1);pref.clear();assert !pref.load(lease,"spotify",2);
+        assert !pref.load(pref.begin(3),"com.arbitrary.app",4);
+        assert !pref.load(pref.begin(5),"youtube",10005);
+        assert pref.load(pref.begin(10),"spotify",12);
+        var a=pref.propose("find a song called Rain",20);
+        assert a!=null&&a.command.target==WakeCommand.Target.SPOTIFY&&a.command.query.equals("Rain");
+        assert other.consume(a,21)==null&&pref.consume(a,21)==a.command&&pref.consume(a,21)==null;
+        assert pref.propose("mere music app par Arijit Singh search karo",23).command.query.equals("Arijit Singh");
+        assert pref.propose("find a song called pin 12345",24)==null;
+        assert pref.propose("find a song called skate then open camera",24)==null;
+        assert pref.propose("open Spotify",25)==null;
+        var b=pref.propose("open my preferred music app",26);
+        pref.clear();assert pref.consume(b,27)==null;
+        assert pref.load(pref.begin(29),"youtube",30);
+        var c=pref.propose("open my music app",31);assert c.command.query.isEmpty();
+        assert pref.consume(c,12031)==null;
+        assert pref.propose("open my music app",1800030)==null;
+    }
+    // Actual production memory/routing methods. Clock, foreground identity, user review
+    // and proof arrivals are controlled inputs. No Android side effects or provider calls.
+    private static void sustainedTrace(){
+        var speech=new WakeConversation();var task=new BuddyTaskContext();var history=new BuddyTaskContext.Readback();
+        var pref=new BuddyTaskContext.MusicPreference(); var yt=WakeCommand.Target.YOUTUBE;
+        int n=0,renewals=0,stale=0,answered=0;long now=40;
+        speech.start(now++);renewals++;
+        var open=speech.resolve("YouTube kholo",false);assert open!=null && open.query.isEmpty();n++;speech.advance(open,now++);
+        // Dispatch alone is not a verified app, search, playback, or title.
+        assert history.answer("what app was i using",now++,true).startsWith("No recent");n++;speech.advance(null,now++);
+        history.foreground(yt,now++);
+        var search=speech.resolve("search for Amber Train",false);assert search!=null&&search.target==yt;n++;speech.advance(search,now++);
+        assert history.answer("what did I last search for",now++,true).startsWith("No recent");n++;speech.advance(null,now++);
+        task.verified(search,6,now++,false);history.search(search,false,now++);
+        assert history.answer("what did I last search for",now++,true).endsWith("Amber Train");n++;answered++;speech.advance(null,now++);
+        var toMusic=task.forward("Ab Spotify pe wahi search karo",now++);assert toMusic!=null && task.matches(6,now++);n++;
+        assert !speech.advance(toMusic,now++) && !speech.active(now);
+        // User opens a new bounded voice turn, not unlimited automatic listening.
+        speech.start(now++);renewals++;
+        task.verifiedTransfer(toMusic,9,now++,yt);history.search(toMusic,false,now++);
+        assert history.answer("what was my previous search",now++,true).startsWith("Verified YouTube");n++;answered++;speech.advance(null,now++);
+        assert task.previousLaunch(99,now++)==null;stale++;n++;speech.advance(null,now++);
+        var reviewed=task.correct("Actually, Green Light",9,now++);assert reviewed!=null;n++;speech.advance(null,now++);
+        assert task.consume(reviewed,10,now++)==null&&task.consume(reviewed,9,now++)==null;stale++;
+        // Scope was manually changed. A descriptive history entry cannot reopen the old window.
+        assert history.answer("pichli app kaunsi thi",now++,true).endsWith("YouTube.");n++;answered++;speech.advance(null,now++);
+        assert BuddyTaskContext.privacyRequest("forget this conversation")==BuddyTaskContext.PrivacyRequest.FORGET;n++;
+        task.clear();history.clear();speech.forgetDestination();speech.advance(null,now++);
+        assert history.answer("Which result did I open",now++,false).startsWith("No recent");n++;
+        assert !speech.advance(null,now++) && !speech.active(now);
+        speech.start(now++);renewals++;
+        assert pref.propose("open my music app",now++)==null;n++;speech.advance(null,now++);
+        assert pref.load(pref.begin(now++),"spotify",now++);var p=pref.propose("find a song called River",now++);
+        assert p!=null && p.command.target==WakeCommand.Target.SPOTIFY;n++;speech.advance(null,now++);
+        // Privacy deletion wins over a late confirmation.
+        pref.clear();assert pref.consume(p,now++)==null;stale++;n++;speech.advance(null,now++);
+        assert pref.propose("open my music app",now++)==null;n++;speech.advance(null,now++);
+        assert WakeConversation.stop("Arrow bas karo");n++;speech.clear();task.clear();history.clear();pref.clear();
+        assert !speech.active(now)&&task.source(now)==null && n==17 && renewals==3 && stale==3 && answered==3;
+        System.out.println("Memory fixture: "+n+" controlled memory steps, "+renewals+" explicitly started bursts, "+answered+
+            " verified historical answers, "+stale+" stale/superseded action references rejected. No Android dispatch or provider traffic measured.");
+    }
+    private static void priorAppAndVerifiedReplay(){
+        var t=new BuddyTaskContext.AppTrail();var other=new BuddyTaskContext.AppTrail();
+        var yt=WakeCommand.Target.YOUTUBE;var maps=WakeCommand.Target.MAPS;var chrome=WakeCommand.Target.CHROME;
+        var spotify=WakeCommand.Target.SPOTIFY;
+        t.begin(yt,-1,1,100);assert t.source(101)==null&&t.propose(1,101)==null;
+        assert !t.verified(yt,1,2,101)&&t.verified(yt,1,1,102);
+        assert t.source(103)==yt&&t.propose(1,104)==null;
+        t.begin(spotify,1,2,110);assert t.source(111)==null;
+        assert !t.verified(maps,5,2,111)&&!t.verified(spotify,5,1,111);
+        assert t.verified(spotify,5,2,120);
+        var returnToYouTube=t.propose(5,121);var sibling=t.propose(5,121);
+        assert returnToYouTube!=null&&returnToYouTube.origin()==spotify&&returnToYouTube.command.target==yt;
+        assert returnToYouTube.command.query.isEmpty()&&t.propose(9,121)==null;
+        assert other.consume(returnToYouTube,5,121)==null;
+        assert t.consume(returnToYouTube,5,122)==returnToYouTube.command;
+        assert t.consume(sibling,5,123)==null&&t.consume(returnToYouTube,5,123)==null;
+        t.begin(yt,5,3,130);assert t.verified(yt,6,3,131);
+        assert t.propose(6,132).command.target==spotify;
+        // Same-app search/reopen preserves an independently verified, unexpired previous role.
+        t.begin(yt,6,4,134);assert t.verified(yt,9,4,141);
+        assert t.propose(9,142).command.target==spotify&&t.propose(6,142)==null;
+        var stale=t.propose(9,142);t.begin(chrome,9,5,150);assert t.verified(chrome,10,5,152);
+        assert t.consume(stale,9,153)==null;
+        assert t.propose(10,154).command.target==yt;
+        // Manual app switch, unsupported/private targets, unverified/open-only command break the chain.
+        t.begin(maps,33,6,160);assert t.verified(maps,22,6,161)&&t.propose(22,162)==null;
+        t.begin(yt,22,7,165);t.abandon();assert t.source(166)==null&&!t.verified(yt,7,7,167);
+        t.begin(yt,-1,8,170);assert t.verified(yt,3,8,171);
+        t.begin(WakeCommand.Target.WHATSAPP,3,9,172);assert t.source(173)==null;
+        t.begin(yt,-1,10,180);assert t.verified(yt,3,10,181);t.begin(spotify,3,11,182);assert t.verified(spotify,4,11,183);
+        assert t.consume(t.propose(4,184),4,12184)==null;
+        assert t.propose(4,60181)==null;
+        t.begin(chrome,-1,12,60182);assert !t.verified(chrome,4,12,70182);
+        t.clear();assert t.source(70183)==null;
+        var m=new BuddyTaskContext.Readback();
+        var r=BuddyTaskContext.Readback.SearchKind.CURRENT;var prev=BuddyTaskContext.Readback.SearchKind.PREVIOUS;
+        assert BuddyTaskContext.Readback.replayRequested("repeat my previous verified search")==prev;
+        assert BuddyTaskContext.Readback.replayRequested("पिछली सर्च फिर करो")==prev;
+        assert BuddyTaskContext.Readback.replayRequested("previous search then send")==BuddyTaskContext.Readback.SearchKind.NONE;
+        m.search(WakeCommand.search(maps,"Mumbai"),false,100);
+        m.search(WakeCommand.search(maps,"Navi Mumbai"),false,102);
+        assert m.replay(prev,yt,6,104)==null;
+        assert m.replay(prev,maps,-1,104)==null;
+        var recall=m.replay(prev,maps,6,104);var duplicate=m.replay(prev,maps,6,104);
+        assert recall!=null&&recall.command.query.equals("Mumbai");
+        assert m.consumeReplay(recall,maps,6,105)==recall.command&&m.consumeReplay(duplicate,maps,6,106)==null;
+        assert m.consumeReplay(recall,maps,6,106)==null;
+        var wrong=m.replay(r,maps,6,110);assert m.consumeReplay(wrong,maps,7,111)==null&&m.consumeReplay(wrong,maps,6,112)==null;
+        var changed=m.replay(r,maps,6,113);m.search(WakeCommand.search(maps,"Navi Mumbai"),false,114);
+        assert m.consumeReplay(changed,maps,6,115)==null; // even exact new evidence supersedes it
+        var timeout=m.replay(r,maps,6,117);assert m.consumeReplay(timeout,maps,6,12117)==null;
+        var expired=m.replay(r,maps,6,12118);assert m.consumeReplay(expired,maps,6,60114)==null;
+        m.search(WakeCommand.search(spotify,"Moonlight"),false,60115);var forgotten=m.replay(r,spotify,10,60116);
+        m.clear();assert m.consumeReplay(forgotten,spotify,10,60117)==null;
+        System.out.println("Verified app trail: prior app after explicit launches, no replay/unknown target, stale/sibling/expired return and exact same-app verified search re-entry passed.");
+    }
+    private static void memoryReviewWindowFence(){
+        var g=new BuddyTaskContext.WindowReviewFence(10);
+        g.event(20,true,true,true); // Arrow's overlay state, same active app
+        g.event(22,true,false,false); // harmless windows change, exact foreground still owns it
+        assert g.consume(23,true,true)&&!g.consume(24,true,true);
+        // Restoring the same window ID cannot restore the old review.
+        for(int k=0;k<6;k++){
+            var f=new BuddyTaskContext.WindowReviewFence(100);
+            if(k==0)f.event(101,false,false,false); // moved away even briefly
+            if(k==1)f.event(101,true,true,false); // app state transition, window ID may be reused
+            if(k==2)f.event(101,false,true,true); // own overlay cannot hide a lost app
+            if(k==3)f.event(99,true,false,true); // clock rollback
+            if(k==4)assert !f.consume(12_100,true,true); // exact deadline
+            if(k==5)assert !f.consume(102,true,false); // disconnect / Stop / replacement lease
+            assert !f.consume(103,true,true);
+        }
+    }
+    private static void interruptedDetailContinuation(){
+        var t=new BuddyTaskContext();
+        var maps=WakeCommand.Target.MAPS;var spotify=WakeCommand.Target.SPOTIFY;
+        var place=BuddyTaskContext.ContinuationKind.PLACE;var artist=BuddyTaskContext.ContinuationKind.ARTIST;
+        var album=BuddyTaskContext.ContinuationKind.ALBUM;
+        for(String phrase:new String[]{"Continue previous task","Continue where we stopped","Arrow continue","Resume my last task","wahi continue karo","पिछला काम जारी रखो"})
+            assert BuddyTaskContext.continuationRequested(phrase):phrase;
+        for(String phrase:new String[]{"Resume video","Search for continue","continue previous task then send","upload resume","previous app"})
+            assert !BuddyTaskContext.continuationRequested(phrase):phrase;
+        assert !t.armContinuation(place,1,8,2,10); // dispatch without witness, or missing result.
+        t.verified(WakeCommand.search(maps,"Navi Mumbai"),8,100,false);
+        assert !t.armContinuation(artist,1,8,2,101);
+        assert !t.armContinuation(place,1,9,2,101);
+        assert t.armContinuation(place,5,8,2,102);
+        assert t.continueContinuation(maps,8,6,2,103)==null; // no explicit interruption / unfinished read
+        assert t.armContinuation(place,6,8,2,104);
+        assert t.suspendContinuation(6,2,105);
+        t.finishContinuation(6,2,106);
+        assert t.continueContinuation(maps,8,7,2,107)==place; // new owner, same witnessed search.
+        assert t.continueContinuation(maps,8,8,2,108)==null; // once; never stored old grant
+        assert t.resultQuery(maps,8,109).equals("Navi Mumbai");
+        for(int k=0;k<5;k++){
+            t.verified(WakeCommand.search(spotify,"River"),9,200,false);
+            assert t.armContinuation(album,10,9,2,201);
+            assert t.suspendContinuation(10,2,202);
+            assert t.continueContinuation(k==0?maps:spotify,k==1?33:9,k==2?10:11,k==3?3:2,k==4?60_200:203)==null;
+            assert t.continueContinuation(spotify,9,12,2,204)==null;
+        }
+        t.verified(WakeCommand.search(spotify,"River"),9,300,false);
+        assert t.armContinuation(artist,12,9,2,301);t.forgetContinuation(); // user approved: attempted or uncertain.
+        assert !t.suspendContinuation(12,2,302)&&t.continueContinuation(spotify,9,13,2,303)==null;
+        assert t.armContinuation(artist,14,9,2,304);t.finishContinuation(14,2,305); // failure before safe checkpoint
+        assert t.continueContinuation(spotify,9,15,2,306)==null;
+        assert t.armContinuation(album,16,9,2,307)&&t.suspendContinuation(16,2,308);
+        t.verified(WakeCommand.search(spotify,"River"),9,309,false); // same words but newly verified request replaces old goal
+        assert t.continueContinuation(spotify,9,17,2,310)==null;
+        assert t.armContinuation(artist,18,9,2,311)&&t.suspendContinuation(18,2,312);
+        t.clear();assert t.continueContinuation(spotify,9,19,2,313)==null;
+        var yt=WakeCommand.Target.YOUTUBE;var latest=BuddyTaskContext.ContinuationKind.LATEST_VIDEO;
+        t.verified(WakeCommand.search(yt,"Sample Creator"),7,401,false);
+        assert !t.armContinuation(latest,20,7,2,402); // search results alone do not establish a channel.
+        t.verified(WakeCommand.search(yt,"Sample Creator"),7,403,true);
+        assert t.armContinuation(latest,20,7,2,404)&&t.suspendContinuation(20,2,405);
+        t.finishContinuation(20,2,406);
+        assert t.continueContinuation(yt,7,21,2,407)==latest;
+        assert t.continueContinuation(yt,7,22,2,408)==null;
+        assert t.armContinuation(latest,22,7,2,409);
+        t.forgetContinuation(); // PLAY was approved or potentially dispatched; no replay.
+        assert !t.suspendContinuation(22,2,410)&&t.continueContinuation(yt,7,23,2,411)==null;
+        System.out.println("Interrupted task continuation: verified-search/channel-only checkpoint, safe interruption, one new owner, stale/wrong/expired/replaced/attempted and privacy revocation checks passed.");
+    }
     public static void main(String[] args){
+        historyAndCorrections();preferredMusic();sustainedTrace();priorAppAndVerifiedReplay();memoryReviewWindowFence();interruptedDetailContinuation();
         for(String voice:new String[]{"Open YouTube then search Ronnie Gaming","YouTube kholo, Ronnie Gaming search karo",
                 "Open Spotify, then search Ronnie Gaming","open Maps then search Ronnie Gaming"})
             assert BuddyTaskContext.combinedSearch(voice).query.equals("Ronnie Gaming"):voice;

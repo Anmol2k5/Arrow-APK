@@ -1,5 +1,6 @@
 import { JoyridePanel } from './JoyridePanel';
-import { useIslandActivity } from './ActivityIsland';
+import { requestAssistantEmergencyStop,useIslandActivity } from './ActivityIsland';
+import { assistantStopWords } from './assistantStopWords';
 import { requireOptionalNativeModule } from 'expo';
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
@@ -210,6 +211,9 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
         setNotice('No speech was recognized. Try again or type your message.');
         return;
       }
+      if(assistantStopWords(text,dictationOnly||(!conversation.current&&!planVoice))){
+        closeConversation('Assistant stopped.');void requestAssistantEmergencyStop();return;
+      }
       current.current.onTranscript(text);
       setNotice(planVoice?'Check what I heard before sharing.':dictationOnly ? 'Dictation added. Review the text before applying an edit.' : 'Dictation added. Review the text and tap Send if you want to share it with your relay.');
     } catch (failure) {
@@ -265,7 +269,7 @@ export function AssistantVoice({ active, sessionAllowed = active, reply, complet
   }
 
   useIslandActivity(active && sessionAllowed && !dictationOnly && phase!=='idle'?phase:null,
-    ()=>cancel('Voice stopped.'),phase==='listening'?(reduceMotion ? .45 : level):undefined,()=>void finishDictation());
+    ()=>closeConversation('Voice stopped.'),phase==='listening'?(reduceMotion ? .45 : level):undefined,()=>void finishDictation(),active&&sessionAllowed);
 
   function releaseHold() {
     const request = held.current;

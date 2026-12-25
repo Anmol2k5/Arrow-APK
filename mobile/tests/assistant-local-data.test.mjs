@@ -156,3 +156,16 @@ test('local organizer is separately enabled, validates dates and stale edits, pe
  assert.equal(JSON.parse(store.snapshot()).version,3);
  const cleared=await data.mutate({kind:'memory',enabled:false});assert.equal(cleared.organizer,undefined);assert.equal(JSON.parse(store.snapshot()).version,2);
 });
+
+test('music app is an optional reviewed enum; privacy, delete, corrupt and legacy preferences fail closed', async()=>{
+ const store=storage(), data=createAssistantLocalData(store,fakeNow);
+ const set=v=>data.mutate({kind:'preferences',patch:{musicApp:v}});
+ await assert.rejects(set('spotify'));await openSettings(data);await data.mutate({kind:'memory',enabled:true});
+ await set('spotify');await data.mutate({kind:'preferences',patch:{language:'hindi'}});
+ assert.equal((await createAssistantLocalData(store,fakeNow).load()).preferences.musicApp,'spotify');
+ await assert.rejects(set('not-a-package'));assert.equal((await data.load()).preferences.musicApp,'spotify');
+ await set('youtube');await set(null);assert.equal((await data.load()).preferences.musicApp,undefined);
+ await set('spotify');await data.mutate({kind:'memory',enabled:false});assert.equal((await data.load()).preferences.musicApp,undefined);
+ await data.mutate({kind:'memory',enabled:true});await set('youtube');await data.mutate({kind:'privacy',enabled:true});
+ assert.equal((await data.load()).preferences.musicApp,undefined);await assert.rejects(set('youtube'));
+});

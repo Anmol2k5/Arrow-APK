@@ -67,6 +67,14 @@ export class SceneToolSession{
  private discardRun(cancel:boolean){
   const r=this.inflight;this.inflight=undefined;if(r){r.unlink();if(cancel)r.controller.abort();}
  }
+ interrupt(){
+    if(!this.live)return;
+    const cancelHost=this.inflight?.pending||this.inflight?.generating;
+    this.context=undefined;this.discardRun(true);
+    // Dispatched document edits may already be committing. Keep the publication
+    // fence until the document actually changes; Stop is not Undo.
+    if(cancelHost){try{this.root.cancel();}catch{/* cancellation stays revoked */}}
+ }
  revoke(){if(!this.live)return;this.live=false;const cancelHost=this.inflight?.pending||this.inflight?.generating;
     this.context=undefined;this.awaitDocument=undefined;this.discardRun(true);
     if(cancelHost){try{this.root.cancel();}catch{/* revoked scope stays revoked */}}
@@ -141,6 +149,7 @@ export function bindForeground3D(host:SceneToolHost){
  return ()=>{scoped.revoke();if(current===scoped)current=undefined;};
 }
 export function getActive3DSessionId(){return current?.owns()?current.id:null;}
+export function interruptForeground3D(){current?.interrupt();}
 export function stageReviewed3DSubject(label:string){return current?.reviewSubject(label)??null;}
 export function invoke3D(request:SceneToolRequest,signal?:AbortSignal):Promise<SceneToolReceipt>{
  if(current?.owns())return current.invoke(request,signal);

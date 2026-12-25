@@ -1,3 +1,4 @@
+import {parseProviderJSON} from './providerJSON.ts';
 // Lesson data is inert. A provider can propose words and geometry, never actions.
 import {validateVideoExcerpt,type VideoExcerpt} from './approvedVideoExcerpt.ts';
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
@@ -125,7 +126,7 @@ export async function requestTeachingLesson(input:Request, transport:typeof stre
   // Only an entire JSON object or a single fenced JSON object. No partial streams, recovery, eval, or fallback.
   const trimmed=raw.trim(), fenced=/^```json\s*\n([\s\S]*)\n```$/i.exec(trimmed);
   let value:unknown;
-  try { value=JSON.parse(fenced?fenced[1]:trimmed); } catch { throw badLesson(); }
+  try { value=parseProviderJSON(fenced?fenced[1]:trimmed,{chars:16000,depth:12,fields:2048}); } catch { throw badLesson(); }
   return input.flow?flowLesson(value):parseTeachingLesson(value);
 }
 

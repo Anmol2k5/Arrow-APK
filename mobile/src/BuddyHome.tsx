@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {AppState,Platform,Pressable,StyleSheet,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {BuddyPortrait} from './BuddyPortrait';
+import {hydrateBuddyMusic} from './buddyPreferredMusic';
 import {useArrowTheme} from './arrowTheme';
 
 type Status={accessHint?:string;backgroundRestricted?:boolean;supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
@@ -71,6 +72,9 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       else {
         // Older builds start the microphone immediately; do not silently offer
         // their behavior as the new private tap-only mode.
+        // Storage hydration may be slow: it may populate a revocable preference, never
+        // start/restart a service after a later Stop. Submit the actual Start immediately.
+        void hydrateBuddyMusic(()=>visible.current&&AppState.currentState==='active');
         const result=bridge.startBuddySession
           ? await bridge.startBuddySession(!!info.canVerify&&verify,nextTurn,handsFree)
           : await bridge.startBuddy(!!info.canVerify&&verify,nextTurn);

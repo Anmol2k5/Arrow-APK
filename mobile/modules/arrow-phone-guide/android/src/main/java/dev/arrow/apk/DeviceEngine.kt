@@ -20,7 +20,7 @@ internal class DeviceEngine(private val service: AccessibilityService) {
     private var detailedObservation=true
     private var scopeCheck:()->Boolean={false}
     private var epoch=0L
-    internal data class Review(val request:DeviceActionRequest,val before:DeviceObservation,val ticket:String,val epoch:Long,val detailed:Boolean)
+    internal data class Review(val request:DeviceActionRequest,val before:DeviceObservation,val ticket:String,val epoch:Long,val detailed:Boolean,val edit:DeviceOwnedSearch?=null,val editEpoch:Long=-1)
     private fun main()=Looper.myLooper()==Looper.getMainLooper()
     fun active():Boolean=main() && sessionId?.let(policy::isActive)==true && scopeCheck()
     fun startFromNativeUser(pkg:String, stillScoped:()->Boolean):Boolean {
@@ -35,6 +35,9 @@ internal class DeviceEngine(private val service: AccessibilityService) {
         policy.stop();epoch++;sessionId=null;packageName=null;observation=null;scopeCheck={false}
     }
     fun invalidateObservation() { observation=null;epoch++ }
+    fun abandon(request:DeviceActionRequest) {
+        if(policy.abandon(request.sessionId,request.actionId) && observation?.id==request.observationId)observation=null
+    }
     fun session():String?=if(active())sessionId else null
     fun capabilities():List<DeviceCapability> = listOf(
         DeviceCapability("semantic_observation",active(),"Local selected-app scope only"),
@@ -71,13 +74,14 @@ internal class DeviceEngine(private val service: AccessibilityService) {
         return stage(request)
     }
     /** Only stages a proposal. Does not approve, send Android input, or access a second app. */
-    fun stage(request:DeviceActionRequest):Review? {
+    fun stage(request:DeviceActionRequest,edit:DeviceOwnedSearch?=null,editEpoch:Long=-1):Review? {
         if(!active() || request.sessionId!=sessionId || request.targetPackage!=packageName)return null
         val before=observation?.takeIf{it.id==request.observationId} ?: return null
-        val decision=policy.stage(request,before)
+        if(DeviceOwnedSearch.requiresGrant(request.type) && edit?.matches(request,editEpoch,before.windowId,SystemClock.elapsedRealtime())!=true)return null
+        val decision=policy.stage(request,before,edit,editEpoch)
         val ticket=decision.ticket ?: return null
         if(decision.status!=DeviceStatus.CONFIRMATION_REQUIRED)return null
-        return Review(request,before,ticket,epoch,detailedObservation)
+        return Review(request,before,ticket,epoch,detailedObservation,edit,editEpoch)
     }
     /** Must only be invoked from the native visible, exact-request Approve button. */
     fun nativeReviewAccepted(review:Review, stillReviewed:()->Boolean):DeviceActionResult {
@@ -91,17 +95,22 @@ internal class DeviceEngine(private val service: AccessibilityService) {
             return rejected(DeviceStatus.STALE_OBSERVATION,"Approved screen changed or expired")
         val lease=policy.consume(review.ticket,request,fresh) ?: return rejected(DeviceStatus.BLOCKED,"Approval rejected")
         return try {
-            DeviceActionExecutor.execute(service,request,review.before){remains() && policy.isCurrent(lease)}
+            val editing=DeviceOwnedSearch.requiresGrant(request.type)
+            if(editing && review.edit?.claim(request,review.editEpoch,fresh.windowId,SystemClock.elapsedRealtime())!=true)
+                rejected(DeviceStatus.BLOCKED,"Owned search expired")
+            else DeviceActionExecutor.execute(service,request,review.before,editing){remains() && policy.isCurrent(lease)}
         } finally { policy.finish(lease);observation=null }
     }
     fun verify(review:Review,after:DeviceObservation?,dispatched:Boolean,started:Long):DeviceActionResult =
         DeviceActionVerifier.verify(review.request,review.before,after,dispatched,started,SystemClock.elapsedRealtime(),
-            { snapshot, element, words -> DeviceScreenObservation.matchesCurrentSearchText(service,review.request.targetPackage,snapshot,element,words){active() && review.epoch==epoch} }) {
+            { snapshot, element, words -> DeviceScreenObservation.matchesCurrentSearchText(service,review.request.targetPackage,snapshot,element,words){active() && review.epoch==epoch} },
+            { snapshot, words -> DeviceScreenObservation.matchesSubmittedResult(service,review.request.targetPackage,snapshot,words){active() && review.epoch==epoch} }) {
             !active() || review.epoch!=epoch
         }
     fun poll(review:Review,started:Long):DeviceActionVerifier.Poll =
         DeviceActionVerifier.Poll(review.request,review.before,true,started,{!active() || review.epoch!=epoch},
-            { snapshot,element,words -> DeviceScreenObservation.matchesCurrentSearchText(service,review.request.targetPackage,snapshot,element,words){active() && review.epoch==epoch} })
+            matchesResults={ snapshot,words -> DeviceScreenObservation.matchesSubmittedResult(service,review.request.targetPackage,snapshot,words){active() && review.epoch==epoch} },
+            matchesText={ snapshot,element,words -> DeviceScreenObservation.matchesCurrentSearchText(service,review.request.targetPackage,snapshot,element,words){active() && review.epoch==epoch} })
     fun captureVisualContext(request:DeviceVisualRequest,before:DeviceObservation,query:String,stillReviewed:()->Boolean,done:(DeviceVisualResult)->Unit) {
         if(!active() || request.sessionId!=sessionId || request.packageName!=packageName || request.observationId!=before.id || !stillReviewed()){
             done(DeviceVisualResult(DeviceStatus.CANCELLED,request.observationId,"Visual review no longer active"));return

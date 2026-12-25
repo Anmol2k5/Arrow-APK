@@ -87,11 +87,13 @@ internal object DeviceAppMatch {
     /** Google Maps documented directions form (not the navigate action). Both endpoints
      * are explicit user-entered place names. They cannot establish the user's current location.
      * https://developers.google.com/maps/documentation/urls/get-started#directions-action */
+    fun publicRoutePlace(s:String)=s.length in 2..70 && s==s.trim() && "  " !in s && AgentScreenPolicy.permittedQuery(s) &&
+        AgentScreenPolicy.permittedLabel(s) &&
+        Regex("""[\p{L}\p{M}][\p{L}\p{M} ,'&()-]*""").matches(s) &&
+        !Regex("""(?iu)(?:^| )(?:home|work|here|nearby|near me|my place|ghar|yahan|mera ghar|my location|my house|my office|current location|current position|live location|saved address|where i am|meri location|to|there|it|same|navigate|navigation|then|phir|फिर|मेरी लोकेशन|मेरी जगह|घर|यहाँ|यहां|मेरे पास|वहीं|वही)(?: |$)""")
+            .containsMatchIn(s.replace(Regex("""[,()'-]+""")," ").replace(Regex(""" +""")," ").trim())
     fun routeUrl(origin:String,destination:String):String? {
-        fun place(s:String)=s.length in 2..70 && AgentScreenPolicy.permittedQuery(s) &&
-            Regex("""[\p{L}\p{M}][\p{L}\p{M} ,'&()-]*""").matches(s) &&
-            !Regex("""(?i)(?:^| )(?:home|work|here|ghar|yahan|mera ghar|my location|my house|my office|current location|current position|where i am|meri location|to|मेरी लोकेशन|मेरी जगह|घर|यहाँ|यहां)(?: |$)""").containsMatchIn(s)
-        if(!place(origin) || !place(destination) || key(origin)==key(destination))return null
+        if(!publicRoutePlace(origin) || !publicRoutePlace(destination) || key(origin)==key(destination))return null
         fun enc(s:String)=java.net.URLEncoder.encode(s,"UTF-8")
         return ("https://www.google.com/maps/dir/?api=1&origin="+enc(origin)+"&destination="+enc(destination))
             .takeIf{it.length<=2048}

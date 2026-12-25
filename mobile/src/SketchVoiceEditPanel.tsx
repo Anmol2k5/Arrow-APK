@@ -7,6 +7,7 @@ import { drawingDurationMs, type DrawingScene } from './drawingScene';
 import { TeachButton } from './TeachingControls';
 import { MAX_SKETCH_COMMAND, isCurrentSketchEdit, prepareSketchEdit, type SketchEditReview } from './SketchCore';
 import { useSketchForeground } from './SketchForeground';
+import { useAssistantStopParticipant } from './assistantStop';
 
 export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   active:boolean;scene:DrawingScene;selectedId:string|null;onApply:(scene:DrawingScene,nextId:string|null)=>void;
@@ -20,6 +21,7 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   const snapshot=owner.current;
   function revoke(){latest.current='';approved.current=null;setDraft('');setReview(null);setNotice('');}
   const fg=useSketchForeground(active,revoke);
+  useAssistantStopParticipant(active,revoke);
   useEffect(()=>{revoke();},[scene,selectedId]);
   const selected=scene.elements.find(e=>e.id===selectedId);
   function edit(text:string){

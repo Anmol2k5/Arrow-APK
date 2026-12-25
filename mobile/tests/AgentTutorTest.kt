@@ -75,6 +75,17 @@ fun main(){
     }
     check(AgentControlTour(initial,100).read(page(45_101,button),45_101)==null)
     check(AgentControlTour(initial,100).run{stop();read(initial,100)}==null)
+    val geometry=P.WindowContext(rotation=0,screenWidth=300,screenHeight=500)
+    val real=P.Page(initial.pkg,initial.window,box,listOf(button),100,geometry)
+    val twiceRotated=P.Page(initial.pkg,initial.window,box,listOf(button),600,geometry.copy(rotation=2))
+    check(AgentControlTour(real,100).read(twiceRotated,600)==null)
+    val tutorRotated=AgentTutor(real,AgentPlanner.Proposal(0,tap,true),tap,type)
+    check(tutorRotated.sample(twiceRotated,600)==R.CLOSED)
+    val clipped=P.Page(initial.pkg,initial.window,box,listOf(button.copy(clippedAtWindow=true)),200,geometry)
+    check(AgentControlTour(real,100).read(clipped,200)?.controls?.isEmpty()==true)
+    val otherField=field.copy(labels=listOf("Private editor"),role="android.widget.EditText")
+    check(!AgentTutor.supported(page(600,otherField)))
+    check(!AgentTutor.supported(page(600,heading.copy(role="android.webkit.WebView"))))
     println("Control tour: semantic explanation, Hindi, target filtering, clock/scope and Stop passed.")
     println("Tutor checks fresh manual transitions, cancellation, private prompts and ambiguous destinations.")
 }

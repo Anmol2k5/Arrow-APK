@@ -127,6 +127,19 @@ final class ScreenTextTargets {
             case NO_MATCH -> new Guide(shape==null?GuideState.NO_MATCH:GuideState.SHAPE,shape);
         };
     }
+    /** A color question needs measured button pixels on exactly this image. The words
+     * "blue button" are neither evidence of color nor authorization. Never mark a
+     * target on an OCR-only, conflicting, private, resized, or mismatched receipt. */
+    static boolean colorRegion(Guide fused, Box face, int coverage,int seenWidth,int seenHeight,int width,int height) {
+        if(fused==null || face==null || coverage<77 || coverage>100 || seenWidth!=width ||
+            seenHeight!=height || !inside(face,width,height))return false;
+        return switch(fused.state()) {
+            case SHAPE -> face.equals(fused.box());
+            case BOTH -> sameRegion(fused.box(),face);
+            default -> false;
+        };
+    }
+
     private static boolean inside(Box box,int w,int h) {
         return box.left()>=0 && box.top()>=0 && box.right()<=w && box.bottom()<=h &&
             box.left()<box.right() && box.top()<box.bottom();

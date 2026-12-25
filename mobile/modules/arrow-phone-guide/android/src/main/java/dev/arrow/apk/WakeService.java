@@ -190,6 +190,12 @@ public final class WakeService extends Service {
    ArrowIslandSessions.stopAll();
    stop(context);
  }
+ // The Settings owner is deleting/disabling its personal memory. Revocation must
+ // not depend on a focused activity or temporarily unavailable overlay permissions.
+ static void forgetReviewedTitle(){WakeService s=live;if(s!=null&&s.buddy!=null)s.buddy.forgetReviewedTitle();}
+ static void revokeBuddyPersonalMemory(){
+   WakeService s=live;if(s!=null && s.buddy!=null)s.buddy.forgetSessionReferences(true);
+ }
  static boolean videoTopicsEnabled(){return buddyActive() && live.buddy.videoTopics;}
  static boolean setVideoTopics(Activity a,boolean enabled){
    if(!visible(a)||locked(a)||!buddyActive()||!allowed(a)||(enabled&&!PhoneAgentService.buddyConnected()))return false;
