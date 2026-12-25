@@ -13,14 +13,16 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public final class ArrowRunner extends Instrumentation {
     private static final String APP = "com.arrowcompanion.apk";
 
-    private boolean frontCameraOnly, universalOnly, overlay;
+    private boolean frontCameraOnly, universalOnly, reminderOnly, videoStudyOnly, overlay;
     private String fileMode;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         overlay=arguments!=null && "overlay".equals(arguments.getString("profile"));
         frontCameraOnly=arguments!=null && "true".equals(arguments.getString("frontCameraOnly"));
         universalOnly=arguments!=null && "true".equals(arguments.getString("universalOnly"));
+        reminderOnly=arguments!=null && "true".equals(arguments.getString("reminderOnly"));
         fileMode=arguments==null?null:arguments.getString("controlledFiles");
+        videoStudyOnly=arguments!=null && "true".equals(arguments.getString("videoStudyOnly"));
         start();
     }
 
@@ -30,6 +32,12 @@ public final class ArrowRunner extends Instrumentation {
         try {
             Context target = getTargetContext();
             if (!APP.equals(target.getPackageName())) throw new AssertionError("Wrong target package");
+            if(videoStudyOnly){
+                stage="LOCAL_VIDEO_STUDY";
+                VideoStudyCheck.run(this,target);
+                result.putString("arrow_result","PASS: local decoded frames, print recognition and explicit selection");
+                finish(Activity.RESULT_OK,result);return;
+            }
             if (frontCameraOnly) {
                 stage = "FRONT_CAMERA";
                 assertNeverGranted(target, "android.permission.CAMERA");
@@ -43,6 +51,12 @@ public final class ArrowRunner extends Instrumentation {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             Activity homeActivity=startActivitySync(launch);
             awaitVisible("Home", false);
+            if(reminderOnly) {
+                stage="LOCAL_REMINDER_ALARM";
+                ReminderAlarmCheck.run(this, target);
+                result.putString("arrow_result","PASS: reviewed UI and OS alarm schedule, replacement and cancellation; no delivery claimed");
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(fileMode!=null){
                 stage="UNIVERSAL_DOCUMENTS";
                 if(!overlay||!("save".equals(fileMode)||"reinstall".equals(fileMode)))throw new AssertionError("U3D_DOCUMENT_PROFILE");
@@ -293,7 +307,7 @@ public final class ArrowRunner extends Instrumentation {
         AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
         return root!=null&&APP.contentEquals(String.valueOf(root.getPackageName()))?root:null;
     }
-    private void setFixtureText(String label,String command){
+    void setFixtureText(String label,String command){
         awaitVisible(label,false,true);
         long end=SystemClock.elapsedRealtime()+6000;boolean set=false;
         do{
@@ -427,7 +441,7 @@ public final class ArrowRunner extends Instrumentation {
         awaitVisible(label,click,false);
     }
 
-    private void awaitVisible(String label, boolean click, boolean reveal) {
+    void awaitVisible(String label, boolean click, boolean reveal) {
         long nextScroll=SystemClock.elapsedRealtime()+750;
         boolean reverse=false; int steps=0; boolean requestedReveal=false;
         long deadline = SystemClock.elapsedRealtime() + 24000;
@@ -438,7 +452,7 @@ public final class ArrowRunner extends Instrumentation {
                 if (match != null && !click) return;
                 if (reveal && match==null && SystemClock.elapsedRealtime()>=nextScroll) {
                     AccessibilityNodeInfo target=find(root,label,0,false);
-                    boolean fixture=fileMode!=null||universalOnly;
+                    boolean fixture=fileMode!=null||universalOnly||reminderOnly;
                     // Android may expose an off-viewport RN Text node that does not
                     // implement SHOW_ON_SCREEN, or may acknowledge without moving.
                     // Never let that node suppress ordinary scroll discovery indefinitely.

@@ -21,6 +21,11 @@ public final class Guards {
         unknown(pixels,w,h); // clipped or nonuniform border
         for(int i=0;i<pixels.length;i++)pixels[i]=unchanged[i]==0xffffffff?0xffefefef:0xffeaeaea;
         unknown(pixels,w,h); // sub-threshold contrast
+        int[] muted=new int[w*h];
+        for(int i=0;i<muted.length;i++)muted[i]=unchanged[i]==0xffffffff?0xff303236:0xff64645f;
+        if(IconPerception.classify(muted,w,h).glyph!=IconPerception.Glyph.ADD)throw new AssertionError("Muted positive control");
+        for(int i=0;i<muted.length;i++)if(unchanged[i]==0xffffffff && i%5==0)muted[i]=0xff505054;
+        unknown(muted,w,h); // textured flat-colour assumption invalid
         // Bare check marks can yield guidance, but a check enclosed in a filled button is unknown.
         Arrays.fill(pixels,0xffffffff);
         for(int y=9;y<39;y++)for(int x=9;x<39;x++) {

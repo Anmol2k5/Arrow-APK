@@ -218,6 +218,39 @@ fun main(){
     check(page(results,first.copy(labels=listOf("Same")),second.copy(labels=listOf("Same"))).resolveLabel("tap","first video")==null)
     check(page(results,first,second).resolveLabel("tap","first result")==null)
 
+    val latest=checkNotNull(guide.parse("Which one is the latest video?"))
+    val list=results.copy(box=P.Box(0,80,380,600))
+    val videoRow=first.copy(id="video_renderer",box=P.Box(10,90,350,150))
+    val chip=button.copy(path="r/3/0",id="sort_chip",selected=true,box=P.Box(5,20,60,52),labels=listOf("Latest"))
+    val pop=chip.copy(path="r/3/1",selected=false,box=P.Box(68,20,140,52),labels=listOf("Popular"))
+    val group=P.Node("r/3","android.widget.LinearLayout","sort_chips",P.Box(0,14,200,60))
+    check(guide.answer(page(list,group,videoRow,chip,pop),latest)?.box==videoRow.box)
+    check(guide.answer(page(list,group,videoRow,chip.copy(labels=listOf("नवीनतम")),pop.copy(labels=listOf("लोकप्रिय"))),
+        checkNotNull(guide.parse("सबसे नया वीडियो कौन सा है?")))?.text?.contains("अपलोड समय")==true)
+    for(invalid in listOf(page(list,videoRow,chip,pop),page(list,group.copy(id="ad_control_panel"),videoRow,chip,pop),
+        page(list,group.copy(path="r/4/3"),videoRow,chip.copy(path="r/4/3/0"),pop.copy(path="r/4/3/1")),page(list,group,videoRow,chip),page(list,group,videoRow,chip,pop.copy(selected=true)),
+        page(list,group,videoRow,chip,pop.copy(path="r/22/3")),page(list,group,videoRow,chip.copy(labels=listOf("Latest","Popular")),pop),
+        page(list,group,videoRow.copy(id="ad_renderer"),chip,pop),page(list,group,videoRow.copy(id=""),chip,pop),
+        page(list,group,videoRow,chip.copy(id="sort_oldest"),pop),page(list,group,videoRow,chip.copy(selected=false),pop),
+        page(list,group,videoRow,chip,pop,row.copy(path="r/0/0/1",id="ad_badge",labels=listOf("Sponsored"))),
+        page(list,group,videoRow,chip,pop,spinner.copy(path="r/9",announcesLoading=true)))){
+            check(guide.answer(invalid,latest)?.box==null)
+    }
+    val why=checkNotNull(guide.parse("Why is this not working?"))
+    val next=checkNotNull(guide.parse("What should I do next?"))
+    val offline=button.copy(path="r/3",role="android.widget.TextView",id="error_message",labels=listOf("No internet connection"),tap=false)
+    val again=button.copy(path="r/4",id="retry_button",labels=listOf("Retry"),box=low)
+    check(guide.answer(page(offline,again),why)?.let { it.text.contains("app reports no connection") && it.box==null }==true)
+    check(guide.answer(page(offline,again),next)?.box==low)
+    check(guide.answer(page(offline.copy(labels=listOf("आप ऑफ़लाइन हैं")),again),checkNotNull(guide.parse("अब क्या करूँ?")))?.text?.contains("नेटवर्क")==true)
+    check(guide.answer(page(offline,again,again.copy(path="r/5")),next)?.box==null)
+    check(guide.answer(page(offline,again.copy(labels=listOf("Confirm"))),next)?.box==null)
+    check(guide.answer(page(offline.copy(labels=listOf("No results")),again),next)?.box==null)
+    check(guide.answer(page(offline.copy(path="r/2/0"),scroll,again),next)?.text?.contains("can't identify")==true)
+    check(guide.answer(page(offline.copy(id="article_body"),again),why)?.text?.contains("can't identify")==true)
+    check(guide.answer(page(offline.copy(labels=listOf("private test account")),again),why)?.text?.contains("private")==false)
+    check(guide.answer(page(offline,spinner.copy(announcesLoading=true),again),next)?.let { it.box==null && it.text.contains("conflicting") }==true)
+    check(guide.visualName(next)==null && guide.visualName(latest)==null)
     val idx=checkNotNull(guide.parse("दूसरा वीडियो कहाँ है?"))
     val labelled=page(results,first.copy(tap=false),second.copy(tap=false))
     check(guide.answer(labelled,idx)?.let{it.box==second.box && it.text.contains("दूसरा वीडियो") && !it.text.contains("Saturn")}==true)

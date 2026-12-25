@@ -22,9 +22,12 @@ private class Scenario : AgentBrain.Model {
     init { check(policy.startFromNativeUser(session,pkg)) }
     fun scan(): DeviceObservation {
         val label = if (phase == 0) "Menu" else if(mode=="locale") "वीडियो" else "Videos"
-        val node = P.Node("r/0","Button","menu",box,listOf(label),tap=true,selected=phase==2)
+        val node = P.Node("r/0","Button","menu",if(mode=="separate-menu")P.Box(0,0,130,70) else box,listOf(label),tap=true,selected=phase==2)
         val other = node.copy(path="r/1",id="other",labels=listOf("Personal inbox"),selected=false)
-        val page = P.Page(pkg,3,box,listOf(node,other),++now)
+        val nodes=mutableListOf(node,other)
+        if(phase==0 && mode in setOf("ambiguous-menu","separate-menu"))nodes+=P.Node("r/2","Button","browse",
+            if(mode=="separate-menu")P.Box(0,80,130,150) else box,listOf("Browse"),tap=true)
+        val page = P.Page(pkg,3,box,nodes,++now)
         current = checkNotNull(DeviceScreenProjection.snapshot(page))
         return current
     }
@@ -75,15 +78,15 @@ private class Scenario : AgentBrain.Model {
         val result=DeviceActionVerifier.verify(request,before,after,true,started,now){false}
         policy.finish(lease)
         check(policy.consume(ticket,request,fresh)==null)
-        return if(mode=="forged")result.copy(actionId="different") else result
+        return if(mode=="forged")result.copy(actionId="different") else if(mode=="boolean-only")result.copy(evidence=emptyList()) else result
     }
-    fun run(): AgentBrain.Result {
+    fun run(local:Boolean=false): AgentBrain.Result {
         val adapter=DeviceBrain(session,pkg,"Videos",{
             val page = if(phase==2 && ++proofReads==2 && mode=="repeated-final") current else scan()
             scope to if (phase==2 && proofReads==2 && mode=="unstable-final")
                 page.copy(fingerprint="changed-after-observation") else page
         },::review)
-        return AgentBrain(adapter,this,{now}).turn(adapter.goal).also { result ->
+        return (if(local)AgentBrain.onDevice(adapter){now} else AgentBrain(adapter,this,{now})).turn(adapter.goal).also { result ->
             check(adapter.verifiedWindow()==if(result==AgentBrain.Result.COMPLETE)3 else -1)
         }
     }
@@ -211,6 +214,25 @@ private class ListScenario(private val mode:String):AgentBrain.Model {
 }
 
 fun main() {
+    val menus=Scenario().apply{mode="separate-menu"}
+    fun route(hint:Pair<DeviceBrain.RouteChoice,String>?=null):Pair<AgentBrain.Result,DeviceBrain.RouteChoice?> {
+        val engine=DeviceBrain(menus.session,menus.pkg,"Videos",{ menus.session to menus.scan() },menus::review)
+        if(hint!=null)check(engine.prefer(hint.first,hint.second))
+        val actual=AgentBrain.onDevice(engine){menus.now}.turn(engine.goal)
+        return actual to engine.alternatives
+    }
+    val (clarify,choice)=route()
+    check(clarify==AgentBrain.Result.CLARIFY && choice!!.alternatives==listOf("Browse","Menu") && menus.offers==0)
+    val approved=choice!! to "Menu"
+    menus.mode=""
+    check(route(approved).first==AgentBrain.Result.BLOCKED && menus.offers==0)
+    menus.mode="ambiguous-menu"
+    check(route().second==null && menus.offers==0) // overlapping menus cannot be offered
+    menus.mode="separate-menu"
+    check(route(approved).first==AgentBrain.Result.COMPLETE && menus.offers==2 && menus.dispatches==2)
+    val noEvidence=Scenario().apply { mode="boolean-only" }
+    check(noEvidence.run(local=true)==AgentBrain.Result.UNVERIFIED && noEvidence.dispatches==1)
+
     val replacementGrant=Any()
     fun review()=DeviceBrain.ReplacementReview("Videos","Albums","test.catalog","session-1",replacementGrant,42,13,1000L)
     for ((phrase,target) in mapOf("Please replace the current goal with Albums" to "Albums",
@@ -284,6 +306,23 @@ fun main() {
     check(memory.resolve("pichle tab par jao","a",grant,199999,4)=="Videos")
     check(memory.resolve("pichle tab par jao","a",grant,200000,4)==null) // latest cannot refresh earlier evidence
     check(memory.resolve("उसी टैब पर जाओ।","a",grant,200000,4)=="Photos")
+    val offline=Scenario()
+    check(offline.run(local=true)==AgentBrain.Result.COMPLETE && offline.offers==2 && offline.dispatches==2 && offline.prompts==0)
+    val competing=Scenario().apply{mode="ambiguous-menu"}
+    check(competing.run(local=true)==AgentBrain.Result.CLARIFY && competing.offers==0 && competing.dispatches==0)
+    val already=Scenario().apply{phase=2}
+    check(already.run(local=true)==AgentBrain.Result.COMPLETE && already.dispatches==0 && already.proofReads==2)
+    val uncertainLocal=Scenario().apply{mode="ambiguous-dispatch"}
+    check(uncertainLocal.run(local=true)==AgentBrain.Result.UNVERIFIED && uncertainLocal.dispatches==1 && uncertainLocal.prompts==0)
+    val unavailable=Scenario().apply{mode="noop"}
+    check(unavailable.run(local=true)!=AgentBrain.Result.COMPLETE && unavailable.dispatches==1)
+    val revoke=Scenario().apply{mode="cancel"}
+    check(revoke.run(local=true)==AgentBrain.Result.CANCELLED && revoke.offers==1 && revoke.dispatches==0)
+    val owner=Any();val provider=Any()
+    memory.verified("local",owner,"Albums",10000,5)
+    check(memory.followUp("same tab","local",listOf(provider,owner),10020,5)==("Albums" to owner))
+    check(memory.followUp("same tab","local",listOf(provider),10021,5)==null)
+    check(memory.followUp("same tab","local",listOf(owner),10022,5)==null)
     val normal=Scenario()
     check(normal.run()==AgentBrain.Result.COMPLETE)
     check(normal.prompts==1 && normal.offers==2 && normal.dispatches==2)

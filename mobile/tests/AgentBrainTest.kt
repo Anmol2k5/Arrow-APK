@@ -126,6 +126,15 @@ private fun checkReplacementRaces() {
     check(active.brain.lastRetry==null)
 }
 fun main() {
+    for(kind in B.ProviderIssue.values()){
+        val r=Rig();r.whileChoosing={throw B.ProviderException(kind)}
+        check(r.turn("Open Library",1)==if(kind==B.ProviderIssue.BUDGET)B.Result.LIMIT else B.Result.FAILED)
+        check(r.actions.isEmpty() && r.brain.lastProviderIssue==kind && r.brain.untouched())
+    }
+    val partial=Rig();partial.whileChoosing={if(partial.actions.isNotEmpty())throw B.ProviderException(B.ProviderIssue.TIMEOUT)}
+    check(partial.turn("Find Library",1,2)==B.Result.FAILED)
+    check(partial.actions.size==1 && !partial.brain.untouched() && partial.brain.lastProviderIssue==B.ProviderIssue.TIMEOUT)
+
     checkReplacementRaces()
     val fixture = SearchFixture()
     check(B(fixture, fixture).turn("Open Ronnie Gaming channel in Video app")==B.Result.COMPLETE)

@@ -164,6 +164,22 @@ if ! "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
   camera_profile_failed=1
 fi
 if ((camera_profile_failed)); then failed=1; fi
+# A separate clean organizer fixture. Only exercise disposable AVD data, and
+# never run after an unsuccessful app reset. No synthetic notification fires.
+arrow_avd_require_transport before-reminder-fixture || exit 4
+if ! "${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null; then
+  echo '::error::Could not isolate synthetic reminder fixture.' >&2
+  exit 4
+fi
+if ! timeout 300 "${ad[@]}" shell am instrument -w -e reminderOnly true dev.arrow.ci.instrumentation/dev.arrow.ci.ArrowRunner > "$report/reminder-alarm.txt" ||
+   ! grep -Fq 'arrow_result=PASS: reviewed UI and OS alarm schedule, replacement and cancellation; no delivery claimed' "$report/reminder-alarm.txt" ||
+   ! grep -Fq 'INSTRUMENTATION_CODE: -1' "$report/reminder-alarm.txt"; then
+  echo '::error::Local reminder UI or independent Android AlarmManager evidence failed.' >&2
+  failed=1
+fi
+cat "$report/reminder-alarm.txt"
+arrow_avd_require_transport after-reminder-fixture || exit 4
+"${ad[@]}" shell pm clear com.arrowcompanion.apk >/dev/null || exit 4
 export ANDROID_SERIAL="$serial"
 # Run every committed flow, not just smoke tests added in this lane.
 shopt -s nullglob

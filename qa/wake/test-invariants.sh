@@ -3,7 +3,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"; t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 native="$here/mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk"
 if command -v javac >/dev/null; then jc=(javac); else jc=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
-"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{WakeHandoff,WakeAcoustic,WakeDockMath,WakeSpeechTurn,BuddyWindowProof}.java "$here/qa/wake"/{WakeInvariants,WakeActivationV14Test}.java
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{WakeHandoff,WakeAcoustic,WakeDockMath,WakeSpeechTurn,BuddyWindowProof,BuddyEndpoint}.java "$here/qa/wake"/{WakeInvariants,WakeActivationV14Test,BuddyEndpointTest}.java
+java -cp "$t" dev.arrow.apk.BuddyEndpointTest
 java -cp "$t" dev.arrow.apk.WakeInvariants
 java -cp "$t" dev.arrow.apk.WakeActivationV14Test
 "${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{BuddyAccess,VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyPause,BuddyScene,BuddyPipTicket,BuddyTaskContext,BuddyCheckedTransfer}.java "$here/qa/wake/"{BuddyRouteTest,BuddyPauseTest,BuddySceneTest,BuddyPipTicketTest,BuddyTaskContextTest}.java
@@ -21,3 +22,6 @@ java -ea -cp "$t" dev.arrow.apk.BuddySceneCueTest
 
 "${jc[@]}" -source 17 -target 17 -d "$t" "$native/VoiceFocusFence.java" "$here/qa/wake/VoiceFocusFenceTest.java"
 java -ea -cp "$t" dev.arrow.apk.VoiceFocusFenceTest
+
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native/BuddyOrganizerDraft.java" "$here/qa/wake/BuddyOrganizerDraftTest.java"
+java -ea -cp "$t" dev.arrow.apk.BuddyOrganizerDraftTest

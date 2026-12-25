@@ -14,15 +14,78 @@ public final class WakeService extends Service {
  private volatile WakeHandoff.Window window;private WakeAcoustic.Model model;private int sensitivity,lastStart;
  private WakeBuddy buddy;
  private boolean wakePaused,restoreFollowUp;
+ private final WakeHandoff.HeadsetPorts headsetPorts=new WakeHandoff.HeadsetPorts();
+ private android.media.AudioDeviceCallback devices;
+ private android.media.AudioManager deviceManager;
+ private java.util.Set<Integer> headsetSnapshot(){
+   if(deviceManager==null)return null;
+   try{
+     java.util.Set<Integer> ids=new java.util.HashSet<>();
+     for(android.media.AudioDeviceInfo port:deviceManager.getDevices(android.media.AudioManager.GET_DEVICES_ALL)){
+       switch(port.getType()){
+         case android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET:
+         case android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+         case android.media.AudioDeviceInfo.TYPE_USB_HEADSET:
+         case android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+         case android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+         case android.media.AudioDeviceInfo.TYPE_BLE_HEADSET:
+         case android.media.AudioDeviceInfo.TYPE_HEARING_AID: ids.add(port.getId());break;
+         default:break;
+       }
+     }
+     return ids;
+   }catch(RuntimeException unavailable){return null;}
+ }
+ /** Watch public port identities only; never pair, select a route or open another mic. */
+ private void watchHeadsets(){
+   deviceManager=getSystemService(android.media.AudioManager.class);
+   if(deviceManager==null){holdAutomaticInput();return;}
+   if(headsetPorts.sample(headsetSnapshot()))holdAutomaticInput();
+   devices=new android.media.AudioDeviceCallback(){
+     @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] ignored){changed();}
+     @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] ignored){changed();}
+     private void changed(){if(devices==this&&live==WakeService.this&&buddy!=null)checkHeadsets();}
+   };
+   try{deviceManager.registerAudioDeviceCallback(devices,main);}
+   catch(RuntimeException unavailable){devices=null;holdAutomaticInput();}
+ }
+ private void unwatchHeadsets(){
+   android.media.AudioDeviceCallback old=devices;devices=null;
+   if(old!=null&&deviceManager!=null)try{deviceManager.unregisterAudioDeviceCallback(old);}catch(RuntimeException ignored){}
+   deviceManager=null;headsetPorts.clear();
+ }
+ /** Also sample at recognizer-result time: an OS port callback may still be queued. */
+ boolean checkHeadsets(){
+   if(devices==null)return true; // no auto input if monitoring could not be installed
+   if(!headsetPorts.sample(headsetSnapshot()))return true;
+   if(live!=this||buddy==null)return false;
+   generation++;holdAutomaticInput();
+   synchronized(io){if(mic!=null){mic.close();mic=null;}}
+   buddy.interruptForHeadset();
+   lastMessage="Headset changed · microphone paused";
+   if(!"controls".equals(status))returnToIdle();
+   return false;
+ }
  private final WakeHandoff.InputHold inputHold=new WakeHandoff.InputHold();
  void holdAutomaticInput(){inputHold.interrupt();}
- boolean canContinueListening(){return inputHold.automatic(!wakePaused);}
+ boolean allowPendingVoice(){return WakeHandoff.allowPendingVoice(inputHold,ordinaryAudio());}
+ boolean canContinueListening(){return inputHold.automatic(!wakePaused) && (buddy==null||devices!=null);}
  // Do not compete for a microphone during a call or communication session. Do not
  // inspect other apps' recording configurations, packages or audio streams.
  boolean ordinaryAudio(){
    try{android.media.AudioManager am=getSystemService(android.media.AudioManager.class);
      return am!=null && am.getMode()==android.media.AudioManager.MODE_NORMAL;
    }catch(RuntimeException unavailable){return false;}
+ }
+ private String automaticHold(boolean silent){
+   try{android.media.AudioManager audio=getSystemService(android.media.AudioManager.class);
+     return audio==null?"Audio route unavailable":WakeHandoff.automaticHold(silent,
+       audio.getMode()==android.media.AudioManager.MODE_NORMAL,audio.isMusicActive());
+   }catch(RuntimeException unavailable){return "Audio route unavailable";}
+ }
+ private void interruptAutomatic(long epoch,String cause){
+   if(epoch!=generation||live!=this||buddy==null)return;
+   holdAutomaticInput();lastMessage=cause;returnToIdle();
  }
  private static ComponentName pendingProvider;
  private ComponentName speechProvider;
@@ -39,7 +102,9 @@ public final class WakeService extends Service {
  }
  private void returnToIdle(){
    if(window==null||buddy==null||locked(this)||!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
-   if(window.handsFree&&!ordinaryAudio())holdAutomaticInput();
+   if(window.handsFree&&!inputHold.held()){
+     String why=automaticHold(false);if(why!=null){holdAutomaticInput();lastMessage=why;}
+   }
    if(window.handsFree&&canContinueListening()){
      status="starting";
      beginListening();
@@ -71,7 +136,8 @@ public final class WakeService extends Service {
  }
  void resumeBuddyControls(){
    if(live!=this||buddy==null||!"controls".equals(status)||locked(this)||!allowed(this))return;
-   if(!ordinaryAudio()){holdAutomaticInput();exitBuddyControls(false,false);return;}
+   String why=automaticHold(false);
+   if(why!=null){holdAutomaticInput();lastMessage=why;exitBuddyControls(false,false);return;}
    inputHold.resumeFromControls();
    if(wakePaused)buddy.setFollowUp(restoreFollowUp);
    wakePaused=false;
@@ -112,6 +178,11 @@ public final class WakeService extends Service {
      if(!allowed(this)||locked(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
      returnToIdle();
    });
+ }
+ static void leaveGuideTargetVisible(int display,int left,int top,int right,int bottom){
+   WakeService s=live;
+   if(s!=null&&s.buddy!=null&&Looper.myLooper()==Looper.getMainLooper()&&!locked(s))
+     s.buddy.leaveGuideTargetVisible(display,left,top,right,bottom);
  }
  static boolean handsFreeEnabled(){return buddyActive() && live.window.handsFree&&live.canContinueListening();}
  static void stopBuddyAndTasks(Context context){
@@ -268,6 +339,7 @@ public final class WakeService extends Service {
      if(window.buddy){
        buddy=new WakeBuddy(this,window.verifySearch,speechProvider);
        buddy.setFollowUp(window.followUp);
+       watchHeadsets();
        // Show a clickable idle Buddy before acquiring any speech input. Tap is
        // the user activation; an enrolled wake listener is a separate opt-in.
        returnToIdle();
@@ -290,6 +362,10 @@ public final class WakeService extends Service {
    try{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);}catch(SecurityException ignored){}
    WakeAcoustic.Segmenter segments=new WakeAcoustic.Segmenter();short[] block=new short[WakeAcoustic.HOP];boolean detected=false;
    try{
+     if(window.buddy){
+       String why=automaticHold(false);
+       if(why!=null){main.post(()->interruptAutomatic(epoch,why));return;}
+     }
      WakeMic r; synchronized(io){if(epoch!=generation||!window.valid(SystemClock.elapsedRealtime())||!allowed(this))throw new IllegalStateException();mic=r=WakeMic.open(this);}
      postState(epoch,"listening");
      long lastCheck=0;boolean interrupted=false;
@@ -300,14 +376,9 @@ public final class WakeService extends Service {
        long now=SystemClock.elapsedRealtime();if(now-lastCheck>=250){lastCheck=now;
          if(!allowed(this)||(window.buddy&&!ArrowShortcutOverlayService.allowed(this)))throw new SecurityException();
          boolean silent=r.silenced();
-         if(window.buddy&&(silent||!ordinaryAudio())){
-           // AudioRecord belongs to Arrow. A system-silenced capture is not silence
-           // from the user. Drop it rather than wait indefinitely or re-arm in Camera.
-           main.post(()->{
-             if(epoch!=generation||live!=this||buddy==null)return;
-             holdAutomaticInput();lastMessage="Microphone interrupted";returnToIdle();
-           });
-           return;
+         if(window.buddy){
+           String why=automaticHold(silent);
+           if(why!=null){main.post(()->interruptAutomatic(epoch,why));return;}
          }
          if(!silent){final int bands=(int)Math.max(0,Math.min(4,Math.round(Math.log10(1+WakeAcoustic.rms(block,0,block.length)/85.)*2.4)));main.post(()->{if(epoch==generation&&island!=null)island.meter(bands);});}
          if(silent!=interrupted){interrupted=silent;segments.reset();postState(epoch,silent?"interrupted":"listening");}
@@ -319,6 +390,7 @@ public final class WakeService extends Service {
    }catch(WakeMic.LostRecorder lost){
      main.post(()->{
        if(epoch!=generation || live!=this)return;
+       if(buddy!=null){interruptAutomatic(epoch,"Microphone interrupted");return;}
        long delay=WakeHandoff.retryDelay(retry,window.remaining(SystemClock.elapsedRealtime()));
        if(delay<0 || !allowed(this)){finish("error");return;}
        postState(epoch,"interrupted");
@@ -335,7 +407,11 @@ public final class WakeService extends Service {
    main.post(()->{
      if(epoch!=generation)return;
      if(!window.valid(SystemClock.elapsedRealtime())||!allowed(this)){finish("off");return;}
-     if(buddy!=null){startCommand(epoch);return;}
+     if(buddy!=null){
+       // Playback may start after the last capture-block check but before a match is delivered.
+       String why=automaticHold(false);if(why!=null){interruptAutomatic(epoch,why);return;}
+       startCommand(epoch);return;
+     }
      Runnable callback;
      synchronized(WakeService.class){status="detected";handoff.detected(SystemClock.elapsedRealtime());callback=listener;}
      if(island!=null)island.update(ArrowIslandSessions.Phase.PAUSED);
@@ -353,7 +429,7 @@ public final class WakeService extends Service {
            main.postDelayed(()->{if(epoch==generation&&buddy!=null&&"listening".equals(status))buddy.idle("Hey Arrow");},4500);
          }else buddy.idle(ready?"Hey Arrow":"Mic paused");
        }if(island!=null)island.update("listening".equals(next)?ArrowIslandSessions.Phase.WAKE_ENABLED:ArrowIslandSessions.Phase.PAUSED);updateNotice("listening".equals(next)?"Listening locally for Hey Arrow":"Microphone interrupted by Android");});}
- private void closeMic(){generation++;if(buddy!=null){buddy.close();buddy=null;}synchronized(io){if(mic!=null){mic.close();mic=null;}}}
+ private void closeMic(){generation++;unwatchHeadsets();if(buddy!=null){buddy.close();buddy=null;}synchronized(io){if(mic!=null){mic.close();mic=null;}}}
  private void pause(){finish("paused");}
  private void finish(String next){revoke();closeMic();status=next;main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}live=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(lastStart);}
  @Override public void onDestroy(){closeMic();if(live==this)live=null;if(!"error".equals(status)&&!"paused".equals(status))status="off";revoke();main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}super.onDestroy();}

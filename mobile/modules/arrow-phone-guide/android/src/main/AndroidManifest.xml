@@ -1,11 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
  <uses-permission android:name="android.permission.INTERNET"/>
+ <!-- User-reviewed inexact organizer alerts. No exact-alarm permission or boot-started assistant. -->
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <!-- Front camera is optional: the rest of Arrow and system picker remain installable. -->
  <uses-permission android:name="android.permission.CAMERA"/>
  <uses-feature android:name="android.hardware.camera" android:required="false"/>
  <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
  <uses-feature android:name="android.hardware.camera.front" android:required="false"/>
  <queries>
+  <intent><action android:name="android.intent.action.OPEN_DOCUMENT"/><category android:name="android.intent.category.OPENABLE"/><data android:mimeType="video/*"/></intent>
   <!-- User-invoked picker: only activities exposed as ordinary home-screen launchers.
        No QUERY_ALL_PACKAGES; no package list is returned to JavaScript or sent off-device. -->
   <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
@@ -37,6 +41,11 @@
   <intent><action android:name="android.intent.action.SHOW_TIMERS"/></intent>
  </queries>
  <application>
+  <receiver android:name="dev.arrow.apk.OrganizerAlarmReceiver" android:exported="false">
+   <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+  </receiver>
+  <activity android:name="dev.arrow.phone.VideoStudyActivity" android:exported="false" android:label="Study a local video" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <activity android:name="dev.arrow.apk.BuddyContactActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.AgentMediaActivity" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.ArrowFrontCameraActivity" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <provider android:name="dev.arrow.apk.AgentMediaProvider" android:authorities="${applicationId}.agentmedia" android:exported="false" android:grantUriPermissions="true"/>

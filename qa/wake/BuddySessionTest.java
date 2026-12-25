@@ -50,9 +50,40 @@ public class BuddySessionTest {
             assert BuddySession.retry(0,false,false,code)<0;
         }
         assert BuddySession.retry(0,true,false,9)<0;
+        // A backoff budget does not authorize a fresh microphone lease after contention/ready.
+        for(int code:new int[]{3,8,9})
+            for(int i=0;i<3;i++)assert BuddySession.recognizerRetry(i,true,false,code)<0;
+        assert BuddySession.recognizerRetry(0,true,false,11)==750;
+        assert BuddySession.recognizerRetry(1,true,false,11)==2000;
+        assert BuddySession.recognizerRetry(2,true,false,11)<0;
+        assert BuddySession.recognizerRetry(0,false,false,11)<0;
+        assert BuddySession.recognizerRetry(0,true,true,11)<0;
         assert BuddySession.cancelWord("Cancel karo!") && BuddySession.cancelWord("रद्द करो");
         assert !BuddySession.cancelWord("search for cancel");
+        for(String word:new String[]{"Cancel!","hey arrow, ruk ja","रुक जा।","bas karo","please stop","Cancel karo!","कैंसल करो","रद्द करो","रोक दो"})
+            assert WakeConversation.stop(word);
+        for(String words:new String[]{"play ruk ja","search for cancel","cancel my timer","don't stop","रद्द करने का तरीका समझाओ","search for cancel karo"})
+            assert !WakeConversation.stop(words);
         assert BuddySession.timeout(-1)==12000 && BuddySession.timeout(20)==20000;
+        // Actual two-turn parser binds only to an explicit public destination and never
+        // falls back to YouTube for a Maps/Spotify/Chrome follow-up.
+        for(String[] sequence:new String[][]{{"Spotify par search karo","SPOTIFY","Arijit Singh"},
+                {"Open Chrome and search","CHROME","Delhi weather"},{"मैप्स पर सर्च करो","MAPS","कॉफी"},
+                {"search YouTube","YOUTUBE","electric cars"}}){
+            WakeCommand.TopicPrompt prompt=WakeCommand.incompleteSearch(sequence[0],10);
+            assert prompt!=null&&prompt.app.name().equals(sequence[1]):sequence[0];
+            WakeCommand resolved=prompt.answer(sequence[2],100);
+            assert resolved!=null&&resolved.target==prompt.app&&resolved.query.equals(sequence[2]);
+            assert prompt.answer("other query",120)==null;
+        }
+        for(String bad:new String[]{"ruk ja","Open WhatsApp","search YouTube","my OTP 123456","http://example.com","pause the mic"}){
+            WakeCommand.TopicPrompt prompt=WakeCommand.incompleteSearch("search Maps",10);
+            assert prompt.answer(bad,12)==null:bad;
+            assert prompt.answer("coffee",15)==null;
+        }
+        assert WakeCommand.incompleteSearch("search Maps",10).answer("coffee",35010)==null;
+        assert WakeCommand.incompleteSearch("search Maps",10).answer("coffee",9)==null;
+        assert WakeCommand.incompleteSearch("search the thing",10)==null;
         // Exercise actual turn and conversation policies across mock app handoffs.
         java.util.Set<String> ids = new java.util.HashSet<>();
         for (int i=0; i<100; i++) {

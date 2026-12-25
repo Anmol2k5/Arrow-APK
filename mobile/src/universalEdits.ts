@@ -3,7 +3,8 @@ import {refineLocalDetail} from './universalDetail.ts';
 import {containedParts, transformNodes} from './universalTransforms.ts';
 import type {UniversalFinish} from './universalScene.ts';
 type PaintChange={id:string;before:string;after:string};
-type Snapshot={scene:UniversalScene;selection?:string;activeIds?:string[];explodedBase?:Record<string,Vec3>;explodedOffsets?:Record<string,Vec3>;isolationBase?:Record<string,{visible:boolean;opacity:number}>;selectionTrail?:string[];paint?:PaintChange[]};
+type RestoreTag={kind:'hide'|'delete';ids:string[]};
+type Snapshot={restore?:RestoreTag;scene:UniversalScene;selection?:string;activeIds?:string[];explodedBase?:Record<string,Vec3>;explodedOffsets?:Record<string,Vec3>;isolationBase?:Record<string,{visible:boolean;opacity:number}>;selectionTrail?:string[];paint?:PaintChange[]};
 export type SceneHistory={budget:number;scene:UniversalScene;selection?:string;activeIds?:string[];original:UniversalScene;past:Snapshot[];future:Snapshot[];explodedBase?:Record<string,Vec3>;explodedOffsets?:Record<string,Vec3>;isolationBase?:Record<string,{visible:boolean;opacity:number}>;selectionTrail?:string[]};
 export type SceneChoice={history:SceneHistory;selectedId?:string;resume:string;candidates:{id:string;name:string}[]};
 export type EditResult={choice?:SceneChoice;history:SceneHistory;kind:'edited'|'focus'|'clarify'|'unknown';message:string;targetId?:string};
@@ -75,6 +76,46 @@ function transact(h:SceneHistory,scene:UniversalScene,ids:string[],msg:string,ex
     return {kind:'edited',message:msg,history:{...h,scene:next,past:[...h.past.slice(-39),snap(h)],future:[],activeIds,selectionTrail:trailFor(h,selected).filter(x=>next.nodes.some(n=>n.id===x)),selection:next.nodes.some(n=>n.id===selected)?selected:undefined,explodedBase}};
   }catch{return {kind:'clarify',message:'That would exceed this scene’s limits. Nothing changed.',history:h};}
 }
+
+function tagRestore(result:EditResult,tag:RestoreTag):EditResult{
+ if(result.kind==='edited'){const p=result.history.past;
+  result.history={...result.history,past:[...p.slice(0,-1),{...p[p.length-1],restore:tag}]};}
+ return result;
+}
+/** Invert only a user-recorded hide/removal. Never undo a different change on
+ * a conversational pronoun; ambiguous selection, topology or ID reuse abstains. */
+function restoreComponents(h:SceneHistory,explicitKind?:RestoreTag['kind']):EditResult{
+ const fail=(message:string):EditResult=>({kind:'clarify',message,history:h});
+ if(h.isolationBase)return fail('Exit isolation before restoring components.');
+ const i=h.past.findLastIndex(s=>s.restore!==undefined&&(!explicitKind||s.restore.kind===explicitKind));if(i<0)return fail('No recorded component removal or hide to restore in this session.');
+ const before=h.past[i],tag=before.restore!,after=h.past[i+1]?.scene??h.scene,ids=new Set(tag.ids);
+ if(before.scene.id!==h.scene.id||after.id!==h.scene.id)return fail('That edit belongs to a different scene.');
+ if(!explicitKind&&i<h.past.length-1)return fail('There have been other edits. Say “restore the last '+(tag.kind==='hide'?'hidden':'removed')+' part” to keep them.');
+ const then=new Map(before.scene.nodes.map(n=>[n.id,n])),now=new Map(h.scene.nodes.map(n=>[n.id,n]));
+ const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+ if(tag.kind==='hide'){
+   if(!tag.ids.every(id=>now.get(id)?.visible===false&&then.get(id)?.visible===true))return fail('Those components have already changed or been restored.');
+   return transact(h,{...h.scene,nodes:h.scene.nodes.map(n=>ids.has(n.id)?{...n,visible:true}:n)},[],'Previously hidden components are visible again. Other edits were kept.');
+ }
+ if(tag.ids.some(id=>now.has(id)||!then.has(id)))return fail('A removed ID is already present. Nothing was overwritten.');
+ if(!same(h.scene.steps,after.steps)||!same(h.scene.groups,after.groups))return fail('The lesson or group layout changed after removal. Nothing was overwritten.');
+ const frame=(n:UniversalNode)=>[n.parentId,n.position,n.rotation,n.spin,n.scale];
+ for(const id of ids){
+   let parent=then.get(id)?.parentId;
+   while(parent){
+     const a=then.get(parent),b=now.get(parent);if(!a||(!ids.has(parent)&&(!b||!same(frame(a),frame(b))||h.scene.lockedIds?.includes(parent))))return fail('A parent was moved, locked or removed. No component was restored.');
+     parent=a.parentId;
+   }
+ }
+ // Reinsert each removed subtree at its original anchor, not at a fixed index:
+ // unrelated freshly inserted components keep their current ordering.
+ const list=[...h.scene.nodes];let anchor=list.length;
+ for(let j=before.scene.nodes.length-1;j>=0;j--){const old=before.scene.nodes[j];
+   if(ids.has(old.id))list.splice(anchor,0,old);else{const index=list.findIndex(n=>n.id===old.id);if(index>=0)anchor=index;}}
+ const {groups:_groups,steps:_steps,...kept}=h.scene;
+ return transact(h,{...kept,nodes:list,...(before.scene.groups?{groups:before.scene.groups}:{}),...(before.scene.steps?{steps:before.scene.steps}:{})},[],'Restored the removed components, group membership and lesson targets. Other edits were kept.');
+}
+
 export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):EditResult {
   const out=(kind:EditResult['kind'],message:string):EditResult=>({history:h,kind,message});
   if(!publicSceneText(raw,180))return out('unknown','Unrecognized scene command.');
@@ -140,11 +181,13 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
     }
     return out('clarify','No reversible colour change remains in this history.');
   }
+  const restoreRequest=/^(?:put (?:it|that|them) back|bring (?:it|that|them) back|restore the last (?:removed|hidden) (?:part|parts|components?)|(?:isko|usko|ise) (?:wapas|vapas) (?:lagao|lao)|(?:इसे|उसको|इसको) वापस (?:लगाओ|लाओ))$/u;
+  if(restoreRequest.test(command))return restoreComponents(h,command.startsWith('restore the last hidden')?'hide':command.startsWith('restore the last removed')?'delete':undefined);
   if(/^(?:undo(?: that)?|wapas karo|वापस करो)$/.test(command)){
-    const s=h.past.at(-1);return s?{kind:'edited',message:'Undone.',history:{...h,...s,past:h.past.slice(0,-1),future:[...h.future,{...snap(h),paint:s.paint}]}}:out('clarify','Nothing to undo.');
+    const s=h.past.at(-1);return s?{kind:'edited',message:'Undone.',history:{...h,...s,past:h.past.slice(0,-1),future:[...h.future,{...snap(h),paint:s.paint,restore:s.restore}]}}:out('clarify','Nothing to undo.');
   }
   if(/^(?:redo(?: that)?|dobara karo|दोबारा करो)$/.test(command)){
-    const s=h.future.at(-1);return s?{kind:'edited',message:'Redone.',history:{...h,...s,past:[...h.past,{...snap(h),paint:s.paint}],future:h.future.slice(0,-1)}}:out('clarify','Nothing to redo.');
+    const s=h.future.at(-1);return s?{kind:'edited',message:'Redone.',history:{...h,...s,past:[...h.past,{...snap(h),paint:s.paint,restore:s.restore}],future:h.future.slice(0,-1)}}:out('clarify','Nothing to redo.');
   }
   if(/^(?:restore original(?: scene| model)?|reset (?:model|scene))$/.test(command)){
     if(h.scene.lockedIds?.length)return out('clarify','Unlock the protected components before restoring the original model.');
@@ -374,7 +417,7 @@ export function applySceneEdit(h:SceneHistory,a:SceneEdit):EditResult{
    if([...ids].some(id=>locked.has(id)))return fail('Unlock the affected component first. Nothing changed.');
    if(scene.groups)next.groups=groups.map(g=>({...g,members:g.members.filter(id=>!ids.has(id))})).filter(g=>g.members.length>=2);
    if(scene.steps)next.steps=scene.steps.map(s=>({...s,targets:s.targets.filter(id=>!ids.has(id))}));
-   return transact(h,next,[],'Removed the components and their descendants. Undo is available.');
+   return tagRestore(transact(h,next,[],'Removed the components and their descendants. Undo is available.'),{kind:'delete',ids:[...ids]});
  }
  if(a.type==='duplicate'){
    const roots=nodes.filter(n=>ids.has(n.id)&&!nodeSpaceUnder(n,ids,byId)),rootSet=new Set(roots.map(n=>n.id));family(nodes,ids);
@@ -394,7 +437,9 @@ export function applySceneEdit(h:SceneHistory,a:SceneEdit):EditResult{
    if(h.isolationBase)return fail('Exit isolation before changing saved visibility.');
    // Showing a hidden child requires restoring its ancestor chain. Don't show unrelated siblings.
    if(a.type==='show')for(const id of a.ids){let p=byId.get(id)?.parentId;while(p){ids.add(p);p=byId.get(p)?.parentId;}}
-   return commit(nodes.map(n=>ids.has(n.id)?{...n,visible:a.type==='show'}:n),a.type==='show'?'Components visible.':'Components hidden.');
+   const changed=nodes.filter(n=>ids.has(n.id)&&n.visible!==(a.type==='show')).map(n=>n.id);
+   const r=commit(nodes.map(n=>ids.has(n.id)?{...n,visible:a.type==='show'}:n),a.type==='show'?'Components visible.':'Components hidden.');
+   return a.type==='hide'&&changed.length?tagRestore(r,{kind:'hide',ids:changed}):r;
  }
  if(a.type==='isolate'){
    const base=h.isolationBase??Object.fromEntries(nodes.map(n=>[n.id,{visible:n.visible,opacity:n.opacity}]));family(nodes,ids);const drawn=new Set(ids);

@@ -14,6 +14,19 @@ fun main() {
         override fun goalMet(goal:String,latest:AgentBrain.Receipt,observation:String):Boolean = false
         override fun cancel(session:String) {}
     }
+    val budget=PhonePlanning.ChoiceBudget()
+    repeat(3){budget.claim()}
+    val full=runCatching { budget.claim() }.exceptionOrNull()
+    check(full is AgentBrain.ProviderException && full.issue==AgentBrain.ProviderIssue.BUDGET)
+    for ((input,expected) in listOf(
+        ChatGptProtocol.HttpFailure(401) to AgentBrain.ProviderIssue.SIGN_IN,
+        ChatGptProtocol.HttpFailure(403) to AgentBrain.ProviderIssue.DENIED,
+        ChatGptProtocol.HttpFailure(429) to AgentBrain.ProviderIssue.RATE_LIMIT,
+        ChatGptProtocol.HttpFailure(503) to AgentBrain.ProviderIssue.TEMPORARY,
+        java.net.SocketTimeoutException() to AgentBrain.ProviderIssue.TIMEOUT,
+        java.io.IOException("Fixture-only private error") to AgentBrain.ProviderIssue.NETWORK,
+        IllegalArgumentException() to AgentBrain.ProviderIssue.INVALID_REPLY
+    ))check(PhonePlanning.issue(input)==expected)
     val first = account()
     PhonePlanning.register(first,"Example")
     val offered = checkNotNull(PhonePlanning.selection())

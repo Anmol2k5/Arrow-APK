@@ -80,7 +80,24 @@ internal object PhonePlanning {
         }
     }
 
+    /** Claims a request before attempting transport, including a failed connection; never automatically refunds or retries. */
+    internal class ChoiceBudget(private val limit:Int=3) {
+        init {require(limit in 1..3)}
+        private var used=0
+        @Synchronized fun claim(){if(used>=limit)throw AgentBrain.ProviderException(AgentBrain.ProviderIssue.BUDGET);used++}
+    }
+
+    internal fun issue(error:Exception):AgentBrain.ProviderIssue=when(P.failureCode(error,false)){
+        "PLAN_LOGIN" -> AgentBrain.ProviderIssue.SIGN_IN
+        "PLAN_DENIED" -> AgentBrain.ProviderIssue.DENIED
+        "PLAN_LIMIT" -> AgentBrain.ProviderIssue.RATE_LIMIT
+        "PLAN_SERVICE" -> AgentBrain.ProviderIssue.TEMPORARY
+        "PLAN_TIMEOUT" -> AgentBrain.ProviderIssue.TIMEOUT
+        "PLAN_NETWORK" -> AgentBrain.ProviderIssue.NETWORK
+        else -> AgentBrain.ProviderIssue.INVALID_REPLY
+    }
     private class ChoiceModel(private val account: Access) : AgentBrain.Model {
+        private val budget=ChoiceBudget()
         private val call = PlanningHttp()
         override fun active() = !call.closed && account.valid()
         override fun cancel() = call.cancel()
@@ -89,8 +106,14 @@ internal object PhonePlanning {
                 check(account.valid() && !call.closed && account.pending.add(call))
             }
             try {
+                budget.claim()
                 val body = P.planning(account.model, prompt)
-                val answer = call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
+                val answer = try {
+                    call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
+                } catch (e:Exception) {
+                    // Never surface or retain remote error bodies, payloads or credentials.
+                    throw AgentBrain.ProviderException(issue(e))
+                }
                 check(account.valid() && !call.closed)
                 return answer
             } finally {

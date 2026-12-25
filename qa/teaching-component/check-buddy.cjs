@@ -72,9 +72,10 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
 
    assert.equal(reviews,1);assert.equal(starts,3,'opening disclosure must not start a session or microphone');
    await R.act(async()=>ui.unmount());
-   status={supported:true,speech:true,running:true,state:'mic_idle',handsFree:false,followUp:true};
+   status={supported:true,speech:true,running:true,state:'mic_idle',handsFree:false,followUp:true,message:'Headset changed · microphone paused'};
    await render();
    assert(ui.root.findAllByType('Text').some(t=>t.children.join('')==='Microphone paused'));
+   assert(ui.root.findAllByType('Text').some(t=>t.children.join('').includes('The headset changed.')));
    assert(ui.root.findAllByType('Text').some(t=>t.children.join('').includes('one turn')));
    await press('Stop');assert.equal(stops,4);
    await R.act(async()=>ui.unmount());

@@ -37,6 +37,13 @@ internal class DeviceBrain(
             latest=Reference(destination,now)
             at=now; session=owner; selection=grant; windowId=window
         }
+        // Recovery of a previous tab must never silently switch from local-only
+        // to a remote provider, nor reuse a registration that was revoked.
+        fun followUp(phrase:String,owner:String,permitted:List<Any>,now:Long,window:Int):Pair<String,Any>? {
+            val grant=selection ?: return null
+            if(permitted.none { it===grant }){ clear();return null }
+            return resolve(phrase,owner,grant,now,window)?.let { it to grant }
+        }
         fun resolve(phrase:String,owner:String,grant:Any,now:Long,window:Int=-1):String? {
             checkScope(owner,grant,now,window)
             val words=voiceWords(phrase) ?: return null
@@ -110,6 +117,16 @@ internal class DeviceBrain(
         private fun meaning(label:String)=DevicePublicNavigation.meaning(label)
     }
 
+    /** Only these reviewed public alternatives and opaque scope metadata cross to the local panel. */
+    data class RouteChoice(val owner:String,val pkg:String,val goal:String,val window:Int,
+        val rotation:Int,val bounds:DeviceBounds,val fingerprint:String,val alternatives:List<String>)
+    @Volatile var alternatives:RouteChoice?=null;private set
+    private var preference:Pair<RouteChoice,String>?=null
+    fun prefer(choice:RouteChoice,label:String):Boolean {
+        if(choice.owner!=engineSession || choice.pkg!=pkg || choice.goal!=destination ||
+            label !in choice.alternatives || choice.alternatives.size !in 2..3)return false
+        preference=choice to label;return true
+    }
     init { require(destination in goals) }
     val goal = if (destination == "Search") "Open the Search field" else "Select the $destination tab"
     @Volatile private var cancelled = false
@@ -210,9 +227,28 @@ internal class DeviceBrain(
         last = page
         val available = candidates(page)
         val exact = available.singleOrNull()?.takeIf { it.type == DeviceActionType.TAP && it.label == destination }
+        // A sole semantic Menu/Browse is a reversible *proposed* route, not evidence
+        // that it contains the goal. Only an independently revealed destination verifies
+        // the hop. Never pick an arbitrary tab, scroll direction or one of two menus.
+        val navigators = eligible(page).filter { it.clickable && !it.selected &&
+            !it.editable && it.checked == null && meaning(it.label) in intermediate }
+        val menuOptions=available.filter{it.tool==AgentBrain.Tool.TAP && it.label in setOf("Menu","Browse","More options")}
+        // Duplicate synonyms or additional plausible controls are not a safe chooser.
+        val labels=menuOptions.map { it.label }
+        val chooser=if(exact==null && !reached(page) && attempts==0 && labels.size in 2..3 &&
+            labels.distinct().size==labels.size && navigators.size==menuOptions.size &&
+            menuOptions.indices.none { i->(i+1 until menuOptions.size).any { j->
+                menuOptions[i].element.bounds.overlaps(menuOptions[j].element.bounds) } })
+            RouteChoice(engineSession,pkg,destination,page.windowId,page.rotation,page.bounds,page.fingerprint,labels.sorted()) else null
+        alternatives=chooser
+        val chosen=preference?.takeIf { attempts==0 }
+        if(chosen!=null && chooser!=chosen.first)return null // changed since the user's choice, don't substitute
+        val manual=chosen?.let { selected-> menuOptions.singleOrNull{it.label==selected.second} }
+        val localReveal = manual ?: if (navigators.size == 1) available.singleOrNull { it.type == DeviceActionType.TAP &&
+            it.element.id == navigators.single().id && it.label in setOf("Menu","Browse","More options") } else null
         return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,available.map {
             AgentBrain.Option(it.key,it.tool,it.label)
-        }, destinationObserved = reached(page), exactGoalKey = exact?.key)
+        }, destinationObserved = reached(page), exactGoalKey = exact?.key, localRevealKey = localReveal?.key)
     }
 
     override fun execute(request: AgentBrain.Request): AgentBrain.Receipt {
@@ -260,9 +296,19 @@ internal class DeviceBrain(
         if (result.beforeObservationId != fresh.id || !result.executed || !result.verified ||
             result.status != DeviceStatus.VERIFIED || afterId.isNullOrBlank() || !liveReads.add(afterId))
             return receipt(AgentBrain.Outcome.EXECUTED_UNVERIFIED)
+        // A generic "verified" boolean, changed fingerprint, or dispatcher success cannot
+        // supply the effect-specific proof promised in the proposed action.
+        val required=when {
+            choice.type!=DeviceActionType.TAP -> AgentBrain.Postcondition.CONTENT_MOVED to "scoped_content_moved_in_requested_direction"
+            expected.revealedNavigationGoal!=null -> AgentBrain.Postcondition.CONTROL_REVEALED to "unique_public_navigation_control_appeared"
+            expected.keyboardVisible==true -> AgentBrain.Postcondition.SEARCH_OPENED to "keyboard_changed"
+            else -> AgentBrain.Postcondition.TAB_SELECTED to "selection_changed"
+        }
+        if(required.second !in result.evidence)
+            return AgentBrain.Receipt(request,AgentBrain.Outcome.EXECUTED_UNVERIFIED,required.first)
         if(choice.type!=DeviceActionType.TAP)scrolled=true
         lastVerified = request
-        return receipt(AgentBrain.Outcome.VERIFIED)
+        return AgentBrain.Receipt(request,AgentBrain.Outcome.VERIFIED,required.first,required.first)
     }
 
     override fun goalMet(goal: String, latest: AgentBrain.Receipt, observation: String): Boolean {

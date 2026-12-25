@@ -17,3 +17,11 @@ export async function openDeviceFixture() {
   if (!guide?.openDeviceFixture) throw new Error('Device Engine Lab is unavailable in this build.');
   await guide.openDeviceFixture();
 }
+
+type VideoReader={reviewLocalVideoFrame?(): Promise<string|null>};
+export const localVideoFrameAvailable=typeof (guide as VideoReader|null)?.reviewLocalVideoFrame==='function';
+export async function readLocalVideoFrame():Promise<string|null>{
+ const reader=guide as VideoReader|null;
+ if(!reader?.reviewLocalVideoFrame)throw Error('Video study requires the native Android app.');
+ return reader.reviewLocalVideoFrame();
+}

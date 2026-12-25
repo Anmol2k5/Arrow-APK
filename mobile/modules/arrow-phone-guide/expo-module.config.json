@@ -6,7 +6,8 @@
     "modules": [
       "dev.arrow.apk.PhoneGuideModule",
       "dev.arrow.apk.LocalAssistantVoice",
-      "dev.arrow.apk.ChatGptPlanModule"
+      "dev.arrow.apk.ChatGptPlanModule",
+      "dev.arrow.apk.OrganizerReminderModule"
     ]
   }
 }

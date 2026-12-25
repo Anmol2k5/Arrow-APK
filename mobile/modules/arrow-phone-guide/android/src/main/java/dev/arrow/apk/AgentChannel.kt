@@ -7,7 +7,8 @@ import java.util.Locale
 internal class AgentChannel private constructor(
     val before: Policy.Page, val index: Int, val name: String, val stage: Stage = Stage.CHANNEL
 ) {
-    enum class Stage { CHANNEL, VIDEOS, LATEST, PLAY }
+    enum class Stage { CHANNEL, VIDEOS, LATEST, PLAY, RESUME, NEXT, PAUSE, BACK_RESULTS, BACK_CHANNEL }
+    enum class ResultPick(val position:Int,val videosOnly:Boolean) { FIRST_VIDEO(0,true), SECOND_VIDEO(1,true), FIRST_RESULT(0,false), SECOND_RESULT(1,false) }
     val video get() = stage == Stage.PLAY
     var next: AgentChannel? = null
         private set
@@ -34,12 +35,14 @@ internal class AgentChannel private constructor(
         val same = eligible(page) && page.window == before.window && page.frame == before.frame &&
             page.context == before.context && page.nodes != before.nodes && page.time > sent &&
             now - sent in 1..5_000 && now - page.time in 0..500 &&
-            page.nodes.none { AgentBuddyProof.header(it.id) } &&
+            (stage==Stage.BACK_RESULTS || page.nodes.none { AgentBuddyProof.header(it.id) }) &&
             when(stage) {
-                Stage.CHANNEL -> onChannel
+                Stage.BACK_RESULTS -> searchVideo(page,ResultPick.FIRST_VIDEO,name)!=null || match(page)?.name?.equals(name,true)==true
+                Stage.CHANNEL, Stage.BACK_CHANNEL -> onChannel
                 Stage.VIDEOS -> onChannel && tab?.selected == true
                 Stage.LATEST -> onChannel && tab?.selected == true && latestChip(page)?.let { it.active() && !page.conflictingSelection(it,sortChips) } == true
-                Stage.PLAY -> playback(page,name)
+                Stage.PAUSE -> playback(page,name,false)
+                Stage.PLAY, Stage.RESUME, Stage.NEXT -> playback(page,name)
             }
         if (!same) { firstProof = null; return false }
         val prior = firstProof
@@ -60,6 +63,33 @@ internal class AgentChannel private constructor(
         private val tabs = setOf("channel_tab","channel_tabs","tab_title","tab_text","tabs")
         private val sortChips = setOf("sort_chip","chip","chip_text")
         private val playerControls = setOf("pause_button","play_button","play_pause_button")
+        @JvmStatic fun resultRequested(text:String):ResultPick?=when(followup(text.trim())) {
+            "play first video","play the first video","open the first video","pehla video chalao","पहला वीडियो चलाओ" -> ResultPick.FIRST_VIDEO
+            "play second video","play the second video","open the second video","doosra video chalao","dusra video chalao","दूसरा वीडियो चलाओ" -> ResultPick.SECOND_VIDEO
+            "open first result","open the first result","pehla wala kholo","पहला वाला खोलो" -> ResultPick.FIRST_RESULT
+            "open second result","open the second result","doosra wala kholo","dusra wala kholo","दूसरा वाला खोलो" -> ResultPick.SECOND_RESULT
+            else->null
+        }
+        @JvmStatic fun playerRequested(text:String):Stage?=when(followup(text.trim())){
+            "resume video","resume the video","resume this video","video resume karo","वीडियो फिर चलाओ" -> Stage.RESUME
+            "play next video","play the next video","agla video chalao","अगला वीडियो चलाओ" -> Stage.NEXT
+            else->null
+        }
+        private val nextControls=setOf("next_button","next_video_button","player_next")
+        private val nextLabels=setOf("next","next video","अगला वीडियो")
+        private val playLabels=setOf("play","play video","चलाएँ","चलाएं")
+        private val watchTitles=setOf("watch_title","player_video_title")
+        private val resultContainers=setOf("results","search_results","results_list","search_results_list","video_results","videos")
+        private val channelRow=setOf("channel_renderer","channel_item")
+        private val playlistRow=setOf("playlist_renderer","playlist_item","playlist_title","radio_renderer","shorts_shelf")
+        private val advertising=setOf("ad","ad_badge","ad_renderer","ad_container","sponsored","sponsored_badge","sponsored_label","promoted_video_renderer","promoted_video_item","promoted_renderer")
+        private val advertisingLabels=setOf("ad","sponsored","advertisement","promoted","प्रायोजित","विज्ञापन")
+        private fun flagged(n:Policy.Node)=n.id in advertising || n.id.startsWith("promoted_") || n.id.startsWith("sponsored_") ||
+            n.labels.any{it.lowercase(Locale.ROOT) in advertisingLabels}
+        private fun Policy.Page.advertisingNear(n:Policy.Node)=nodes.any {
+            (it.path==n.path || n.path.startsWith(it.path+"/") || it.path.startsWith(n.path+"/") ||
+              (it.row!=null && n.row!=null && it.row==n.row && it.path.substringBeforeLast('/')==n.path.substringBeforeLast('/'))) && flagged(it)
+        }
         private val pauseLabels = setOf("pause","pause video","रोकें")
         private val videoTabs = setOf("videos","वीडियो")
         private val commands = setOf("open channel","open his channel","open her channel","open their channel",
@@ -123,14 +153,91 @@ internal class AgentChannel private constructor(
                 node.labels.any { it.lowercase(Locale.ROOT) in videoTabs }
         }
 
-        private fun playback(page: Policy.Page, title: String) =
-            page.nodes.singleOrNull { it.id in setOf("watch_title","player_video_title") }
-                ?.let { !it.unsafe && it.enabled && it.labels.distinct().singleOrNull() == title } == true &&
+        private fun playback(page: Policy.Page, title: String,playing:Boolean=true) =
+            page.nodes.none(::flagged) && page.nodes.singleOrNull { it.id in watchTitles }
+                ?.let { page.readable(it) && it.enabled && it.labels.distinct().singleOrNull() == title } == true &&
             page.nodes.filter { it.id in playerControls }.singleOrNull()?.let { node ->
-                !node.unsafe && node.enabled && node.tap && !node.edit && node.kind == Policy.Role.BUTTON &&
-                    node.id != "play_button" && node.labels.isNotEmpty() &&
-                    node.labels.all { it.lowercase(Locale.ROOT) in pauseLabels }
+                page.readable(node) && node.enabled && node.tap && !node.edit && node.kind == Policy.Role.BUTTON &&
+                    node.id != (if(playing)"play_button" else "pause_button") && node.labels.isNotEmpty() &&
+                    node.labels.all { it.lowercase(Locale.ROOT) in (if(playing)pauseLabels else playLabels) }
             } == true
+
+        private fun safeTitle(page:Policy.Page):String?=page.nodes.singleOrNull { it.id in watchTitles }
+            ?.takeIf{page.readable(it) && it.enabled}?.labels?.distinct()?.singleOrNull()?.takeIf{it.length in 2..64 && Policy.permittedLabel(it)}
+        /** A current visible, named control, not global MEDIA_PLAY/NEXT. The latter can act on a
+         * different app. Expected next title is required for Next, not inferred from changed geometry. */
+        fun player(page:Policy.Page,stage:Stage):AgentChannel?{
+            if(!eligible(page) || stage !in setOf(Stage.NEXT,Stage.RESUME,Stage.PAUSE) || page.nodes.any(::flagged) ||
+                page.nodes.any{AgentBuddyProof.header(it.id)})return null
+            val now=safeTitle(page) ?: return null
+            val allowedIds=if(stage==Stage.NEXT)nextControls else playerControls
+            val labels=when(stage){Stage.RESUME->playLabels;Stage.PAUSE->pauseLabels;else->nextLabels}
+            val row=page.nodes.singleOrNull{it.id in allowedIds}?.takeIf{page.readable(it) && it.enabled && it.tap &&
+                it.kind==Policy.Role.BUTTON && !it.edit && !it.active() && (stage!=Stage.RESUME || it.id!="pause_button") && (stage!=Stage.PAUSE || it.id!="play_button")} ?: return null
+            val label=row.labels.distinct().singleOrNull()?.takeIf{it.lowercase(Locale.ROOT) in labels} ?: return null
+            val title=if(stage!=Stage.NEXT)now else {
+                val next=page.nodes.singleOrNull{it.id=="up_next_title" || it.id=="next_video_title"}
+                    ?.takeIf{page.readable(it) && it.enabled}?.labels?.distinct()?.singleOrNull() ?: return null
+                if(next.length !in 2..64 || !Policy.permittedLabel(next) || next.equals(now,true))return null
+                next
+            }
+            val i=page.resolveLabel("tap",label) ?: return null
+            if(page.nodes[page.targets[i].index]!==row || !Policy.authorized(page,page,i,"tap",""))return null
+            return AgentChannel(page,i,title,stage)
+        }
+        @JvmStatic fun backRequested(text:String)=followup(text.trim()) in setOf("go back","back jao","पीछे जाओ","वापस जाओ","wapas jao")
+        /** App-local Up/Back, never a global system Back or an arbitrary unlabelled arrow.
+         * Taking the user to a different surface is not enough; verify their original context. */
+        fun back(page:Policy.Page,subject:String,toChannel:Boolean):AgentChannel?{
+            if(!eligible(page)||!Policy.permittedQuery(subject)||!Policy.permittedLabel(subject)||safeTitle(page)==null ||
+                page.nodes.any(::flagged) || page.nodes.any{AgentBuddyProof.header(it.id)})return null
+            val controls=setOf("back_button","navigate_up","player_back_button","player_collapse_button")
+            val labels=setOf("back","go back","navigate up","collapse player","वापस","पीछे जाएं","पीछे जाएँ")
+            val n=page.nodes.singleOrNull{it.id in controls}?.takeIf{page.readable(it)&&it.kind==Policy.Role.BUTTON&&it.enabled&&it.tap&&!it.active()} ?: return null
+            val label=n.labels.distinct().singleOrNull()?.takeIf{it.lowercase(Locale.ROOT) in labels} ?: return null
+            val index=page.resolveLabel("tap",label) ?: return null
+            if(page.nodes[page.targets[index].index]!==n || !Policy.authorized(page,page,index,"tap",""))return null
+            return AgentChannel(page,index,subject,if(toChannel)Stage.BACK_CHANNEL else Stage.BACK_RESULTS)
+        }
+
+        /** Resolve only an original, verified query on a single ordered, visible list. A mixed
+         * result may contain a channel, ad, video, playlist or unknown layout: never tap a different
+         * row just because an ordinal is missing, or treat an ad title as an ordinary video. */
+        fun searchVideo(page:Policy.Page,pick:ResultPick,expected:String):AgentChannel? {
+            if(!eligible(page) || !Policy.permittedQuery(expected))return null
+            val header=page.nodes.singleOrNull{AgentBuddyProof.header(it.id)} ?: return null
+            if(!page.readable(header)||!header.enabled||!(if(header.edit)header.value else header.visibleText).equals(expected,true))return null
+            fun inside(a:Policy.Box,b:Policy.Box)=b.left>=a.left && b.top>=a.top && b.right<=a.right && b.bottom<=a.bottom && b.left<b.right && b.top<b.bottom
+            val list=page.nodes.singleOrNull{page.readable(it)&&it.enabled&&it.collection==Policy.CollectionAxis.VERTICAL&&it.id in resultContainers&&inside(page.frame,it.box)} ?: return null
+            val prefix=list.path+"/"
+            val rows=page.nodes.filter{it.path.startsWith(prefix) && it.row!=null &&
+                page.nodes.none{a->a.path.startsWith(prefix) && it.path.startsWith(a.path+"/") &&
+                    (a.row!=null || a.collection!=Policy.CollectionAxis.NONE)}}
+            var videos=0
+            var end=header.box.bottom
+            for(pos in 0..minOf(31,rows.size-1)){
+                val row=rows.singleOrNull{it.row==pos} ?: return null
+                if(!row.enabled || !page.readable(row) || row.column !in listOf(null,0) || row.box.top<end || !inside(list.box,row.box))return null
+                end=row.box.bottom
+                val group=page.nodes.filter{it.path==row.path||it.path.startsWith(row.path+"/")}
+                val ad=page.advertisingNear(row)
+                val isVideo=group.any{AgentBuddyProof.result(it.id)}
+                val other=group.any{it.id in playlistRow || it.id in channelRow}
+                // Unknown classification, a private row or nested collection prevents safe counting.
+                if(group.any{!page.readable(it)||it.edit||it.collection!=Policy.CollectionAxis.NONE} ||
+                    !ad && isVideo==other)return null
+                if(ad||other){if(!pick.videosOnly && pos==pick.position)return null;continue}
+                if((if(pick.videosOnly)videos++ else pos)!=pick.position)continue
+                val i=page.targets.indices.singleOrNull{i->
+                    val t=page.targets[i];val n=page.nodes[t.index]
+                    n in group && n.id in setOf("video_renderer","video_item","video_card","video_title","compact_video_renderer") &&
+                        n.kind==Policy.Role.BUTTON && !n.active() && "tap" in t.verbs &&
+                        t.label.length in 2..64 && page.resolveLabel("tap",t.label)==i && Policy.authorized(page,page,i,"tap","")
+                } ?: return null
+                return AgentChannel(page,i,page.targets[i].label,Stage.PLAY)
+            }
+            return null
+        }
 
         private fun Policy.Node.active() = selected || checked == true
         // Some transitions briefly expose both old and new sort states. A "Latest"
@@ -171,7 +278,7 @@ internal class AgentChannel private constructor(
             val target = page.targets[index]
             val node = page.nodes[target.index]
             if (sort.box.top < tab.box.bottom || node.box.top < sort.box.bottom ||
-                node.kind != Policy.Role.BUTTON || !AgentBuddyProof.result(node.id) ||
+                node.kind != Policy.Role.BUTTON || page.advertisingNear(node) || !AgentBuddyProof.result(node.id) ||
                 node.selected || target.label.length !in 2..64 ||
                 page.resolveLabel("tap",target.label)!=index ||
                 !Policy.authorized(page,page,index,"tap","")) return null
@@ -181,7 +288,7 @@ internal class AgentChannel private constructor(
         private fun eligible(page: Policy.Page) =
             page.pkg == AgentBuddyProof.packageName && page.window >= 0 &&
                 !page.context.multiWindow && !page.context.keyboardVisible &&
-                page.nodes.none { it.kind in setOf(Policy.Role.DIALOG, Policy.Role.WEB_CONTENT,
+                page.nodes.none { it.announcesLoading || it.kind in setOf(Policy.Role.DIALOG, Policy.Role.WEB_CONTENT,
                     Policy.Role.OTHER_FIELD, Policy.Role.DROPDOWN) || "suggestion" in it.id }
 
         fun match(page: Policy.Page): AgentChannel? {
@@ -200,7 +307,7 @@ internal class AgentChannel private constructor(
                 val named = node.id in channels && target.label.equals(name,true)
                 val described = (node.id.isEmpty() || node.id in channels) &&
                     descriptions.any { it.equals(target.label,true) }
-                (named || described) && node.kind == Policy.Role.BUTTON && !node.selected &&
+                (named || described) && !page.advertisingNear(node) && node.kind == Policy.Role.BUTTON && !node.selected &&
                     node.box.top >= header.box.bottom && "tap" in target.verbs &&
                     page.resolveLabel("tap",target.label)==i &&
                     Policy.authorized(page,page,i,"tap","")
@@ -209,7 +316,7 @@ internal class AgentChannel private constructor(
             // A channel byline on a video card is not an independent channel result.
             val node = page.nodes[page.targets[index].index]
             if (page.nodes.any { ancestor -> node.path.startsWith(ancestor.path+"/") &&
-                    (AgentBuddyProof.result(ancestor.id) || ancestor.tap || ancestor.unsafe) }) return null
+                    (AgentBuddyProof.result(ancestor.id) || ancestor.id in playlistRow || flagged(ancestor) || ancestor.tap || ancestor.unsafe) }) return null
             return AgentChannel(page,index,name)
         }
     }

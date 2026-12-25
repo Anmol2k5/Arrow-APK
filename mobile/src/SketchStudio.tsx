@@ -1,3 +1,5 @@
+import {UniversalCanvas,universalCanvasAvailable,universalDeviceBudget} from './UniversalCanvas';
+import {revolveSketchProfile,sketchToRelief,type ReliefBuild} from './sketchRelief';
 import {Canvas3D} from './Canvas3D';
 import { useIslandActivity } from './ActivityIsland';
 import { requireOptionalNativeModule } from 'expo';
@@ -41,6 +43,8 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   const [tool,setTool]=useState<StudioTool>('pen'),[width,setWidth]=useState(4),[label,setLabel]=useState(''),[selected,setSelected]=useState<string|null>(null);
   const [name,setName]=useState(''),[saveId,setSaveId]=useState<number|undefined>(),[shelf,setShelf]=useState<SketchShelf|null>(null);
   const [mode,setMode]=useState<'edit'|'generate'|'diagrams'|'explain'|'3d'>('edit'),[replacement,setReplacement]=useState<DrawingScene|null>(null);
+  const [relief,setRelief]=useState<(ReliefBuild&{turned?:boolean})|null>(null);
+  const [turnAxis,setTurnAxis]=useState(false);
   const [language,setLanguage]=useState<LessonLocale>('en-IN');
   const [explanation,setExplanation]=useState<TeachingLesson|null>(null);
   const [oneMark,setOneMark]=useState(false),[viewport,setViewport]=useState(fullBoard);
@@ -209,6 +213,19 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
   }
   const header={color:c.text,fontWeight:'700' as const,fontSize:18}, body={color:c.muted,lineHeight:20};
   const input={color:c.text,borderColor:c.border,borderWidth:1,borderRadius:10,padding:10,minHeight:44};
+  function lift(id?:string){
+    if(!current()||busy||playing)return;
+    try{const copy=sketchToRelief(scene,universalDeviceBudget(),id);cancelStroke();setVoice(false);setRelief(copy);}
+    catch(error){setNotice(error instanceof Error?error.message:'This drawing cannot be converted.');}
+  }
+  function turn(){
+    if(!current()||busy||playing||!selected||!turnAxis)return;
+    try{const turned=revolveSketchProfile(scene,universalDeviceBudget(),selected);cancelStroke();setVoice(false);setRelief({scene:turned,turned:true,converted:1,omittedLabels:0,solids:1,lineMarks:0});}
+    catch(error){setNotice(error instanceof Error?error.message:'This profile cannot be revolved.');}
+  }
+  const axisX=(.5-viewport.left)*viewport.zoom*size.width;
+  if(relief)return <View style={{gap:6}}><Text style={body}>{relief.turned?'Selected outline revolved around the board centreline. Your sketch is unchanged.':<>{relief.converted} marks in relief · {relief.omittedLabels} text labels left in 2D. Your sketch is unchanged.</>}</Text>
+    <UniversalCanvas request="" localScene={relief.scene} active={active} close={()=>setRelief(null)}/></View>;
   if(mode==='3d')return <Canvas3D active={active} reduced={reduced} close={()=>setMode('edit')}/>;
   if(mode==='explain'){
     const back=()=>{setExplanation(null);setMode('edit');};
@@ -230,6 +247,15 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     {mode==='edit'&&!replacement&&<TeachButton label="Canvas 3D" disabled={busy||playing}
       onPress={()=>{if(current()){cancelStroke();setVoice(false);setMode('3d');}}}/>}
     </View>
+    {mode==='edit'&&!replacement&&universalCanvasAvailable&&scene.elements.length>0&&<View style={row}>
+      <TeachButton label="Lift sketch to 3D" disabled={busy||playing} onPress={()=>lift()}/>
+      {selected&&<TeachButton label="Lift selected mark to 3D" disabled={busy||playing} onPress={()=>lift(selected)}/>}
+    </View>}
+    {mode==='edit'&&!replacement&&universalCanvasAvailable&&<View style={row}>
+      <TeachButton label={turnAxis?'Hide turning axis':'Show turning axis'} selected={turnAxis} disabled={busy||playing} onPress={()=>setTurnAxis(v=>!v)}/>
+      {turnAxis&&<><TeachButton label="Revolve selected profile" disabled={busy||playing||!mark||!['stroke','line'].includes(mark.kind)} onPress={turn}/>
+        <Text style={body}>Draw one open outline on one side of the centreline, moving steadily up or down. Select the line or stroke, then revolve it.</Text></>}
+    </View>}
     {replacement?<><DrawingBoard scene={replacement} timeMs={drawingDurationMs(replacement)} />
       <Text style={body}>Replace the current board with this drawing? Undo will restore your current board.</Text>
       <View style={row}><TeachButton primary label="Replace current sketch" onPress={()=>useReplacement(replacement)}/>
@@ -239,6 +265,7 @@ function Studio({active,onClose}:{active:boolean;onClose():void}){
     <>
       <View style={{width:'100%',aspectRatio:16/9,borderRadius:12,overflow:'hidden',backgroundColor:'#FFFCF7',justifyContent:'center'}}>
         {shown.elements.length?<View pointerEvents="none" style={{position:'absolute',left:-viewport.left*viewport.zoom*size.width,top:-viewport.top*viewport.zoom*size.height,width:`${100*viewport.zoom}%`}}><DrawingBoard scene={shown} timeMs={t}/></View>:<Text style={{textAlign:'center',color:'#203047'}}>Blank sketch</Text>}
+        {turnAxis&&axisX>=0&&axisX<=size.width&&<View testID="sketch-turn-axis" pointerEvents="none" accessible={false} style={{position:'absolute',top:0,bottom:0,left:axisX,width:1,backgroundColor:'#7C3AED'}}/>}
         <View style={{position:'absolute',top:0,bottom:0,left:0,right:0}} accessible={false} importantForAccessibility="no-hide-descendants"
           pointerEvents={active&&!playing&&!busy?'auto':'none'}
           onLayout={({nativeEvent:{layout:{width,height}}})=>{cancelStroke();measure({width,height});}}

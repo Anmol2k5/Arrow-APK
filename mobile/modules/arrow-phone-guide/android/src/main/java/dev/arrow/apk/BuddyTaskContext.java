@@ -37,7 +37,7 @@ final class BuddyTaskContext {
         if(search!=null&&supportsProof(origin)&&origin!=search.target)previous=origin;
     }
     static boolean previousRequested(String s){
-        return s!=null&&s.matches("(?iu)(?:go back to|return to|open) (?:the )?(?:previous|last) (?:app|application)|(?:pichli app|pichhle app|पिछली ऐप|पिछले ऐप) (?:kholo|खोलो|par wapas jao|पर वापस जाओ)");
+        return s!=null&&s.matches("(?iu)(?:go back to|return to|open) (?:the )?(?:previous|last) (?:app|application)|(?:pichli app|pichhle app|previous app|last app|पिछली ऐप|पिछले ऐप) (?:kholo|खोलो|(?:par |pe )?wapas jao|(?:पर )?वापस जाओ)");
     }
     WakeCommand previousLaunch(int currentWindow,long now){
         if(!matches(currentWindow,now)||previous==null)return null;
@@ -60,6 +60,9 @@ final class BuddyTaskContext {
     }
 
     String subject(long now){return source(now)==WakeCommand.Target.YOUTUBE?search.query:null;}
+    String resultQuery(WakeCommand.Target app,int visibleWindow,long now){
+        return (app==WakeCommand.Target.SPOTIFY||app==WakeCommand.Target.MAPS)&&matches(visibleWindow,now)&&search.target==app?search.query:null;
+    }
     boolean onChannel(long now){return fresh(now)&&channel;}
 
     // Collapse a launch followed by a search in the same app into a single scoped intent.
@@ -86,15 +89,22 @@ final class BuddyTaskContext {
     // The destination must be spoken explicitly. Never infer an app from arbitrary screen text.
     private static final Pattern SAME=Pattern.compile(
         "(?iu)(?:(?:now |ab |अब )?(?:search|find) (?:for )?(?:the same(?: thing)?|it|that|this) (?:on|in) (.+)|"+
-        "(?:ab |अब )?(.+?) (?:par|pe|mein|में|पर) (?:bhi |भी )?(?:wahi|wohi|वही) (?:search karo|सर्च करो))");
-    static boolean repeats(String phrase){return SAME.matcher(phrase).matches();}
+        "(?:ab |अब )?(.+?) (?:par|pe|mein|में|पर) (?:bhi |भी )?(?:wahi|wohi|वही) (?:search karo|सर्च करो)|"+
+        "(?:ab |अब )?(?:same(?: (?:cheez|chiz|thing))?|wahi(?: cheez)?|wohi(?: cheez)?|वही(?: चीज़?)?) (.+?) "+
+        "(?:par|pe|mein|में|पर) (?:bhi |भी )?(?:search karo|सर्च करो|खोजो))");
+    private static boolean validSpeech(String phrase){
+        return phrase!=null && phrase.length()>0 && phrase.length()<=160 &&
+            phrase.codePoints().noneMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT);
+    }
+    static boolean repeats(String phrase){return validSpeech(phrase)&&SAME.matcher(phrase).matches();}
     WakeCommand forward(String phrase,long now){
         return fresh(now)?transfer(phrase,search):null;
     }
     static WakeCommand transfer(String phrase,WakeCommand previous){
+        if(!validSpeech(phrase))return null;
         Matcher match=SAME.matcher(phrase);
         if(!match.matches()||previous==null||!supportsProof(previous.target)||previous.query.isEmpty())return null;
-        String app=match.group(1)!=null?match.group(1):match.group(2);
+        String app=match.group(1)!=null?match.group(1):match.group(2)!=null?match.group(2):match.group(3);
         WakeCommand target=WakeCommand.resolve("open "+app,null,false);
         if(target==null||!target.query.isEmpty())return null;
         return WakeCommand.search(target.target,previous.query);

@@ -1,0 +1,5 @@
+gradle.beforeProject { p ->
+  if (p.path == ':app') p.pluginManager.withPlugin('com.facebook.react') {
+    p.extensions.getByName('react').extraPackagerArgs.addAll(['--max-workers','1'])
+  }
+}

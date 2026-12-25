@@ -49,20 +49,32 @@ public final class IconPerception {
         int off=0;
         for(int value:border) if(value>>>24!=255||diff(value,bg)>24) off++;
         if(off>p/18) return UNKNOWN;
-        int[] contrast=new int[w*h];
-        for(int i=0;i<contrast.length;i++) {
-            if(argb[i]>>>24!=255) return UNKNOWN;
-            contrast[i]=diff(argb[i],bg);
-        }
-        Result conservative=match(contrast,w,h,62);
-        if(conservative.glyph==Glyph.UNKNOWN)return conservative;
-        // A hypothesis that flips with a small antialias cutoff change is not a stable shape.
-        // Use the weaker similarity as the display metric. It is not calibrated confidence.
-        Result lower=match(contrast,w,h,51), upper=match(contrast,w,h,74);
-        Arrays.fill(contrast,0);
-        return lower.glyph==conservative.glyph&&upper.glyph==conservative.glyph
-            ?new Result(conservative.glyph,Math.min(conservative.similarity,Math.min(lower.similarity,upper.similarity))/100.)
-            :UNKNOWN;
+        int[] contrast=new int[w*h];int peak=0;
+        try {
+            for(int i=0;i<contrast.length;i++) {
+                if(argb[i]>>>24!=255) return UNKNOWN;
+                contrast[i]=diff(argb[i],bg);
+                peak=Math.max(peak,contrast[i]);
+            }
+            if(peak>=74) return stable(contrast,w,h,51,62,74,0);
+            // Muted flat-color themes: only consider a clearly separated, repeatable
+            // foreground tone, never tiny antialias residue or busy scene texture.
+            // Classify at three contrast-relative thresholds; require a stronger
+            // agreement than ordinary high-contrast crops. No probability or tap.
+            if(peak<44 || off!=0)return UNKNOWN;
+            int flat=0,core=0;
+            for(int value:contrast){if(value<=4)flat++;else if(value>=peak-5)core++;}
+            if(flat*100<contrast.length*57 || core<10 || core*100>contrast.length*36)return UNKNOWN;
+            return stable(contrast,w,h,(peak*37+50)/100,(peak*49+50)/100,(peak*62+50)/100,76);
+        } finally {Arrays.fill(contrast,0);}
+    }
+    private static Result stable(int[] contrast,int w,int h,int lo,int mid,int hi,int minimum) {
+        Result center=match(contrast,w,h,mid);
+        if(center.glyph==Glyph.UNKNOWN || center.similarity<minimum)return UNKNOWN;
+        Result lower=match(contrast,w,h,lo);if(lower.glyph!=center.glyph || lower.similarity<minimum)return UNKNOWN;
+        Result upper=match(contrast,w,h,hi);
+        if(upper.glyph!=center.glyph || upper.similarity<minimum)return UNKNOWN;
+        return new Result(center.glyph,Math.min(center.similarity,Math.min(lower.similarity,upper.similarity))/100.);
     }
     private static Result match(int[] contrast,int w,int h,int threshold) {
         boolean[] mask=new boolean[w*h];

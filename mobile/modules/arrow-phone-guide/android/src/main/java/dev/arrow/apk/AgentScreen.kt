@@ -91,9 +91,10 @@ internal object AgentScreen {
         return endFrame==frame && windowContext(service,pkg)==geometry && SystemClock.elapsedRealtime()-started<=450
     }
 
-    fun scan(service:AccessibilityService,pkg:String)=scan({focused(service,pkg)},pkg,{windowContext(service,pkg)})
+    fun scan(service:AccessibilityService,pkg:String,strictResourceOwner:Boolean=false)=
+        scan({focused(service,pkg)},pkg,{windowContext(service,pkg)},strictResourceOwner=strictResourceOwner)
     fun scan(source:()->Info?,pkg:String,context:()->Policy.WindowContext?={Policy.WindowContext()},
-             guideActive:(()->Boolean)?=null, action:((Policy.Page,List<Info>)->Unit)?=null):Policy.Page? {
+             guideActive:(()->Boolean)?=null, strictResourceOwner:Boolean=false, action:((Policy.Page,List<Info>)->Unit)?=null):Policy.Page? {
         if(!Policy.allowedPackage(pkg))return null
         val started=SystemClock.elapsedRealtime()
         val windowContext=context() ?: return null
@@ -119,7 +120,9 @@ internal object AgentScreen {
                 nodes.add(Policy.Node("r","android.app.Dialog","",rect.box()));refs.add(n)
                 return true
             }
-            val rawId=n.viewIdResourceName.orEmpty().substringAfterLast('/')
+            val fullId=n.viewIdResourceName.orEmpty()
+            if(strictResourceOwner && !AgentVideoTitleReader.knownResourceOwner(fullId,pkg))return false
+            val rawId=fullId.substringAfterLast('/')
             // Do not truncate a private/oversized description into a seemingly safe label.
             if(guideActive!=null){
                 if(!guideActive())return false
@@ -129,7 +132,10 @@ internal object AgentScreen {
             }
             val sourceHints=listOfNotNull(n.hintText,n.contentDescription)
             val oversized=rawId.length>80 || sourceHints.any{it.length>80}
-            val id=Policy.resourceId(rawId).orEmpty()
+            val safeId=Policy.resourceId(rawId).orEmpty()
+            // An Android/foreign resource name can describe ordinary structure but
+            // cannot impersonate an app-owned error, filter or action identifier.
+            val id=if(guideActive!=null && !fullId.startsWith("$pkg:id/"))"" else safeId
             val hints=sourceHints.filter{it.length<=80}.map(CharSequence::toString)
             val meta=hints+rawId
             if(meta.any(Policy::sensitive))return false
@@ -144,7 +150,7 @@ internal object AgentScreen {
                 val labels=raw.mapNotNull(Policy::clean)
                 val guideOnly=if(guideActive!=null && !edit && !oversized && !longText &&
                     n.isEnabled && n.isClickable && rect.width()>1 && rect.height()>1)
-                    AgentBuddyScreen.readOnlyName(raw,rawId) else null
+                    AgentBuddyScreen.readOnlyName(raw,id) else null
                 val actions=n.actionList.map{it.id}
                 val usable=n.isEnabled && rect.width()>1 && rect.height()>1
                 val value=if(edit && !longText && Info.ACTION_SET_TEXT in actions) {
@@ -158,7 +164,7 @@ internal object AgentScreen {
                     backward=usable && Info.ACTION_SCROLL_BACKWARD in actions,
                     selected=n.isSelected,checked=if(n.isCheckable)n.isChecked else null,
                     unsafe=oversized || longText || !usable || raw.size!=labels.size || raw.any { !Policy.permittedLabel(it.trim()) } ||
-                        (rawId.isNotBlank() && id.isEmpty()),
+                        (rawId.isNotBlank() && safeId.isEmpty()),
                     enabled=n.isEnabled,heading=n.isHeading,collection=collection,
                     row=item?.rowIndex?.takeIf{it in 0..9999 && item.rowSpan==1},
                     column=item?.columnIndex?.takeIf{it in 0..9999 && item.columnSpan==1},
@@ -189,9 +195,9 @@ internal object AgentScreen {
     }
 
     fun perform(source:()->Info?,before:Policy.Page,index:Int,step:AgentStep,
-                context:()->Policy.WindowContext?={Policy.WindowContext()},stillValid:()->Boolean):Boolean {
+                context:()->Policy.WindowContext?={Policy.WindowContext()},strictResourceOwner:Boolean=false,stillValid:()->Boolean):Boolean {
         var accepted=false
-        scan(source,before.pkg,context){fresh,refs->
+        scan(source,before.pkg,context,strictResourceOwner=strictResourceOwner){fresh,refs->
             if(Policy.authorized(before,fresh,index,step.verb,step.text) &&
                 fresh.resolveLabel(step.verb,step.label)==index && stillValid()){
                 val target=fresh.targets[index]

@@ -1,6 +1,10 @@
 package dev.arrow.apk
 
 import android.app.Activity
+import expo.modules.kotlin.activityresult.AppContextActivityResultLauncher
+import expo.modules.kotlin.functions.Coroutine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ActivityNotFoundException
@@ -32,6 +36,8 @@ class PhoneGuideModule : Module() {
     val timeout: Runnable
   )
 
+  private lateinit var videoStudy:AppContextActivityResultLauncher<String,String?>
+  private var videoStudyOpen=false
   private val joyride = JoyrideHandoff()
   private val voiceLaunch = VoiceLaunchController()
   private val launchHandler = Handler(Looper.getMainLooper())
@@ -41,6 +47,7 @@ class PhoneGuideModule : Module() {
   private val emergencyStopListener = Runnable {
     val epoch=ArrowIslandSessions.stopEpoch()
     onMain {
+      BuddyOrganizerDraft.clear()
       // A native Buddy/Island Stop is authoritative even before React processes its event.
       DeviceIntentReview.cancel()
       BuddySceneCue.cancel()
@@ -135,6 +142,20 @@ class PhoneGuideModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("ArrowPhoneGuide")
+    RegisterActivityContracts { videoStudy=registerForActivityResult(LocalVideoStudyContract()) }
+    AsyncFunction("reviewLocalVideoFrame") Coroutine { ->
+      withContext(Dispatchers.Main.immediate) {
+        val activity=requireLaunchActivity()
+        check(!videoStudyOpen)
+        videoStudyOpen=true
+        val epoch=ArrowIslandSessions.stopEpoch()
+        try {
+          val selected=videoStudy.launch("review-one-local-frame")
+          if(appContext.currentActivity===activity && !activity.isFinishing && !activity.isDestroyed &&
+             ArrowIslandSessions.stopEpoch()==epoch) selected else null
+        } finally {videoStudyOpen=false}
+      }
+    }
     Events("onAssistantEmergencyStop","onBuddySceneCue")
     OnCreate { onMain { ArrowIslandSessions.addStopListener(emergencyStopListener) } }
 
@@ -191,8 +212,8 @@ class PhoneGuideModule : Module() {
     AsyncFunction("confirmVoiceLaunch") { token: String ->
       voiceLaunch.confirm(appContext.currentActivity, token)
     }.runOnQueue(Queues.MAIN)
-    OnActivityEntersBackground { onMain { leaveSceneCue();voiceLaunch.stop() } }
-    OnActivityDestroys { onMain { leaveSceneCue();DeviceIntentReview.cancel();PhoneAgentService.stop(); voiceLaunch.clear() } }
+    OnActivityEntersBackground { onMain { BuddyOrganizerDraft.clear();leaveSceneCue();voiceLaunch.stop() } }
+    OnActivityDestroys { onMain { BuddyOrganizerDraft.clear();leaveSceneCue();DeviceIntentReview.cancel();PhoneAgentService.stop(); voiceLaunch.clear() } }
     OnDestroy {
       onMain {
         leaveSceneCue()
@@ -317,6 +338,20 @@ class PhoneGuideModule : Module() {
     AsyncFunction("leaveBuddySceneCue") { stamp:String -> leaveSceneCue(stamp) }.runOnQueue(Queues.MAIN)
     AsyncFunction("consumeBuddySceneCue") { stamp:String,id:String,code:String ->
       BuddySceneCue.consume(stamp,id,code,SystemClock.elapsedRealtime())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("hasBuddyOrganizerDraft") {
+      BuddyOrganizerDraft.available(SystemClock.elapsedRealtime())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("discardBuddyOrganizerDraft") {
+      BuddyOrganizerDraft.clear()
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("takeBuddyOrganizerDraft") {
+      val a=appContext.currentActivity
+      if(a==null||a.isFinishing||a.isDestroyed||!a.hasWindowFocus()||WakeService.locked(a)){
+        BuddyOrganizerDraft.clear();null
+      }else BuddyOrganizerDraft.take(SystemClock.elapsedRealtime())?.let {
+        mapOf("kind" to it.kind,"title" to it.title,"due" to it.due,"time" to it.time)
+      }
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("takeBuddyScene") {
       BuddyScene.take(android.os.SystemClock.elapsedRealtime())

@@ -1,0 +1,71 @@
+{
+  "scope": "LOD2 production mesh, local unit volume; not a physical measurement.",
+  "results": [
+    {
+      "ideal": 5.585216000000001,
+      "shape": "box",
+      "fractionalDifference": 2.220446049250313E-16,
+      "nativeMeshVolume": 5.585216000000002
+    },
+    {
+      "ideal": 4.188912,
+      "shape": "cutBox",
+      "fractionalDifference": 2.220446049250313E-16,
+      "nativeMeshVolume": 4.188912000000001
+    },
+    {
+      "ideal": 4.386618388578043,
+      "shape": "cylinder",
+      "fractionalDifference": 0.004107249106331756,
+      "nativeMeshVolume": 4.3686014541217375
+    },
+    {
+      "ideal": 3.2899637914335322,
+      "shape": "cutCylinder",
+      "fractionalDifference": 0.004107249106332089,
+      "nativeMeshVolume": 3.276451090591302
+    },
+    {
+      "ideal": 1.4622061295260143,
+      "shape": "cone",
+      "fractionalDifference": 0.004107249106333533,
+      "nativeMeshVolume": 1.4562004847072432
+    },
+    {
+      "ideal": 2.9244122590520285,
+      "shape": "sphere",
+      "fractionalDifference": 0.01023779646634737,
+      "nativeMeshVolume": 2.8944727215601627
+    },
+    {
+      "ideal": 2.1933091942890215,
+      "shape": "cutSphere",
+      "fractionalDifference": 0.01023779646634504,
+      "nativeMeshVolume": 2.170854541170127
+    },
+    {
+      "ideal": 1.8617386666666669,
+      "shape": "pyramid",
+      "fractionalDifference": 0,
+      "nativeMeshVolume": 1.8617386666666669
+    },
+    {
+      "ideal": 2.7926080000000004,
+      "shape": "gable",
+      "fractionalDifference": 2.220446049250313E-16,
+      "nativeMeshVolume": 2.792608000000001
+    },
+    {
+      "ideal": 4.219783527364989,
+      "shape": "extrusion",
+      "fractionalDifference": 1.9222462066537105E-8,
+      "nativeMeshVolume": 4.219783608479617
+    },
+    {
+      "ideal": 2.1537939212002915,
+      "shape": "lathe",
+      "fractionalDifference": 0.004107297592021886,
+      "nativeMeshVolume": 2.144947648614034
+    }
+  ]
+}

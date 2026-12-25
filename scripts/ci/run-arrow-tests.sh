@@ -32,6 +32,8 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   java -ea -cp "$work/java" dev.arrow.apk.AgentMediaPolicyTest
   "${javac[@]}" -source 17 -target 17 -d "$work/java" mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/CalendarReminderPolicy.java mobile/tests/CalendarReminderPolicyTest.java
   java -ea -cp "$work/java" dev.arrow.apk.CalendarReminderPolicyTest
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/ReminderSchedulePolicy.java mobile/tests/ReminderSchedulePolicyTest.java
+  java -ea -cp "$work/java" dev.arrow.apk.ReminderSchedulePolicyTest
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
     fixture-android/src/com/arrowcompanion/fixture/PracticeDraft.java \
     fixture-android/tests/com/arrowcompanion/fixture/PracticeDraftTest.java
@@ -57,14 +59,14 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   unzip -q "$work/kotlin.zip" -d "$work"
   native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
   "$work/kotlinc/bin/kotlinc" -jvm-target 17 -cp "$work/android-json.jar" -include-runtime -d "$work/native-tests.jar" \
-    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentScreenPolicy,AgentPlan,AgentActionProof,AgentTutor,AgentPointerMotion,AgentRoute,AgentChannel,AgentBrain,DeviceBrain,BuddyVoiceChoice,NavigationExchange,DeviceEngineTypes,DeviceActionPolicy,DeviceActionVerifier,DeviceScreenProjection,ChatGptProtocol,UniversalSceneGrant}.kt \
+    "$native"/{BluetoothObservationPolicy,FixtureEngine,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentScreenPolicy,AgentPlan,AgentActionProof,AgentTutor,AgentPointerMotion,AgentRoute,AgentChannel,AgentBrain,DeviceBrain,NavigationJourney,TabDemonstration,BuddyVoiceChoice,NavigationExchange,DeviceEngineTypes,DeviceActionPolicy,DeviceActionVerifier,DeviceScreenProjection,ChatGptProtocol,UniversalSceneGrant}.kt \
     mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/ExportCheck.kt \
-    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest,AgentTutorTest,AgentPointerMotionTest,AgentRouteTest,AgentChannelTest,AgentBrainTest,DeviceBrainTest,BuddyVoiceChoiceTest,NavigationExchangeTest,AgentV14RecoveryTest,ChatGptProtocolTest,UniversalSceneGrantTest}.kt
+    mobile/tests/{BluetoothObservationPolicyTest,DeviceFixtureEngineTest,ExportCheckTest,AgentScreenPolicyTest,AgentPlanTest,AgentActionProofTest,AgentTutorTest,AgentPointerMotionTest,AgentRouteTest,AgentChannelTest,AgentBrainTest,DeviceBrainTest,NavigationJourneyTest,TabDemonstrationTest,BuddyVoiceChoiceTest,NavigationExchangeTest,AgentV14RecoveryTest,ChatGptProtocolTest,UniversalSceneGrantTest}.kt
   java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -cp "$work/native-tests.jar" -d "$work/java" \
     "$native"/{VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyTaskContext}.java qa/wake/BuddyPipelineTest.java
   java -ea -cp "$work/java:$work/native-tests.jar" dev.arrow.apk.BuddyPipelineTest
   java -ea -cp "$work/native-tests.jar" dev.arrow.apk.drawing.ExportCheckTestKt
-  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest AgentTutorTest AgentPointerMotionTest AgentRouteTest AgentChannelTest AgentBrainTest DeviceBrainTest BuddyVoiceChoiceTest NavigationExchangeTest AgentV14RecoveryTest ChatGptProtocolTest UniversalSceneGrantTest; do
+  for test in BluetoothObservationPolicyTest DeviceFixtureEngineTest AgentScreenPolicyTest AgentPlanTest AgentActionProofTest AgentTutorTest AgentPointerMotionTest AgentRouteTest AgentChannelTest AgentBrainTest DeviceBrainTest NavigationJourneyTest TabDemonstrationTest BuddyVoiceChoiceTest NavigationExchangeTest AgentV14RecoveryTest ChatGptProtocolTest UniversalSceneGrantTest; do
     java -ea -cp "$work/native-tests.jar:$work/android-json.jar" "dev.arrow.apk.${test}Kt"
   done
 } 2>&1 | tee "$report/native-policy.log"
@@ -124,3 +126,5 @@ node qa/teaching-component/check-settings.cjs 2>&1 | tee "$report/settings-produ
 node qa/teaching-component/check-account.cjs 2>&1 | tee "$report/account-product-ui.log"
 node qa/teaching-component/check-local-organizer.cjs 2>&1 | tee "$report/local-organizer-ui.log"
 node qa/teaching-component/check-organizer-voice.cjs 2>&1 | tee "$report/organizer-voice-ui.log"
+
+bash qa/reminder/test-alarm-dump.sh 2>&1 | tee "$report/reminder-alarm-dump.log"

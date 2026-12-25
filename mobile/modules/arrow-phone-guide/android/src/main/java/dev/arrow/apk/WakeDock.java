@@ -83,6 +83,26 @@ final class WakeDock implements View.OnTouchListener {
         try{wm.updateViewLayout(bar,params);}
         catch(IllegalArgumentException | WindowManager.BadTokenException ignored){cancelSnap();}
     }
+    boolean moveSide(){
+        if(tracking||!bar.isAttachedToWindow()||roomX<=0)return false;
+        cancelSnap();right=!right;
+        bar.setLayoutDirection(right?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR);
+        move(edge(),params.y);return true;
+    }
+    void aside(int displayId,int left,int top,int rightBound,int bottom){
+        if(tracking||!bar.isAttachedToWindow()||!bar.isShown()||bar.getDisplay()==null||
+           bar.getDisplay().getDisplayId()!=displayId||caption.isPressed()||stop.isPressed()||face.isPressed())return;
+        int[] at=new int[2];bar.getLocationOnScreen(at);
+        // LayoutParams use the inset-adjusted overlay origin. Pointer bounds use screen pixels.
+        int ox=at[0]-params.x,oy=at[1]-params.y;
+        WakeDockMath.Spot target=WakeDockMath.aside(params.x,params.y,right,roomX,roomY,
+            bar.getWidth(),bar.getHeight(),margin,left-ox,top-oy,rightBound-ox,bottom-oy);
+        if(target==null)return;
+        cancelSnap();right=target.right;
+        bar.setLayoutDirection(right?View.LAYOUT_DIRECTION_RTL:View.LAYOUT_DIRECTION_LTR);
+        if(roomY>0)vertical=target.y/(float)roomY;
+        move(target.x,target.y);
+    }
     private void cancelSnap(){
         if(snap!=null){snap.cancel();snap=null;}
     }

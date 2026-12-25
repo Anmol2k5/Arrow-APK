@@ -59,6 +59,10 @@ public class BuddyTaskContextTest {
         assert handoff.finish(1150,12);
         assert handoff.sample(1200,12)==BuddyCheckedTransfer.Gate.END;
         task.verifiedTransfer(WakeCommand.search(WakeCommand.Target.SPOTIFY,"jazz"),12,1200,WakeCommand.Target.YOUTUBE);
+        assert task.resultQuery(WakeCommand.Target.SPOTIFY,12,1201).equals("jazz");
+        assert task.resultQuery(WakeCommand.Target.SPOTIFY,13,1201)==null;
+        assert task.resultQuery(WakeCommand.Target.MAPS,12,1201)==null;
+        assert task.resultQuery(WakeCommand.Target.YOUTUBE,12,1201)==null;
         assert task.previousLaunch(13,1201)==null;
         assert task.previousLaunch(12,1201).target==WakeCommand.Target.YOUTUBE;
         WakeCommand maps=task.forward("search it on Maps",1201);
@@ -66,6 +70,8 @@ public class BuddyTaskContextTest {
         task.verifiedTransfer(maps,88,1450,WakeCommand.Target.SPOTIFY);
         assert task.previousLaunch(88,1500).target==WakeCommand.Target.SPOTIFY;
         assert task.previousLaunch(88,1500).query.isEmpty(); // never silently replay the previous search
+        assert task.resultQuery(WakeCommand.Target.MAPS,88,1501).equals("jazz");
+        assert task.resultQuery(WakeCommand.Target.MAPS,88,61450)==null;
         assert task.previousLaunch(88,61450)==null;
         for(String phrase:new String[]{"go back to the previous application","return to the last app","pichli app kholo","पिछली ऐप पर वापस जाओ"})
           assert BuddyTaskContext.previousRequested(phrase):phrase;

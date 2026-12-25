@@ -27,6 +27,7 @@ import { SystemShortcutOverlay, takeShortcutDestination, takeBuddyScene } from '
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
+import { hasBuddyOrganizerDraft, discardBuddyOrganizerDraft, subscribeBuddyOrganizerStop } from './buddyOrganizerDraft';
 import { BuddyHome } from './BuddyHome';
 import { HomeWorkspace } from './HomeWorkspace';
 import { launcherDestination, buddyDestination } from './homeWorkspaceCore';
@@ -553,6 +554,18 @@ function ArrowHome() {
 
   const [buddyLink,setBuddyLink]=useState<{destination:'settings'|'solar';id:number}>();
   const buddyLinkId=useRef(0);
+  const [buddyOrganizerRequest,setBuddyOrganizerRequest]=useState<number>();
+  const organizerRouteEpoch=useRef(0);
+  function clearOrganizerRequest(){
+    organizerRouteEpoch.current++;
+    setBuddyOrganizerRequest(undefined);
+  }
+  useEffect(()=>subscribeBuddyOrganizerStop(clearOrganizerRequest),[]);
+  useEffect(()=>{
+    if(buddyOrganizerRequest!==undefined && (!onPhone||nav.tab!=='settings'||nav.quick)){
+      clearOrganizerRequest();void discardBuddyOrganizerDraft();
+    }
+  },[buddyOrganizerRequest,onPhone,nav.tab,nav.quick]);
   const [voiceScene,setVoiceScene]=useState<{id:number;request:string}>();
   const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'|'Agent'>();
   const showTools=tools||shortcut==="Control"||shortcut==="Agent";
@@ -594,6 +607,8 @@ function ArrowHome() {
   },[]);
 
   function go(tab: PhoneTab) {
+    organizerRouteEpoch.current++;
+    if(tab!=='settings'){setBuddyOrganizerRequest(undefined);if(buddyOrganizerRequest!==undefined)void discardBuddyOrganizerDraft();}
     setVoiceScene(undefined);
     setBuddyLink(undefined);
     locating.current=undefined;
@@ -633,11 +648,13 @@ function ArrowHome() {
     const change = AppState.addEventListener('change', (next) => {
       setForeground(next === 'active');
       if (next !== 'active') {
+        clearOrganizerRequest();
         dispatch({ type: 'close-quick' });
         setFocusTasks(false);
       }
     });
     const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => {
+      clearOrganizerRequest();void discardBuddyOrganizerDraft();
       setForeground(false);
       dispatch({ type: 'close-quick' });
       setFocusTasks(false);
@@ -658,6 +675,15 @@ function ArrowHome() {
     let mounted = true;
     const fromLink = (url: string) => {
       if (!mounted) return;
+      if(url==='arrow://buddy/organizer'){
+        const epoch=++organizerRouteEpoch.current;
+        void hasBuddyOrganizerDraft().then(valid=>{
+          if(!mounted||!valid||epoch!==organizerRouteEpoch.current)return;
+          go('settings');
+          setBuddyOrganizerRequest(++buddyLinkId.current);
+        });
+        return;
+      }
       if(url==='arrow://buddy/3d'){
         void takeBuddyScene().then(request=>{
           if(!mounted||!request)return;
@@ -807,7 +833,7 @@ function ArrowHome() {
             </View>
             <AssistantControls active={activePhoneTab('settings')} onPhoneAgent={openPhoneAgent} onVoice={()=>go('chat')} />
             <SystemShortcutOverlay active={activePhoneTab('settings')} />
-            <AssistantLocalData active={activePhoneTab('settings')} section="settings" />
+            <AssistantLocalData active={activePhoneTab('settings')} section="settings" buddyOrganizerRequest={buddyOrganizerRequest} />
             {deviceFixtureAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Advanced and diagnostics</Text>
               <Button title={advanced ? 'Hide diagnostics' : 'Show diagnostics'} secondary onPress={() => setAdvanced((current) => !current)} />

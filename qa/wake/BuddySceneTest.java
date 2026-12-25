@@ -55,6 +55,10 @@ public final class BuddySceneTest {
         for(String unclear:new String[]{"सौर मंडल","प्रकाश का अपवर्तन गीत","ट्रांसफॉर्मर का ट्रेलर",
           "सौरमंडल ग्रह और लोलक का आवर्तकाल","एआई और विद्युत ट्रांसफॉर्मर","सौरमंडल ग्रहण",
           "The solar system\nplanets"})assert BuddyScene.title(unclear)==null:unclear;
+        for(String text:new String[]{"open my previous 3d project and highlight its right engine","load project named counterweight","mera pichla 3d model kholo","पिछला 3डी मॉडल खोलो"})
+          {assert ("library|"+text).equals(BuddyScene.project(text,true)):text;assert BuddyScene.project(text,false)==null:"provider transcript accepted";}
+        for(String bad:new String[]{"open my previous 3d project and send a message","open project named my otp 883311","open my previous 3d project then delete it","open project named me@example.com"})assert BuddyScene.project(bad,true)==null:bad;
+        BuddyScene.offer("library|open my previous 3d project",88);assert BuddyScene.take(15088)==null;
         BuddyScene.offer("make|airplane",100);
         assert "make|airplane".equals(BuddyScene.take(101));
         assert BuddyScene.take(102)==null;

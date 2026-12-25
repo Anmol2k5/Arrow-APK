@@ -1,4 +1,9 @@
 import { LocalOrganizer } from './LocalOrganizer';
+import { organizerReminderNative, type AlertChange } from './OrganizerReminderAlert';
+import { alertCancellation, matchesAlertRow, validReminderAlert, validTimerReceipt } from './reminderAlertCore';
+import type { OrganizerEntry } from './organizerCore';
+import type {TimerChange} from './OrganizerTimer';
+import { discardBuddyOrganizerDraft } from './buddyOrganizerDraft';
 import { MemoryCards } from './MemoryCards';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -57,8 +62,8 @@ function Action({ title, checked, disabled = false, onPress }: {
   </Pressable>;
 }
 
-export function AssistantLocalData({ active, section = 'both', defaultOpen = false }: {
-  active: boolean; section?: 'both' | 'activity' | 'settings'; defaultOpen?: boolean;
+export function AssistantLocalData({ active, section = 'both', defaultOpen = false, buddyOrganizerRequest }: {
+  active: boolean; section?: 'both' | 'activity' | 'settings'; defaultOpen?: boolean; buddyOrganizerRequest?:number;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const [status, setStatus] = useState<LocalActivityStatus | 'all'>('all');
@@ -76,6 +81,12 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
   visible.current = active && open;
 
   function isForeground() { return visible.current && AppState.currentState === 'active'; }
+  const declinedDraft=useRef<number|undefined>(undefined);
+  useEffect(()=>{if(active&&section!=='activity'&&buddyOrganizerRequest!==undefined)setOpen(true);},[active,section,buddyOrganizerRequest]);
+  useEffect(()=>{
+    if(!active||!open||buddyOrganizerRequest===undefined||declinedDraft.current===buddyOrganizerRequest||!state)return;
+    if(state.privacyMode||!state.memoryEnabled){declinedDraft.current=buddyOrganizerRequest;void discardBuddyOrganizerDraft();}
+  },[active,open,buddyOrganizerRequest,state]);
 
   const refresh = useCallback(async () => {
     if (!visible.current || AppState.currentState !== 'active') return;
@@ -133,6 +144,16 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
     try {
       if (!await SecureStore.isAvailableAsync()) throw new AssistantLocalDataError('Encrypted device storage is not available.');
       if (!isForeground() || revision !== epoch.current) return false;
+      // Revoke pending alert generations before privacy/item mutation. Never leave a stale alert after an erase.
+      if (organizerReminderNative) {
+        const cancellation=alertCancellation(mutation as Parameters<typeof alertCancellation>[0]);
+        if(cancellation==='all') await organizerReminderNative.cancelAll();
+        else if(cancellation!==null){
+          const before=await repository.load();
+          if(typeof mutation==='object'&&'expected' in mutation&&JSON.stringify(before.organizer?.items.find(e=>e.id===cancellation))!==JSON.stringify(mutation.expected))throw new AssistantLocalDataError('This reminder changed. Reopen it.');
+          if(!await organizerReminderNative.cancel(String(cancellation),null,null))throw new AssistantLocalDataError('Could not cancel the previous alert.');
+        }
+      }
       const next = mutation === 'erase' ? await repository.erase() : await repository.mutate(mutation);
       if (revision === epoch.current && isForeground()) {
         setState(next);
@@ -148,6 +169,30 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
       setBusy(false);
     }
     return false;
+  }
+
+  async function changeAlert(entry:OrganizerEntry,action:AlertChange):Promise<boolean>{
+    if(!organizerReminderNative||!isForeground()||queueing.current||sharePending.current)return false;
+    const generation=++epoch.current;queueing.current=true;setBusy(true);setError('');
+    try{
+      const state=await repository.load();
+      if(!isForeground()||generation!==epoch.current||state.privacyMode||!state.memoryEnabled||!matchesAlertRow(state.organizer?.items.find(e=>e.id===entry.id),entry))return false;
+      if(action.kind==='cancel')return await organizerReminderNative.cancel(String(entry.id),action.token,action.stopEpoch);
+      const {at,zone,repeat}=action.draft;
+      const result=await organizerReminderNative.schedule(String(entry.id),at,zone,repeat,action.token,action.stopEpoch);
+      return validReminderAlert(result,entry.id)&&result.at===at&&result.zone===zone&&result.repeat===repeat&&result.handlePresent===true;
+    }catch{return false;}
+    finally{queueing.current=false;setBusy(false);}
+  }
+
+  async function changeTimer(action:TimerChange):Promise<boolean>{
+    if(!organizerReminderNative||!isForeground()||queueing.current||sharePending.current)return false;
+    const generation=++epoch.current;queueing.current=true;setBusy(true);
+    try{const state=await repository.load();if(!isForeground()||generation!==epoch.current||state.privacyMode||!state.memoryEnabled||!state.organizer)return false;
+      if(action.kind==='cancel')return await organizerReminderNative.cancel('timer',action.token,action.stopEpoch);
+      const result=await organizerReminderNative.scheduleTimer(action.seconds,action.token,action.stopEpoch);
+      return validTimerReceipt(result)&&result.handlePresent&&result.remainingMs<=action.seconds*1000;
+    }catch{return false;}finally{queueing.current=false;setBusy(false);}
   }
 
   function confirm(title: string, explanation: string, button: string, operation: AssistantLocalMutation | 'erase', success: string) {
@@ -199,20 +244,20 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
           ? <Action title="Allow local opt-ins" disabled={busy} onPress={() => { void run({ kind: 'privacy', enabled: false }, 'No storage category has been enabled yet.'); }} />
           : <>
             <Action title="Turn on Privacy mode and clear local data" disabled={busy} onPress={() => confirm(
-              'Turn on Privacy mode?', 'Erase preferences, memory cards, local organizer and activity and stop collecting them. Chat and pairing are not affected.',
+              'Turn on Privacy mode?', 'Erase preferences, memory cards, local organizer and activity, cancel organizer alerts, and stop collecting data. Chat and pairing are not affected.',
               'Turn on and clear', { kind: 'privacy', enabled: true }, 'Privacy mode is on. Local preferences and activity were cleared.',
             )} />
             {section !== 'activity' && <>
             <Text accessibilityRole="header" style={styles.label}>Preferred language and response style</Text>
             <Text style={styles.body}>Save only from these fixed choices. Preferences are visible here and are not added to outbound requests.</Text>
             <Action disabled={busy} title={state.memoryEnabled ? 'Turn off memory and erase preferences and cards' : 'Enable saved preferences'} onPress={() => {
-              if (state.memoryEnabled) confirm('Turn off memory?', 'This erases saved preferences, memory cards and the local organizer.', 'Turn off and clear',
+              if (state.memoryEnabled) confirm('Turn off memory?', 'This erases saved preferences, memory cards and the local organizer and cancels its alerts.', 'Turn off and clear',
                 { kind: 'memory', enabled: false }, 'Saved preferences were cleared.');
               else void run({ kind: 'memory', enabled: true });
             }} />
             {state.memoryEnabled && <>
               <MemoryCards state={state} busy={busy} commit={run} />
-              <LocalOrganizer state={state} busy={busy} commit={run} />
+              <LocalOrganizer state={state} busy={busy} commit={run} changeAlert={changeAlert} changeTimer={changeTimer} buddyOrganizerRequest={buddyOrganizerRequest} />
               <Text style={styles.body}>Preferred language: {state.preferences.language ? languageNames[state.preferences.language] : 'Not saved'}</Text>
               <View style={styles.row}>
                 {assistantLanguages.map((value) => <Action key={value} title={`Save ${languageNames[value]}`}

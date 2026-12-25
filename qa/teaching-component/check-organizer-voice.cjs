@@ -54,6 +54,7 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
   await tap('Review organizer item');assert.equal(writes,startWrites);assert.equal(JSON.parse(store).organizer.items.length,0);
   await tap('Confirm organizer change');await wait(()=>JSON.parse(store).organizer.items.length===1);
   assert.equal(JSON.parse(store).organizer.items[0].title,'Inspect the project on Monday');
+  await wait(()=>button('Find notes'));await tap('Find notes');const searchWrites=writes;await tap('Search notes by voice · English');await act(()=>pending.resolve('project'));assert(text(ui.root).includes('Inspect the project on Monday'));assert.equal(writes,searchWrites);await tap('Close note search');
   await wait(()=>button('नोट बोलें · हिन्दी'));const afterEnglish=writes;
   await tap('नोट बोलें · हिन्दी');await act(()=>pending.resolve('आज पुस्तक पढ़ना'));assert.equal(field().props.value,'आज पुस्तक पढ़ना');
   await dispatch('change','background');await dispatch('change','active');await wait(()=>button('नोट बोलें · हिन्दी'));

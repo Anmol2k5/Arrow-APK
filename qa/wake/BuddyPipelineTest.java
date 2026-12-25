@@ -19,6 +19,21 @@ public final class BuddyPipelineTest {
             memory.verified(command,10,1,false);
             assert memory.matches(10,10)&&!memory.matches(11,10);
             assert memory.forward("search the same on Spotify",20).query.equals("Ronnie Gaming");
+            for (String follow:new String[]{"ab same Spotify pe search karo","same cheez Spotify par search karo","अब वही चीज Spotify पर सर्च करो"}){
+                assert BuddyTaskContext.repeats(follow):follow;
+                WakeCommand transferred=memory.forward(follow,21);
+                assert transferred!=null && transferred.target==WakeCommand.Target.SPOTIFY && transferred.query.equals(command.query);
+            }
+            assert memory.forward("same cheez Spotify par search karo then send",21)==null;
+            assert memory.forward("same OTP Spotify par search karo",21)==null;
+            assert memory.forward("same cheez NotSpotify par search karo",21)==null;
+            assert memory.forward("same cheez Spotify pe search karo\nnext",21)==null;
+            WakeCommand transferred=memory.forward("ab same Spotify pe search karo",22);
+            memory.verifiedTransfer(transferred,15,23,command.target);
+            assert BuddyTaskContext.previousRequested("previous app par wapas jao") && memory.previousLaunch(14,24)==null;
+            WakeCommand back=memory.previousLaunch(15,24);assert back.target==command.target&&back.query.isEmpty();
+            assert memory.previousLaunch(15,23+BuddyTaskContext.TTL)==null;
+
             memory.clear();
             assert !memory.matches(10,21);
         }

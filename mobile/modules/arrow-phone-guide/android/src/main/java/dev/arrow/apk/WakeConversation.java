@@ -78,7 +78,7 @@ final class WakeConversation {
     }
 
     static boolean stop(String raw) {
-        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|stop this task|cancel this task|stop this workflow|(?:ye|yeh|is) (?:kaam|task) (?:rok do|band karo)|(?:ये|यह|इस) (?:काम|टास्क) (?:रोक दो|बंद करो)|ruk jao|रुक जाओ|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|stop this task|cancel this task|stop this workflow|(?:ye|yeh|is) (?:kaam|task) (?:rok do|band karo)|(?:ये|यह|इस) (?:काम|टास्क) (?:रोक दो|बंद करो)|cancel|cancel task|cancel karo|कैंसल करो|कैंसल|रद्द करो|रद्द|stop karo|रोक दो|ruk ja|ruk jao|ruk jaa|रुक जा|रुक जाओ|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
     }
 
     // A final whole-utterance microphone pause is deliberately not a global Stop

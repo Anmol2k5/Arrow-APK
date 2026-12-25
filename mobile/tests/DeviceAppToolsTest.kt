@@ -51,11 +51,36 @@ fun main(){
     check(DeviceAppMatch.number("(202) 555-0100")=="2025550100")
     for (s in listOf("112","911","*123#", "+91;5551234567","123,5555555","555:5555","01234567890123456","123\u202E4567"," tel:1234567"))
         check(DeviceAppMatch.number(s)==null) { "unsafe number accepted" }
+    val wa=java.net.URI(checkNotNull(DeviceAppMatch.whatsAppDraftLink("+12025550100","मैं late & ok?")))
+    check(wa.scheme=="https" && wa.host=="wa.me" && wa.path=="/12025550100" && wa.fragment==null)
+    check(wa.rawQuery.startsWith("text=") && !wa.rawQuery.contains('&') &&
+        java.net.URLDecoder.decode(wa.rawQuery.substringAfter("text="),"UTF-8")=="मैं late & ok?")
+    for(n in listOf("2025550100","+01234567890","++12025550100","+1202;5550100","+12025550100?x=y","911"))
+        check(DeviceAppMatch.whatsAppDraftLink(n,"Hello")==null)
+    for(t in listOf("my OTP is 1234","\u202edescribe","sk-private012345",""))check(DeviceAppMatch.whatsAppDraftLink("+12025550100",t)==null)
     val uri=java.net.URI(checkNotNull(DeviceAppMatch.routeUrl("Museum & Park","India Gate")))
     check(uri.scheme=="https" && uri.host=="www.google.com" && uri.path=="/maps/dir/" && uri.fragment==null)
     check(uri.rawQuery=="api=1&origin=Museum+%26+Park&destination=India+Gate")
     check(DeviceAppMatch.routeUrl("दिल्ली","आगरा")!=null)
     for(origin in listOf("home","my location","current location","my house","meri location","where I am","India Gate","India Gate&dir_action=navigate","https://example.com","12.3,45.6"))
         check(DeviceAppMatch.routeUrl(origin,"India Gate")==null)
+    val goal=checkNotNull(DeviceAppMatch.contactGoal("WhatsApp mein Rahul ko message draft karo ki main late hoon"))
+    check(goal.mode=="whatsapp" && goal.hint=="Rahul" && goal.body=="main late hoon")
+    check(DeviceAppMatch.contactGoal("राहुल को एसएमएस ड्राफ्ट करो कि मैं बाद में आऊंगा")?.mode=="sms")
+    check(DeviceAppMatch.contactGoal("open the dialer for Test Contact")?.mode=="dial")
+    check(DeviceAppMatch.contactGoal("draft a WhatsApp message to Test Contact saying On my way")?.body=="On my way")
+    for(invalid in listOf("send WhatsApp message to Rahul","call Rahul","draft an SMS to Ema or Sam saying Hi",
+            "draft a WhatsApp message to Sam saying OTP is 1234","draft a WhatsApp message to Sam saying 1234 5678",
+            "draft a WhatsApp message to 12345 saying Hello","open the dialer for Test then call",
+            "draft an SMS to Sam saying Hi\nthere"))check(DeviceAppMatch.contactGoal(invalid)==null)
+    check(DeviceAppMatch.contactPhrase("draft an SMS to Sam saying OTP is 1234")) // refuse without normal planning
+    val receipt=ContactVoiceTicket()
+    check(receipt.offer(goal,2,100,"one"))
+    check(!receipt.offer(goal,2,150,"two"))
+    check(receipt.take("wrong",2,200)==null && receipt.take("one",2,210)==goal && receipt.take("one",2,220)==null)
+    check(receipt.offer(goal,2,300,"expired") && receipt.take("expired",2,8300)==null)
+    check(receipt.offer(goal,2,9000,"stopped") && receipt.take("stopped",3,9100)==null)
+    check(receipt.offer(goal,3,9300,"gone"));receipt.clear();check(receipt.take("gone",3,9400)==null)
+    println("Private contact voice goals and foreground one-use tickets: disambiguation, expiry, Stop and sensitive refusal passed.")
     println("PASS DeviceAppTools real matcher: duplicate labels, exact/package matches, multilingual matching, Unicode, target disambiguation and restricted dial forms")
 }

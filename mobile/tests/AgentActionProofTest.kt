@@ -5,6 +5,7 @@ import dev.arrow.apk.AgentScreenPolicy as P
 
 fun main() {
     checkBoundedVideoTitleReader()
+    checkPublicDetailSteps()
     val frame=P.Box(0,0,300,500)
     fun page(t:Long, nodes:List<P.Node>, win:Int=4, pkg:String="dev.arrow.catalog", bounds:P.Box=frame)=
         P.Page(pkg,win,bounds,nodes,t)
@@ -148,4 +149,49 @@ private fun checkBoundedVideoTitleReader(){
     var liveChecks=0
     check(attempt(player,title,active={++liveChecks<=3})==null && reads==0)
     check(attempt(player,title,active={reads==0})==null && classified==0)
+}
+
+private fun checkPublicDetailSteps(){
+    val frame=P.Box(0,0,400,800)
+    for(k in PublicResultStep.Kind.values()){
+        val query="Example Venue"
+        val f=P.Node("r/0","EditText","search_query",P.Box(0,0,400,80),listOf("Search"),edit=true,value=query)
+        val list=P.Node("r/1","RecyclerView","results",P.Box(0,81,400,799),listOf("Search results"),collection=P.CollectionAxis.VERTICAL)
+        val row=P.Node("r/1/0","View",k.noun+"_result",P.Box(2,100,399,190),row=0)
+        val button=P.Node("r/1/0/0","button","result_title",P.Box(3,102,390,174),listOf(query),tap=true,visibleText=query)
+        val category=P.Node("r/1/0/1","TextView","result_kind",P.Box(3,175,390,190),listOf(k.noun),visibleText=k.noun)
+        val base=listOf(f,list,row,button,category)
+        fun page(ns:List<P.Node>,t:Long=100,win:Int=9,ctx:P.WindowContext=P.WindowContext())=P.Page(k.pkg,win,frame,ns,t,ctx)
+        fun resolve(ns:List<P.Node> = base)=PublicResultStep.resolve(page(ns),k,query)
+        val s=checkNotNull(resolve())
+        check(s.kind==k && s.query==query && !s.verified(page(emptyList()),200))
+        check(resolve(base.filter{it!=f}+f.copy(value="Other"))==null)
+        check(resolve(base+row.copy(row=1,path="r/1/1")+button.copy(path="r/1/1/0"))==null)
+        check(resolve(base+category.copy(path="r/1/0/2",id="ad_badge",labels=listOf("Sponsored")))==null)
+        check(resolve(base.filter{it!=category}+category.copy(visibleText=if(k==PublicResultStep.Kind.ARTIST)"album" else "artist"))==null)
+        check(resolve(base.filter{it!=row}+row.copy(box=row.box.copy(bottom=820)))==null)
+        check(resolve(base+button.copy(path="r/5",id="save_button",labels=listOf("Save"),announcesLoading=true))==null)
+        check(PublicResultStep.resolve(page(base,ctx=P.WindowContext(multiWindow=true)),k,query)==null)
+        check(s.claim(1000) && !s.claim(1001))
+        val title=P.Node("r/2","TextView",k.noun+"_title",P.Box(8,100,300,180),listOf(query),visibleText=query)
+        val evidenceId=when(k){PublicResultStep.Kind.ARTIST->"artist_discography";PublicResultStep.Kind.ALBUM->"album_tracks";PublicResultStep.Kind.PLACE->"place_overview"}
+        val evidence=P.Node("r/3","View",evidenceId,P.Box(8,185,300,240))
+        val detail=listOf(title,evidence)
+        check(!s.verified(page(detail,1300),1300))
+        check(!s.verified(page(detail,1400),1400))
+        check(!s.verified(page(detail,1800,win=10),1800))
+        check(!s.verified(page(detail,2000),2000))
+        check(!s.verified(page(detail+f,2400),2400))
+        check(!s.verified(page(detail,2500),2500))
+        check(s.verified(page(detail,2940),2940))
+        check(!s.verified(page(listOf(title),3300),3300))
+        check(!s.verified(page(listOf(evidence,title.copy(visibleText="Wrong title")),3900),3900))
+        check(!s.verified(page(detail,5900),5900))
+        check(resolve()?.claim(12_500)==false)
+    }
+    check(PublicResultStep.requested("open this artist")==PublicResultStep.Kind.ARTIST)
+    check(PublicResultStep.requested("ab album kholo")==PublicResultStep.Kind.ALBUM)
+    check(PublicResultStep.requested("अब जगह खोलो")==PublicResultStep.Kind.PLACE)
+    check(PublicResultStep.requested("open the place and start navigation")==null)
+    println("Scoped artist, album and place selection, ambiguous/sponsored/foreign/unstable refusals and detail receipts passed.")
 }

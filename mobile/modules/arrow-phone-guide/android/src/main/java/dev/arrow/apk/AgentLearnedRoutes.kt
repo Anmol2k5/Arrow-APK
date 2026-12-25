@@ -156,6 +156,32 @@ internal object LearnedRoutes {
         return true
     }
 
+    /** Bound to the existing explicit per-app opt-in for these eight tab names.
+     * Neither the permit nor recorded geometry leaves native code. */
+    fun tabPermit(c:Context,pkg:String):String? = if(pkg !in apps)null else
+        runCatching { read(c,pkg)?.takeIf { it.publicTabs }?.stamp }.getOrNull()
+
+    fun namedTabs(c:Context,pkg:String,name:String):NavigationJourney.Source? {
+        if(pkg !in apps || !VerifiedRoute.validName(name))return null
+        return runCatching {
+            val state=read(c,pkg)?.takeIf { it.publicTabs } ?: return null
+            val entry=state.routes.singleOrNull { it.name==name } ?: return null
+            val order=VerifiedRoute.tabOrder(entry.shape) ?: return null
+            if(!NavigationJourney.permitted(order))return null
+            NavigationJourney.Source(name,entry.shape,state.stamp)
+        }.getOrNull()
+    }
+
+    fun saveDemonstration(c:Context,pkg:String,demo:TabDemonstration,owner:String,epoch:Long,now:Long):Boolean =
+        runCatching {
+            val state=read(c,pkg) ?: return false
+            val shape=demo.consume(owner,state.stamp.takeIf {state.publicTabs},epoch,now) ?: return false
+            // Explicit Save must never silently evict a different existing shortcut.
+            if(state.routes.size>=4 && state.routes.none { it.shape==shape })return false
+            write(c,pkg,state.copy(routes=VerifiedRoute.remember(state.routes,shape,System.currentTimeMillis(),true)))
+            read(c,pkg)?.let { it.stamp==state.stamp && it.routes.any { route -> route.shape==shape } }==true
+        }.getOrDefault(false)
+
     fun bind(c:Context,pkg:String,run:AgentPlan){
         if(pkg !in apps)return
         val state=runCatching { read(c,pkg) }.getOrNull() ?: return

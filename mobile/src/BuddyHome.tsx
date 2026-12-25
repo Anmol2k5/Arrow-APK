@@ -94,8 +94,14 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
     finally{lock.current=false;setBusy(false);}
   }
   const title=info?.state==='command'?info.message||'Working…':info?.state==='mic_idle'?'Microphone paused':info?.state==='ready'?'Ready to talk':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running&&info.handsFree?'Listening for Hey Arrow':running?'Buddy is on':other?'Wake word is on':supported?'Arrow Buddy':'How can I help?';
+  // Display only static interruption classes, never general recognizer output on this screen.
+  const holdReason=info?.message?.startsWith('Headset changed')?'The headset changed.':
+    info?.message?.startsWith('Media playing')?'Media is playing.':
+    info?.message?.startsWith('Call audio')?'A call has the audio route.':
+    info?.message?.startsWith('Mic busy')?'Another recorder may have the microphone.':
+    info?.message==='Audio route unavailable'?'Android could not verify the audio route.':'';
   const caption=info?.accessHint||error||(info?.state==='error'?'Reopen Arrow, close competing recorders and tap Start. Keep Arrow visible until Buddy appears.':
-    info?.state==='mic_idle'?'Arrow is not listening. When Camera or the call finishes, tap Buddy for one turn. To restore your chosen hands-free or Keep talking mode, hold Buddy and tap Resume.':
+    info?.state==='mic_idle'?((holdReason?holdReason+' ':'')+'Arrow is not listening. Tap Buddy for one turn. To turn automatic listening back on when ready, hold Buddy and tap Resume.'):
     info?.state==='interrupted'?'Close Camera or other recorders. If the microphone stays paused, restart Buddy from Arrow.':
     info?.state==='ready'?'Tap the floating face to speak. The microphone is off while Buddy waits.':
     info?.state==='command'?'Tap the face to cancel. Stop ends the session.':

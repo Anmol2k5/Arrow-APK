@@ -3,6 +3,17 @@
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {planSceneRequest,decodeScenePlan,proceduralSceneForPrompt} from '../../mobile/src/universalPlanner.ts';
+import {drawingExamples} from '../../mobile/src/drawingScene.ts';
+import {revolveSketchProfile,sketchToRelief} from '../../mobile/src/sketchRelief.ts';
+for(const [index,drawing] of drawingExamples.entries()){
+ // Numerical contours from the actual authored diagrams → product scene converter,
+ // then native mesh preparation, pixels, object IDs and guarded GLB round-trip.
+ const result=sketchToRelief(drawing,96);
+ writeFileSync(join(process.argv[2],'UserRelief'+index+'.json'),JSON.stringify(result.scene),{flag:'wx'});
+}
+const side={version:1,title:'Test outline',elements:[{id:'side',kind:'stroke',color:'teal',
+ points:[[.59,.8],[.72,.7],[.67,.45],[.57,.37],[.60,.24]],durationMs:900,startMs:0}]};
+writeFileSync(join(process.argv[2],'UserTurnedProfile.json'),JSON.stringify(revolveSketchProfile(side,96,'side')),{flag:'wx'});
 const examples={
  TeachingStack:'stack of a large red block, two small blue spheres and a silver cone',
  TeachingRow:'row of a large red block, two small blue spheres and a silver cone',

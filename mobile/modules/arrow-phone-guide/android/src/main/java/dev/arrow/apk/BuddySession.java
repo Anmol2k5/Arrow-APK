@@ -85,6 +85,12 @@ final class BuddySession {
         return (seconds == 8 || seconds == 20 ? seconds : 12) * 1000;
     }
 
+    /** Transport backoff alone is not microphone authorization. A reported competing
+     * microphone or audio-focus owner requires a fresh tap even before any transcript. */
+    static int recognizerRetry(int attempt,boolean local,boolean speechOrReady,int error){
+        return error==11&&!speechOrReady?retry(attempt,local,false,error):-1;
+    }
+
     static int retry(int attempt, boolean local, boolean heardSpeech, int error) {
         // Android AUDIO, BUSY, SERVER_DISCONNECTED. Never replay a captured command.
         if (!local || heardSpeech || (error != 3 && error != 8 && error != 11)) return -1;

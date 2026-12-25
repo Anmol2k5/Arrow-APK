@@ -12,6 +12,18 @@ final class WakeHandoff {
       default:return "Speech unavailable ("+code+")";
     }
   }
+  /** Only the passive wake listener uses this gate. A user tap is a separate grant. */
+  static String automaticHold(boolean recorderSilenced,boolean normalAudio,boolean mediaActive){
+    if(recorderSilenced)return "Microphone interrupted";
+    if(!normalAudio)return "Call audio in use";
+    if(mediaActive)return "Media playing · wake paused";
+    return null;
+  }
+  /** Polling/focus loss events may still be queued when a final result or review arrives. */
+  static boolean allowPendingVoice(InputHold hold,boolean normalAudio){
+    if(!normalAudio)hold.interrupt();
+    return normalAudio;
+  }
   static boolean canTap(String status,boolean visible,boolean unlocked,boolean granted){
     return ("ready".equals(status)||"mic_idle".equals(status)||"listening".equals(status))&&visible&&unlocked&&granted;
   }
@@ -26,6 +38,21 @@ final class WakeHandoff {
     void resumeFromControls(){held=false;}
     boolean held(){return held;}
     boolean automatic(boolean requested){return requested&&!held;}
+  }
+  /** Ephemeral audio-port topology, never device addresses, names or actual speech.
+   * The recognizer's exact route is Android-owned and cannot be assumed or forced.
+   * Changes during a granted session invalidate automatic input; initial enumeration,
+   * repeated callback delivery, or reordered ports do not count as changes. */
+  static final class HeadsetPorts {
+    private java.util.Set<Integer> last;
+    boolean sample(java.util.Set<Integer> ports) {
+      if(ports==null) { last=null; return true; } // OS cannot establish continuity.
+      java.util.Set<Integer> next=new java.util.HashSet<>(ports);
+      boolean changed=last!=null&&!last.equals(next);
+      last=next;
+      return changed;
+    }
+    void clear(){last=null;}
   }
   static final class Window {
     private final long start;

@@ -22,7 +22,7 @@ function draft(text:unknown){
 
 /** Mount only for a blank note in the enabled organizer. No action on mount,
  * permission grant, focus or final beyond returning editable, in-memory text. */
-export function OrganizerVoiceDraft({disabled,onDraft}:{disabled:boolean;onDraft:(text:string)=>void}){
+export function OrganizerVoiceDraft({disabled,onDraft,purpose='note'}:{disabled:boolean;onDraft:(text:string)=>void;purpose?:'note'|'search'}){
  const {colors:c}=useArrowTheme(),[phase,set]=useState(''),[notice,say]=useState('');
  const props=useRef({disabled,onDraft});props.current={disabled,onDraft};
  const live=useRef(true),focused=useRef(AppState.currentState==='active'),request=useRef(0);
@@ -65,10 +65,10 @@ export function OrganizerVoiceDraft({disabled,onDraft}:{disabled:boolean;onDraft
   }finally{if(request.current===id){request.current=0;if(live.current)set('');}}
  }
  return <View style={{gap:4}}>
-  <Text style={{color:c.muted}}>Dictate a private note on this phone. Edit the words before saving.</Text>
+  <Text style={{color:c.muted}}>{purpose==='search'?'Speak a local note search. No query is saved.':'Dictate a private note on this phone. Edit the words before saving.'}</Text>
   {phase?<TeachButton label="Cancel note dictation" onPress={cancel}/>:<View style={{flexDirection:'row',gap:6,flexWrap:'wrap'}}>
-   <TeachButton disabled={disabled} label="Dictate note · English" onPress={()=>void speak('en-IN')}/>
-   <TeachButton disabled={disabled} label="नोट बोलें · हिन्दी" onPress={()=>void speak('hi-IN')}/>
+   <TeachButton disabled={disabled} label={purpose==='search'?'Search notes by voice · English':'Dictate note · English'} onPress={()=>void speak('en-IN')}/>
+   <TeachButton disabled={disabled} label={purpose==='search'?'नोट खोजें · हिन्दी':'नोट बोलें · हिन्दी'} onPress={()=>void speak('hi-IN')}/>
   </View>}
   {!!(phase||notice)&&<Text accessibilityLiveRegion="polite" style={{color:c.text}}>{phase||notice}</Text>}
  </View>;

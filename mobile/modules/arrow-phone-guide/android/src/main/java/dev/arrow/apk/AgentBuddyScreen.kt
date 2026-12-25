@@ -56,12 +56,18 @@ internal object AgentBuddyScreen {
         return name.takeIf { (id.isEmpty() || ids[idKey(id)]==name) &&
             raw.all { Policy.clean(it.trim())!=null && category(clean(it))==name } }
     }
-    enum class Detail { LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO }
+    enum class Detail { LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT }
     data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null,
                         val detail:Detail?=null,val hindi:Boolean=false)
     // Commands are user input only, never read from the observed screen.
     private val detailQuestions=buildMap<String,Pair<Detail,Boolean>> {
         fun phrases(type:Detail,hindi:Boolean,vararg inputs:String) { for(i in inputs)put(i,type to hindi) }
+        phrases(Detail.DIAGNOSE,false,"why is this not working","why isn't this working","what went wrong","what is wrong on this screen")
+        phrases(Detail.DIAGNOSE,true,"ye kyun nahi chal raha","kya problem hai","यह क्यों नहीं चल रहा","क्या समस्या है")
+        phrases(Detail.NEXT_HINT,false,"what should i do next","what can i do next","what can i do on this screen")
+        phrases(Detail.NEXT_HINT,true,"ab kya karu","ab kya karun","अब क्या करूँ","अब क्या करूं")
+        phrases(Detail.LATEST_VIDEO,false,"which one is the latest video","where is the latest video","point to the latest video")
+        phrases(Detail.LATEST_VIDEO,true,"latest video kaunsa hai","latest video kahan hai","नया वीडियो कहाँ है","सबसे नया वीडियो कौन सा है")
         phrases(Detail.LOADING,false,"is this screen loading","is it still loading","is this page loading","is it loading")
         phrases(Detail.LOADING,true,"kya ye load ho raha hai","abhi load ho raha hai","अभी लोड हो रहा है","क्या यह लोड हो रहा है")
         phrases(Detail.SELECTED_TAB,false,"which tab is selected","what tab am i on","which tab is active")
@@ -95,6 +101,41 @@ internal object AgentBuddyScreen {
         val nodes=page.nodes.filter { page.readable(it) && it.enabled && it.box.overlaps(page.frame) }
         fun say(en:String,hi:String,box:Policy.Box?=null)=Answer(if(q.hindi)hi else en,box)
         return when(type) {
+            Detail.LATEST_VIDEO -> {
+                val row=latestVisibleRow(page,nodes)
+                if(row!=null)say("This is the first visible entry in the list marked Videos with Latest selected. I haven't verified its upload time.",
+                    "वीडियो सूची में नवीनतम क्रम चुना है। यह उसकी पहली पंक्ति है। अपलोड समय की पुष्टि नहीं हुई।",row.box)
+                else say("I need a visible Videos list with Latest selected and a clear first video row. I won't guess from its position.",
+                    "नवीनतम क्रम और वीडियो की पहली पंक्ति की पुष्टि नहीं हुई। केवल जगह देखकर अनुमान नहीं लगाऊँगा।")
+            }
+            Detail.DIAGNOSE,Detail.NEXT_HINT -> {
+                // The app's explicit status, not the actual cause of a failure. No text
+                // from a card, field, button, arbitrary alert or article is echoed.
+                val states=nodes.mapNotNull { statusKind(it,page) }.distinct()
+                val loading=nodes.any { it.role=="android.widget.ProgressBar" && it.announcesLoading }
+                val retry=nodes.singleOrNull { it.tap && !it.edit && idKey(it.id) in retryIds &&
+                    it.labels.isNotEmpty() && it.labels.all { l -> clean(l) in retryLabels } &&
+                    page.nodes.none { c->c.path.startsWith(it.path+"/") } }
+                when {
+                    states.size>1 || states.isNotEmpty() && loading->say("The app shows conflicting status signals. Wait for the screen to settle, then ask again.",
+                        "स्क्रीन पर अलग-अलग स्थिति संकेत हैं। थोड़ा रुककर फिर पूछें।")
+                    loading->say("The app marks this screen as loading. Wait for a change before repeating a step.",
+                        "ऐप लोडिंग दिखा रहा है। कदम दोहराने से पहले स्क्रीन बदलने दें।")
+                    states.isNotEmpty()->{
+                        val (en,hi)=when(states.single()){
+                            "offline"->"The app reports no connection; I can't independently check the network." to "ऐप कनेक्शन नहीं दिखा रहा। नेटवर्क की अलग से पुष्टि नहीं हुई।"
+                            "empty"->"The app reports no results. Check the search words before trying again." to "ऐप के अनुसार नतीजे नहीं मिले। दोबारा खोजने से पहले शब्द जाँचें।"
+                            else->"The app reports a loading error; its cause isn't visible." to "ऐप लोडिंग की त्रुटि दिखा रहा है। इसका कारण नहीं दिख रहा।"
+                        }
+                        if(type==Detail.NEXT_HINT && retry!=null && states.single()!="empty")
+                            say("$en A Retry button is marked; choose it yourself if appropriate.",
+                                "$hi फिर कोशिश का बटन दिखाया है। चाहें तो खुद चुनें।",retry.box)
+                        else say(en,hi)
+                    }
+                    else->say("I can't identify a failure or your next goal from this screen. Ask where to find a specific control.",
+                        "स्क्रीन से समस्या या अगला लक्ष्य स्पष्ट नहीं है। किसी खास बटन की जगह पूछें।")
+                }
+            }
             Detail.FIRST_RESULT,Detail.SECOND_RESULT,Detail.FIRST_VIDEO,Detail.SECOND_VIDEO -> {
                 val video=type==Detail.FIRST_VIDEO || type==Detail.SECOND_VIDEO
                 val second=type==Detail.SECOND_RESULT || type==Detail.SECOND_VIDEO
@@ -153,6 +194,61 @@ internal object AgentBuddyScreen {
                 }
             }
         }
+    }
+    private val retryIds=setOf("retry","retry_button","button_retry","action_retry")
+    private val retryLabels=setOf("retry","try again","फिर कोशिश करें","पुनः प्रयास करें")
+    private val statusIds=setOf("error_message","error_text","status_message","empty_message","empty_state_text","offline_message")
+    private val statuses=mapOf("no internet connection" to "offline","you're offline" to "offline",
+        "you are offline" to "offline","इंटरनेट कनेक्शन नहीं है" to "offline","आप ऑफ़लाइन हैं" to "offline",
+        "no results" to "empty","no results found" to "empty","कोई परिणाम नहीं मिला" to "empty","कोई नतीजा नहीं मिला" to "empty",
+        "couldn't load" to "failed","unable to load" to "failed","could not load results" to "failed",
+        "something went wrong" to "failed","लोड नहीं हो सका" to "failed","कुछ गलत हुआ" to "failed")
+    private fun statusKind(n:Policy.Node,page:Policy.Page):String? {
+        if(n.tap || n.edit || n.row!=null || n.role!="android.widget.TextView" ||
+            idKey(n.id) !in statusIds || n.labels.isEmpty())return null
+        // An error snippet inside a list item, button or WebView isn't a page status.
+        if(page.nodes.any { a->n.path.startsWith(a.path+"/") &&
+            (a.tap || a.edit || a.row!=null || a.kind==Policy.Role.LIST || a.kind==Policy.Role.WEB_CONTENT) })return null
+        val values=n.labels.map { statuses[clean(it).trimEnd('.','।')] ?: return null }.distinct()
+        return values.singleOrNull()
+    }
+    private val sortChoices=mapOf("latest" to "latest","newest" to "latest","नवीनतम" to "latest",
+        "पहले नए" to "latest","popular" to "popular","लोकप्रिय" to "popular",
+        "oldest" to "oldest","पुराने" to "oldest")
+    private fun latestVisibleRow(page:Policy.Page,nodes:List<Policy.Node>):Policy.Node? {
+        if(nodes.any { it.announcesLoading })return null
+        val row=page.indexedRow(0,true) ?: return null
+        val videoList=nodes.singleOrNull { row.path.startsWith(it.path+"/") &&
+            it.collection==Policy.CollectionAxis.VERTICAL } ?: return null
+        val rootPath=videoList.path.substringBeforeLast('/',"")
+        if(rootPath.isEmpty())return null
+        val filters=nodes.filter { n->n.path.startsWith("$rootPath/") && !n.path.startsWith(videoList.path+"/") &&
+            n.box.bottom<=videoList.box.top && n.box.left>=page.frame.left && n.box.right<=page.frame.right &&
+            n.box.top>=page.frame.top && n.id.let { idKey(it) in setOf("sort_chip","sorting_chip","filter_chip","sort_latest","sort_popular","sort_oldest") } }
+        val selected=filters.filter { it.selected || it.checked==true }.singleOrNull() ?: return null
+        val owner=selected.path.substringBeforeLast('/',"")
+        // Bind the sort controls to this video pane. A filter in another pane,
+        // nested ad or unrelated list above this list is not chronology evidence.
+        if(owner!=rootPath) {
+            if(owner.substringBeforeLast('/',"")!=rootPath)return null
+            val group=nodes.singleOrNull { it.path==owner } ?: return null
+            if(group.tap || group.edit || group.row!=null ||
+                !(group.role=="android.widget.RadioGroup" || idKey(group.id) in setOf(
+                  "sort_group","sort_filters","sort_chips","sorting_options","sort_chip_group")))return null
+        }
+        if(selected.labels.isEmpty() || selected.labels.any { sortChoices[clean(it)]!="latest" } ||
+            idKey(selected.id) in setOf("sort_popular","sort_oldest"))return null
+        // At least one competing sort option corroborates the selected filter's role,
+        // in its own group, not among nested ads or unrelated panels.
+        if(filters.none { n-> n!==selected && n.path.substringBeforeLast('/')==selected.path.substringBeforeLast('/') &&
+            n.labels.singleOrNull()?.let { sortChoices[clean(it)] in setOf("popular","oldest") }==true })return null
+        val contents=page.nodes.filter { it.path==row.path || it.path.startsWith(row.path+"/") }
+        if(contents.any { !page.readable(it) || it.edit || it.labels.any { l->clean(l) in
+            setOf("ad","ads","sponsored","advertisement","प्रायोजित","विज्ञापन") } ||
+            idKey(it.id) in setOf("ad_badge","sponsored_badge","promoted_video","ad_renderer","playlist_renderer","channel_renderer") })return null
+        // Positive semantic evidence, not merely the row's ordinal index or title.
+        if(contents.none { idKey(it.id) in setOf("video_renderer","video_row","video_item","video_thumbnail") })return null
+        return row
     }
     data class Answer(val text:String, val box:Policy.Box?=null,val missing:Boolean=false)
 

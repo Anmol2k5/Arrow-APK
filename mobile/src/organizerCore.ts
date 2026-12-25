@@ -55,3 +55,9 @@ export function organizerBrief(organizer:Organizer|undefined,day:string){
  const all=organizer?.items??[];const due=all.filter(e=>e.kind==='reminder'&&!e.doneOn&&e.due!==null&&e.due<=day).sort((a,b)=>a.due!.localeCompare(b.due!));
  const routines=all.filter(e=>e.kind==='routine');return {due,routines,remaining:routines.filter(e=>e.doneOn!==day).length};
 }
+
+/** Match local saved notes only; query is ephemeral and never sent to a provider. */
+export function searchOrganizerNotes(organizer:Organizer|undefined,query:string):OrganizerEntry[]{
+ const terms=query.trim().normalize('NFKC').toLocaleLowerCase().slice(0,MAX_ORGANIZER_TITLE).split(/\s+/u).filter(Boolean);
+ return (organizer?.items??[]).filter(e=>e.kind==='note'&&terms.every(t=>e.title.normalize('NFKC').toLocaleLowerCase().includes(t)));
+}

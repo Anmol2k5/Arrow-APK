@@ -50,6 +50,8 @@ internal object DeviceIntentReview {
         chooser?.cancel(); chooser=null
         pending?.let{end(it,DeviceStatus.CANCELLED,"Review cancelled")}
     }
+    fun pickingFor(activity:Activity)=pending?.let{it.activity===activity && it.picking && current(it)}==true
+    fun cancelFor(activity:Activity){pending?.takeIf{it.activity===activity}?.let{end(it,DeviceStatus.CANCELLED,"Private review closed")}}
     private fun lifecycle(p:Pending) = object:Application.ActivityLifecycleCallbacks{
         override fun onActivityCreated(a:Activity,b:Bundle?){}
         override fun onActivityStarted(a:Activity){}
@@ -60,32 +62,36 @@ internal object DeviceIntentReview {
         override fun onActivityDestroyed(a:Activity){if(a===p.activity)end(p,DeviceStatus.CANCELLED,"Review activity closed")}
     }
     private val kinds=setOf(DeviceActionType.OPEN_APP,DeviceActionType.PREPARE_DIAL,DeviceActionType.PREPARE_SMS,
-        DeviceActionType.PREPARE_SHARE,DeviceActionType.OPEN_MAPS,DeviceActionType.OPEN_CAMERA,DeviceActionType.OPEN_SETTINGS)
+        DeviceActionType.PREPARE_SHARE,DeviceActionType.PREPARE_WHATSAPP_DRAFT,DeviceActionType.OPEN_MAPS,DeviceActionType.OPEN_CAMERA,DeviceActionType.OPEN_SETTINGS)
     /** Product communication handoff. There is no arbitrary package, phone number, contact
      * identifier, SEND_SMS or CALL_PHONE on this interface. Android chooses the role holder;
      * the person selects one contact and reviews the exact number and draft natively. */
-    fun reviewContact(activity:Activity,mode:String,text:String,done:(String)->Unit){
+    fun reviewContact(activity:Activity,mode:String,text:String,spokenHint:String?=null,done:(String)->Unit){
         if(Looper.myLooper()!=Looper.getMainLooper() || !activity.hasWindowFocus()){
             done(DeviceStatus.BLOCKED.name);return
         }
         val type=when{
             mode=="dial" && text.isEmpty() -> DeviceActionType.PREPARE_DIAL
+            mode=="whatsapp" && DeviceAppMatch.draft(text) -> DeviceActionType.PREPARE_WHATSAPP_DRAFT
             mode=="sms" && DeviceAppMatch.draft(text) -> DeviceActionType.PREPARE_SMS
             else->{done(DeviceStatus.BLOCKED.name);return}
         }
-        val target=runCatching { if(type==DeviceActionType.PREPARE_SMS)
+        val target=runCatching { if(type==DeviceActionType.PREPARE_WHATSAPP_DRAFT) "com.whatsapp"
+            else if(type==DeviceActionType.PREPARE_SMS)
             android.provider.Telephony.Sms.getDefaultSmsPackage(activity)
             else activity.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
         }.getOrNull()
         if(target.isNullOrBlank()){done(DeviceStatus.UNSUPPORTED.name);return}
-        val args=if(type==DeviceActionType.PREPARE_SMS) mapOf("pickContact" to "true","text" to text)
+        val args=if(type!=DeviceActionType.PREPARE_DIAL) mapOf("pickContact" to "true","text" to text)
             else mapOf("pickContact" to "true")
-        review(activity,type.name,target,args){ done(it.status.name) }
+        reviewInternal(activity,type.name,target,args,spokenHint){ done(it.status.name) }
     }
 
-    fun review(activity:Activity,type:String,targetPackage:String,args:Map<String,String>,done:(DeviceActionResult)->Unit) {
+    fun review(activity:Activity,type:String,targetPackage:String,args:Map<String,String>,done:(DeviceActionResult)->Unit)=
+        reviewInternal(activity,type,targetPackage,args,null,done)
+    private fun reviewInternal(activity:Activity,type:String,targetPackage:String,args:Map<String,String>,spokenHint:String?,done:(DeviceActionResult)->Unit) {
         val fixed=args.toMap()
-        if(Looper.myLooper()!=Looper.getMainLooper()){ main.post{review(activity,type,targetPackage,fixed,done)}; return }
+        if(Looper.myLooper()!=Looper.getMainLooper()){ main.post{reviewInternal(activity,type,targetPackage,fixed,spokenHint,done)}; return }
         val kind=DeviceActionType.values().firstOrNull{it.name==type && it in kinds}
         val id=UUID.randomUUID().toString()
         val action=UUID.randomUUID().toString()
@@ -97,16 +103,23 @@ internal object DeviceIntentReview {
         }
         val viaPicker=fixed.containsKey("pickContact")
         if(viaPicker && (fixed["pickContact"]!="true" || "number" in fixed ||
-                kind !in setOf(DeviceActionType.PREPARE_DIAL,DeviceActionType.PREPARE_SMS))){
+                kind !in setOf(DeviceActionType.PREPARE_DIAL,DeviceActionType.PREPARE_SMS,DeviceActionType.PREPARE_WHATSAPP_DRAFT))){
             done(DeviceActionResult(id,action,DeviceStatus.BLOCKED,reason="Invalid contact selection"));return
+        }
+        if(kind==DeviceActionType.PREPARE_WHATSAPP_DRAFT && (!viaPicker || targetPackage!="com.whatsapp" || !DeviceAppMatch.draft(fixed["text"].orEmpty()))){
+            done(DeviceActionResult(id,action,DeviceStatus.BLOCKED,reason="User-selected contact and valid draft required"));return
         }
         val p=Pending(activity,id,targetPackage,SystemClock.elapsedRealtime()+120_000,done)
         p.request=DeviceActionRequest(sessionId=id,actionId=action,observationId=null,targetPackage=targetPackage,
             type=kind,arguments=fixed-"pickContact")
         p.tools=DeviceAppTools(activity,{if(current(p))setOf(targetPackage) else emptySet()},{it==id && current(p)})
+        if(viaPicker)p.tools.setSpokenRecipientHint(spokenHint)
         pending=p
         p.callback=lifecycle(p).also{activity.application.registerActivityLifecycleCallbacks(it)}
         p.timeout=Runnable { end(p,DeviceStatus.TIMEOUT,"Native review expired") }.also{ main.postDelayed(it,120_000) }
+        if(kind==DeviceActionType.PREPARE_WHATSAPP_DRAFT && !p.tools.hasVerifiedWhatsAppEditor()){
+            end(p,DeviceStatus.UNSUPPORTED,"Verified WhatsApp editor unavailable");return
+        }
         if(viaPicker) beginPicker(p) else present(p)
     }
     private fun present(p:Pending){

@@ -325,6 +325,11 @@ internal object VerifiedRoute {
         "Music" to 'M',"Explore" to 'E',"Trending" to 'T',"Downloads" to 'D')
     fun valid(shape:String,publicTabs:Boolean=false)=shape.length in 2..6 &&
         shape.all { it in "QFB" || publicTabs && it in tabs.values } && shape.count{it=='Q'}<=1
+    /** Deliberately refuses query, scroll and mixed templates on the voice itinerary path. */
+    fun tabOrder(shape:String):List<String>? {
+        if(!valid(shape,true))return null
+        return shape.map { token -> tabs.entries.singleOrNull { it.value==token }?.key ?: return null }
+    }
     fun shape(steps:List<AgentStep>,publicTabs:Boolean=false):String? {
         val result=StringBuilder()
         for(step in steps) result.append(when(step.verb){

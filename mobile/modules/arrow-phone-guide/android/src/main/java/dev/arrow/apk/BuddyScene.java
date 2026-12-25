@@ -8,6 +8,19 @@ final class BuddyScene {
     private static final Pattern MARK = Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}])(?:three[ -]?(?:dimensional|d)|3[ -]?d|३डी|थ्री[ -]?डी|3डी)(?![\\p{L}\\p{M}\\p{N}])");
     private static final Pattern PRIVATE = Pattern.compile("(?iu)(?:^| )(?:otp|pin|password|passcode|cvv|token|secret|code|api key|private key|bearer|verification|cancel|stop|then|फिर|ओटीपी|पासवर्ड|पिन|कोड)(?: |$)|(?:[0-9०-९][ -]?){5}|(?:sk-|AIza)[a-z0-9-]{8,}");
     private static final Pattern EXTRA = Pattern.compile("(?iu)(?:^| )(?:and|aur|और) (?:open|send|share|pay|call|delete|खोलो|भेजो|हटाओ)(?: |$)");
+    // A library request may contain a user-chosen title; only the on-device recognizer
+    // may place it in our one-shot in-process handoff. No strings in URI, logs or chip.
+    static String project(String raw,boolean localRecognizer){
+        if(!localRecognizer)return null;
+        String text=WakeCommand.normalize(raw).toLowerCase(Locale.ROOT);
+        if(text.length()>120||!text.matches("[a-z0-9 \\p{IsDevanagari}-]+")||PRIVATE.matcher(text).find()||
+           text.matches(".*(?:^| )(?:send|delete|share|upload|call|भेजो|हटाओ)(?: |$).*"))return null;
+        String part="(?: and (?:highlight|focus(?: on)?) (?:its |the )?[a-z0-9 -]{1,48}| (?:aur|और) [a-z0-9 \\p{IsDevanagari}-]{1,48})?";
+        String last="(?:(?:open|reopen|load) (?:my |the )?(?:previous|last|latest|most recent) (?:saved )?(?:3d )?(?:project|model)|(?:mera )?(?:pichla|pichhla|aakhri) (?:saved )?(?:3d )?(?:project|model) kholo|(?:मेरा )?(?:पिछला|आखिरी) (?:सेव किया हुआ )?(?:3डी |3d )?(?:प्रोजेक्ट|मॉडल) खोलो)";
+        String named="(?:open|load|reopen) (?:my |the )?(?:saved )?(?:3d )?(?:project|model) (?:named|called) [a-z0-9 \\p{IsDevanagari}-]{1,80}";
+        if(!(text.matches(last+part)||text.matches(named+part))||text.matches(".* (?:and|aur|और) (?:open|pay|delete|send|share|upload|call|खोलो|भेजो|हटाओ)(?: |$).*"))return null;
+        return "library|"+text;
+    }
     static String parse(String raw) {
         String text=WakeCommand.normalize(raw).toLowerCase(Locale.ROOT);
         if(text.length()<3 || text.length()>120 || !text.matches("[a-z0-9 \\p{IsDevanagari}-]+") ||

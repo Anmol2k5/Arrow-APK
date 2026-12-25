@@ -1,3 +1,6 @@
+import {localVideoFrameAvailable,readLocalVideoFrame} from './phoneGuide';
+import {parseFrameReply,frameQuestion,type FrameLine} from './localVideoFrame';
+import {showCueTime} from './approvedVideoExcerpt';
 import { motionLesson } from './motionLesson';
 import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useRef, useState } from 'react';
@@ -36,12 +39,32 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
   const [localPanel,setLocalPanel]=useState<'diagrams'|'library'|null>(null),[savedName,setSavedName]=useState<string|null>(null);
   const [savedRef,setSavedRef]=useState<{id:number;savedAt:number}|null>(null);
   const [last,setLast]=useState<{lesson:TeachingLesson;source:LessonOrigin;index:number;language:TeachingLanguage;name:string|null;ref:{id:number;savedAt:number}|null}|null>(null);
+  const [frameLine,setFrameLine]=useState<FrameLine|null>(null),[frameNote,setFrameNote]=useState(''),[frameTopic,setFrameTopic]=useState('');
+  const frameChoice=useRef<{line:FrameLine;until:number}|null>(null);
+  const frameRead=useRef(0),frameOpening=useRef(false),mounted=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;frameChoice.current=null;frameRead.current++;};},[]);
+  useEffect(()=>{if(!frameLine)return;const t=setTimeout(()=>{if(frameChoice.current?.line===frameLine){frameChoice.current=null;setFrameLine(null);}},60000);return()=>clearTimeout(t);},[frameLine]);
   const backTo=useRef(0);
   const clock=useRef<ReturnType<typeof createTeachingPlayback>|null>(null);
   const routeActive=useRef(active),windowFocused=useRef(AppState.currentState==='active');
   routeActive.current=active;
   const foreground=()=>routeActive.current&&windowFocused.current&&AppState.currentState==='active';
+  async function openFrameReview(){
+    if(!foreground()||frameOpening.current)return;
+    clock.current?.pause();frameChoice.current=null;setFrameLine(null);setFrameNote('');setFrameTopic('');frameOpening.current=true;
+    const generation=++frameRead.current;
+    try{const got=parseFrameReply(await readLocalVideoFrame());
+      // Native can return just before RN gets Android's foreground/window-focus events.
+      // Do not show staged text unless that SAME board regains actual focus promptly.
+      for(let n=0;n<10&&mounted.current&&generation===frameRead.current&&!foreground();n++)await new Promise(r=>setTimeout(r,50));
+      if(mounted.current&&generation===frameRead.current&&foreground()){
+        if(got){frameChoice.current={line:got,until:performance.now()+60000};setFrameLine(got);}else setFrameNote('No frame text was selected.');
+      }
+    }catch{if(mounted.current&&foreground())setFrameNote('Local video study is unavailable.');}
+    finally{frameOpening.current=false;}
+  }
   function suspend(){
+    frameChoice.current=null;setFrameLine(null);setFrameNote('');setFrameTopic('');
     clock.current?.pause();setForm(null);setLocalPanel(null);setInk(false);setCaptionDraft(null);setCaptionError(''); // forget transient UI; retain only local lesson state
   }
   useEffect(()=>{if(!active)suspend();},[active]);
@@ -94,7 +117,7 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
   }
   function remember(){setLast({lesson,source,index:i,language,name:savedName,ref:savedRef});}
   function openLocalPanel(mode:'diagrams'|'library'){if(foreground()){clock.current?.pause();setInk(false);setLocalPanel(mode);}}
-  function request(mode:'new'|'followup'){if(!foreground())return;clock.current?.pause();setInk(false);setForm(mode);}
+  function request(mode:'new'|'followup'){if(!foreground())return;frameChoice.current=null;setFrameTopic('');setFrameLine(null);clock.current?.pause();setInk(false);setForm(mode);}
   const status=frame.status==='voiceError'?'Offline narration unavailable or interrupted. Play silently or retry narration.':
     frame.status==='startingVoice'?'Waiting for the installed voice…':
     frame.status==='waitingVoice'?'Drawing complete. Finishing this sentence…':
@@ -117,8 +140,8 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
         <TeachButton primary label="Apply caption to local copy" onPress={applyCaption}/>
         <TeachButton label="Cancel caption edit" onPress={()=>{setCaptionDraft(null);setCaptionError('');}}/>
       </View>
-    </View>:form?<TeachingRequestPanel key={form} locale={language} diagram={form==='followup'?step.scene:undefined} contextCaption={form==='followup'?step.caption:undefined}
-      onClose={()=>setForm(null)} onLesson={next=>{if(!foreground())return;remember();switchTo(next,'ai');}}/>:localPanel?<>
+    </View>:form?<TeachingRequestPanel key={form} initialTopic={frameTopic} locale={language} diagram={form==='followup'?step.scene:undefined} contextCaption={form==='followup'?step.caption:undefined}
+      onClose={()=>setForm(null)} onLesson={(next,kind='ai')=>{if(!foreground())return;remember();switchTo(next,kind);}}/>:localPanel?<>
       {localPanel==='library'?<SavedLessonShelf current={{lesson,origin:source,locale:language}} foreground={foreground}
         onLoad={(entry,name,id,savedAt)=>{if(foreground()){remember();switchTo(entry.lesson,entry.origin,0,name,entry.locale,{id,savedAt});}}}
         onRename={(id,savedAt,name)=>{if(foreground()){
@@ -151,6 +174,13 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
       </View>
       <Text selectable accessibilityLabel={'Caption, step '+(i+1)+': '+step.caption} style={{...text,fontSize:17,lineHeight:24}}>{frame.word ? <>{step.caption.slice(0,frame.word[0])}<Text style={{fontWeight:'bold',color:c.accent}}>{step.caption.slice(frame.word[0],frame.word[1])}</Text>{step.caption.slice(frame.word[1])}</> : step.caption}</Text>
       <DrawingDescription scene={step.scene} timeMs={drawingClock}/>
+      {localVideoFrameAvailable&&<TeachButton label="Study one frame from a local video" onPress={openFrameReview}/>}
+      {!!frameNote&&<Text accessibilityLiveRegion="polite" style={body}>{frameNote}</Text>}
+      {frameLine&&<View style={{gap:5}}>
+        <Text selectable style={text}>Printed text near {showCueTime(frameLine.requestedMs)}: {frameLine.line}</Text>
+        <TeachButton label="Use this printed line in a lesson draft" onPress={()=>{if(foreground()&&frameChoice.current?.line===frameLine&&performance.now()<frameChoice.current.until){frameChoice.current=null;setFrameTopic(frameQuestion(frameLine));setFrameLine(null);setForm('new');}}}/>
+        <TeachButton label="Discard frame text" onPress={()=>{frameChoice.current=null;setFrameLine(null);}}/>
+      </View>}
       <Pressable accessibilityRole="adjustable" accessibilityLabel="Step drawing position" accessibilityHint="Adjust by a quarter step or tap the timeline to seek."
         accessibilityValue={{min:0,max:100,now:Math.round(100*frame.timeMs/duration),text:Math.round(100*frame.timeMs/duration)+' percent'}}
         accessibilityActions={[{name:'increment'},{name:'decrement'}]}

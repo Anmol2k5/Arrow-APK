@@ -5,28 +5,42 @@ import { useArrowTheme } from './arrowTheme';
 import { assistantChatEndpoint, ASSISTANT_PROVIDER_LABELS, ASSISTANT_PROVIDERS, type AssistantProvider } from './assistantTransport';
 import { requestTeachingLesson, teachingRequestText, type TeachingLesson } from './teachingLesson';
 import type { DrawingScene } from './drawingScene';
+import {plotVideoEquation,videoEquation} from './videoEquation';
+import {VideoExcerptPicker} from './VideoExcerptPicker';
+import {showCueTime,type VideoExcerpt} from './approvedVideoExcerpt';
 import { TeachButton } from './TeachingControls';
 import type { TeachingLanguage } from './teachingPlayback';
-type Form={flow?:boolean;topic:string;url:string;token:string;provider:AssistantProvider;context?:string;board?:DrawingScene};
+type Form={video?:VideoExcerpt;videoUntil?:number;flow?:boolean;topic:string;url:string;token:string;provider:AssistantProvider;context?:string;board?:DrawingScene};
 type Review=Form&{locale:TeachingLanguage;prompt:string;endpoint:string};
 const initial:Form={topic:'',url:'',token:'',provider:'openai'};
-export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onClose}:{
-  locale:TeachingLanguage;contextCaption?:string;diagram?:DrawingScene;onLesson(l:TeachingLesson):void;onClose():void;
+export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onClose,initialTopic}:{
+  initialTopic?:string;locale:TeachingLanguage;contextCaption?:string;diagram?:DrawingScene;onLesson(l:TeachingLesson,source?:'ai'|'diagram'):void;onClose():void;
 }) {
-  const {colors:c}=useArrowTheme(),[form,setForm]=useState<Form>(initial),latest=useRef(form);
+  const {colors:c}=useArrowTheme(),[form,setForm]=useState<Form>(()=>({...initial,topic:initialTopic??''})),latest=useRef(form);
   const [review,setReview]=useState<Review|null>(null),approved=useRef<Review|null>(null);
   const [busy,setBusy]=useState(false),[notice,setNotice]=useState('');
+  const [selectVideo,setSelectVideo]=useState(false);
   const flight=useRef<AbortController|null>(null),alive=useRef(true);
   function cancel(){const controller=flight.current;flight.current=null;controller?.abort();approved.current=null;}
   useEffect(()=>{
     alive.current=true;
     // Android blur precedes the parent rendering a hidden view. Revoke the review
     // and in-flight response immediately, not just when React unmounts the form.
-    function revoke(){alive.current=false;cancel();latest.current=initial;setForm(initial);setReview(null);setBusy(false);}
+    function revoke(){alive.current=false;cancel();latest.current=initial;setForm(initial);setReview(null);setBusy(false);setSelectVideo(false);}
     const sub=AppState.addEventListener('change',s=>{if(s!=='active')revoke();});
     const blur=Platform.OS==='android'?AppState.addEventListener('blur',revoke):undefined;
     return()=>{alive.current=false;cancel();latest.current=initial;sub.remove();blur?.remove();};
   },[]);
+  function currentCue(f:Form){return !f.video||!!f.videoUntil&&performance.now()<f.videoUntil;}
+  useEffect(()=>{
+    if(!form.video||!form.videoUntil)return;
+    const cue=form.video,timeout=setTimeout(()=>{
+      if(latest.current.video!==cue)return;
+      cancel();const next={...latest.current,video:undefined,videoUntil:undefined};latest.current=next;setForm(next);setReview(null);setBusy(false);
+      setNotice('Video excerpt expired. Select it again.');
+    },Math.max(0,form.videoUntil-performance.now()));
+    return ()=>clearTimeout(timeout);
+  },[form.video,form.videoUntil]);
   useIslandActivity(busy?'teaching':null,()=>{cancel();setBusy(false);setReview(null);onClose();});
   function edit(patch:Partial<Form>) {
     if(!alive.current||AppState.currentState!=='active')return;
@@ -35,33 +49,47 @@ export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onC
   function prepare(){
     if(!alive.current||AppState.currentState!=='active'||flight.current)return;
     try{
-      const f=latest.current,endpoint=assistantChatEndpoint(f.url),token=f.token.trim();
+      const f=latest.current;if(!currentCue(f))throw Error('Video excerpt expired. Select it again.');
+      const endpoint=assistantChatEndpoint(f.url),token=f.token.trim();
       if(!/^[A-Za-z0-9_-]{32,128}$/.test(token)||/^(?:sk-|AIza[A-Za-z0-9_-]{35}$|gh[pousr]_|github_pat_)/.test(token))
         throw Error('Enter a relay access token, not a provider API key.');
-      const r:Review={...f,locale,token,endpoint,prompt:teachingRequestText(f.topic,locale,f.context,f.board,f.flow)};
+      const r:Review={...f,locale,token,endpoint,prompt:teachingRequestText(f.topic,locale,f.context,f.board,f.flow,f.video)};
       approved.current=r;setReview(r);setNotice('');
     }catch(e){setNotice(e instanceof Error?e.message:'Check your topic and relay settings.');}
   }
   async function send(r:Review) {
     if(!alive.current||AppState.currentState!=='active'||r!==approved.current||flight.current||locale!==r.locale)return;
-    if(r.board&&r.board!==diagram)return;
+    if(r.board&&r.board!==diagram||!currentCue(r)||r.video!==latest.current.video)return;
     try {
-      if(teachingRequestText(r.topic,r.locale,r.context,r.board,r.flow)!==r.prompt)return;
+      if(teachingRequestText(r.topic,r.locale,r.context,r.board,r.flow,r.video)!==r.prompt)return;
     } catch { cancel();setReview(null);setNotice('The drawing changed. Review it again.');return; }
     approved.current=null;const abort=new AbortController();flight.current=abort;setBusy(true);setNotice('');
-    try{const lesson=await requestTeachingLesson({topic:r.topic,flow:r.flow,context:r.context,board:r.board,locale:r.locale,endpoint:r.endpoint,
+    try{const lesson=await requestTeachingLesson({topic:r.topic,flow:r.flow,context:r.context,video:r.video,board:r.board,locale:r.locale,endpoint:r.endpoint,
       provider:r.provider,token:r.token,signal:abort.signal,approved:true});
       if(alive.current&&flight.current===abort&&AppState.currentState==='active')onLesson(lesson);
     }catch{if(alive.current&&flight.current===abort)setNotice('No playable lesson was returned. Check your relay or try a narrower topic. The previous board is unchanged.');}
     finally{if(alive.current&&flight.current===abort){flight.current=null;setBusy(false);setReview(null);}}
   }
+  function plotSelected(cue:VideoExcerpt){
+    if(!alive.current||AppState.currentState!=='active'||latest.current.video!==cue||!currentCue(latest.current)||flight.current)return;
+    try{const lesson=plotVideoEquation(cue,locale);if(!lesson)return;
+      cancel();latest.current=initial;setForm(initial);onLesson(lesson,'diagram');
+    }catch{setNotice('Could not plot this equation. The previous board is unchanged.');}
+  }
+  const interpreted=form.video?videoEquation(form.video):null;
   const input={color:c.text,borderColor:c.border,borderWidth:1,borderRadius:10,minHeight:44,padding:10};
   return <View style={{gap:8}}>
     <Text accessibilityRole="header" style={{fontSize:17,fontWeight:'700',color:c.text}}>{contextCaption?'Ask about this step':diagram?'Explain this sketch':'Create an AI lesson'}</Text>
     <Text style={{color:c.muted}}>Only the text you review goes to your relay and selected provider. Screenshots, microphone audio, quiz answers and chat history stay private.</Text>
-    {!review?<>
+    {selectVideo?<VideoExcerptPicker close={()=>setSelectVideo(false)} pick={video=>{setSelectVideo(false);edit({video,videoUntil:performance.now()+300_000,
+        topic:latest.current.topic||'Explain the selected video excerpt step by step.'});}}/>:!review?<>
       <TextInput style={input} accessibilityLabel="Teaching topic or question" placeholder={contextCaption?'What would you like to understand?':'e.g. Why do seasons change?'}
         placeholderTextColor={c.muted} multiline maxLength={280} value={form.topic} onChangeText={topic=>edit({topic})}/>
+      {!contextCaption&&!diagram&&(form.video?<><Text selectable style={{color:c.text}}>Selected subtitle: {showCueTime(form.video.startMs)} – {showCueTime(form.video.endMs)}: {form.video.text}</Text>
+        {interpreted&&<><Text style={{color:c.text}}>Local plot: {interpreted.formula}</Text>
+          <TeachButton label="Plot this equation offline" onPress={()=>{if(form.video)plotSelected(form.video);}}/></>}
+        <TeachButton label="Forget selected subtitle" onPress={()=>edit({video:undefined,videoUntil:undefined})}/></>:
+        <TeachButton label="Use a timed video excerpt" onPress={()=>{if(alive.current&&AppState.currentState==='active')setSelectVideo(true);}}/>)}
       <TeachButton label="Build a step-by-step flowchart" selected={!!form.flow} onPress={()=>edit({flow:!form.flow})}/>
       {contextCaption&&<><Text style={{color:c.text}}>Current caption: {contextCaption}</Text>
         <TeachButton label={form.context?'Remove caption from request':'Include this caption in request'} selected={!!form.context}

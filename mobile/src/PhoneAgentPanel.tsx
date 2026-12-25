@@ -260,7 +260,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,disco
           {app&&<>
             {!review&&<View style={s.group}>
               <Text style={title}>Control mode</Text>
-              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app. Tap Start live tutor on a planned step for automatic checks and optional spoken hints. Switching to Assist requires a separate review.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review and approve one action at a time.'}</Text>
+              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app. Tap Start live tutor on a planned step for automatic checks and optional spoken hints. Switching to Assist requires a separate review.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review each action. With no draft, choose “Find a control on this phone” in the selected app to find a tab or Search without an account. For multiple tabs, say “Open Albums then Library” or choose a tab sequence.'}</Text>
               <View style={s.row}>
                 {button('Guide only',()=>setMode('guide'),mode==='guide')}
                 {!reviewedStarter&&button('Auto search and scroll',()=>setMode('automatic'),mode==='automatic')}

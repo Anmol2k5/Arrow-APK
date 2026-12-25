@@ -96,6 +96,8 @@ const settle=()=>new Promise(r=>setImmediate(r));
     assert.deepEqual(chrome,['Delhi ka weather']);assert.equal(launched.length,beforeHandoff);
     await press('Open search in Chrome');assert.equal(launched.length,beforeHandoff+1);
     await R.act(async()=>ui.unmount());
+    const directChats=[];
+    guide.reviewPickedContactHandoff=async(mode,text)=>{directChats.push([mode,text]);return 'CANCELLED';};
     let pkg='dev.fake.chat';
     guide.pickTextShareApp=async()=>({id:'share:'+ticket,label:'WhatsApp',packageName:pkg});
     guide.previewTextShare=async(id,text)=>{
@@ -105,6 +107,9 @@ const settle=()=>new Promise(r=>setImmediate(r));
     words.push('Hey Arrow WhatsApp mein Rahul ko message draft karo ki main late hoon');
     await press('Start hands-free phone commands');await press('Preview command');
     assert.match(txt(ui.root),/select Rahul yourself/);
+    assert.deepEqual(directChats,[]);await press('Choose a contact for WhatsApp draft');
+    assert.deepEqual(directChats,[['whatsapp','main late hoon']]);assert.deepEqual(messages,[]);
+    assert.match(txt(ui.root),/Contact handoff cancelled/);assert.equal(launched.length,beforeHandoff+1);
     await press('Choose an app for text');
     assert.match(txt(ui.root),/Nothing was shared/);assert.equal(messages.length,0);
     pkg='com.whatsapp';await press('Choose an app for text');

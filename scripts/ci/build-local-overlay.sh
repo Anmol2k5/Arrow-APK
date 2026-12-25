@@ -28,8 +28,8 @@ out="$(realpath -m -- "$2")"
 case "$out/" in "$root/"*) echo 'Use a new output directory outside the checkout.' >&2; exit 2;; esac
 mkdir -p -- "$(dirname "$out")"
 mkdir -m 700 -- "$out" || { echo 'Output must be new; not reusing previous APKs or build products.' >&2; exit 2; }
-src="$out/source"; report="$out/reports"; artifact="$out/artifacts"
-mkdir -p -- "$src" "$report" "$artifact"
+src="$out/source"; report="$out/reports"; artifact="$out/artifacts"; stage="$out/.unverified-package"
+mkdir -p -- "$src" "$report" "$stage"
 git -C "$root" archive --format=tar "$sha" | tar --no-same-owner -xf - -C "$src"
 git -C "$root" rev-parse "$sha" "$sha^{tree}" >"$report/git-revision.txt"
 export ANDROID_HOME="$sdk" JAVA_HOME CI=true EXPO_NO_TELEMETRY=1 ARROW_APK_PROFILE=overlay ARROW_ENABLE_ASSISTANT_OVERLAY=1
@@ -41,19 +41,28 @@ npm ci --no-audit --no-fund 2>&1 | tee "$report/npm-ci.log"
 ./node_modules/.bin/expo prebuild --platform android --no-install 2>&1 | tee "$report/expo-prebuild.log"
 sha256sum -c "$report/npm-inputs.sha256"
 ./node_modules/.bin/expo-modules-autolinking resolve --platform android >"$report/autolinking.txt"
-for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule dev.arrow.apk.drawing.ArrowDrawingBoardModule dev.arrow.apk.drawing.UniversalShelfModule dev.arrow.apk.drawing.ArrowUniversalAssetModule dev.arrow.apk.drawing.UniversalPipModule; do
+for module in dev.arrow.apk.PhoneGuideModule dev.arrow.apk.OrganizerReminderModule dev.arrow.apk.LocalAssistantVoice dev.arrow.apk.clipboard.ArrowChatClipboardModule dev.arrow.localmodel.ArrowLocalModelModule dev.arrow.calccheck.ArrowCalculatorCheckModule dev.arrow.apk.drawing.ArrowDrawingBoardModule dev.arrow.apk.drawing.UniversalShelfModule dev.arrow.apk.drawing.ArrowUniversalAssetModule dev.arrow.apk.drawing.UniversalPipModule; do
   grep -Fq "$module" "$report/autolinking.txt" || { echo "Missing required module: $module" >&2; exit 1; }
 done
 python3 ../scripts/ci/pin-gradle-wrapper.py android/gradle/wrapper/gradle-wrapper.properties
 printf '\n' >> android/app/proguard-rules.pro
 cat ../scripts/ci/apk-verification.pro >> android/app/proguard-rules.pro
+python3 "$src/scripts/ci/local_release_receipt.py" stamp "$root" "$sha" "$src" | tee "$report/source-archive.json"
 cd android
+offline=()
+[[ "${ARROW_GRADLE_OFFLINE:-0}" != 1 ]] || offline+=(--offline)
 bash "$src/scripts/ci/run-gradle-release.sh" "$report/gradle-release.log" ./gradlew \
-  --init-script "$src/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 \
-  -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs=-Xmx4g \
+  --init-script "$src/scripts/ci/foojay-portal.init.gradle" --init-script "$src/scripts/ci/local-metro-workers.init.gradle" \
+  "${offline[@]}" --no-daemon --console=plain --max-workers=1 \
+  -Dorg.gradle.parallel=false -Dorg.gradle.jvmargs=-Xmx2300m -Pkotlin.compiler.execution.strategy=in-process \
   -PreactNativeArchitectures=arm64-v8a -ParrowEnableLocalOcr=true -ParrowBundleDevanagari=true \
   -ParrowEnableSettingsInspector=true :app:assembleRelease
 grep -Fq ':app:createBundleReleaseJsAndAssets' "$report/gradle-release.log"
 cd "$src"
-bash scripts/ci/package-arrow-apk.sh "$artifact" "$report"
+bash scripts/ci/package-arrow-apk.sh "$stage" "$report"
+python3 scripts/ci/local_release_receipt.py verify "$sha" "$(git -C "$root" rev-parse "$sha^{tree}")" \
+  "$stage/Arrow-AI-Complete-ARM64-Overlay.apk" \
+  "$src/mobile/android/app/build/generated/assets/react/release/index.android.bundle" | tee "$report/apk-source-receipt.json"
+cp "$report/apk-source-receipt.json" "$stage/"
+mv -- "$stage" "$artifact"
 printf 'Verified package: %s\n' "$artifact/Arrow-AI-Complete-ARM64-Overlay.apk"

@@ -102,6 +102,10 @@ internal class PairingOutline(private val main: Handler) {
         view.visibility = View.GONE
         try { manager.removeViewImmediate(view) } catch (_: RuntimeException) { /* already detached */ }
       }
+      // The target already passed this guide's visibility/consent checks. Pass geometry
+      // only, and only after adding this actual guide. The Buddy never queries another app.
+      if ((pointer || shape!=null) && stillCurrent())
+        WakeService.leaveGuideTargetVisible(display.displayId,bounds.left,bounds.top,bounds.right,bounds.bottom)
       resetMotion()
       if (movement!=null && windowId>=0) {
         last = AgentPointerMotion.Last(scope,movement.destination,SystemClock.elapsedRealtime())

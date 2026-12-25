@@ -1,13 +1,16 @@
+import {solidQuestion} from './universalSolidLesson.ts';
 import type {UniversalScene} from './universalScene.ts';
 import {idealTransformer,transformerLessonOptions,type LessonLanguage} from './universalLessons.ts';
 
 /** Answer a question about this actual document. Never apply a hypothetical change,
  * infer dimensions, start a model request, or speak an ungrounded component name. */
-export type SceneLessonAnswer={caption:string;step:number};
-export function answerTeachingQuestion(scene:UniversalScene,raw:string,currentStep:number,lang:LessonLanguage='en'):SceneLessonAnswer|null{
- if(typeof raw!=='string'||raw.length>150||!scene.steps?.length)return null;
+export type SceneLessonAnswer={caption:string;step:number;targets?:string[]};
+export function answerTeachingQuestion(scene:UniversalScene,raw:string,currentStep:number,lang:LessonLanguage='en',selectedId?:string):SceneLessonAnswer|null{
+ if(typeof raw!=='string'||raw.length>150)return null;
  const q=raw.trim().toLowerCase().replace(/[?!.।]+$/u,'').trim(),hi=lang==='hi';
- const step=Number.isInteger(currentStep)?Math.max(0,Math.min(scene.steps.length-1,currentStep)):0;
+ const step=Number.isInteger(currentStep)?Math.max(0,Math.min((scene.steps?.length??1)-1,currentStep)):0;
+ const measured=solidQuestion(scene,q,selectedId,hi,step);if(measured)return measured;
+ if(!scene.steps?.length)return null;
  if(/^(?:which parts (?:are highlighted|does this step show)|what parts are highlighted|kaun se parts highlight hain|कौन से हिस्से हाइलाइट हैं)$/u.test(q)){
   const nodes=new Map(scene.nodes.map(n=>[n.id,n]));
   const visible=(id:string)=>{const seen=new Set<string>();let n=nodes.get(id);if(!n||n.opacity<=0)return false;while(n){if(!n.visible||seen.has(n.id))return false;seen.add(n.id);if(!n.parentId)return true;n=nodes.get(n.parentId);}return false;};

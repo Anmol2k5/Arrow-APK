@@ -200,3 +200,95 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
         private val resultLabels=setOf("Search results","Top results","Results","खोज परिणाम","खोज के नतीजे")
     }
 }
+
+/** One native, reviewed navigation step. Only exact, public query matches of the spoken
+ * type can leave search. Never starts route guidance, calls, playback or a transaction. */
+internal class PublicResultStep private constructor(
+    val before: Policy.Page, val index:Int, val kind:Kind, val query:String
+){
+    enum class Kind(val pkg:String,val noun:String){
+        ARTIST("com.spotify.music","artist"), ALBUM("com.spotify.music","album"),
+        PLACE("com.google.android.apps.maps","place")
+    }
+    private var claimed=false
+    private var sent=-1L
+    private var first:Pair<String,Long>?=null
+    fun claim(now:Long):Boolean {
+        if(claimed)return false
+        claimed=true
+        if(now-before.time !in 650L..11_999L)return false
+        sent=now;return true
+    }
+    // Two independent fresh snapshots of a typed detail screen. No dispatch receipt
+    // or mere disappearance of the tapped button can complete the step.
+    fun verified(p:Policy.Page,now:Long):Boolean {
+        val title=when {
+            sent<0L || now-sent !in 1L..4000L || p.time<=sent || now-p.time !in 0L..450L ||
+                p.pkg!=before.pkg || p.window!=before.window || p.context!=before.context || p.frame!=before.frame ||
+                !eligible(p,kind) || p.nodes.any { it.edit || isResults(it) } -> null
+            else -> p.nodes.singleOrNull { n -> n.id in details.getValue(kind) && p.readable(n) && n.enabled &&
+                    !n.tap && !n.edit && n.visibleText?.equals(query,true)==true }?.takeIf { title ->
+                // A result row rendered again as text is not a detail page.
+                p.nodes.none { (title.path.startsWith(it.path+"/") || title.path==it.path) && (it.row!=null || it.collection!=Policy.CollectionAxis.NONE) } &&
+                    p.nodes.any{n->p.readable(n) && n.enabled && n.id in detailEvidence.getValue(kind) &&
+                        n.path!=title.path }
+            }
+        }
+        if(title==null){first=null;return false}
+        val last=first
+        if(last==null || last.first!=title.path){first=title.path to p.time;return false}
+        return p.time-last.second in 300L..3000L
+    }
+    companion object{
+        private val kinds=mapOf(Kind.ARTIST to setOf("artist","कलाकार"),Kind.ALBUM to setOf("album","एल्बम"),
+            Kind.PLACE to setOf("place","स्थान","जगह"))
+        private val details=mapOf(Kind.ARTIST to setOf("artist_name","artist_title","artist_header_title"),
+            Kind.ALBUM to setOf("album_name","album_title","album_header_title"),
+            Kind.PLACE to setOf("place_name","place_title","placepage_title"))
+        private val detailEvidence=mapOf(Kind.ARTIST to setOf("artist_header","artist_discography","artist_top_tracks"),
+            Kind.ALBUM to setOf("album_header","album_tracks","track_list"),
+            Kind.PLACE to setOf("place_sheet","placepage_sheet","place_actions","place_overview"))
+        private val resultLists=setOf("search results","top results","results","खोज परिणाम","खोज के नतीजे")
+        private fun isResults(n:Policy.Node)=n.collection!=Policy.CollectionAxis.NONE && n.labels.any{it.lowercase(java.util.Locale.ROOT) in resultLists}
+        private fun eligible(p:Policy.Page,k:Kind)=p.pkg==k.pkg && p.window>=0 && !p.context.multiWindow &&
+            !p.context.keyboardVisible && p.nodes.none{it.announcesLoading || it.kind in setOf(Policy.Role.WEB_CONTENT,Policy.Role.DIALOG,Policy.Role.DROPDOWN,Policy.Role.OTHER_FIELD) ||
+                it.id.contains("suggest") || it.id.contains("autocomplete")}
+        @JvmStatic fun requested(raw:String):Kind?=when(raw.trim().lowercase(java.util.Locale.ROOT).removePrefix("ab ").removePrefix("अब ")){
+            "open the artist","open this artist","artist kholo","कलाकार खोलो"->Kind.ARTIST
+            "open the album","open this album","album kholo","एल्बम खोलो"->Kind.ALBUM
+            "open this place","open the place","place kholo","jagah kholo","जगह खोलो"->Kind.PLACE
+            else->null
+        }
+        fun resolve(p:Policy.Page,kind:Kind,query:String):PublicResultStep?{
+            if(!eligible(p,kind) || !Policy.permittedQuery(query) || !Policy.permittedLabel(query))return null
+            val field=p.nodes.filter{it.edit}.singleOrNull()?.takeIf { n -> p.readable(n) && n.enabled &&
+                n.kind==Policy.Role.SEARCH_FIELD && n.value==query } ?: return null
+            fun inside(a:Policy.Box,b:Policy.Box)=b.left>=a.left&&b.top>=a.top&&b.right<=a.right&&b.bottom<=a.bottom&&b.left<b.right&&b.top<b.bottom
+            val list=p.nodes.singleOrNull{isResults(it)}?.takeIf{p.readable(it)&&it.enabled&&inside(p.frame,it.box)&&it.box.top>=field.box.bottom} ?: return null
+            val rows=p.nodes.filter{it.row!=null && it.path.startsWith(list.path+"/")}
+            val matching=rows.mapNotNull{row->
+                val members=p.nodes.filter{it.path==row.path || it.path.startsWith(row.path+"/")}
+                val named=members.any{it.visibleText?.equals(query,true)==true}
+                if(!named)return@mapNotNull null
+                // Multiple rows matching even if another row is clipped, disabled or ad-marked
+                // count as competing matches until the user resolves the ambiguity manually.
+                row to members
+            }.singleOrNull() ?: return null
+            val (row,group)=matching
+            if(rows.count{it.row==row.row && it.column==row.column}!=1 || !inside(list.box,row.box) ||
+                group.any{!p.readable(it) || !it.enabled || it.edit || it.collection!=Policy.CollectionAxis.NONE ||
+                    !inside(row.box,it.box) || it.id.startsWith("ad_") || it.id.startsWith("sponsor") || it.id.startsWith("promoted") ||
+                    it.labels.any{s->s.lowercase(java.util.Locale.ROOT) in setOf("ad","sponsored","advertisement","promoted","प्रायोजित","विज्ञापन")}})return null
+            // Distinguish artist vs album vs place by an explicit type inside that
+            // very result. Unknown and contradictory categories are not inferred.
+            val found=kinds.keys.filter{k -> row.id in setOf(k.noun+"_row",k.noun+"_item",k.noun+"_result") ||
+                group.any{n->n.visibleText?.lowercase(java.util.Locale.ROOT) in kinds.getValue(k)} }
+            if(found.singleOrNull()!=kind)return null
+            val index=p.targets.indices.singleOrNull{i->val t=p.targets[i];val n=p.nodes[t.index]
+                n in group && n.kind==Policy.Role.BUTTON && !n.selected && t.label.equals(query,true) &&
+                    "tap" in t.verbs && p.resolveLabel("tap",t.label)==i && Policy.authorized(p,p,i,"tap","")
+            } ?: return null
+            return PublicResultStep(p,index,kind,query)
+        }
+    }
+}
