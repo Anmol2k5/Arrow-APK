@@ -1,0 +1,5 @@
+# Integration contract
+
+All development/checkpoints local `integration/arrow-overnight-complete`, starting combined 466ee0c + newer cc01d6d. One local merge per reviewed agent checkpoint, no force-push or main edits. No private account data or secrets. User asleep; defer remote publishing and any operation requiring interactive approval. Keep previous global service boundary and policy: native service remains authoritative, fresh reviewed actions, scoped and cancellable, sensitive operations manual; screenshots local by default. 3D capability remains typed and revision-bound; no arbitrary code. Existing fixtures are not evidence of arbitrary third-party app compatibility. QA owns tests/scripts except directly coupled expectation changes coordinated by Agent 1.
+
+Morning artifacts: exact branch SHA, source ZIP, Git bundle/consolidated patch, reports, measured proof, local APK if possible, remaining limitations, physical testing checklist. A single nonforce remote publication to dedicated branch only if approval-free; otherwise preserve pending command.

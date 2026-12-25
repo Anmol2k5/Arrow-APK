@@ -6,7 +6,7 @@ import java.io.File
 
 /**
  * Local opt-in only. Stores a package enrollment, version stamp, timestamps
- * and a maximum of four Q/F/B sequences under Android's private no-backup
+ * and a maximum of four scoped sequences (Q/F/B by default; eight separately enabled public tab tokens and optional chosen nickname) under Android's private no-backup
  * directory. No screenshot, text, element ID or provider credentials.
  * All bridge and service calls run on the main queue.
  */
@@ -66,7 +66,9 @@ internal object LearnedRoutes {
         "com.dd.doordash",
     )
 
-    private data class Enrollment(val stamp:String,val routes:List<VerifiedRoute.Entry>)
+    private data class Enrollment(val stamp:String,val routes:List<VerifiedRoute.Entry>) {
+        val publicTabs get()=stamp.endsWith(":tabs")
+    }
     private val bindings=java.util.WeakHashMap<AgentPlan,String>()
 
     private fun store(c:Context,pkg:String):AtomicFile {
@@ -87,15 +89,15 @@ internal object LearnedRoutes {
         val rows=bytes.decodeToString().lines()
         val prefix=version(c,pkg)
         val stamp=rows.first()
-        if(!stamp.startsWith(prefix) || stamp.removePrefix(prefix).toLongOrNull()==null){
+        if(!stamp.startsWith(prefix) || stamp.removePrefix(prefix).removeSuffix(":tabs").toLongOrNull()==null){
             file.delete()
             return null
         }
-        return Enrollment(stamp,VerifiedRoute.read(rows.drop(1),System.currentTimeMillis()))
+        return Enrollment(stamp,VerifiedRoute.read(rows.drop(1),System.currentTimeMillis(),stamp.endsWith(":tabs")))
     }
 
     private fun write(c:Context,pkg:String,state:Enrollment){
-        val data=(listOf(state.stamp)+state.routes.map{"${it.shape}:${it.created}"}).joinToString("\n")
+        val data=(listOf(state.stamp)+state.routes.map{it.record()}).joinToString("\n")
         val file=store(c,pkg)
         val stream=file.startWrite()
         try{
@@ -109,7 +111,8 @@ internal object LearnedRoutes {
 
     fun settings(c:Context,pkg:String):Map<String,Any> {
         val state=read(c,pkg)
-        return mapOf("enabled" to (state!=null),"routes" to (state?.routes?.map{it.shape} ?: emptyList<String>()))
+        return mapOf("enabled" to (state!=null),"publicTabs" to (state?.publicTabs ?: false),"routes" to (state?.routes?.map{it.shape} ?: emptyList<String>()),
+            "names" to state?.routes.orEmpty().mapNotNull { route->route.name?.let { route.shape to it } }.toMap())
     }
 
     fun change(c:Context,pkg:String,operation:String):Boolean {
@@ -117,6 +120,16 @@ internal object LearnedRoutes {
         when(operation){
             "enable" -> if(read(c,pkg)==null){
                 write(c,pkg,Enrollment(version(c,pkg)+System.nanoTime(),emptyList()))
+            }
+            "enableTabs","forgetTabs" -> {
+                val current=read(c,pkg) ?: return false
+                val enable=operation=="enableTabs"
+                if(current.publicTabs!=enable){
+                    val fresh=version(c,pkg)+System.nanoTime()+(if(enable)":tabs" else "")
+                    // Rotate the enrollment identity: a demonstration started under old consent
+                    // cannot be recorded even if the user disables then re-enables the feature.
+                    write(c,pkg,Enrollment(fresh,current.routes.filter{VerifiedRoute.valid(it.shape,enable)}))
+                }
             }
             "disable" -> {
                 file.delete()
@@ -127,9 +140,16 @@ internal object LearnedRoutes {
                 return apps.none{store(c,it).baseFile.exists()}
             }
             else -> {
-                val shape=operation.removePrefix("delete:")
-                if(operation==shape || !VerifiedRoute.valid(shape))return false
                 val state=read(c,pkg) ?: return false
+                if(operation.startsWith("name:")){
+                    val fields=operation.split(':')
+                    if(fields.size!=3 || !VerifiedRoute.valid(fields[1],state.publicTabs))return false
+                    val renamed=VerifiedRoute.rename(state.routes,fields[1],fields[2].takeUnless(String::isEmpty)) ?: return false
+                    write(c,pkg,state.copy(routes=renamed))
+                    return true
+                }
+                val shape=operation.removePrefix("delete:")
+                if(operation==shape || !VerifiedRoute.valid(shape,state.publicTabs))return false
                 write(c,pkg,state.copy(routes=state.routes.filterNot{it.shape==shape}))
             }
         }
@@ -137,8 +157,9 @@ internal object LearnedRoutes {
     }
 
     fun bind(c:Context,pkg:String,run:AgentPlan){
-        if(pkg !in apps || run.learnedShape()==null)return
+        if(pkg !in apps)return
         val state=runCatching { read(c,pkg) }.getOrNull() ?: return
+        if(run.learnedShape(state.publicTabs)==null)return
         bindings[run]=pkg+"|"+state.stamp
     }
 
@@ -147,8 +168,8 @@ internal object LearnedRoutes {
         return runCatching {
             val state=read(c,pkg) ?: return false
             if(binding!=pkg+"|"+state.stamp)return false
-            val shape=(if(verified)run.consumeVerifiedRoute() else run.learnedShape()) ?: return false
-            val routes=if(verified)VerifiedRoute.remember(state.routes,shape,System.currentTimeMillis())
+            val shape=(if(verified)run.consumeVerifiedRoute(state.publicTabs) else run.learnedShape(state.publicTabs)) ?: return false
+            val routes=if(verified)VerifiedRoute.remember(state.routes,shape,System.currentTimeMillis(),state.publicTabs)
                 else state.routes.filterNot{it.shape==shape}
             write(c,pkg,state.copy(routes=routes))
             true

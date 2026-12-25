@@ -1,13 +1,14 @@
+import {parseEditRecovery,type EditRecovery} from './universalEditRecovery.ts';
 import {parseScene,validateScene,publicSceneText,type UniversalScene} from './universalScene.ts';
 export type CameraBookmark={version:1;projection:'perspective'|'orthographic';view:number[]};
-export type SceneEditorState={selectedId:string|null;step:number;speed:number;playing:boolean;projection:'perspective'|'orthographic'};
+export type SceneEditorState={recovery?:EditRecovery;selectedId:string|null;step:number;speed:number;playing:boolean;projection:'perspective'|'orthographic'};
 export function parseSceneEditor(raw:unknown,scene:UniversalScene):SceneEditorState {
   const v=raw as SceneEditorState;
-  if(!v||Object.keys(v).length!==5||!(v.selectedId===null||scene.nodes.some(n=>n.id===v.selectedId))||
+  if(!v||Object.keys(v).some(k=>!['selectedId','step','speed','playing','projection','recovery'].includes(k))||!(v.selectedId===null||scene.nodes.some(n=>n.id===v.selectedId))||
     !Number.isSafeInteger(v.step)||v.step<0||v.step>=Math.max(1,scene.steps?.length??0)||
     typeof v.speed!=='number'||!Number.isFinite(v.speed)||v.speed<0.25||v.speed>4||typeof v.playing!=='boolean'||
     !['perspective','orthographic'].includes(v.projection))throw Error('Invalid saved editor state.');
-  return {selectedId:v.selectedId,step:v.step,speed:v.speed,playing:v.playing,projection:v.projection};
+  return {selectedId:v.selectedId,step:v.step,speed:v.speed,playing:v.playing,projection:v.projection,...(v.recovery===undefined?{}:{recovery:parseEditRecovery(v.recovery,scene,v.selectedId)})};
 }
 export type SceneProject={id:string;name:string;updated:number;scene:UniversalScene;thumbnail?:string;bookmarks?:CameraBookmark[];editor?:SceneEditorState};
 export function parseCameraBookmark(value:unknown):CameraBookmark {
@@ -30,7 +31,10 @@ const LIMIT=1_700_000;
 export const emptyUniversalShelf=():SceneShelf=>({version:2,projects:[],draft:null});
 export function encodeUniversalShelf(s:SceneShelf):string {
   if(s.draftEditor!==undefined){if(!s.draft)throw Error('Recovery editor has no document.');parseSceneEditor(s.draftEditor,s.draft);}
-  const str=JSON.stringify(s);
+  // Keep ordinary v2 documents readable by old clients. Version 3 is used
+  // only when a recoverable explode/isolate/group session is actually saved.
+  const extended=s.draftEditor?.recovery||s.projects.some(p=>p.editor?.recovery);
+  const str=JSON.stringify(extended?{...s,version:3}:s);
   if(str.length>LIMIT||utf8Size(str)>2_000_000)throw Error('Scene library is full. Export or remove a project first.');
   return str;
 }
@@ -38,11 +42,16 @@ export function parseUniversalShelf(raw:string|null):SceneShelf {
   if(raw===null)return emptyUniversalShelf();
   if(typeof raw!=='string'||raw.length>LIMIT||utf8Size(raw)>2_000_000)throw Error('Saved scene library is invalid.');
   const x=JSON.parse(raw);
-  if(!x||![1,2].includes(x.version)||!Array.isArray(x.projects)||x.projects.length>MAX||
-     Object.keys(x).some(k=>!(x.version===2?['version','projects','draft','draftEditor']:['version','projects','draft']).includes(k)))throw Error('Saved scene library is invalid.');
+  if(!x||![1,2,3].includes(x.version)||!Array.isArray(x.projects)||x.projects.length>MAX||
+     Object.keys(x).some(k=>!(x.version>=2?['version','projects','draft','draftEditor']:['version','projects','draft']).includes(k)))throw Error('Saved scene library is invalid.');
+  // Version is an integrity marker rather than a hint. Do not interpret
+  // unknown extensions on old shelves, or a damaged extensionless v3 as v2.
+  const extended=!!(x.draftEditor&&Object.hasOwn(x.draftEditor,'recovery'))||
+    x.projects.some((p:SceneProject|null)=>p?.editor&&Object.hasOwn(p.editor,'recovery'));
+  if((x.version===3)!==extended)throw Error('Saved scene library version does not match its editor format.');
   const ids=new Set<string>();
   const projects=x.projects.map((p:SceneProject)=>{
-    if(!p||Object.keys(p).some(k=>!['id','name','updated','scene','thumbnail','bookmarks',...(x.version===2?['editor']:[])].includes(k))||
+    if(!p||Object.keys(p).some(k=>!['id','name','updated','scene','thumbnail','bookmarks',...(x.version>=2?['editor']:[])].includes(k))||
        typeof p.id!=='string'||!/^project-[a-z0-9-]{1,80}$/.test(p.id)||ids.has(p.id)||
        !publicSceneText(p.name,80)||!Number.isSafeInteger(p.updated)||p.updated<0)throw Error('Invalid project.');
     ids.add(p.id);

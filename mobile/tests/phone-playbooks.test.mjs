@@ -55,3 +55,29 @@ test('each mapped app can review its own navigation followed by a fresh scroll',
  }
  assert.equal(browseDraft('com.unknown'),null);
 });
+
+import {shortcutName,routeTitle} from '../src/learnedRouteCore.ts';
+test('new public-tab workflows need separate consent and produce only inert re-resolved target labels',()=>{
+ const data={enabled:true,publicTabs:true,routes:['LVQ','PA','ME','TD'],names:{LVQ:'Daily Study'}};
+ assert.equal(learnedState(data).routes.length,4);
+ assert.equal(learnedState({...data,publicTabs:false}),null);
+ assert.equal(learnedState({...data,publicTabs:1}),null);
+ assert.equal(learnedState({...data,routes:['ZZ']}),null);
+ assert.equal(draftRoute(packageName,data,'LVQ',''),null);
+ const steps=draftRoute(packageName,data,'LVQ','planets');
+ assert.deepEqual(steps.map(s=>[s.verb,s.label,s.text]),[['tap','Library',''],['tap','Videos',''],['type','Search','planets']]);
+ assert.equal(routeTitle('BD'),'Scroll back → Open Downloads');
+ assert.equal(draftRoute(packageName,{enabled:true,routes:['FQ']},'LVQ','planets'),null);
+ const review=reviewAgentPlan(app,steps,10,'assist');
+ assert.equal(agentLaunch(review,null,12),null); assert.equal(agentLaunch(review,review,13).mode,'assist');
+ assert.equal(agentLaunch(review,review,14),null);
+});
+test('shortcut names are explicit local vocabulary, not arbitrary text or another route',()=>{
+ const data={enabled:true,routes:['FB','BQ'],names:{FB:'Morning Music'}};
+ assert.equal(shortcutName(' quick REVIEW '),'Quick Review');
+ assert.equal(shortcutName('My contact name'),null);
+ assert.equal(shortcutName('My  Search'),null);
+ assert.deepEqual(learnedState(data).names,data.names);
+ for(const names of [{FB:'secret text'},{FQ:'Daily Routine'},{FB:'Daily Study',BQ:'Daily Study'}])
+  assert.equal(learnedState({...data,names}),null);
+});

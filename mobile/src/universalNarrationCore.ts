@@ -25,6 +25,17 @@ export function narrationSegments(text:string):{start:number;text:string}[]|null
   }
   return parts.length?parts:null;
 }
+/** Only expand a real native UTF-16 range to whole non-space tokens.
+ * Hindi combining marks and surrogate pairs stay intact; a device without
+ * range callbacks simply shows an unhighlighted caption. */
+export function captionTokenRange(text:string,start:number,end:number):[number,number]|null{
+ if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>text.length||!text.slice(start,end).trim())return null;
+ while(start<end&&/\s/u.test(text[start]))start++;
+ while(end>start&&/\s/u.test(text[end-1]))end--;
+ while(start>0&&!/\s/u.test(text[start-1]))start--;
+ while(end<text.length&&!/\s/u.test(text[end]))end++;
+ return [start,end];
+}
 export function createUniversalNarration(getEngine:()=>Narrator|null){
  let generation=0;
  const stop=()=>{++generation;getEngine()?.stop();};

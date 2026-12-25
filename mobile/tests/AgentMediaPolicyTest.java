@@ -50,6 +50,32 @@ public class AgentMediaPolicyTest {
         int[] landscape=AgentMediaPolicy.fitPreview(640,480,500,320,270,90);
         assert portrait[0]==320 && portrait[1]==426;
         assert landscape[0]==426 && landscape[1]==320;
+        AgentMediaPolicy.ReviewedDecision decision=new AgentMediaPolicy.ReviewedDecision(2,9,100,500);
+        assert decision.claim(2,9,110,true) && !decision.claim(2,9,111,true);
+        // No stale Save or Share callback can revive the previous approval.
+        for(int reason=0;reason<5;reason++){
+            decision=new AgentMediaPolicy.ReviewedDecision(2,9,100,500);
+            int revision=reason==0?3:2;
+            long stop=reason==1?10:9;
+            long clock=reason==2?500:reason==3?99:110;
+            assert !decision.claim(revision,stop,clock,reason!=4);
+            assert !decision.claim(2,9,200,true);
+        }
+        decision=new AgentMediaPolicy.ReviewedDecision(2,9,100,500);
+        decision.cancel();
+        assert !decision.claim(2,9,110,true);
+        // The native dialog review and final pending-row publication use
+        // different one-use tickets: Stop between the two disarms publication.
+        AgentMediaPolicy.ReviewedDecision prompt=new AgentMediaPolicy.ReviewedDecision(4,19,200,600);
+        assert prompt.claim(4,19,201,true);
+        AgentMediaPolicy.PublicationDecision publish=new AgentMediaPolicy.PublicationDecision(4,19,201,600);
+        assert publish.settle(5,20,250,true)==AgentMediaPolicy.PublicationDecision.Outcome.DISCARD_PENDING;
+        assert publish.settle(4,19,251,true)==AgentMediaPolicy.PublicationDecision.Outcome.ALREADY_SETTLED;
+        publish=new AgentMediaPolicy.PublicationDecision(4,19,201,600);
+        assert publish.settle(4,19,250,true)==AgentMediaPolicy.PublicationDecision.Outcome.PUBLISH;
+        // A duplicate or stale callback after successful publication cannot
+        // discard that row or reinterpret its prior successful operation.
+        assert publish.settle(5,20,251,false)==AgentMediaPolicy.PublicationDecision.Outcome.ALREADY_SETTLED;
         byte[] copy = new byte[32771];
         for(int i=0;i<copy.length;i++) copy[i]=(byte)i;
         assert AgentMediaPolicy.matchesCopy(new ByteArrayInputStream(copy),copy);

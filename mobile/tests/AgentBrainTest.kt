@@ -21,8 +21,12 @@ private class Rig : B.Device, B.Model {
     var cancelled = 0
     var label = "Search"
     var noOptionsAfterFirst = false
+    var beforeObserve:(()->Unit)?=null
+    var whileChoosing:(()->Unit)?=null
+    var whileExecuting:(()->Unit)?=null
     var toolbar = listOf(B.Tool.OPEN, B.Tool.SEARCH, B.Tool.TAP, B.Tool.PLAY, B.Tool.PAUSE)
     override fun observe(session: String, goal: String): B.Frame {
+        beforeObserve?.invoke()
         if (stopAt == "observe") brain.cancel()
         observeCount++
         return B.Frame(if (stale) "old" else "private-frame-$observeCount", "YouTube",
@@ -32,6 +36,7 @@ private class Rig : B.Device, B.Model {
     }
     override fun choose(prompt: String): String {
         prompts += prompt
+        whileChoosing?.invoke()
         if (stopAt == "model") brain.cancel()
         if (stopAt == "revoke") enabled = false
         if (stopAt == "expire") time += 91_000
@@ -39,6 +44,7 @@ private class Rig : B.Device, B.Model {
     }
     override fun execute(request: B.Request): B.Receipt {
         actions += request
+        whileExecuting?.invoke()
         if (stopAt == "execute") brain.cancel()
         return B.Receipt(if (wrong) request.copy(action="unrelated") else request,
             outcomes.removeFirstOrNull() ?: B.Outcome.VERIFIED)
@@ -90,7 +96,37 @@ private class SearchFixture : B.Device, B.Model {
     override fun cancel() {}
 }
 
+private fun checkReplacementRaces() {
+    val r=Rig()
+    check(!r.brain.mayReplace() && !r.brain.cancelWhileChoosing())
+    val entered=java.util.concurrent.CountDownLatch(1)
+    val released=java.util.concurrent.CountDownLatch(1)
+    r.beforeObserve={check(!r.brain.cancelWhileChoosing())}
+    r.whileChoosing={entered.countDown();check(released.await(4,java.util.concurrent.TimeUnit.SECONDS))}
+    val result=java.util.concurrent.FutureTask { r.turn("Find Library",1) }
+    val worker=Thread(result).apply { isDaemon=true; start() }
+    try {
+        check(entered.await(3,java.util.concurrent.TimeUnit.SECONDS))
+        check(r.brain.mayReplace() && r.brain.cancelWhileChoosing())
+        check(!r.brain.cancelWhileChoosing())
+        r.brain.cancel()  // emergency Stop cannot double-run either cancellation
+    } finally { released.countDown() }
+    check(result.get(3,java.util.concurrent.TimeUnit.SECONDS)==B.Result.CANCELLED)
+    worker.join(900)
+    check(r.actions.isEmpty() && r.cancelled==2 && !r.brain.active())
+    val active=Rig()
+    active.whileExecuting={ check(!active.brain.cancelWhileChoosing()) }
+    active.whileChoosing={ if(active.prompts.size>1)check(!active.brain.cancelWhileChoosing()) }
+    check(active.turn("Find Videos",1,-1)==B.Result.COMPLETE && active.actions.size==1)
+    val stale=Rig()
+    stale.outcomes.add(B.Outcome.STALE_OBSERVATION)
+    stale.whileChoosing={if(stale.prompts.size>1)check(!stale.brain.cancelWhileChoosing())}
+    check(stale.turn("Find Videos",1,0)==B.Result.CLARIFY)
+    check(stale.brain.lastRetry==B.Retry(1,B.Outcome.STALE_OBSERVATION))
+    check(active.brain.lastRetry==null)
+}
 fun main() {
+    checkReplacementRaces()
     val fixture = SearchFixture()
     check(B(fixture, fixture).turn("Open Ronnie Gaming channel in Video app")==B.Result.COMPLETE)
     check(fixture.trail==listOf("launch","find","channel"))

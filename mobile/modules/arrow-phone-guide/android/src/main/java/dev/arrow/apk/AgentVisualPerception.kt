@@ -103,15 +103,16 @@ internal object AgentVisualPerception {
             val w=b.right-b.left;val h=b.bottom-b.top
             if(w !in 10..256||h !in 10..256||x<0||y<0||x+w>bmp.width||y+h>bmp.height)return null
             val pixels=IntArray(w*h)
-            val glyph=try{bmp.getPixels(pixels,0,w,x,y,w,h);IconPerception.classify(pixels,w,h).glyph}
+            val classification=try{bmp.getPixels(pixels,0,w,x,y,w,h);IconPerception.classify(pixels,w,h)}
                 finally{pixels.fill(0)}
-            if(glyph!=want)continue
+            if(classification.glyph!=want)continue
             if(match!=null)return AgentVisualHint.Evidence("Several icons match. No mark shown.",null,0,0)
             val row=arrayOf("upper","middle","lower")[(y*2+h)*3/(2*bmp.height)]
             val col=arrayOf("left","center","right")[(x*2+w)*3/(2*bmp.width)]
             match=AgentVisualHint.Evidence(
                 "Possible "+want.name.lowercase(Locale.ROOT).replace('_',' ')+" icon in the "+row+" "+col+" of this window. Check manually; no tap was sent.",
-                AgentVisualHint.Bounds(x,y,x+w,y+h),bmp.width,bmp.height)
+                AgentVisualHint.Bounds(x,y,x+w,y+h),bmp.width,bmp.height,
+                AgentVisualHint.Basis.SHAPE,classification.similarity)
         }
         return match
     }

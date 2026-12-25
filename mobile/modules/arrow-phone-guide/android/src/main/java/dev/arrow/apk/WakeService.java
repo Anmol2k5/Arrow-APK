@@ -14,6 +14,16 @@ public final class WakeService extends Service {
  private volatile WakeHandoff.Window window;private WakeAcoustic.Model model;private int sensitivity,lastStart;
  private WakeBuddy buddy;
  private boolean wakePaused,restoreFollowUp;
+ private final WakeHandoff.InputHold inputHold=new WakeHandoff.InputHold();
+ void holdAutomaticInput(){inputHold.interrupt();}
+ boolean canContinueListening(){return inputHold.automatic(!wakePaused);}
+ // Do not compete for a microphone during a call or communication session. Do not
+ // inspect other apps' recording configurations, packages or audio streams.
+ boolean ordinaryAudio(){
+   try{android.media.AudioManager am=getSystemService(android.media.AudioManager.class);
+     return am!=null && am.getMode()==android.media.AudioManager.MODE_NORMAL;
+   }catch(RuntimeException unavailable){return false;}
+ }
  private static ComponentName pendingProvider;
  private ComponentName speechProvider;
  static boolean usingSystemSpeech(){return buddyActive()&&live.speechProvider!=null;}
@@ -29,11 +39,12 @@ public final class WakeService extends Service {
  }
  private void returnToIdle(){
    if(window==null||buddy==null||locked(this)||!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
-   if(window.handsFree&&!wakePaused){
+   if(window.handsFree&&!ordinaryAudio())holdAutomaticInput();
+   if(window.handsFree&&canContinueListening()){
      status="starting";
      beginListening();
    }else{
-     status="ready";
+     status=inputHold.held()?"mic_idle":"ready";
      if(island!=null)island.update(ArrowIslandSessions.Phase.PAUSED);
      String caption=lastMessage.isEmpty()?"Tap to talk":lastMessage+" · Tap to talk";
      buddy.idle(caption);
@@ -60,6 +71,8 @@ public final class WakeService extends Service {
  }
  void resumeBuddyControls(){
    if(live!=this||buddy==null||!"controls".equals(status)||locked(this)||!allowed(this))return;
+   if(!ordinaryAudio()){holdAutomaticInput();exitBuddyControls(false,false);return;}
+   inputHold.resumeFromControls();
    if(wakePaused)buddy.setFollowUp(restoreFollowUp);
    wakePaused=false;
    exitBuddyControls(!window.handsFree,false);
@@ -100,7 +113,7 @@ public final class WakeService extends Service {
      returnToIdle();
    });
  }
- static boolean handsFreeEnabled(){return buddyActive() && live.window.handsFree&&!live.wakePaused;}
+ static boolean handsFreeEnabled(){return buddyActive() && live.window.handsFree&&live.canContinueListening();}
  static void stopBuddyAndTasks(Context context){
    // User-facing Stop revokes all native assistant leases and notifies JS task owners.
    ArrowIslandSessions.stopAll();
@@ -287,6 +300,15 @@ public final class WakeService extends Service {
        long now=SystemClock.elapsedRealtime();if(now-lastCheck>=250){lastCheck=now;
          if(!allowed(this)||(window.buddy&&!ArrowShortcutOverlayService.allowed(this)))throw new SecurityException();
          boolean silent=r.silenced();
+         if(window.buddy&&(silent||!ordinaryAudio())){
+           // AudioRecord belongs to Arrow. A system-silenced capture is not silence
+           // from the user. Drop it rather than wait indefinitely or re-arm in Camera.
+           main.post(()->{
+             if(epoch!=generation||live!=this||buddy==null)return;
+             holdAutomaticInput();lastMessage="Microphone interrupted";returnToIdle();
+           });
+           return;
+         }
          if(!silent){final int bands=(int)Math.max(0,Math.min(4,Math.round(Math.log10(1+WakeAcoustic.rms(block,0,block.length)/85.)*2.4)));main.post(()->{if(epoch==generation&&island!=null)island.meter(bands);});}
          if(silent!=interrupted){interrupted=silent;segments.reset();postState(epoch,silent?"interrupted":"listening");}
        }

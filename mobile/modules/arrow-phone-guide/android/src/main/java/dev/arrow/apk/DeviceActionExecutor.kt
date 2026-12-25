@@ -114,12 +114,14 @@ internal object DeviceActionExecutor {
         fun outcome(status:DeviceStatus,reason:String,executed:Boolean=false)=DeviceActionResult(
             request.sessionId,request.actionId,status,executed=executed,beforeObservationId=before.id,reason=reason)
         if(!stillValid())return outcome(DeviceStatus.CANCELLED,"Native review is no longer active")
-        if(request.schemaVersion!=DEVICE_ENGINE_VERSION || request.type !in setOf(DeviceActionType.BACK,DeviceActionType.DISMISS_KEYBOARD) ||
+        if(request.schemaVersion!=DEVICE_ENGINE_VERSION || request.sessionId.isBlank() || request.actionId.isBlank() ||
+            before.id.isBlank() || before.fingerprint.isBlank() || !before.bounds.valid || before.windowId<0 ||
+            request.type !in setOf(DeviceActionType.BACK,DeviceActionType.DISMISS_KEYBOARD) ||
             request.targetElementId!=null || request.arguments.isNotEmpty() || request.observationId!=before.id ||
             request.targetPackage!=before.packageName || request.timeoutMs !in 1L..30_000L ||
             !AgentScreenPolicy.allowedPackage(before.packageName) || before.protected || before.multiWindow)
             return outcome(DeviceStatus.BLOCKED,"Not a scoped Back request")
-        if(fresh==null || fresh.id==before.id || fresh.packageName!=before.packageName || fresh.windowId!=before.windowId ||
+        if(fresh==null || fresh.id.isBlank() || fresh.id==before.id || fresh.packageName!=before.packageName || fresh.windowId!=before.windowId ||
             fresh.fingerprint!=before.fingerprint || fresh.bounds!=before.bounds || fresh.rotation!=before.rotation ||
             fresh.protected || fresh.multiWindow || now-before.createdAtMs !in 0L until MAX_REVIEW_AGE_MS ||
             now-fresh.createdAtMs !in 0L..750L || fresh.createdAtMs<before.createdAtMs)
@@ -133,6 +135,14 @@ internal object DeviceActionExecutor {
         }catch(_:RuntimeException){outcome(DeviceStatus.FAILED,"Back outcome unknown; do not retry")}
     }
 
+    internal fun currentBackWindow(type:DeviceActionType,before:DeviceObservation,window:Int?,
+                                   context:AgentScreenPolicy.WindowContext?):Boolean =
+        type in setOf(DeviceActionType.BACK,DeviceActionType.DISMISS_KEYBOARD) && context!=null &&
+        !context.multiWindow && window==before.windowId && context.rotation==before.rotation &&
+        context.screenWidth==before.widthPx && context.screenHeight==before.heightPx &&
+        context.keyboardVisible==before.keyboardVisible &&
+        (type!=DeviceActionType.DISMISS_KEYBOARD || context.keyboardVisible)
+
     fun execute(service: AccessibilityService, request: DeviceActionRequest, before: DeviceObservation,
                 stillValid: () -> Boolean): DeviceActionResult {
         if (Build.VERSION.SDK_INT < 33)
@@ -142,8 +152,12 @@ internal object DeviceActionExecutor {
         if(type==DeviceActionType.BACK || type==DeviceActionType.DISMISS_KEYBOARD){
             val fresh=DeviceScreenObservation.observe(service,request.targetPackage,stillValid,detailed=before.id.startsWith("n-"))
             return checkedBack(request,before,fresh,SystemClock.elapsedRealtime(),stillValid){
+                // The IME can disappear while the tree is being re-resolved. Back in
+                // that case may navigate away instead of hiding the keyboard. Recheck
+                // display/window/IME metadata immediately before the single dispatch.
+                val context=AgentScreen.windowContext(service,request.targetPackage)
                 val root=AgentScreen.focused(service,request.targetPackage)
-                if(root?.windowId!=before.windowId || !stillValid())false
+                if(!currentBackWindow(type,before,root?.windowId,context) || !stillValid())false
                 else service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
             }
         }

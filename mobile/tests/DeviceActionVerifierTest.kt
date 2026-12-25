@@ -22,6 +22,27 @@ fun main() {
     fun expect(r:DeviceActionResult, status:S, executed:Boolean=true) {
         check(r.status==status && r.executed==executed && r.verified==(status==S.VERIFIED) && !r.retryable) {"Expected $status/$executed; got $r"};tests++
     }
+    val nav=base.copy(expected=DeviceExpected(revealedNavigationGoal="Videos"))
+    val menu=elem(label="मेन्यू").copy(resourceId="menu")
+    val opened=elem("1","वीडियो").copy(resourceId="videos")
+    val landing=obs("b",90,"M",menu)
+    val videos=obs("n",190,"V",opened)
+    val receipt=verify(nav,landing,videos);expect(receipt,S.VERIFIED)
+    check("unique_public_navigation_control_appeared" in receipt.evidence)
+    for (distractor in listOf(opened.copy(clickable=false),opened.copy(enabled=false),opened.copy(checked=true),
+        opened.copy(label="Hindi वीडियो suggestions"),opened.copy(actions=emptySet()),opened.copy(sensitive=true)))
+        expect(verify(nav,landing,obs("n",190,"V",distractor)),S.EXECUTED_UNVERIFIED)
+    expect(verify(nav,landing,obs("n",190,"V",opened,opened.copy(id="2",label="Videos"))),S.EXECUTED_UNVERIFIED)
+    expect(verify(nav,landing,obs("n",190,"V",opened,window=2)),S.EXECUTED_UNVERIFIED)
+    expect(verify(nav,obs("b",90,"M",menu,opened.copy(label="Videos")),videos),S.EXECUTED_UNVERIFIED)
+    expect(verify(nav,obs("b",90,"M",menu,menu.copy(id="2",label="Menu")),videos),S.EXECUTED_UNVERIFIED)
+    expect(verify(nav,obs("b",90,"M",menu.copy(label="Delete")),videos),S.EXECUTED_UNVERIFIED)
+    expect(verify(nav.copy(expected=DeviceExpected(revealedNavigationGoal="Payments")),landing,videos),S.EXECUTED_UNVERIFIED)
+    expect(verify(nav.copy(type=A.LONG_PRESS),landing,videos),S.EXECUTED_UNVERIFIED)
+    val held=DeviceActionVerifier.Poll(nav,landing,true,100,{false})
+    check(held.sample(videos,200)==null)
+    val settledNav=held.sample(obs("n2",490,"V",opened),500);expect(checkNotNull(settledNav),S.VERIFIED)
+    check("confirmed_on_second_sample" in settledNav.evidence)
     expect(verify(b=toggleOld),S.VERIFIED)
     expect(verify(b=toggleOld,n=obs("n",190,"B",button.copy(label="Recycled row",checked=true))),S.EXECUTED_UNVERIFIED)
     expect(verify(b=toggleOld,n=obs("n",190,"B",button.copy(bounds=box.copy(top=10),checked=true))),S.EXECUTED_UNVERIFIED)
@@ -121,6 +142,40 @@ fun main() {
     }
     expect(verify(base.copy(type=A.SCROLL_FORWARD),scrollOld,obs("n",190,"B",list,move(r1,0,-20),move(r2,0,-20).copy(label="Other"))),S.EXECUTED_UNVERIFIED)
     expect(verify(base.copy(type=A.SCROLL_FORWARD),scrollOld,obs("n",190,"B",list,move(r1,0,-20),move(r2,0,-20).copy(parentId=null))),S.EXECUTED_UNVERIFIED)
+    // Unlabelled native row containers, with differently labelled descendants.
+    val wrapper=elem("3","","other",DeviceBounds(0,100,250,160)).copy(clickable=false,
+        className="android.widget.LinearLayout",resourceId="result_item",parentId="0",childIds=listOf("1"))
+    val w2=wrapper.copy(id="4",bounds=DeviceBounds(0,160,250,220),childIds=listOf("2"))
+    val n1=r1.copy(parentId="3"); val n2=r2.copy(parentId="4")
+    val wrapped=list.copy(childIds=listOf("3","4"))
+    val wrappedOld=obs("b",90,"A",wrapped,wrapper,w2,n1,n2)
+    val wrappedAfter=obs("n",190,"B",wrapped,move(wrapper,0,-20),move(w2,0,-20),move(n1,0,-20),move(n2,0,-20))
+    val down=base.copy(type=A.SCROLL_FORWARD)
+    expect(verify(down,wrappedOld,wrappedAfter),S.VERIFIED)
+    // Row reuse with only title animation, nested carousel, or two texts inside a single
+    // independently moving row do not prove that the containing list scrolled.
+    expect(verify(down,wrappedOld,obs("n",190,"B",wrapped,wrapper,w2,move(n1,0,-20),move(n2,0,-20))),S.EXECUTED_UNVERIFIED)
+    val nested=wrapper.copy(scrollable=true)
+    expect(verify(down,obs("b",90,"A",wrapped,nested,w2,n1,n2),wrappedAfter),S.EXECUTED_UNVERIFIED)
+    val alone=wrapped.copy(childIds=listOf("3"));val tall=wrapper.copy(bounds=DeviceBounds(0,100,250,220),childIds=listOf("1","2"))
+    val also=n2.copy(parentId="3")
+    expect(verify(down,obs("b",90,"A",alone,tall,n1,also),
+        obs("n",190,"B",alone,move(tall,0,-20),move(n1,0,-20),move(also,0,-20))),S.EXECUTED_UNVERIFIED)
+    val ime=base.copy(type=A.DISMISS_KEYBOARD,targetElementId=null,expected=DeviceExpected(keyboardVisible=false))
+    val shown=fOld.copy(keyboardVisible=true)
+    check(DeviceActionVerifier.recoverableKeyboard(shown))
+    for(page in listOf(shown.copy(protected=true),shown.copy(multiWindow=true),shown.copy(packageName="com.android.settings"),
+        obs("b",90,"A",field,field.copy(id="1"),keyboard=true),obs("b",90,"A",field.copy(focused=false),keyboard=true),
+        obs("b",90,"A",field.copy(resourceId=""),keyboard=true),obs("b",90,"A",field.copy(sensitive=true),keyboard=true)))
+        check(!DeviceActionVerifier.recoverableKeyboard(page))
+    expect(verify(ime,shown,fNew),S.VERIFIED)
+    expect(verify(ime,shown,fNew.copy(rotation=1)),S.EXECUTED_UNVERIFIED)
+    expect(verify(ime,shown,obs("n",190,"B",button)),S.EXECUTED_UNVERIFIED)
+    expect(verify(ime,shown,obs("n",190,"B",field.copy(resourceId="different"))),S.EXECUTED_UNVERIFIED)
+    var stoppedIme=false
+    val imePoll=DeviceActionVerifier.Poll(ime,shown,true,100,{stoppedIme})
+    check(imePoll.sample(fNew,200)==null);stoppedIme=true
+    expect(imePoll.sample(obs("n2",490,"B",field),500)!!,S.CANCELLED)
     fun poll()=DeviceActionVerifier.Poll(base,toggleOld,true,100,{false})
     val stable=poll();check(stable.sample(after,200)==null);check(stable.sample(obs("s1",250,"B",button.copy(checked=true)),251)==null)
     val won=stable.sample(obs("s2",489,"B",button.copy(checked=true)),490)!!;expect(won,S.VERIFIED);check(stable.sample(null,999)==won)

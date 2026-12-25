@@ -111,6 +111,10 @@ if ! timeout 240 "${ad[@]}" shell am instrument -w -e profile "$profile" -e univ
    ! grep -q 'INSTRUMENTATION_CODE: -1' "$work/renderer-result.txt"; then
   summary="$(arrow_avd_u3d_failure_summary "$work/renderer-result.txt" render)"
   echo "::error::Universal 3D instrumentation failed: $summary" >&2; failed=1
+  # Preserve bounded *synthetic* app-owned frames on failure for diagnosis, in a
+  # distinct directory. The gate above stays failed; no pass manifest is created.
+  python3 scripts/ci/save-render-evidence.py --failed-diagnostics "$work/renderer-result.txt" "$report" "$profile" ||
+    echo 'Partial synthetic diagnostic frames unavailable or invalid.' >&2
 else
   if ! python3 scripts/ci/save-render-evidence.py "$work/renderer-result.txt" "$report" "$profile" "$gpu_mode"; then
     echo '::error::Synthetic render evidence missing or invalid' >&2; failed=1

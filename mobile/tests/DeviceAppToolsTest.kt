@@ -51,5 +51,11 @@ fun main(){
     check(DeviceAppMatch.number("(202) 555-0100")=="2025550100")
     for (s in listOf("112","911","*123#", "+91;5551234567","123,5555555","555:5555","01234567890123456","123\u202E4567"," tel:1234567"))
         check(DeviceAppMatch.number(s)==null) { "unsafe number accepted" }
+    val uri=java.net.URI(checkNotNull(DeviceAppMatch.routeUrl("Museum & Park","India Gate")))
+    check(uri.scheme=="https" && uri.host=="www.google.com" && uri.path=="/maps/dir/" && uri.fragment==null)
+    check(uri.rawQuery=="api=1&origin=Museum+%26+Park&destination=India+Gate")
+    check(DeviceAppMatch.routeUrl("दिल्ली","आगरा")!=null)
+    for(origin in listOf("home","my location","current location","my house","meri location","where I am","India Gate","India Gate&dir_action=navigate","https://example.com","12.3,45.6"))
+        check(DeviceAppMatch.routeUrl(origin,"India Gate")==null)
     println("PASS DeviceAppTools real matcher: duplicate labels, exact/package matches, multilingual matching, Unicode, target disambiguation and restricted dial forms")
 }

@@ -22,7 +22,8 @@ import java.util.Locale
 import java.util.UUID
 
 internal data class DeviceAppReview(
-    val packageName: String, val component: String, val title: String, val preview: String
+    val packageName: String, val component: String, val title: String, val preview: String,
+    val uid:Int, val lastUpdated:Long
 )
 internal object DeviceAppMatch {
     private val banned = Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]")
@@ -43,6 +44,18 @@ internal object DeviceAppMatch {
     // and always show the exact proposed text locally before handoff.
     fun draft(s: String): Boolean = plain(s,500) && !AgentScreenPolicy.sensitive(s) &&
         !Regex("""(?i)\b(?:bearer\s+\S+|sk-[a-z0-9_-]+|gh[pousr]_[a-z0-9]+)|(?:\p{Nd}[ -]?){4,}|[a-z0-9_-]{40,}""").containsMatchIn(s)
+    /** Google Maps documented directions form (not the navigate action). Both endpoints
+     * are explicit user-entered place names. They cannot establish the user's current location.
+     * https://developers.google.com/maps/documentation/urls/get-started#directions-action */
+    fun routeUrl(origin:String,destination:String):String? {
+        fun place(s:String)=s.length in 2..70 && AgentScreenPolicy.permittedQuery(s) &&
+            Regex("""[\p{L}\p{M}][\p{L}\p{M} ,'&()-]*""").matches(s) &&
+            !Regex("""(?i)(?:^| )(?:home|work|here|ghar|yahan|mera ghar|my location|my house|my office|current location|current position|where i am|meri location|to|मेरी लोकेशन|मेरी जगह|घर|यहाँ|यहां)(?: |$)""").containsMatchIn(s)
+        if(!place(origin) || !place(destination) || key(origin)==key(destination))return null
+        fun enc(s:String)=java.net.URLEncoder.encode(s,"UTF-8")
+        return ("https://www.google.com/maps/dir/?api=1&origin="+enc(origin)+"&destination="+enc(destination))
+            .takeIf{it.length<=2048}
+    }
     fun number(s: String): String? {
         if (!plain(s, 32) || !Regex("""(?:[+]?[0-9]|\([0-9])[0-9 ()-]*""").matches(s)) return null
         return s.filterNot { it == ' ' || it == '(' || it == ')' || it == '-' }
@@ -150,7 +163,7 @@ internal class DeviceAppTools(
             DeviceActionType.PREPARE_DIAL -> setOf("number","contactId")
             DeviceActionType.PREPARE_SMS -> setOf("number","contactId","text")
             DeviceActionType.PREPARE_SHARE -> setOf("text")
-            DeviceActionType.OPEN_MAPS -> setOf("query")
+            DeviceActionType.OPEN_MAPS -> if("origin" in a || "destination" in a)setOf("origin","destination") else setOf("query")
             DeviceActionType.OPEN_CAMERA -> emptySet()
             DeviceActionType.OPEN_SETTINGS -> setOf("page")
             else -> return null
@@ -186,9 +199,18 @@ internal class DeviceAppTools(
             }
             DeviceActionType.OPEN_MAPS -> {
                 if (!isOrdinary(pkg)) return null
-                val q = a["query"]?.takeIf { AgentScreenPolicy.permittedQuery(it) } ?: return null
-                i = Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="+Uri.encode(q)))
-                title = "Search in maps"; preview = "Place: $q\nReview the map results. Navigation will not start."
+                if("origin" in a || "destination" in a) {
+                    if(a.keys!=setOf("origin","destination") || pkg!="com.google.android.apps.maps" || !systemApp(pkg))return null
+                    val origin=a.getValue("origin"); val dest=a.getValue("destination")
+                    val route=DeviceAppMatch.routeUrl(origin,dest) ?: return null
+                    i=Intent(Intent.ACTION_VIEW,Uri.parse(route)).setPackage(pkg)
+                    title="Show route in Google Maps"
+                    preview="From: $origin\nTo: $dest\nGoogle Maps may send these places to Google. Arrow requests a route preview only. Start navigation yourself."
+                } else {
+                    val q = a["query"]?.takeIf { AgentScreenPolicy.permittedQuery(it) } ?: return null
+                    i = Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="+Uri.encode(q)))
+                    title = "Search in maps"; preview = "Place: $q\nReview the map results. Navigation will not start."
+                }
             }
             DeviceActionType.OPEN_CAMERA -> {
                 if (!isOrdinary(pkg)) return null
@@ -210,7 +232,10 @@ internal class DeviceAppTools(
         }
         val choices = componentIntent(i,pkg,a["component"])
         val comp = choices.singleOrNull() ?: return null
-        val review = DeviceAppReview(pkg,comp.flattenToString(),title,preview)
+        // Never use a reviewed package/component string across an app replacement or update.
+        val install=pm.getPackageInfo(pkg,0)
+        val uid=install.applicationInfo?.uid ?: return null
+        val review = DeviceAppReview(pkg,comp.flattenToString(),title,preview,uid,install.lastUpdateTime)
         i.component = comp
         if (r.type == DeviceActionType.PREPARE_SHARE) i = Intent.createChooser(i,"Share with selected application")
         return Candidate(review,i)

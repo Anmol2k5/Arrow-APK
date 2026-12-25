@@ -29,6 +29,15 @@ class EvidenceTests(unittest.TestCase):
     def test_reject_duplicate_image(self):
         with self.assertRaises(ValueError):
             mod.evidence(report()+"\n"+report())
+    def test_failed_run_preserves_only_valid_known_fixture_fields(self):
+        packet=report()+'\nINSTRUMENTATION_RESULT: arrow_private_screenshot_png=UNTRUSTED'
+        self.assertEqual(set(mod.failed_fixture_images(packet,'overlay')), {'synthetic'})
+        self.assertEqual(mod.failed_fixture_images(packet.replace('arrow_synthetic_png','arrow_showcase_png'),'base'),{})
+        with self.assertRaises(ValueError):mod.failed_fixture_images(report()+'\n'+report(),'overlay')
+        with self.assertRaises(ValueError):mod.failed_fixture_images(report(width=64),'base')
+        with self.assertRaises(ValueError):mod.failed_fixture_images(packet,'arbitrary-path')
+        self.assertFalse(mod.failed_fixture_images('INSTRUMENTATION_CODE: 0','overlay'))
+
     def test_reject_bad_time(self):
         with self.assertRaises(ValueError):
             mod.evidence(report().replace("ms=101","ms=9999999"))

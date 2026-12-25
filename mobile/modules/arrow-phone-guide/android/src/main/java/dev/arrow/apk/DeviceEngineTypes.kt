@@ -32,9 +32,33 @@ internal data class DeviceObservation(
     val keyboardVisible:Boolean=false,val multiWindow:Boolean=false,val protected:Boolean=false,
     val summary:String=""
 )
+/** Fixed public semantics shared by navigation choice and its independent postcondition.
+ * Unknown or decorative text is not a target. Keep this in the native engine, not a provider prompt. */
+internal object DevicePublicNavigation {
+    val words:Map<String,List<String>> = linkedMapOf(
+        "Search" to listOf("search","search field","search box","search bar","search button","सर्च","खोज","खोजें"),
+        "Library" to listOf("library","लाइब्रेरी"), "Videos" to listOf("videos","वीडियो"),
+        "Albums" to listOf("albums","एल्बम"), "Downloads" to listOf("downloads","डाउनलोड"),
+        "Photos" to listOf("photos","फ़ोटो","फोटो"), "Music" to listOf("music","संगीत"),
+        "Explore" to listOf("explore","एक्सप्लोर"), "Trending" to listOf("trending","ट्रेंडिंग"))
+    fun goal(label:String) = words.entries.singleOrNull { label.lowercase(java.util.Locale.ROOT) in it.value }?.key
+    val intermediate = setOf("Menu","Open menu","More options","Browse","Browse books","Explore","Library","Gallery")
+    fun meaning(label:String) = when(label) {
+        "मेन्यू","Open menu" -> "Menu"
+        else -> goal(label) ?: label
+    }
+    fun eligible(element:DeviceElement,requested:String):Boolean {
+        if(!element.enabled || !element.visible || element.sensitive || element.source!="accessibility" ||
+            !element.bounds.valid || element.checked!=null || element.scrollable || goal(element.label)!=requested)return false
+        return (requested=="Search" && element.editable && element.role=="search_field") ||
+            (!element.editable && element.clickable && "TAP" in element.actions)
+    }
+}
 internal data class DeviceExpected(val packageName:String?=null,val elementLabel:String?=null,
     val elementGone:String?=null,val selectedElement:String?=null,val screenChanged:Boolean=false,
-    val keyboardVisible:Boolean?=null,val textEquals:String?=null)
+    val keyboardVisible:Boolean?=null,val textEquals:String?=null,
+    // Internal native resolver only. Not a model-supplied label, regex, coordinate or intent.
+    val revealedNavigationGoal:String?=null)
 internal data class DeviceActionRequest(val schemaVersion:Int=DEVICE_ENGINE_VERSION,val sessionId:String,
     val actionId:String,val observationId:String?,val targetPackage:String,val type:DeviceActionType,
     val targetElementId:String?=null,val arguments:Map<String,String> = emptyMap(),

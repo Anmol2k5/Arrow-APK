@@ -13,10 +13,19 @@ final class WakeHandoff {
     }
   }
   static boolean canTap(String status,boolean visible,boolean unlocked,boolean granted){
-    return ("ready".equals(status)||"listening".equals(status))&&visible&&unlocked&&granted;
+    return ("ready".equals(status)||"mic_idle".equals(status)||"listening".equals(status))&&visible&&unlocked&&granted;
   }
   static boolean providerAllowed(boolean explicitTap,boolean handsFree,boolean followUp,boolean granted){
     return granted&&explicitTap&&!handsFree&&!followUp;
+  }
+  /** One visible service instance only. Ending a call, unlocking the phone, resuming an
+   * Activity, or receiving a stale callback must never re-arm automatic microphone input. */
+  static final class InputHold {
+    private boolean held;
+    void interrupt(){held=true;}
+    void resumeFromControls(){held=false;}
+    boolean held(){return held;}
+    boolean automatic(boolean requested){return requested&&!held;}
   }
   static final class Window {
     private final long start;

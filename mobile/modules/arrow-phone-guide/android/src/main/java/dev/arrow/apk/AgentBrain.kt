@@ -16,7 +16,9 @@ internal class AgentBrain(
     enum class Tool { OPEN, TAP, SEARCH, SUBMIT, FORWARD, BACKWARD, BACK, PLAY, PAUSE }
     // key stays local. description must be a short public label approved for this provider.
     data class Option(val key: String, val tool: Tool, val description: String)
-    data class Frame(val id: String, val app: String, val fingerprint: String, val options: List<Option>, val destinationObserved: Boolean = false)
+    data class Frame(val id: String, val app: String, val fingerprint: String, val options: List<Option>, val destinationObserved: Boolean = false,
+        // Optional deterministic proposal from the native resolver, never exposed to the model.
+        val exactGoalKey: String? = null)
     data class Request(val session: String, val action: String, val observation: String, val key: String)
     enum class Outcome { VERIFIED, NO_CHANGE, STALE_OBSERVATION, TARGET_NOT_FOUND,
         CONFIRMATION_REQUIRED, BLOCKED, CANCELLED, EXECUTED_UNVERIFIED, FAILED }
@@ -44,21 +46,34 @@ internal class AgentBrain(
     private val observations = mutableSetOf<String>()
     private val history = mutableListOf<Pair<String,String>>()
     private var running = false
+    private var awaitingModel = false
+    private var actionEverProposed = false
     @Volatile private var stopped = false
     private var last = now()
     private var turns = 0
     private var expiredSession = false
+    // A bounded count and whitelisted cause, never app names, labels, arguments or action IDs.
+    data class Retry(val count:Int,val cause:Outcome)
+    @Volatile var lastRetry:Retry?=null
+        private set
 
     fun active() = !stopped && model.active()
 
-    fun cancel() {
+    // Both checks and the tombstone are atomic with claiming the first action. A model
+    // answer arriving after cancellation cannot stage a review or execute a callback.
+    @Synchronized fun mayReplace() = running && !stopped && awaitingModel && !actionEverProposed && model.active()
+    private fun stop(onlyBeforeFirstReview:Boolean):Boolean {
         synchronized(this) {
-            if (stopped) return
+            if (stopped || (onlyBeforeFirstReview && !mayReplace())) return false
             stopped = true
+            awaitingModel = false
             history.clear()
         }
         try { device.cancel(session) } finally { model.cancel() }
+        return true
     }
+    fun cancelWhileChoosing() = stop(true)
+    fun cancel() { stop(false) }
 
     fun turn(goal: String): Result {
         val start = now()
@@ -71,6 +86,7 @@ internal class AgentBrain(
                 expiredSession = true
                 return Result.LIMIT
             }
+            lastRetry=null
             turns++
             running = true
         }
@@ -89,6 +105,8 @@ internal class AgentBrain(
         val attempts = JSONArray()
         val seen = mutableSetOf<Triple<String,Tool,String>>()
         var failures = 0
+        var onlyPreDispatch = true
+        val refreshed = mutableSetOf<Triple<String,Tool,String>>()
         var proof: Pair<Receipt,String>? = null
         fun expired() = now()-start !in 0L..90_000L
         fun complete(evidence: String): Result = synchronized(this) {
@@ -116,7 +134,7 @@ internal class AgentBrain(
                 option.description.trim().lowercase().replace(Regex("\\s+"), " "))
             val counts = offered.groupingBy(::signature).eachCount()
             val options = offered.indices.filter { counts[signature(offered[it])] == 1 && signature(offered[it]) !in seen }
-            if (step == 0 && frame.destinationObserved) {
+            if (onlyPreDispatch && frame.destinationObserved) {
                 if (!device.alreadyAtGoal(goal, frame.id) || expired()) return Result.UNVERIFIED
                 return complete("Already at requested destination")
             }
@@ -129,7 +147,13 @@ internal class AgentBrain(
                 if (frame.destinationObserved) return Result.UNVERIFIED
                 return if (counts.values.any { it > 1 } || offered.isEmpty()) Result.CLARIFY else Result.LIMIT
             }
-            val input = JSONObject()
+            // One exact, local destination can be proposed without transmitting this frame. The
+            // same Device.execute path still rebinds a fresh target, stages a new human review,
+            // and requires a proof. Intermediate routes and scroll direction are never inferred here.
+            val exact = options.singleOrNull()?.takeIf { i -> offered[i].key == frame.exactGoalKey &&
+                offered[i].tool == Tool.TAP }
+            fun modelPrompt(): String {
+                val input = JSONObject()
                 .put("previous", JSONArray().apply {
                     past.forEach { (goal, target) -> put(JSONObject().put("goal", goal).put("verified", target)) }
                 })
@@ -140,12 +164,18 @@ internal class AgentBrain(
                         put(JSONObject().put("choice", i+1).put("tool", o.tool.name).put("label", o.description))
                     }
                 })
-            val prompt = RULES + input.toString()
-            require(prompt.length <= 8192)
+                return (RULES + input.toString()).also { require(it.length <= 8192) }
+            }
             if (expired()) return Result.LIMIT
             if (stopped || !model.active()) return Result.CANCELLED
-            val choice = if (frame.destinationObserved && proof != null) -1 else {
-                val answer = model.choose(prompt)
+            val choice = if (frame.destinationObserved && proof != null) -1 else if (exact != null) exact + 1 else {
+                val prompt=modelPrompt()
+                synchronized(this) {
+                    if (stopped || !model.active()) return Result.CANCELLED
+                    awaitingModel=true
+                }
+                val answer = try { model.choose(prompt) }
+                    finally { synchronized(this) { awaitingModel=false } }
                 if (stopped || !model.active()) return Result.CANCELLED
                 if (expired()) return Result.LIMIT
                 parse(answer, offered.size) ?: return Result.FAILED
@@ -163,16 +193,29 @@ internal class AgentBrain(
             val request = Request(session, UUID.randomUUID().toString(), frame.id, option.key)
             if (stopped || !model.active()) return Result.CANCELLED
             if (expired()) return Result.LIMIT
+            synchronized(this) {
+                if (stopped || !model.active()) return Result.CANCELLED
+                actionEverProposed=true
+            }
             val receipt = device.execute(request)
             if (stopped || !model.active()) return Result.CANCELLED
             if (receipt.request != request) return Result.UNVERIFIED
             attempts.put(JSONObject().put("tool", option.tool.name).put("label", option.description)
                 .put("result", receipt.outcome.name))
             proof = null
+            // The adapter reports STALE/TARGET_NOT_FOUND only when input was definitely
+            // NOT dispatched. At most one fresh decision on the same semantic signature is
+            // allowed; an uncertain execution must never get a second chance.
+            if (receipt.outcome == Outcome.STALE_OBSERVATION && refreshed.add(signature(option)))
+                seen.remove(signature(option))
+            if (receipt.outcome !in setOf(Outcome.STALE_OBSERVATION, Outcome.TARGET_NOT_FOUND))
+                onlyPreDispatch = false
             when (receipt.outcome) {
                 Outcome.VERIFIED -> proof = receipt to (option.tool.name + " " + option.description)
-                Outcome.STALE_OBSERVATION, Outcome.TARGET_NOT_FOUND, Outcome.NO_CHANGE ->
+                Outcome.STALE_OBSERVATION, Outcome.TARGET_NOT_FOUND, Outcome.NO_CHANGE -> {
                     if (++failures > 2) return Result.LIMIT
+                    lastRetry=Retry(failures,receipt.outcome)
+                }
                 Outcome.CONFIRMATION_REQUIRED -> return Result.REVIEW
                 Outcome.BLOCKED -> return Result.BLOCKED
                 Outcome.CANCELLED -> return Result.CANCELLED

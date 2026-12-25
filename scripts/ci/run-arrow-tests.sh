@@ -30,6 +30,8 @@ python3 -B -m unittest discover -s vision-relay -v 2>&1 | tee "$report/relay-tes
   java -ea -cp "$work/java" dev.arrow.apk.RealtimeSignalsTest
   "${javac[@]}" -d "$work/java" mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/AgentMediaPolicy.java mobile/tests/AgentMediaPolicyTest.java
   java -ea -cp "$work/java" dev.arrow.apk.AgentMediaPolicyTest
+  "${javac[@]}" -source 17 -target 17 -d "$work/java" mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/CalendarReminderPolicy.java mobile/tests/CalendarReminderPolicyTest.java
+  java -ea -cp "$work/java" dev.arrow.apk.CalendarReminderPolicyTest
   "${javac[@]}" -source 17 -target 17 -d "$work/java" \
     fixture-android/src/com/arrowcompanion/fixture/PracticeDraft.java \
     fixture-android/tests/com/arrowcompanion/fixture/PracticeDraftTest.java
@@ -109,6 +111,8 @@ node qa/teaching-component/check-agent-goal.cjs 2>&1 | tee "$report/phone-agent-
 node qa/teaching-component/check-voice.cjs 2>&1 | tee "$report/voice-product-ui.log"
 node qa/teaching-component/check-buddy.cjs 2>&1 | tee "$report/buddy-home.log"
 node qa/teaching-component/check-public-search.cjs 2>&1 | tee "$report/public-search-ui.log"
+node qa/teaching-component/check-contact-handoff.cjs 2>&1 | tee "$report/contact-handoff-ui.log"
+node qa/teaching-component/check-calendar-handoff.cjs 2>&1 | tee "$report/calendar-handoff-ui.log"
 node qa/teaching-component/check.cjs 2>&1 | tee "$report/teaching-product-ui.log"
 node qa/teaching-component/check-sketch.cjs 2>&1 | tee "$report/studio-product-ui.log"
 node qa/teaching-component/check-universal.cjs 2>&1 | tee "$report/universal-canvas-component.log"
@@ -118,3 +122,5 @@ node qa/teaching-component/sketch-check.cjs 2>&1 | tee "$report/studio-voice-ui.
 node qa/teaching-component/check-settings.cjs 2>&1 | tee "$report/settings-product-ui.log"
 
 node qa/teaching-component/check-account.cjs 2>&1 | tee "$report/account-product-ui.log"
+node qa/teaching-component/check-local-organizer.cjs 2>&1 | tee "$report/local-organizer-ui.log"
+node qa/teaching-component/check-organizer-voice.cjs 2>&1 | tee "$report/organizer-voice-ui.log"

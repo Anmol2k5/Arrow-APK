@@ -246,11 +246,12 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         String time = ArrowShortcutOverlayPolicy.remaining(started, now);
         ArrowIslandSessions.Snapshot state = ArrowIslandSessions.snapshot();
         String status = state.phase == null ? "Arrow" : state.phase.label;
+        if (state.reviews != null && islandHandle.isSelected()) status += " · " + state.reviews.verified + "/" + state.reviews.proposed + " verified";
         String suffix = islandHandle.isSelected() ? " ▴" : " ▾";
         String strength = state.meter < 0 ? "" : " " + new String[]{"▁","▂","▄","▆","█"}[state.meter];
         String caption = "↗ " + status + strength + "  " + time + suffix;
         if (!caption.contentEquals(islandHandle.getText())) islandHandle.setText(caption);
-        islandHandle.setContentDescription(status + ". " + (islandHandle.isSelected() ?
+        islandHandle.setContentDescription(status + ". " + (state.reviews == null ? "" : state.reviews.summary() + ". ") + (islandHandle.isSelected() ?
             "Collapse Arrow tools." : "Expand Arrow tools.") + " Long press to stop the assistant.");
         shownSession = state;
         if (sessionButton != null) {

@@ -10,6 +10,11 @@ public class BuddyRouteTest {
     assert linked!=null && linked.size()==3 && linked.spoken && !linked.voiceRun;
     assert linked.step(1).query.equals("jazz") && linked.step(2).query.equals("jazz");
     assert linked.step(2).target==WakeCommand.Target.MAPS;
+    assert linked.priorSearchAt(0)==null&&linked.priorSearchAt(1)==WakeCommand.Target.YOUTUBE;
+    assert linked.priorSearchAt(2)==WakeCommand.Target.SPOTIFY&&linked.priorSearchAt(3)==null;
+    assert BuddyRoute.spoken("Open YouTube then search Spotify for jazz").priorSearchAt(1)==null;
+    assert BuddyRoute.spoken("Search YouTube for jazz then search Spotify for piano").priorSearchAt(1)==null;
+    assert BuddyRoute.proposed(List.of("YOUTUBE:jazz","SPOTIFY:jazz")).priorSearchAt(1)==null;
     assert BuddyRoute.spoken("Search YouTube for jazz phir Spotify par bhi wahi search karo").step(1).query.equals("jazz");
     assert BuddyRoute.spoken("Open YouTube then search it on Spotify")==null;
     assert BuddyRoute.spoken("Search it on Spotify then open Maps")==null;
@@ -28,6 +33,9 @@ public class BuddyRouteTest {
     assert BuddyRoute.spoken("Open Chrome then delete messages")==null;
     // The production path can obtain the same relative query from two different
     // state holders. Neither should convert the remembered destination into consent.
+    assert !BuddyRoute.dispatchTime(10,9) && !BuddyRoute.dispatchTime(-1,5000);
+    assert !BuddyRoute.dispatchTime(10,5009) && BuddyRoute.dispatchTime(10,5010);
+    assert BuddyRoute.dispatchTime(10,6210) && !BuddyRoute.dispatchTime(10,6211);
     WakeConversation talk=new WakeConversation();
     WakeConversation.RecentApp hint=new WakeConversation.RecentApp();
     WakeCommand yt=WakeCommand.resolve("YouTube kholo",null,false);

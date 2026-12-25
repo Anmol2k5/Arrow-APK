@@ -189,3 +189,30 @@ test('spoken sequences resolve against a private draft and fail atomically',()=>
    assert.throws(()=>prepareSketchEdit(blank,null,cmd));
  assert.equal(blank.elements.length,0);
 });
+
+test('offline car composition yields editable sequential vector marks and a reviewed contextual third wheel',()=>{
+ const blank={version:1,title:'New',elements:[]};
+ const car=prepareSketchEdit(blank,null,'Draw a car');
+ assert.equal(car.nextId,'car1-body');assert.equal(car.result.elements.length,10);assert.equal(blank.elements.length,0);
+ assert.ok(car.result.elements.every((x,i,a)=>!i||x.startMs>=a[i-1].startMs+a[i-1].durationMs));
+ const red=prepareSketchEdit(car.result,car.nextId,'make it red');
+ assert.equal(red.result.elements[0].color,'rose');assert.deepEqual(red.result.elements.slice(1),car.result.elements.slice(1));
+ const wheel=prepareSketchEdit(red.result,red.nextId,'add another wheel');
+ assert.equal(wheel.nextId,'car1-wheel-3');assert.equal(wheel.result.elements.length,12);
+ const e=wheel.result.elements.find(e=>e.id===wheel.nextId);
+ assert.ok(Math.abs(e.w*640-e.h*360)<1e-9);assert.deepEqual(wheel.result.elements.slice(0,10),red.result.elements);
+ assert.throws(()=>prepareSketchEdit(wheel.result,wheel.nextId,'add another wheel'),/third wheel/);
+ const shift=prepareSketchEdit(wheel.result,'car1-body','move it left');
+ assert.equal(shift.nextId,'car1-body');
+ assert.ok(Math.abs(shift.result.elements[0].points[0][0]-(wheel.result.elements[0].points[0][0]-.06))<1e-8);
+ assert.ok(Math.abs(shift.result.elements[6].x-(wheel.result.elements[6].x-.06))<1e-8);
+ assert.equal(shift.result.elements[6].w,wheel.result.elements[6].w);
+ const onlyWheel=prepareSketchEdit(wheel.result,wheel.nextId,'move it up');
+ assert.deepEqual(onlyWheel.result.elements[0],wheel.result.elements[0]);
+
+ const second=prepareSketchEdit(car.result,'car1-body','draw a car on the right');
+ assert.throws(()=>prepareSketchEdit(second.result,null,'add another wheel'),/Select the car/);
+ assert.equal(prepareSketchEdit(second.result,'car2-body','add another wheel').nextId,'car2-wheel-3');
+ assert.throws(()=>prepareSketchEdit(scene,'tip','add another wheel'),/Draw a car first/);
+ assert.throws(()=>prepareSketchEdit(car.result,'car1-body','draw a car'),/Choose a location/);
+});

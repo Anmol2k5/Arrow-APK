@@ -28,7 +28,7 @@ The production branch also preserves later shared integration and 3D changes, in
   continuously running cloud recognizer. Wake activation is not authentication.
   Stop ends the service. A force stop or process death requires a fresh start.
 - Keep talking allows up to six turns or three minutes. Camera ends that
-  conversation, and playing media suppresses automatic follow-ups. Tap to
+  conversation and leaves the microphone idle, including the enrolled wake listener. A tap can start one fresh turn; hold Buddy and choose Resume to restore any previously enabled automatic mode. Calls, lost audio focus, system-silenced wake recording and exhausted microphone-busy retries also hold automatic input. Active media suppresses automatic follow-ups. Tap to
   speak after playback stops. Android may silence the mic during other
   recordings. Close competing recorders and tap again. Check the privacy
   switch, app permissions and offline language if the error persists.
@@ -71,6 +71,20 @@ A recognized but unsupported command is different from no speech.
    destination and each action. A new choice is discarded on cancellation,
    lock, turn expiry, model revocation or timeout. Messaging, purchases and
    arbitrary in-app tasks are outside this interface.
+
+### Following a verified search to another app
+
+After an opt-in verified YouTube search, say “search the same on Spotify.” Buddy shows the query and destination. For Spotify and Maps the same tap explicitly authorizes one local result check of up to four seconds after the destination window stabilizes. Arrow neither taps search results nor starts playback/directions. Supported exact public-result evidence is required; it never treats the app opening as a search match. Another window, keyboard, ambiguous result, unsupported layout, cancellation, or timeout prevents promotion to verified context.
+
+Only a verified transfer retains the previous supported app (one in-memory destination, no old query or screen). “Search it on Maps” can reuse the current verified Spotify search. “Return to the previous app” or “pichli app kholo” offers **reopen Spotify without replaying a search**. The source must still be current during the review and on the tap. A stale or unknown reference asks for an explicit app; this is not Android's general recent-app history. Real YouTube/Spotify/Maps app layouts and sign-in states remain physical tests.
+
+## Spoken edits while an Arrow 3D scene is already open
+
+Tap the overlay face (local on-device recognition, not the optional system provider). Try **“show the left engine”**, **“make that part red”**, **“separate its parts”**, **“put everything back”**, **“explain in Hindi”** or **“previous lesson step.”** Without a selected part, a color, finish or rotation request asks for one; two engine matches require a side. Some scenes lack lessons. Use the same viewer's ordinary controls when on-device speech is unavailable.
+
+This interface binds the user's turn to the already-presented foreground scene and selection. Only finite codes cross the native bridge. A native focus loss, viewer or selection replacement, expired or already-consumed ticket, or Stop prevents a queued cue from changing another scene. The viewer independently rechecks its live scene revision and uses the same typed tool interface as other local controls. It cannot export, save, delete, send, run a remote model or open another app. “Sent to 3D viewer” denotes delivery, not a verified rendered result. Starting narration holds the automatic listener so Arrow does not listen to itself.
+
+On a physical Overlay installation: enable local Buddy; open the airliner; keep the viewer focused; ask for “the engine” (must clarify), then “the right engine”; recolor only that part; undo; start the Hindi lesson. Switch apps between speaking and receiving a final result: nothing should edit. Open Camera with wake and Keep talking enabled: both should go quiet; tap for one turn, use explicit Resume to restore the previously chosen mode. Repeat with a competing recorder, incoming call, permission revocation and screen lock. These microphone, OEM, lifecycle and acoustic checks remain **unverified on a physical phone**.
 
 ## Proposed handoff for Phone Agent review
 
@@ -140,3 +154,5 @@ terminate it later. Force stop always requires a manual restart.
 
 Record which step failed, the exact Buddy message and whether the microphone
 indicator appeared. Never include API keys or personal screen contents.
+
+During an already-open recognition turn, “pause listening” / “mic pause karo” leaves Buddy visible, forgets the active task context, releases the mic, and blocks automatic re-listening until you hold Buddy and choose Resume. “Arrow stop” / “ye kaam rok do” revokes the active assistant sessions instead. Both routes use a final recognition result only. When the microphone is already idle, use the on-screen controls; Arrow does not open a hidden listener for these phrases.

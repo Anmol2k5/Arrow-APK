@@ -6,7 +6,7 @@ if command -v javac >/dev/null; then jc=(javac); else jc=(java -m jdk.compiler/c
 "${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{WakeHandoff,WakeAcoustic,WakeDockMath,WakeSpeechTurn,BuddyWindowProof}.java "$here/qa/wake"/{WakeInvariants,WakeActivationV14Test}.java
 java -cp "$t" dev.arrow.apk.WakeInvariants
 java -cp "$t" dev.arrow.apk.WakeActivationV14Test
-"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{BuddyAccess,VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyPause,BuddyScene,BuddyPipTicket,BuddyTaskContext}.java "$here/qa/wake/"{BuddyRouteTest,BuddyPauseTest,BuddySceneTest,BuddyPipTicketTest,BuddyTaskContextTest}.java
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native"/{BuddyAccess,VoiceLaunchPolicy,WakeCommand,WakeConversation,BuddyRoute,BuddyPause,BuddyScene,BuddyPipTicket,BuddyTaskContext,BuddyCheckedTransfer}.java "$here/qa/wake/"{BuddyRouteTest,BuddyPauseTest,BuddySceneTest,BuddyPipTicketTest,BuddyTaskContextTest}.java
 java -ea -cp "$t" dev.arrow.apk.BuddyRouteTest
 java -ea -cp "$t" dev.arrow.apk.BuddyPauseTest
 java -ea -cp "$t" dev.arrow.apk.BuddySceneTest
@@ -16,3 +16,8 @@ java -ea -cp "$t" dev.arrow.apk.BuddyTaskContextTest
 java -ea -cp "$t" dev.arrow.apk.BuddySessionTest
 "${jc[@]}" -source 17 -target 17 -d "$t" "$here/mobile/modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/UniversalCardGeometry.java" "$here/qa/wake/UniversalCardGeometryTest.java"
 java -ea -cp "$t" dev.arrow.apk.drawing.UniversalCardGeometryTest
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native/BuddySceneCue.java" "$here/qa/wake/BuddySceneCueTest.java"
+java -ea -cp "$t" dev.arrow.apk.BuddySceneCueTest
+
+"${jc[@]}" -source 17 -target 17 -d "$t" "$native/VoiceFocusFence.java" "$here/qa/wake/VoiceFocusFenceTest.java"
+java -ea -cp "$t" dev.arrow.apk.VoiceFocusFenceTest

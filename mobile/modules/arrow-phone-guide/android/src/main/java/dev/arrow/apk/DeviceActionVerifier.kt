@@ -16,6 +16,17 @@ internal object DeviceActionVerifier {
     private fun stopped(f: () -> Boolean) = try { f() } catch (_: Exception) { true }
     private fun cutoff(request: DeviceActionRequest) = request.timeoutMs.coerceIn(1L, MAX_TIMEOUT)
 
+    /** Recovery only for a uniquely identified, focused native search field. Never
+     * ask Android to dismiss an unowned keyboard, dialog, web view, or private editor. */
+    fun recoverableKeyboard(o:DeviceObservation):Boolean {
+        if (!o.keyboardVisible || !DeviceActionPolicy.allowedPackage(o.packageName) || o.protected || o.multiWindow ||
+            o.elements.any{it.sensitive || it.packageName!=o.packageName || it.windowId!=o.windowId ||
+                it.role in setOf("dialog","web_content","other_field")})return false
+        val field=o.elements.filter{it.editable}.singleOrNull() ?: return false
+        return field.role=="search_field" && field.focused && field.enabled && field.source=="accessibility" &&
+            field.visible && o.bounds.overlaps(field.bounds) && field.resourceId.isNotBlank() &&
+            AgentScreenPolicy.searchField(listOf(field.resourceId,field.label,field.hint))
+    }
     fun verify(request: DeviceActionRequest, before: DeviceObservation, after: DeviceObservation?, dispatched: Boolean,
                startedAtMs: Long, nowMs: Long, cancelled: () -> Boolean) =
         verify(request, before, after, dispatched, startedAtMs, nowMs, null, cancelled)
@@ -85,6 +96,24 @@ internal object DeviceActionVerifier {
         }
         val wait = request.type == DeviceActionType.WAIT_ELEMENT || request.type == DeviceActionType.WAIT_SCREEN
         var goalChange = false
+        expected.revealedNavigationGoal?.let { destination ->
+            // Local reviewed Menu/Browse → public tab/search transition only. The UI language
+            // may differ from the spoken goal. Do not treat arbitrary strings, lookalike text,
+            // a second window, a passive label, or the unchanged presence of a goal as proof.
+            if(request.type!=DeviceActionType.TAP || !sameWindow || !sameFrame ||
+                destination !in DevicePublicNavigation.words || request.arguments.isNotEmpty() ||
+                expected!=DeviceExpected(revealedNavigationGoal=destination) || oldTarget==null ||
+                !oldTarget.clickable || !oldTarget.enabled || oldTarget.editable || oldTarget.scrollable ||
+                oldTarget.checked!=null || "TAP" !in oldTarget.actions ||
+                DevicePublicNavigation.meaning(oldTarget.label) !in DevicePublicNavigation.intermediate ||
+                old.count{DevicePublicNavigation.meaning(it.label)==DevicePublicNavigation.meaning(oldTarget.label)}!=1)
+                return fail("Unsupported public navigation postcondition")
+            val matches=fresh.filter { DevicePublicNavigation.goal(it.label)==destination }
+            if(old.any { DevicePublicNavigation.goal(it.label)==destination } ||
+                matches.singleOrNull()?.let{DevicePublicNavigation.eligible(it,destination)}!=true)
+                return fail("No unique newly revealed navigation control")
+            e += "unique_public_navigation_control_appeared"; goalChange=true
+        }
         expected.elementLabel?.let { s ->
             if (named(fresh,s).size != 1) return fail("Expected visible element is absent or ambiguous")
             e += "expected_element_visible"; if (named(old,s).isEmpty()) { goalChange = true; e += "expected_element_appeared" }
@@ -130,7 +159,19 @@ internal object DeviceActionVerifier {
             }
             request.type in scrollActions -> if (target != null && target.scrollable && oldTarget!!.scrollable && uniqueAnchor(oldTarget,old,fresh) &&
                 scrollMoved(request.type,oldTarget,target,old,fresh)) "scoped_content_moved_in_requested_direction" else return fail("No directional movement of anchored content")
-            request.type == DeviceActionType.DISMISS_KEYBOARD -> if (sameWindow && before.keyboardVisible && !after.keyboardVisible) "keyboard_hidden" else return fail("Keyboard dismissal not observed")
+            request.type == DeviceActionType.DISMISS_KEYBOARD -> {
+                if (!sameWindow || before.rotation!=after.rotation || !before.keyboardVisible || after.keyboardVisible)
+                    return fail("Keyboard dismissal not observed")
+                if(request.expected?.keyboardVisible==false){
+                    // A Back dispatch may instead navigate the app. The recovery receipt
+                    // needs the same unique native Search control after IME disappearance.
+                    val origin=old.singleOrNull{it.editable}
+                    if(!recoverableKeyboard(before) || origin==null ||
+                        fresh.singleOrNull{it.editable}?.let { it.enabled && sameControl(origin,it) }!=true)
+                        return fail("Keyboard hidden but the original search screen was not verified")
+                }
+                "keyboard_hidden"
+            }
             request.type in mediaActions -> {
                 val source = oldTarget ?: return unproved("No unique media target in source observation")
                 val play = request.type == DeviceActionType.PLAY_MEDIA
@@ -189,19 +230,49 @@ internal object DeviceActionVerifier {
         val left = descendants(a,old); val right = descendants(b,fresh)
         // Two independent, uniquely distinguishable rows must move together. A refreshed adapter
         // binding the same resource name to a different row does not count as the same content.
-        val moves = left.filter { it.parentId==a.id && !it.editable && !it.scrollable && (it.label.isNotBlank() || it.description.isNotBlank()) }.mapNotNull { x ->
-            fun anchor(y: DeviceElement) = sameControl(x,y) && x.label == y.label && x.description == y.description
-            if (left.count(::anchor) != 1) return@mapNotNull null
-            val y = right.singleOrNull(::anchor)?.takeIf { it.parentId == b.id } ?: return@mapNotNull null
-            val dx = y.bounds.left.toLong()-x.bounds.left; val dy = y.bounds.top.toLong()-x.bounds.top
-            val axis = when(t) {
+        // Real RecyclerView/Compose rows often have an unlabelled clickable wrapper
+        // around the labelled title. Row IDs are recycled. Bind via independently
+        // unique semantic labels and require the row and its witness to translate
+        // together, not just an animated child inside a stationary list item.
+        data class Anchor(val role:String,val klass:String,val id:String,val label:String,val description:String)
+        data class Witness(val node:DeviceElement,val row:DeviceElement)
+        fun witnesses(root:DeviceElement,nodes:List<DeviceElement>):Map<Anchor,List<Witness>> {
+            val by=nodes.associateBy{it.id}
+            return nodes.asSequence().filter { !it.editable && !it.scrollable &&
+                (it.label.isNotBlank() || it.description.isNotBlank()) }.mapNotNull { n ->
+                var row=n
+                val visited=mutableSetOf(row.id)
+                while(row.parentId!=root.id) {
+                    val up=by[row.parentId] ?: return@mapNotNull null
+                    if(!visited.add(up.id) || up.editable || up.scrollable || up.role=="list" ||
+                        row.id !in up.childIds || !up.bounds.overlaps(row.bounds))return@mapNotNull null
+                    row=up
+                }
+                Anchor(n.role,n.className,n.resourceId,n.label,n.description) to Witness(n,row)
+            }.groupBy({it.first},{it.second})
+        }
+        val oldRows=witnesses(a,left); val newRows=witnesses(b,right)
+        fun travel(x:DeviceBounds,y:DeviceBounds):Pair<Long,Long>? {
+            val dx=y.left.toLong()-x.left;val dy=y.top.toLong()-x.top
+            if(y.right.toLong()-x.right!=dx || y.bottom.toLong()-x.bottom!=dy)return null
+            return dx to dy
+        }
+        data class Move(val from:String,val to:String,val axis:Long)
+        val moves=oldRows.mapNotNull { (anchor,group)->
+            val x=group.singleOrNull() ?: return@mapNotNull null
+            val y=newRows[anchor]?.singleOrNull() ?: return@mapNotNull null
+            if(x.row.role!=y.row.role || x.row.className!=y.row.className || x.row.resourceId!=y.row.resourceId ||
+                x.row.label!=y.row.label || x.row.description!=y.row.description)return@mapNotNull null
+            val delta=travel(x.node.bounds,y.node.bounds) ?: return@mapNotNull null
+            if(travel(x.row.bounds,y.row.bounds)!=delta)return@mapNotNull null
+            val (dx,dy)=delta
+            val axis=when(t){
                 DeviceActionType.SCROLL_FORWARD -> -dy; DeviceActionType.SCROLL_BACKWARD -> dy
                 DeviceActionType.SCROLL_LEFT -> dx; DeviceActionType.SCROLL_RIGHT -> -dx; else -> 0L
-            }; val off = if (t in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD)) dx else dy
-            if (axis < 3 || kotlin.math.abs(off) > 2 || x.bounds.right.toLong()-x.bounds.left != y.bounds.right.toLong()-y.bounds.left ||
-                x.bounds.bottom.toLong()-x.bounds.top != y.bounds.bottom.toLong()-y.bounds.top) null else axis
+            };val off=if(t in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD))dx else dy
+            if(axis<3 || kotlin.math.abs(off)>2)null else Move(x.row.id,y.row.id,axis)
         }
-        return moves.any { aMove -> moves.count { kotlin.math.abs(it-aMove) <= 2 } >= 2 }
+        return moves.any { x->moves.any { y->x.from!=y.from && x.to!=y.to && kotlin.math.abs(x.axis-y.axis)<=2 } }
     }
 
     /** Call from an existing event/handler schedule. No sleeping, action callback or retry of input.

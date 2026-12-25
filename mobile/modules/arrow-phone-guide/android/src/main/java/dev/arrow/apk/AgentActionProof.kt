@@ -35,9 +35,15 @@ internal class AgentActionProof(
         if (finished || ++polls > 8 || now < last || now - started !in 0L..4000L ||
             after == null || after.time <= last || after.time > now || after.pkg != before.pkg ||
             after.window != before.window || after.frame != before.frame ||
+            after.context.rotation!=before.context.rotation || after.context.screenWidth!=before.context.screenWidth ||
+            after.context.screenHeight!=before.context.screenHeight ||
             !Policy.allowedPackage(after.pkg) || after.context.multiWindow ||
             after.nodes.any { it.kind == Policy.Role.DIALOG }) return close(Result.UNRESOLVED)
         last = after.time
+        // Two identical frames of a spinner do not prove navigation. Keep the
+        // same deadline and action budget; wait for the actual destination without
+        // performing anything else. Never interpret a playback seek bar as loading.
+        if(loading(after)){previous=null;return Result.WAIT}
         val named = !verifySearch && namedDestination(after)
         val changed = Policy.verified(before, after, index, step.verb, step.text)
         val supported = if (verifySearch) AgentPlanner.openedSearch(before, after, index, goal)
@@ -87,6 +93,14 @@ internal class AgentActionProof(
     }
 
     companion object {
+        private val loadNames=setOf("loading","loading results","loading search results","please wait",
+            "लोड हो रहा है","लोड हो रहे हैं","खोज परिणाम लोड हो रहे हैं","कृपया प्रतीक्षा करें")
+        fun loading(page:Policy.Page)=page.nodes.any { page.readable(it) && it.box.overlaps(page.frame) && explicitlyLoading(it) }
+        private fun explicitlyLoading(n:Policy.Node):Boolean {
+            if(n.role!="android.widget.ProgressBar" || n.unsafe || !n.enabled || n.edit || n.tap ||
+                n.box.left>=n.box.right || n.box.top>=n.box.bottom)return false
+            return n.announcesLoading || n.labels.any{it.trimEnd('.', '…','।').trim().lowercase(java.util.Locale.ROOT) in loadNames}
+        }
         private val navigationTitles=setOf("library","explore","browse","results","videos","photos",
             "albums","playlists","categories","collections","recent","favorites","downloads",
             "लाइब्रेरी","फ़ोटो","वीडियो","खोज")
@@ -99,6 +113,32 @@ internal class AgentActionProof(
             ?: return false
         return fresh.selected != original.selected ||
             (fresh.checked != null && original.checked != null && fresh.checked != original.checked)
+    }
+}
+
+/** Read-only loading recovery. It cannot dispatch or authorize an action. Only
+ * layout receipts, not node text, outlive a sample. A timeout never retries input. */
+internal class AgentLoadingWait(source:Policy.Page,private val start:Long) {
+    enum class Result { WAIT, CLEARED, STOP }
+    private val pkg=source.pkg; private val window=source.window;private val bounds=source.frame
+    private val display=source.context
+    private var stopped=!AgentActionProof.loading(source) || display.multiWindow || window<0 ||
+        !Policy.allowedPackage(pkg) || start-source.time !in 0L..2_000L
+    private var last=source.time
+    private var polls=0
+    private var clearAt:Long?=null
+    private var revision:Int?=null
+    fun sample(page:Policy.Page?,now:Long):Result {
+        if(stopped || ++polls>10 || now-start !in 0L until 5_000L || page==null || page.time<=last ||
+            now-page.time !in 0L..500L || page.pkg!=pkg || page.window!=window || page.frame!=bounds ||
+            page.context!=display || page.nodes.any{it.kind==Policy.Role.DIALOG}){
+            stopped=true;return Result.STOP
+        }
+        last=page.time
+        if(AgentActionProof.loading(page)){clearAt=null;revision=null;return Result.WAIT}
+        if(revision!=page.layoutFingerprint){revision=page.layoutFingerprint;clearAt=page.time;return Result.WAIT}
+        if(page.time-(clearAt?:return Result.WAIT)<250)return Result.WAIT
+        stopped=true;return Result.CLEARED
     }
 }
 

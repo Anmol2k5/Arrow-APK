@@ -401,6 +401,12 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             return new JSONObject().put("version",1).put("projection",s.latchedPose.ortho?"orthographic":"perspective").put("view",view).toString();
         }catch(JSONException bad){return null;}
     }
+    /** A single local viewer command, no screen capture, retained pixel buffer
+     * or permission. Validate exact document and window on the UI thread. */
+    public static boolean moveCamera(String exactScene,String action){
+        UniversalSurface s=exactPresented(exactScene);if(s==null||!s.orbit.moveFromPresented(s.latchedPose.values,action))return false;
+        s.invalidatePresentation();s.report("preparing");s.requestFrame();return true;
+    }
     public static boolean restoreCamera(String exactScene,String bookmark){
         UniversalSurface s=exactPresented(exactScene);if(s==null||bookmark==null||bookmark.length()>1024)return false;
         try{
@@ -410,13 +416,18 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
             JSONArray view=obj.getJSONArray("view");if(view.length()!=7)return false;
             double[] values=new double[7];for(int i=0;i<7;i++){Object n=view.get(i);if(!(n instanceof Number))return false;values[i]=((Number)n).doubleValue();}
             if(!s.orbit.restore(values))return false;
-            s.orthographic="orthographic".equals(projection);s.invalidatePresentation();s.requestFrame();return true;
+            s.orthographic="orthographic".equals(projection);s.invalidatePresentation();s.report("preparing");s.requestFrame();return true;
         }catch(JSONException malformed){return false;}
     }
     /** Must be called on main thread in the foreground, before the user picks an export location. */
-    public static Bitmap presentedBitmap(String exactScene){
+    public static Bitmap presentedBitmap(String exactScene){return capturePresented(exactScene,false);}
+    /** Shelf/bookmark path: read directly into the user's thumbnail, not an
+     * export-sized temporary bitmap. Both paths share the real frame gate. */
+    public static Bitmap presentedThumbnail(String exactScene){return capturePresented(exactScene,true);}
+    private static Bitmap capturePresented(String exactScene,boolean preview){
         UniversalSurface s=exactPresented(exactScene);if(s==null)return null;
-        float factor=Math.min(1,1280f/Math.max(s.getWidth(),s.getHeight()));int w=Math.max(1,(int)(s.getWidth()*factor)),h=Math.max(1,(int)(s.getHeight()*factor));
+        UniversalCaptureSize size=UniversalCaptureSize.of(s.getWidth(),s.getHeight(),preview);if(size==null)return null;
+        int w=size.width,h=size.height;
         Bitmap b=s.fallback?Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888):s.texture.getBitmap(w,h);
         if(b==null)return null;Canvas c=new Canvas(b);c.scale((float)w/s.getWidth(),(float)h/s.getHeight());s.markers.draw(c);return b;
     }

@@ -83,7 +83,7 @@ class UniversalShelfModule : Module() {
       withContext(Dispatchers.IO){
         val bytes=json.toByteArray(Charsets.UTF_8)
         val body=JSONObject(json)
-        require(bytes.size in 2..SceneShelfFile.MAX_BYTES && body.optInt("version")==2 && body.getJSONArray("projects").length()<=12 && body.has("draft"))
+        require(bytes.size in 2..SceneShelfFile.MAX_BYTES && body.optInt("version") in 2..3 && body.getJSONArray("projects").length()<=12 && body.has("draft"))
         synchronized(lock){
           val f=file(a);if(File(f.baseFile.path+".bak").exists()) f.openRead().close()
           SceneShelfFile.save(f.baseFile,bytes)

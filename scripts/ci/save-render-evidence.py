@@ -148,6 +148,32 @@ def measured_report(report,profile,gpu_mode):
             {name:v[0] for name,v in results.items()})
 
 
+def failed_fixture_images(report, profile):
+    """Recover only explicitly named app-owned diagnostic textures. Never a passing verdict."""
+    if profile not in ('base', 'overlay'): raise ValueError('unsupported profile')
+    keys = ['synthetic','focused','recolored','reopened','straight','bent']
+    if profile=='overlay': keys.extend(['showcase','aircraftblue','aircraftundo'])
+    images={}
+    for key in keys:
+        field='arrow_'+key+'_png'
+        if any(line.startswith('INSTRUMENTATION_RESULT: '+field+'=') for line in report.splitlines()):
+            # value rejects repeated ambiguous fields, decode verifies PNG size, full
+            # bounded inflation, CRC and row filters. No filesystem paths from UI data.
+            images[key]=decode(value(report,field))[0]
+    return images
+
+
+if __name__ == '__main__' and len(sys.argv)==5 and sys.argv[1]=='--failed-diagnostics':
+    src=Path(sys.argv[2]); report=src.read_text() if src.stat().st_size<=2*1024*1024 else ''
+    images=failed_fixture_images(report,sys.argv[4])
+    if images:
+        out=Path(sys.argv[3])/'FAILED-synthetic-textures';out.mkdir(exist_ok=False)
+        for name,data in images.items(): (out/(name+'.png')).write_bytes(data)
+        (out/'diagnostic.json').write_text(json.dumps({'result':'FAILED — partial diagnostic images only, not verified outcomes',
+           'source':'Synthetic 128x128 app-owned TextureView probe on x86_64 AVD',
+           'profile':sys.argv[4],'images':{name:hashlib.sha256(data).hexdigest() for name,data in images.items()}},indent=2)+'\n')
+    sys.exit(0)
+
 if __name__ == '__main__':
     report=Path(sys.argv[1]).read_text();out=Path(sys.argv[2]);summary,images=measured_report(report,sys.argv[3],sys.argv[4])
     for name,data in images.items():

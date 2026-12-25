@@ -30,9 +30,11 @@ internal object AgentScreenPolicy {
     private fun normalized(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
     private val boundary = Regex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
     private fun words(s: String) = normalized(s.replace(boundary," ")).replace('_',' ').replace('-',' ')
+    private val idPattern=Regex("[A-Za-z_][A-Za-z0-9_]{0,79}")
+    private val classPattern=Regex("[A-Za-z_$][A-Za-z0-9_.$]{0,119}")
     fun resourceId(s: String): String? =
-        s.takeIf { it.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,79}")) && permittedLabel(it) }
-    fun className(s:String):String=s.takeIf { it.matches(Regex("[A-Za-z_$][A-Za-z0-9_.$]{0,119}")) }.orEmpty()
+        s.takeIf { idPattern.matches(it) && permittedLabel(it) }
+    fun className(s:String):String=s.takeIf { classPattern.matches(it) }.orEmpty()
     fun sensitive(s: String) = secret.containsMatchIn(words(s))
     fun searchField(metadata: List<String>) = metadata.any { search.containsMatchIn(normalized(it)) }
     fun safeText(s: String) =
@@ -41,6 +43,15 @@ internal object AgentScreenPolicy {
     fun permittedLabel(s: String) = clean(s) == s && !restrictedAction.containsMatchIn(words(s))
     fun permittedQuery(s: String) = query.matches(s) && clean(s) == s &&
         !Regex("""\p{L}+\.\p{L}{2,}""").containsMatchIn(s)
+
+    // Closed-vocabulary status evidence only. A SeekBar or unlabeled progress bar
+    // may represent playback/volume; neither is an application-loading receipt.
+    fun isDialogClass(name:String)=name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("dialog","alertdialog","popupwindow")
+    fun loadingAnnouncement(value:CharSequence?):Boolean {
+        if(value==null || value.length !in 2..40)return false
+        return normalized(value.toString()).trim().trimEnd('.', '…', '।').trimEnd() in setOf(
+            "loading","loading results","please wait","लोड हो रहा है","लोड हो रहे हैं","लोड हो रहा","कृपया प्रतीक्षा करें")
+    }
 
     data class Box(val left: Int, val top: Int, val right: Int, val bottom: Int) {
         fun overlaps(b:Box)=maxOf(left,b.left)<minOf(right,b.right)&&maxOf(top,b.top)<minOf(bottom,b.bottom)
@@ -73,10 +84,12 @@ internal object AgentScreenPolicy {
         val visibleText:String?=null,val description:String?=null,
         // A curated read-only label. It never creates an action target.
         val guideOnlyName:String?=null,
+        val announcesLoading:Boolean=false,
     ) {
-        val kind:Role get() {
+        val kind:Role = run {
             val klass=role.substringAfterLast('.').lowercase(Locale.ROOT)
-            return when {
+            when {
+                isDialogClass(role) -> Role.DIALOG
                 edit && labels.any { normalized(it)=="search" } -> Role.SEARCH_FIELD
                 edit -> Role.OTHER_FIELD
                 checked!=null || klass in setOf("switch","togglebutton","checkbox","radiobutton") -> Role.TOGGLE
@@ -84,7 +97,6 @@ internal object AgentScreenPolicy {
                 klass=="webview" -> Role.WEB_CONTENT
                 forward || backward || collection!=CollectionAxis.NONE ||
                     klass in setOf("listview","recyclerview","scrollview","horizontalscrollview") -> Role.LIST
-                klass in setOf("dialog","alertdialog","popupwindow") -> Role.DIALOG
                 heading -> Role.HEADING
                 tap || klass in setOf("button","imagebutton") -> Role.BUTTON
                 labels.isNotEmpty() -> Role.TEXT
@@ -108,6 +120,20 @@ internal object AgentScreenPolicy {
             node.copy(labels=java.util.Collections.unmodifiableList(ArrayList(node.labels)))
         })
         private val byPath=this.nodes.mapIndexed { index,n->n.path to index }.toMap()
+        // A safe-looking child inside a withheld ancestor is not independent evidence.
+        // Android may omit non-visible wrappers from this page; check every available
+        // ancestor, not merely the immediate parent, by bounded path segments.
+        private val withheld=this.nodes.filter(Node::unsafe).mapTo(mutableSetOf(),Node::path)
+        fun hiddenByAncestor(n:Node):Boolean {
+            var path=n.path
+            while('/' in path){
+                path=path.substringBeforeLast('/')
+                if(path in withheld)return true
+            }
+            return false
+        }
+        fun readable(n:Node)=!dialogVisible && !n.unsafe && !hiddenByAncestor(n)
+        val dialogVisible=this.nodes.any { it.kind==Role.DIALOG }
         val revision = revisions.incrementAndGet()
         val orientation=when {
             frame.right-frame.left>frame.bottom-frame.top -> Orientation.LANDSCAPE
@@ -118,7 +144,7 @@ internal object AgentScreenPolicy {
         val layoutFingerprint:Int get()=((31*window+frame.hashCode())*31+context.hashCode())*31+nodes.hashCode()
         fun element(id:ElementId):Element? {
             if(id.revision!=revision)return null
-            val n=nodes.getOrNull(id.index)?.takeUnless{it.unsafe} ?: return null
+            val n=nodes.getOrNull(id.index)?.takeIf(::readable) ?: return null
             return Element(id,pkg,window,n.kind,n.labels,n.id,n.box,true,n.enabled,n.tap,n.edit,n.scrollable,
                 n.selected,Source.ANDROID_ACCESSIBILITY_TREE,n.visibleText,n.description,
                 n.path.substringBeforeLast('/',"").let { byPath[it] }?.takeIf { !nodes[it].unsafe }?.let { ElementId(revision,it) },
@@ -126,24 +152,28 @@ internal object AgentScreenPolicy {
         }
         // Static vocabulary only. No labels, package names, IDs, input values or pixels.
         fun compactSummary():String {
-            val counts=nodes.filterNot{it.unsafe}.groupingBy{it.kind}.eachCount()
+            if(dialogVisible)return "dialog present · manual review"
+            val counts=nodes.filter(::readable).groupingBy{it.kind}.eachCount()
             return orientation.name.lowercase(Locale.ROOT)+
                 (if(context.multiWindow)" · other window present" else "")+(if(context.keyboardVisible)" · keyboard shown" else "")+
+                (if(nodes.any{ readable(it) && it.enabled && it.role=="android.widget.ProgressBar" && it.announcesLoading })" · loading indicator" else "")+
                 Role.entries.mapNotNull{r->counts[r]?.let{" · "+r.name.lowercase(Locale.ROOT)+" "+it}}.joinToString("")
         }
-        val labels:Set<String> = java.util.Collections.unmodifiableSet(this.nodes.filterNot{it.unsafe}.flatMap { it.labels }.map(::normalized).toSet())
+        val labels:Set<String> = java.util.Collections.unmodifiableSet(this.nodes.filter(::readable).flatMap { it.labels }.map(::normalized).toSet())
         fun findText(text: String) = clean(text) == text && normalized(text) in labels
 
         private val candidates: List<Target> = buildList {
+            if(dialogVisible)return@buildList
             this@Page.nodes.forEachIndexed { index, node ->
-                if (node.unsafe || !node.enabled || context.keyboard?.overlaps(node.box)==true) return@forEachIndexed
+                if (!readable(node) || !node.enabled || context.keyboard?.overlaps(node.box)==true) return@forEachIndexed
                 if (node.edit) {
                     if (node.value == "") add(Target(index,"Search",listOf("type")))
                 } else if (node.forward || node.backward) {
                     val verbs = listOfNotNull("forward".takeIf { node.forward }, "backward".takeIf { node.backward })
                     add(Target(index,"Scroll",java.util.Collections.unmodifiableList(verbs)))
                 } else if (node.tap && !node.unsafe) {
-                    val children = this@Page.nodes.filter { it.path.startsWith(node.path + "/") }
+                    val prefix=node.path + "/"
+                    val children = this@Page.nodes.filter { it.path.startsWith(prefix) }
                     if (children.any { it.unsafe || it.tap || it.edit }) return@forEachIndexed
                     val labels = (node.labels + children.flatMap { it.labels }).distinctBy(::normalized)
                     val label = labels.singleOrNull() ?: return@forEachIndexed
@@ -151,9 +181,20 @@ internal object AgentScreenPolicy {
                 }
             }
         }
-        val targets: List<Target> = java.util.Collections.unmodifiableList(candidates.filter { target ->
-            candidates.count { normalized(it.label)==normalized(target.label) && it.verbs.any(target.verbs::contains) }==1
-        }.take(32))
+        // Compare each (canonical label, verb) once rather than normalizing the entire
+        // candidate list for every pair. Any other candidate sharing *one* verb
+        // still withholds the full target (including dual-direction scroll controls).
+        val targets: List<Target> = run {
+            val counts=HashMap<Pair<String,String>,Int>()
+            val names=candidates.map { target ->
+                normalized(target.label).also { name -> for(verb in target.verbs) {
+                    val key=name to verb; counts[key]=(counts[key] ?: 0)+1
+                } }
+            }
+            java.util.Collections.unmodifiableList(candidates.filterIndexed { i,t ->
+                t.verbs.all { counts[names[i] to it]==1 }
+            }.take(32))
+        }
         // All matches must remain existing concrete, reviewable native targets.
         // These phrases refine labels and structure; a geometry hint cannot dispatch.
         fun resolveLabel(verb:String,label:String):Int? {
@@ -173,23 +214,38 @@ internal object AgentScreenPolicy {
                 return accepted(matching{ normalized(it.label) in setOf("menu","more options","open menu") &&
                     AgentGuidePosition.describe(nodes[it.index].box,frame)=="upper right" })
             if(!ordinal)return null
-            val video=q.endsWith("video")
-            val position=if(q.startsWith("first"))0 else 1
-            val container=nodes.singleOrNull { n ->
-                !n.unsafe && n.collection==CollectionAxis.VERTICAL &&
-                    (n.labels+n.id).map(::words).any {
-                       if(video) it in setOf("video results","videos") else it in setOf("results","search results")
-                    }
+            val row=indexedRow(if(q.startsWith("first"))0 else 1,q.endsWith("video"),guideOnly=false) ?: return null
+            return accepted(matching { val path=nodes[it.index].path; path==row.path || path.startsWith(row.path+"/") })
+        }
+
+        /** Read-only structural grounding, not a target or executable action. The tree
+         * must expose a single matching vertical collection with explicit indices from
+         * zero. Clipped/recycled or nested rows and conflicting list kinds fail closed. */
+        fun indexedRow(position:Int,video:Boolean,guideOnly:Boolean=true):Node? {
+            if(position !in 0..1 || dialogVisible || context.multiWindow || context.keyboardVisible)return null
+            val resultNames=if(guideOnly)setOf("results","search results","खोज परिणाम","खोज के नतीजे") else setOf("results","search results")
+            val videoNames=if(guideOnly)setOf("video results","videos","वीडियो","वीडियो परिणाम") else setOf("video results","videos")
+            val want=if(video)videoNames else resultNames
+            val other=if(video)resultNames else videoNames
+            fun inside(container:Box,b:Box)=b.left>=container.left && b.top>=container.top &&
+                b.right<=container.right && b.bottom<=container.bottom && b.right>b.left && b.bottom>b.top
+            val container=nodes.singleOrNull { n->
+                readable(n) && n.enabled && n.collection==CollectionAxis.VERTICAL && inside(frame,n.box) &&
+                    (n.labels+n.id).map(::words).let { names->names.any(want::contains) && names.none(other::contains) }
             } ?: return null
             val prefix=container.path+"/"
-            val rowsInContainer=nodes.filter { n -> n.path.startsWith(prefix) && !n.unsafe && n.row!=null &&
+            val entries=nodes.filter { n -> n.path.startsWith(prefix) && n.row!=null &&
                 nodes.none { p -> p.path.startsWith(prefix) && n.path.startsWith(p.path+"/") &&
                     (p.row!=null || p.collection!=CollectionAxis.NONE) } }
-            // Require an unambiguous, accessible prefix of collection rows.
-            // A recycled or partially scrolled list without row zero cannot make a claim.
-            val rows=(0..position).map { row->rowsInContainer.singleOrNull { it.row==row && (it.column?:0)==0 } ?: return null }
-            val row=rows.last()
-            return accepted(matching { val path=nodes[it.index].path; path==row.path || path.startsWith(row.path+"/") })
+            val rows=(0..position).map { index->
+                // Duplicate/malformed/accessibility-hidden candidates remain ambiguity, not
+                // invisible competition to the first readable one.
+                val n=entries.singleOrNull { it.row==index } ?: return null
+                n.takeIf { readable(it) && it.enabled && (it.column?:0)==0 && inside(container.box,it.box) &&
+                    nodes.none { child -> child.path.startsWith(n.path+"/") && (child.unsafe || child.edit) } } ?: return null
+            }
+            if(rows.zipWithNext().any{(first,second)->first.box.bottom>second.box.top})return null
+            return rows.last()
         }
     }
 

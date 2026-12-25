@@ -1,10 +1,12 @@
 import {palette, publicSceneText, validateScene, sceneBudgets, universalShapes, universalFinishes, type UniversalScene,type UniversalNode,type Vec3} from './universalScene.ts';
+import {refineLocalDetail} from './universalDetail.ts';
 import {containedParts, transformNodes} from './universalTransforms.ts';
 import type {UniversalFinish} from './universalScene.ts';
 type PaintChange={id:string;before:string;after:string};
 type Snapshot={scene:UniversalScene;selection?:string;activeIds?:string[];explodedBase?:Record<string,Vec3>;explodedOffsets?:Record<string,Vec3>;isolationBase?:Record<string,{visible:boolean;opacity:number}>;selectionTrail?:string[];paint?:PaintChange[]};
 export type SceneHistory={budget:number;scene:UniversalScene;selection?:string;activeIds?:string[];original:UniversalScene;past:Snapshot[];future:Snapshot[];explodedBase?:Record<string,Vec3>;explodedOffsets?:Record<string,Vec3>;isolationBase?:Record<string,{visible:boolean;opacity:number}>;selectionTrail?:string[]};
-export type EditResult={history:SceneHistory;kind:'edited'|'focus'|'clarify'|'unknown';message:string;targetId?:string};
+export type SceneChoice={history:SceneHistory;selectedId?:string;resume:string;candidates:{id:string;name:string}[]};
+export type EditResult={choice?:SceneChoice;history:SceneHistory;kind:'edited'|'focus'|'clarify'|'unknown';message:string;targetId?:string};
 const paints:Record<string,string>={...palette,grey:palette.gray,black:'#15181C',silver:'#B9C0C8',orange:'#F38640',yellow:'#FFD84A',pink:'#EE9DCB',brown:'#A36742',neela:palette.blue,nila:palette.blue,'नीला':palette.blue,laal:palette.red,lal:palette.red,'लाल':palette.red,hara:palette.green,'हरा':palette.green};
 const norm=(text:string)=>text.normalize('NFKC').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().trim().replace(/[.!?।]+$/u,'').replace(/([\p{L}\d])[-_](?=[\p{L}\d])/gu,'$1 ').replace(/\s+/gu,' ');
 function snap(h:SceneHistory):Snapshot{return {scene:h.scene,selection:h.selection,activeIds:h.activeIds,explodedBase:h.explodedBase,explodedOffsets:h.explodedOffsets,isolationBase:h.isolationBase,selectionTrail:h.selectionTrail};}
@@ -83,6 +85,28 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
     .replace(/^show (?:me )?the inside$/,'show me inside it')
     .replace(/^show only (.+)$/,'isolate $1').replace(/^undo (?:the )?last (?:edit|change)$/,'undo');
   const chosen=selectedId??h.selection;
+  if(h.scene.id==='laptop'){
+    const lid=nodes.find(n=>n.id==='lidHinge'&&n.parentId==='base'&&n.shape==='box');
+    const deck=nodes.find(n=>n.id==='keyboardDeck'&&n.parentId==='base'&&n.shape==='box');
+    if(lid&&/^(?:open|close) (?:the |laptop )?lid$/.test(command)){
+      const desired=command.startsWith('close')?88:-12;
+      if(lid.rotation[0]===desired)return out('clarify','The lid is already in that position.');
+      // Absolute local hinge angle, so repeated open/close never accumulates
+      // changes to the children or breaks world transforms after rotating the base.
+      return transact(h,{...h.scene,nodes:nodes.map(n=>n===lid?{...n,rotation:[desired,n.rotation[1],n.rotation[2]]}:n)},[lid.id],desired===88?'Closed the laptop lid.':'Opened the laptop lid.');
+    }
+    if(deck&&/^(?:show|hide)(?: the)? laptop internals$/.test(command))
+      return applySceneEdit(h,{type:command.startsWith('show')?'hide':'show',ids:[deck.id]});
+  }
+  if(/^(?:make (?:it|the model|this model) more realistic|refine (?:the )?(?:materials|model detail)|isko aur realistic banao|इसे और वास्तविक बनाओ)$/u.test(command)){
+    if(chosen&&!nodes.some(n=>n.id===chosen))return out('clarify','The selected part is no longer present.');
+    // Explicitly requesting the model targets the entire document. Otherwise
+    // respect the latest component/group selection and all object locks.
+    const scope=/the model|this model|model detail/.test(command)?undefined:chosen?[chosen]:h.activeIds;
+    const refined=refineLocalDetail(h.scene,h.budget,scope);
+    if(refined.scene===h.scene)return out('clarify','No additional local material or wheel detail fits the current selection and device budget. Nothing changed.');
+    return transact(h,refined.scene,[],`Refined ${refined.materials} material finishes and ${refined.wheels} wheel assemblies. Undo is available.`);
+  }
   const resolve=(target:string)=>{
     if(!chosen&&h.activeIds?.length&&/^(?:it|this|that|them|those|these|the group|the selection|the selected parts)$/.test(norm(target))){
       return h.activeIds.every(id=>nodes.some(n=>n.id===id))?{ids:[...h.activeIds],ambiguous:false}:{ids:[],ambiguous:true};
@@ -126,7 +150,7 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
     if(h.scene.lockedIds?.length)return out('clarify','Unlock the protected components before restoring the original model.');
     const r=transact(h,h.original,[],'Original model restored.');if(r.kind==='edited'){r.history.explodedBase=undefined;r.history.explodedOffsets=undefined;r.history.isolationBase=undefined;}return r;
   }
-  if(/^(?:explode(?: assembly| model)?|separate (?:the )?(?:parts|components)|alag karo|अलग करो)$/.test(command)){
+  if(/^(?:explode(?: assembly| model)?|separate (?:(?:the|its) )?(?:parts|components)|alag karo|अलग करो)$/.test(command)){
     if(h.explodedBase)return out('clarify','Parts are already separated.');
     const base:Record<string,Vec3>=Object.create(null);
     const offsets:Record<string,Vec3>=Object.create(null);
@@ -197,11 +221,30 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
   else if(/^(?:slow down|speed up|stop animation)$/.test(command)){op=command;q='everything';}
   if(!op)return out('unknown','Try naming a component and change.');
   const res=resolve(q);
-  if(res.ambiguous)return out('clarify','Which component? Choose its name in the parts list.');
+  if(res.ambiguous){
+    // Only stage simple reversible operations. No removal, implicit blanket
+    // choice, provider command or free-form text interpolation is allowed here.
+    const resume=op==='focus'?'focus it':op==='inside'?'show me inside it':op==='show'?'show it':op==='paint'?'paint it '+arg:undefined;
+    const term=norm(q).replace(/^(?:the|a|an) /,'');
+    const best=nodes.filter(n=>matches(n,term,false));
+    const options=best.length?best:nodes.filter(n=>matches(n,term,true));
+    if(resume&&options.length>=2&&options.length<=6){
+      const candidates=options.map(({id,name})=>({id,name}));
+      return {kind:'clarify',history:h,message:'Which component? '+candidates.map(c=>c.name).join(', ')+'.',choice:{history:h,selectedId:chosen,resume,candidates}};
+    }
+    return out('clarify','Which component? Choose its name in the parts list.');
+  }
   if(!res.ids.length)return out('clarify','I couldn’t find that component in this model.');
   const ids=new Set(res.ids);
   if(op==='turnCount'&&(amount<1||amount>200||nodes.some(n=>ids.has(n.id)&&n.shape!=='spring')))return out('clarify','Choose spring geometry and 1–200 turns.');
   if((op==='focus'||op==='inside')&&ids.size!==1)return out('clarify','Choose one component to inspect.');
+  if(op==='show'&&res.ids.length===1){
+    // For an already visible part, “show” means bring it into view. If a
+    // parent is hidden, use the visibility edit instead so the result exists.
+    const byId=new Map(nodes.map(n=>[n.id,n]));let n=byId.get(res.ids[0]),visible=n!==undefined&&n.opacity>0;
+    while(n){if(!n.visible)visible=false;n=n.parentId?byId.get(n.parentId):undefined;}
+    if(visible)op='focus';
+  }
   if(op==='focus')return {kind:'focus',message:'Focused component.',targetId:res.ids[0],history:{...h,selection:res.ids[0],activeIds:undefined,selectionTrail:trailFor(h,res.ids[0])}};
   if(op==='remove'||op==='delete'||op==='duplicate'||op==='isolate'||op==='inside'||op==='hide'||op==='show'||op==='reveal')return applySceneEdit(h,{type:op==='remove'?'delete':op==='reveal'?'show':op,ids:res.ids});
   if(op==='translate'||op==='turn'||op==='rotate'||op==='scaleBy'||op==='resize'){
@@ -230,6 +273,25 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
     }
   });
   return transact(h,{...h.scene,nodes:changed},res.ids,'Updated model.');
+}
+/** Consume a local clarification only in the exact history and selection in
+ * which it was asked. Ordinals refer to the visible, ordered choices. */
+export function answerSceneChoice(h:SceneHistory,choice:SceneChoice,reply:string,selectedId?:string,byId=false):EditResult|null{
+  if(choice.history!==h||(selectedId??h.selection)!==choice.selectedId||typeof reply!=='string'||reply.length>160)return null;
+  let found:SceneChoice['candidates'][number]|undefined;
+  if(byId)found=choice.candidates.find(c=>c.id===reply);
+  else{
+    const query=norm(reply).replace(/^the /,'').replace(/ (?:one|please)$/,'');
+    const idx=['first','second','third','fourth','fifth','sixth'].indexOf(query);
+    if(idx>=0)found=choice.candidates[idx];
+    else {
+      const exact=choice.candidates.filter(c=>[norm(c.name),norm(c.id)].includes(query));
+      const loose=exact.length?exact:choice.candidates.filter(c=>query&&norm(c.name).split(' ').includes(query));
+      if(loose.length===1)found=loose[0];
+    }
+  }
+  if(!found||!h.scene.nodes.some(n=>n.id===found!.id))return null;
+  return applySceneCommand(h,choice.resume,found.id);
 }
 /** Store an accepted provider/import edit as one undoable transaction. */
 export function replaceSceneInHistory(history:SceneHistory,scene:UniversalScene):SceneHistory {

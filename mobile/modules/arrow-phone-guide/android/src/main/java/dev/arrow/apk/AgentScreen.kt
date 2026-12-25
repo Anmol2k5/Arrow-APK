@@ -105,11 +105,20 @@ internal object AgentScreen {
         val nodes=mutableListOf<Policy.Node>()
         val refs=mutableListOf<Info>()
         var seen=0
+        // A visible app-declared modal is an opaque barrier. Never read the modal's
+        // title, children, input or buttons, nor expose controls underneath it.
+        var modal=false
         fun visit(n:Info,path:String,depth:Int):Boolean {
             if(++seen>220 || depth>22 || SystemClock.elapsedRealtime()-started>450)return false
             if(n.windowId!=root.windowId || n.packageName?.toString()!=pkg || n.isPassword ||
                 (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive))return false
             val rect=Rect().also(n::getBoundsInScreen)
+            val klass=n.className?.toString().orEmpty()
+            if(n.isVisibleToUser && Policy.isDialogClass(klass) && rect.intersect(frame)){
+                nodes.clear();refs.clear();modal=true
+                nodes.add(Policy.Node("r","android.app.Dialog","",rect.box()));refs.add(n)
+                return true
+            }
             val rawId=n.viewIdResourceName.orEmpty().substringAfterLast('/')
             // Do not truncate a private/oversized description into a seemingly safe label.
             if(guideActive!=null){
@@ -155,11 +164,14 @@ internal object AgentScreen {
                     column=item?.columnIndex?.takeIf{it in 0..9999 && item.columnSpan==1},
                     visibleText=text.trim().takeIf { !edit && Policy.permittedLabel(it) },
                     description=n.contentDescription?.takeIf{it.length<=80}?.toString()?.trim()
-                        ?.takeIf{!edit && Policy.permittedLabel(it)},guideOnlyName=guideOnly))
+                        ?.takeIf{!edit && Policy.permittedLabel(it)},guideOnlyName=guideOnly,
+                    announcesLoading=klass=="android.widget.ProgressBar" &&
+                        (Policy.loadingAnnouncement(n.stateDescription) || raw.any(Policy::loadingAnnouncement))))
                 refs.add(n)
             }
             if(n.childCount>220)return false
             for(i in 0 until n.childCount){
+                if(modal)break
                 val child=n.getChild(i,0) ?: return false
                 if(!visit(child,"$path/$i",depth+1))return false
             }

@@ -43,11 +43,11 @@ internal class AgentPlan(val steps:List<AgentStep>) {
 
   // No labels or typed text leave this class. Reopening a search box is
   // resolved by the planner against the new screen on every run.
-  fun learnedShape():String? = VerifiedRoute.shape(steps)
-  fun consumeVerifiedRoute():String? {
+  fun learnedShape(publicTabs:Boolean=false):String? = VerifiedRoute.shape(steps,publicTabs)
+  fun consumeVerifiedRoute(publicTabs:Boolean=false):String? {
     if (!done || learned || !learningEligible || observedOnlyGoal) return null
     learned=true
-    return learnedShape()
+    return learnedShape(publicTabs)
   }
   fun verifiedShortcutShape(): String? {
     if (!done || !learningEligible || observedOnlyGoal || steps.size !in 1..2 ||
@@ -316,33 +316,55 @@ internal object AgentShortcutProof {
 }
 
 
-/** Only parameterless scrolling and one fresh, empty Search slot can be learned. */
+/** A local replay template, not a stored action. Public tab tokens are a separately enabled
+ * capability; no arbitrary observed labels, search words, element IDs or coordinates may enter it. */
 internal object VerifiedRoute {
     private const val lifetime=30L*24*60*60*1000
     private const val capacity=4
-    fun valid(shape:String)=shape.length in 2..6 && shape.all { it in "QFB" } && shape.count{it=='Q'}<=1
-    fun shape(steps:List<AgentStep>):String? {
+    private val tabs=mapOf("Videos" to 'V',"Library" to 'L',"Photos" to 'P',"Albums" to 'A',
+        "Music" to 'M',"Explore" to 'E',"Trending" to 'T',"Downloads" to 'D')
+    fun valid(shape:String,publicTabs:Boolean=false)=shape.length in 2..6 &&
+        shape.all { it in "QFB" || publicTabs && it in tabs.values } && shape.count{it=='Q'}<=1
+    fun shape(steps:List<AgentStep>,publicTabs:Boolean=false):String? {
         val result=StringBuilder()
         for(step in steps) result.append(when(step.verb){
             "forward" -> 'F'
             "backward" -> 'B'
             "type" -> if(step.label=="Search" && AgentScreenPolicy.permittedQuery(step.text)) 'Q' else return null
+            "tap" -> if(publicTabs && step.text.isEmpty())tabs[step.label] ?: return null else return null
             else -> return null
         })
-        return result.toString().takeIf(::valid)
+        return result.toString().takeIf {valid(it,publicTabs)}
     }
-    data class Entry(val shape:String,val created:Long)
-    fun read(rows:List<String>,now:Long):List<Entry> {
+    // Closed, user-chosen nicknames. Never persist arbitrary input or free text from an app.
+    private val prefixes=setOf("Morning","Evening","Daily","Quick","Weekend","Project","My")
+    private val names=setOf("Study","Music","Browse","Research","Search","Review","Routine","Practice")
+    fun validName(name:String):Boolean {
+        val words=name.split(' ')
+        return words.size==2 && words[0] in prefixes && words[1] in names
+    }
+    data class Entry(val shape:String,val created:Long,val name:String?=null) {
+        fun record()=if(name==null)"$shape:$created" else "$shape:$created:$name"
+    }
+    fun read(rows:List<String>,now:Long,publicTabs:Boolean=false):List<Entry> {
         if(rows.size>capacity)return emptyList()
         return rows.mapNotNull { row ->
-            val shape=row.substringBefore(':')
-            val created=row.substringAfter(':',"").toLongOrNull()
-            if(!valid(shape) || created==null || created<=0 || created>now || now-created>=lifetime)null
-            else Entry(shape,created)
+            val fields=row.split(':')
+            if(fields.size !in 2..3)return@mapNotNull null
+            val shape=fields[0]; val created=fields[1].toLongOrNull()
+            val name=fields.getOrNull(2)
+            if(!valid(shape,publicTabs) || created==null || created<=0 || created>now || now-created>=lifetime ||
+                (name!=null && !validName(name)))null
+            else Entry(shape,created,name)
         }.distinctBy{it.shape}
     }
-    fun remember(routes:List<Entry>,shape:String,now:Long):List<Entry> {
-        require(valid(shape) && now>0)
-        return (listOf(Entry(shape,now))+routes.filter{it.shape!=shape}).take(capacity)
+    fun rename(routes:List<Entry>,shape:String,name:String?):List<Entry>? {
+        if(routes.count{it.shape==shape}!=1 || (name!=null && (!validName(name) ||
+            routes.any { it.shape!=shape && it.name==name }))) return null
+        return routes.map { if(it.shape==shape) it.copy(name=name) else it }
+    }
+    fun remember(routes:List<Entry>,shape:String,now:Long,publicTabs:Boolean=false):List<Entry> {
+        require(valid(shape,publicTabs) && now>0)
+        return (listOf(Entry(shape,now,routes.singleOrNull{it.shape==shape}?.name))+routes.filter{it.shape!=shape}).take(capacity)
     }
 }

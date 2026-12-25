@@ -1,0 +1,25 @@
+# One combined physical-device acceptance session (not executed)
+
+Target OnePlus Nord CE 2 Lite 5G, Android 14/OxygenOS 14, Snapdragon 695/Adreno 619. Record exact APK SHA-256, signer, commit, device OS, installed app versions and whether fresh install or compatible update. Do not uninstall user data merely to force signature compatibility. Test the Overlay variant; do not require PC, ADB or root. Use disposable local fixtures/non-sensitive data only, never real sending, purchases or protected content.
+
+| Scenario | Explicit entry and expected evidence | Status |
+| --- | --- | --- |
+| Start/Stop | Start Buddy with permissions visibly enabled; tap to speak; no compulsory wake enrollment; confirm idle mic state and explicit stop | PHYSICAL DEVICE REMAINING |
+| Optional Hey Arrow | Enable bounded unattended local wake only if supported, verify English/Hindi/Hinglish, speech onset/end, silence, no duplicate dispatch, no silent mic re-arm after call/camera | REMAINING |
+| Reviewed YouTube | Open, search given public query, matching channel, open Videos/Latest via fresh review. Confirm exact result and any player witness. Pause is device-wide media command, not guaranteed app-specific pause | REMAINING |
+| Multi-app context | Reviewed YouTube jazz→Spotify→Maps; exact query/destination each time, independent matching observations, previous verified app offered via named reopen, no query replay; stale manual app/window changes must refuse | REMAINING |
+| Generic installed app | Exact visible public launch candidate, clarify ambiguous name, verify foreground not just dispatch; no broad package/permission escalation | REMAINING |
+| Screen Guide | Public non-sensitive screen, English/Hindi role/status/selected tab/scrollable and indexed result question. Introduce duplicate, modal, loading, keyboard, rotation; truthful abstention, no raw title/value/pixel upload | REMAINING |
+| Review/replacement | Start approved discovery; explicitly cancel and replace before first review, or Stop during provider/approval/action/verification. Old callbacks must never revive task. Sensitive steps always require user | REMAINING |
+| Browser and Maps | Explicit query or two public places, review exact target then verify actual results/route. No precise location or turn-by-turn command assumed | REMAINING |
+| Contacts | Pick disposable fixture contact using OS selector; review exact draft and destination; open SMS editor or dialer, cancel without sending/calling. No personal contact retained; unsupported WhatsApp flow remains manual | REMAINING |
+| Media | Foreground camera, explicit shutter, front/rear, preview/cancel, denied permission, background/rotation, approved save/share. Verify actual saved JPEG decode, no file on cancelled pre-publish, no external recipient | REMAINING |
+| 3D creation | Offline airliner, detail refinement, explicit component/whole color, choose ambiguous left/right engine, focus and rotate via typed/voice, exploded/reassemble, undo. Every hardware label must match exact presented frame | REMAINING |
+| 3D teaching | Transformer or laptop; switch Hindi/English, pause/replay one step, actual TTS event/highlight, answer grounded follow-up; hypothetical calculation does not edit; explicit safe edit visibly changes one part | REMAINING |
+| Storage | Save exploded/isolated synthetic scene, relaunch/reopen and reassemble; bookmark, rename, duplicate, delete; Files JSON/GLB/PNG readback, import editable assets and check actual pixels; cancel share and verify no recipient; true same-signer update | REMAINING |
+| 2D | Voice/typed review car→red→whole move→third wheel, one-step undo/redo, save/reopen, export PNG/SVG using system file picker and independently view both; no claim host SVG is Android export | REMAINING |
+| Organizer | Explicit local opt-in, private note dictation one final editable draft, no save until reviewed; dated reminder and daily routine, date rollover, memory/Privacy off clears data. List-only reminder is not an OS notification; reviewed Calendar editor hands off only and user saves there | REMAINING |
+| Lifecycle/polish | Background, lock, rotate, revoke permissions, kill process, re-open, battery saver, reduced motion, headphone/Bluetooth routing; verify no stale hot microphone/actions and truthful fallback | REMAINING |
+| Providers | Optional only: actual eligible configured provider consent, one non-private prompt, cancel, revoke; never infer ChatGPT subscription entitlement, remote vision eligibility or Nano hardware support from compile | REMAINING |
+
+Use existing detailed graphics scenarios in [`qa/universal-3d/physical-device-acceptance.md`](../qa/universal-3d/physical-device-acceptance.md) and native Phone acceptance in [`phone-agent-acceptance.md`](phone-agent-acceptance.md). Evidence from a test app or host render is not proof of every third-party application. Preserve Guide/Assist review and legitimate Android system dialogs. No test should assume unattended general-purpose Accessibility automation.

@@ -13,18 +13,39 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
   const [info,setInfo]=useState<Status>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [help,setHelp]=useState(false),[options,setOptions]=useState(false),[handsFree,setHandsFree]=useState(false);
   const [verify,setVerify]=useState(false),[nextTurn,setNextTurn]=useState(false);
-  const epoch=useRef(0),lock=useRef(false);
+  const epoch=useRef(0),lock=useRef(false),visible=useRef(false);
+  const schedule=useRef<((hot:boolean)=>void)|null>(null);
   async function refresh(){
-    if(!bridge?.buddyStatus||AppState.currentState!=='active')return;
+    if(!visible.current||!bridge?.buddyStatus||AppState.currentState!=='active')return;
     const ticket=++epoch.current;
-    try{const state=await bridge.buddyStatus();if(ticket===epoch.current)setInfo(state);}
-    catch{if(ticket===epoch.current)setError('Could not check Buddy. Try again.');}
+    const current=()=>ticket===epoch.current&&visible.current&&AppState.currentState==='active';
+    try{
+      const state=await bridge.buddyStatus();
+      if(current()){
+        setInfo(state);
+        // An explicit Start/Stop updates the schedule too. Do not enumerate
+        // Android speech providers every second while the mic/session is off.
+        schedule.current?.(state.running||state.state!=='off');
+      }
+    }catch{
+      if(current()){
+        setError('Could not check Buddy. Try again.');
+        schedule.current?.(false);
+      }
+    }
   }
   useEffect(()=>{
     if(!active)return;
+    visible.current=true;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    schedule.current=hot=>{
+      if(timer!==undefined)clearTimeout(timer);
+      timer=setTimeout(()=>void refresh(),hot?1800:9000);
+    };
+    // Poll serially only after the previous status request has completed. A
+    // slow Android provider enumeration must not starve the visible UI.
     void refresh();
-    const id=setInterval(()=>void refresh(),1800);
-    return ()=>{epoch.current++;clearInterval(id);};
+    return ()=>{visible.current=false;epoch.current++;schedule.current=null;clearTimeout(timer);};
   },[active]);
   useEffect(()=>{if(active&&optionsRequest)setOptions(true);},[active,optionsRequest]);
   const supported=info?.supported, running=info?.running;
@@ -72,8 +93,9 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
     }catch{setError('Could not open Android speech setup.');}
     finally{lock.current=false;setBusy(false);}
   }
-  const title=info?.state==='command'?info.message||'Working…':info?.state==='ready'?'Ready to talk':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running&&info.handsFree?'Listening for Hey Arrow':running?'Buddy is on':other?'Wake word is on':supported?'Arrow Buddy':'How can I help?';
+  const title=info?.state==='command'?info.message||'Working…':info?.state==='mic_idle'?'Microphone paused':info?.state==='ready'?'Ready to talk':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running&&info.handsFree?'Listening for Hey Arrow':running?'Buddy is on':other?'Wake word is on':supported?'Arrow Buddy':'How can I help?';
   const caption=info?.accessHint||error||(info?.state==='error'?'Reopen Arrow, close competing recorders and tap Start. Keep Arrow visible until Buddy appears.':
+    info?.state==='mic_idle'?'Arrow is not listening. When Camera or the call finishes, tap Buddy for one turn. To restore your chosen hands-free or Keep talking mode, hold Buddy and tap Resume.':
     info?.state==='interrupted'?'Close Camera or other recorders. If the microphone stays paused, restart Buddy from Arrow.':
     info?.state==='ready'?'Tap the floating face to speak. The microphone is off while Buddy waits.':
     info?.state==='command'?'Tap the face to cancel. Stop ends the session.':

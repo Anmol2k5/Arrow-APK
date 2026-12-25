@@ -42,46 +42,67 @@ final class BuddyScene {
             case "crystal lattice","cubic lattice","crystal structure","क्रिस्टल जालक" -> "lattice";
             case "methane","methane molecule","मीथेन" -> "molecule";
             case "saddle surface","surface plot","hyperbolic paraboloid","तल का ग्राफ" -> "surface";
+            // Existing offline UniversalCanvas lessons, not new provider calls.
+            case "generator","electric generator","ac generator","alternator","जनरेटर","विद्युत जनित्र" -> "generator";
+            case "wind turbine","windmill","pawan turbine","पवन टरबाइन","पवन चक्की" -> "windTurbine";
+            case "basic circuit","simple circuit","series circuit","electric circuit","electrical circuit","bijli ka circuit","विद्युत परिपथ" -> "circuit";
+            case "faraday law","faradays law","magnetic induction","विद्युतचुंबकीय प्रेरण" -> "induction";
+            case "gear pair","meshing gears","gear ratio","दो गियर","गियर" -> "gears";
+            case "lever","first class lever","seesaw","लीवर","उत्तोलक" -> "lever";
+            case "inclined plane","inclined plane simple machine","आनत तल","ढलान" -> "inclinedPlane";
+            case "pulley","fixed pulley","simple pulley","चरखी","स्थिर घिरनी" -> "pulley";
+            case "aircraft control surfaces","airplane controls","flight controls","विमान के नियंत्रण" -> "flightControls";
+            case "six simple machines","simple machines","छह सरल मशीनें","सरल मशीनें" -> "simpleMachines";
             case "rocket","telescope","piston","spring","gears","cube","water" -> subject;
-            case "water molecule" -> "water";
+            case "water molecule","h2o","paani ka molecule","पानी का अणु","जल अणु" -> "water";
             case "transformer","transformers","ट्रांसफॉर्मर" -> "clarify";
             default -> title(subject);
         };
         // Unqualified requests are accepted only for named 3D teaching subjects, never draft arbitrary speech.
-        if(!marked && (id==null || !id.matches("airplane|jetEngine|solar|heart|fourStroke|motor|power|attention|pendulum|parabola|wave|refraction|vectors|lattice|molecule|surface")))return null;
+        if(!marked && (id==null || !id.matches("airplane|jetEngine|solar|heart|fourStroke|motor|power|attention|pendulum|parabola|wave|refraction|vectors|lattice|molecule|surface|generator|windTurbine|circuit|induction|gears|lever|inclinedPlane|pulley|flightControls|simpleMachines|water")))return null;
         if("clarify".equals(id))return id;
         return id==null?"draft|"+subject:(explain?"explain|":"make|")+id;
     }
 
+    private static Pattern wordPattern(String alternatives){
+        // Java and Android must agree around combining marks used in Devanagari.
+        return Pattern.compile("(?<![\\p{L}\\p{M}\\p{N}])(?:"+alternatives+")(?![\\p{L}\\p{M}\\p{N}])");
+    }
+    private static final Pattern entertainment=wordPattern("trailers?|lyrics?|official music video|gameplay|walkthrough|reaction|fan edit|review unboxing|ट्रेलर|गाना|गाने|गीत|लिरिक्स|गेमप्ले|रिएक्शन|फैन एडिट|संगीत वीडियो");
+    private static final class Theme {
+        final String id; final Pattern subject, evidence;
+        Theme(String id,String subject,String evidence){this.id=id;this.subject=wordPattern(subject);this.evidence=wordPattern(evidence);}
+    }
+    // A standalone noun is not evidence of what the video teaches. Require both a
+    // named subject and supporting technical words; reject competing subjects.
+    private static final Theme[] TITLE_THEMES={
+        new Theme("power","transformers?|ट्रांसफॉर्मर|ट्रांसफार्मर","electrical|electric|voltage|coils?|windings?|magnetic|step[ -](?:up|down)|विद्युत|वोल्टेज|कुंडली|चुंबकीय"),
+        new Theme("attention","transformers?|ट्रांसफॉर्मर|ट्रांसफार्मर","ai|llms?|gpt|attention|neural|deep learning|nlp|language models?|एआई|अटेंशन|न्यूरल|भाषा मॉडल"),
+        new Theme("jetEngine","jet engines?|turbofans?|जेट इंजन|टर्बोफैन","works?|explained|airflow|compressor|turbine|thrust|bypass|कंप्रेसर|टरबाइन|प्रणोद|वायु प्रवाह"),
+        new Theme("airplane","aeroplanes?|airplanes?|aircraft|हवाई जहाज|हवाई जहाज़|विमान","wings?|lift|aerodynamics|control surfaces|पंख|उत्थापन|वायुगतिकी|लिफ्ट"),
+        new Theme("fourStroke","four[ -]stroke|4[ -]stroke|चार स्ट्रोक","engine|combustion|piston|compression|इंजन|दहन|पिस्टन|संपीड़न"),
+        new Theme("heart","(?:human )?heart|मानव हृदय|हृदय","anatomy|chambers?|valves?|blood flow|circulation|रक्त प्रवाह|कक्ष|वाल्व|परिसंचरण"),
+        new Theme("solar","solar system|सौर मंडल|सौरमंडल","planets?|orbits?|gravity|astronomy|ग्रह|ग्रहों|कक्षा|कक्षाएँ|कक्षाएं|गुरुत्वाकर्षण|खगोल"),
+        new Theme("motor","electric motors?|induction motors?|विद्युत मोटर|इलेक्ट्रिक मोटर","stator|rotor|torque|electromagnetic|works?|explained|स्टेटर|रोटर|बलाघूर्ण|टॉर्क"),
+        new Theme("pendulum","pendulum|लोलक|पेंडुलम","oscillation|period|small angle|physics|दोलन|आवर्तकाल|आवर्त काल|भौतिकी"),
+        new Theme("parabola","parabola|quadratic function|परवलय|द्विघात फलन","slope|derivative|tangent|ढाल|अवकलज|स्पर्श रेखा|स्पर्शरेखा"),
+        new Theme("wave","sine waves?|wave propagation|साइन तरंग|तरंग प्रसार","phase|amplitude|frequency|wavelength|आयाम|तरंगदैर्ध्य|आवृत्ति|कला"),
+        new Theme("refraction","refraction|अपवर्तन","light|optics|snell|प्रकाश|प्रकाशिकी|स्नेल"),
+        new Theme("vectors","vector addition|vector sum|सदिश योग","head[ -]to[ -]tail|resultant|components|परिणामी|घटक"),
+        new Theme("lattice","crystal lattice|cubic lattice|क्रिस्टल जालक","vertices|atoms|unit cell|परमाणु|एकक कोशिका|इकाई कोशिका"),
+        new Theme("molecule","methane|मीथेन","tetrahedral|molecular geometry|bond angles?|चतुष्फलकीय|आणविक ज्यामिति|बंध कोण"),
+        new Theme("surface","hyperbolic paraboloid|saddle surface|काठी पृष्ठ","plot|graph|curvature|ग्राफ|वक्रता")
+    };
     // Only these local identifiers can leave the native YouTube reader.
     static String title(String raw){
         if(raw==null||raw.length()>180)return null;
-        String s=raw.toLowerCase(Locale.ROOT);
-        // A title can suggest a lesson topic only, never the current timestamp/action or a transcript.
-        if(s.matches(".*\\b(?:trailer|lyrics?|official music video|gameplay|walkthrough|reaction|fan edit|review unboxing)\\b.*"))return null;
+        String s=java.text.Normalizer.normalize(raw,java.text.Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        if(s.indexOf('\n')>=0 || s.indexOf('\r')>=0 || entertainment.matcher(s).find())return null;
         String match=null;
-        String[][] themes={
-            {"power","transformers?","electrical|electric|voltage|coils?|windings?|magnetic|step[ -](?:up|down)"},
-            {"attention","transformers?","ai|llms?|gpt|attention|neural|deep learning|nlp|language models?"},
-            {"jetEngine","jet engines?|turbofans?","works?|explained|airflow|compressor|turbine|thrust|bypass"},
-            {"airplane","aeroplanes?|airplanes?|aircraft","wings?|lift|aerodynamics|control surfaces"},
-            {"fourStroke","four[ -]stroke|4[ -]stroke","engine|combustion|piston|compression"},
-            {"heart","(?:human )?heart","anatomy|chambers?|valves?|blood flow|circulation"},
-            {"solar","solar system","planets?|orbits?|gravity|astronomy"},
-            {"motor","electric motors?|induction motors?","stator|rotor|torque|electromagnetic|works?|explained"},
-            {"pendulum","pendulum","oscillation|period|small angle|physics"},
-            {"parabola","parabola|quadratic function","slope|derivative|tangent"},
-            {"wave","sine waves?|wave propagation","phase|amplitude|frequency|wavelength"},
-            {"refraction","refraction","light|optics|snell"},
-            {"vectors","vector addition|vector sum","head[ -]to[ -]tail|resultant|components"},
-            {"lattice","crystal lattice|cubic lattice","vertices|atoms|unit cell"},
-            {"molecule","methane","tetrahedral|molecular geometry|bond angles?"},
-            {"surface","hyperbolic paraboloid|saddle surface","plot|graph|curvature"}
-        };
-        for(String[] t:themes){
-            if(s.matches(".*\\b(?:"+t[1]+")\\b.*") && s.matches(".*\\b(?:"+t[2]+")\\b.*")){
+        for(Theme t:TITLE_THEMES){
+            if(t.subject.matcher(s).find() && t.evidence.matcher(s).find()){
                 if(match!=null)return null;
-                match=t[0];
+                match=t.id;
             }
         }
         return match;

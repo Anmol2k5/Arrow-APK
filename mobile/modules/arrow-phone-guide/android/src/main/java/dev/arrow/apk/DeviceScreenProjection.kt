@@ -23,9 +23,10 @@ internal object DeviceScreenProjection {
     private val idParts=("search box field bar input query action btn button home back up menu more options next previous play pause library "+
         "gallery albums photos videos camera switch filters browse books explore history list scroll settings profile tab toolbar "+
         "icon item result results container recycler view dropdown checkbox toggle title header details overview catalog music playback media player state status seek progress control").split(' ').toSet()
+    private val camelBoundary=Regex("([a-z])([A-Z])")
     private fun safeId(s:String):String {
         if(s.isEmpty() || s.length>64 || P.resourceId(s)!=s)return ""
-        val words=s.replace(Regex("([a-z])([A-Z])"),"$1_$2").lowercase(Locale.ROOT).split('_')
+        val words=s.replace(camelBoundary,"$1_$2").lowercase(Locale.ROOT).split('_')
         return s.takeIf { words.size in 1..5 && words.all(idParts::contains) }.orEmpty()
     }
     private fun label(s:String?):String? = s?.trim()?.lowercase(Locale.ROOT)?.let(labels::get)
@@ -46,9 +47,10 @@ internal object DeviceScreenProjection {
             page.nodes.any { it.kind in setOf(P.Role.WEB_CONTENT,P.Role.DIALOG,P.Role.OTHER_FIELD) ||
                 isGuideField(it.role,it.id,0) && (!it.edit || it.kind!=P.Role.SEARCH_FIELD) })return null
         val indices=page.nodes.indices.filter { i->
-            val n=page.nodes[i]; !n.unsafe && n.box.bounds().valid && n.box.overlaps(page.frame) &&
-                page.nodes.none{a->a.unsafe && n.path.startsWith(a.path+"/")}
+            val n=page.nodes[i]; page.readable(n) && n.box.bounds().valid && n.box.overlaps(page.frame)
         }
+        val retained=BooleanArray(page.nodes.size).also { bits->indices.forEach { bits[it]=true } }
+        val projectedIds=page.nodes.map { safeId(it.id) }
         val byPath=indices.associateBy { page.nodes[it].path }
         fun id(i:Int)="$receipt:$i"
         val parent=indices.associateWith { i -> byPath[page.nodes[i].path.substringBeforeLast('/',"")] }
@@ -83,8 +85,12 @@ internal object DeviceScreenProjection {
                     "HorizontalScrollView","LinearLayout","FrameLayout","RelativeLayout","View","ViewGroup","Switch","CheckBox",
                     "RadioButton","Spinner","ListView","RecyclerView","AndroidComposeView","ProgressBar","SeekBar") }.orEmpty()
             val role=when(klass){"android.widget.ProgressBar"->"progress";"android.widget.SeekBar"->"slider";else->n.kind.name.lowercase(Locale.ROOT)}
+            // The reader recognizes a closed local loading announcement even when it only
+            // exists in Android's stateDescription. Carry just that public fact; never its words.
+            val status=if(role=="progress" && n.enabled && !n.unsafe && !n.edit && !n.tap && n.announcesLoading)
+                "Loading" else label(x.state)?.takeIf{it in setOf("Playing","Paused","Loading")} ?: label(n.description)
             DeviceElement(id(i),page.pkg,page.window,role,n.box.bounds(),label=name,
-                resourceId=safeId(n.id),className=klass,description=(label(x.state)?.takeIf{it in setOf("Playing","Paused","Loading")} ?: label(n.description)).orEmpty(),
+                resourceId=projectedIds[i],className=klass,description=status.orEmpty(),
                 hint=label(x.hint).orEmpty(),enabled=n.enabled,clickable=n.tap,longClickable=x.longClickable,
                 editable=n.edit,scrollable=n.scrollable,selected=n.selected,checked=n.checked,focused=x.focused,
                 parentId=parent[i]?.let(::id),childIds=Collections.unmodifiableList(children[i].orEmpty().map(::id)),
@@ -97,17 +103,21 @@ internal object DeviceScreenProjection {
             md.update((b.size ushr 8).toByte());md.update(b.size.toByte());md.update(b)}
         add(page.pkg);add(page.window.toString());add(page.context.toString());add(frame.toString())
         for((i,n) in page.nodes.withIndex()){
-            add(n.path);add(safeId(n.id));add(n.kind.name);add(n.box.toString());add(n.unsafe.toString());add(n.edit.toString())
+            add(n.path);add(projectedIds[i]);add(n.kind.name);add(n.box.toString());add(n.unsafe.toString());add(n.edit.toString())
             // Editable or policy-withheld contents are not even hashed. For a noneditable safe
             // node, preserve blind change evidence without publishing arbitrary words in the DTO.
-            val publicComparison=if(i in indices && !n.edit && !n.unsafe)n.labels.filter(P::permittedLabel) else emptyList()
+            val publicComparison=if(retained[i] && !n.edit && !n.unsafe)n.labels.filter(P::permittedLabel) else emptyList()
             add(publicComparison.size.toString());publicComparison.forEach(::add);add(n.selected.toString());add(n.checked.toString())
             add(n.enabled.toString());add(n.tap.toString());add(n.forward.toString());add(n.backward.toString())
-            add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString())
+            add(n.announcesLoading.toString());add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString())
         }
         for ((i,n) in indices.zip(nodes)){ add(i.toString());add(n.actions.sorted().joinToString(","));add(n.focused.toString())
             add(n.longClickable.toString());add(n.label);add(n.hint);add(n.description) }
-        val fingerprint=md.digest().joinToString(""){ "%02x".format(Locale.ROOT,it.toInt() and 255) }
+        val digest=md.digest()
+        val hex="0123456789abcdef"
+        val fingerprint=CharArray(digest.size*2).also { out -> digest.forEachIndexed { i,b ->
+            val value=b.toInt() and 255; out[2*i]=hex[value ushr 4]; out[2*i+1]=hex[value and 15]
+        } }.concatToString()
         return DeviceObservation(receipt,page.pkg,page.window,frame,page.time,fingerprint,Collections.unmodifiableList(nodes),
             page.context.rotation?:0,page.context.screenWidth?:0,page.context.screenHeight?:0,page.context.keyboardVisible,false,
             summary=page.compactSummary())

@@ -23,6 +23,11 @@ public final class UniversalOrbitSelfTest {
         for(double[] bad:new double[][]{{1e11,0,0,1,1,0,0},{0,0,0,0,1,0,0},{0,0,0,1,51,0,0},
             {0,0,0,1,.024,0,0},{0,0,0,1,1,6.28,0},{0,0,0,1,1,0,1.521}})check(!restored.restore(bad));
         check(java.util.Arrays.equals(saved,restored.bookmark())); // rejected inputs don't partially move camera
+        check(o.moveFromPresented(saved,"front")&&o.yaw==0&&o.pitch==0);
+        check(o.moveFromPresented(saved,"right")&&Math.abs(o.yaw-Math.IEEEremainder(saved[5]+Math.PI/8,2*Math.PI))<1e-7);
+        check(o.moveFromPresented(saved,"in")&&Math.abs(o.span-Math.max(o.radius*.025,saved[4]/1.3))<1e-7);
+        double[] now=o.bookmark();check(!o.moveFromPresented(saved,"javascript")&&java.util.Arrays.equals(o.bookmark(),now));
+        check(!o.moveFromPresented(new double[3],"out")&&java.util.Arrays.equals(o.bookmark(),now));
         System.out.println("UniversalOrbit fitting, zoom, focus, pan, safe bookmark roundtrip and transactional invalid input rejection passed.");
     }
 }

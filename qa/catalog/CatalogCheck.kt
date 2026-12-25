@@ -50,6 +50,8 @@ object CatalogCheck {
             AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         ui.serviceInfo=info
         try {
+            stepCode = "VISION_GUIDE"
+            checkVisionGuide(context,ui,pkg)
             stepCode = "FIRST_MENU"
             checkBrainRoute(context,ui,pkg)
             val source:()->AccessibilityNodeInfo?={
@@ -228,6 +230,31 @@ object CatalogCheck {
         }
     }
 
+    /** Real platform-backed read of synthetic class, selection, progress state and a
+     * scroll action. Does not use taps, microphone, screenshots or assert live app support. */
+    private fun checkVisionGuide(context:Context,ui:UiAutomation,pkg:String) {
+        context.startActivity(Intent().setClassName(pkg,"$pkg.LibraryActivity").putExtra("vision_fixture",true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val source:()->AccessibilityNodeInfo?={ui.rootInActiveWindow?.takeIf{it.packageName?.toString()==pkg}}
+        val end=SystemClock.elapsedRealtime()+10_000L
+        do{
+            val page=AgentScreen.scan(source,pkg,guideActive={true})
+            if(page!=null && page.nodes.any{it.announcesLoading} && page.nodes.any{it.selected} &&
+                page.nodes.any{it.scrollable}){
+                val loading=checkNotNull(AgentBuddyScreen.parse("Is this screen loading?"))
+                val selected=checkNotNull(AgentBuddyScreen.parse("कौन सा टैब खुला है?"))
+                val scroll=checkNotNull(AgentBuddyScreen.parse("Where can I scroll?"))
+                check(AgentBuddyScreen.answer(page,loading)?.text?.contains("as loading")==true)
+                check(AgentBuddyScreen.answer(page,selected)?.let{it.text=="चयनित टैब: वीडियो।" && it.box!=null}==true)
+                check(AgentBuddyScreen.answer(page,scroll)?.let{it.text.contains("scroll area") && it.box!=null}==true)
+                check(page.targets.none{it.label=="Videos"})
+                return
+            }
+            SystemClock.sleep(175)
+        }while(SystemClock.elapsedRealtime()<end)
+        error("Vision fixture missing stable platform metadata")
+    }
+
     /** Real separate Android activity, projection, policy, action dispatch, two samples of the
      * resulting UI, and repeated final observations. Model and native user decisions are fixtures.
      * No backend account, platform accessibility grant, or physical speech is simulated as passed. */
@@ -342,7 +369,7 @@ object CatalogCheck {
                         uniqueMenu()
                     }
                     else -> {
-                        check(outcome==AgentBrain.Result.COMPLETE && prompts==2 && reviews==2 && dispatches==2 &&
+                        check(outcome==AgentBrain.Result.COMPLETE && prompts==1 && reviews==2 && dispatches==2 &&
                             proofs==listOf("Menu","Videos")){"Reviewed two-step route failed: $outcome"}
                         stepCode = "FINAL_PAGE"
                         val finalPage=awaitPage(source,pkg){it.nodes.singleOrNull{n->"Videos" in n.labels}?.selected==true}

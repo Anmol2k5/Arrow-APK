@@ -4,6 +4,10 @@ import java.util.*;
 
 /** Ephemeral, reviewed launch/search sequence. Never accepts packages, URIs or gestures. */
 final class BuddyRoute {
+    static final long COUNTDOWN_MS=5000L;
+    static boolean dispatchTime(long started,long now){
+        return started>=0 && now>=started && now-started>=COUNTDOWN_MS && now-started<=COUNTDOWN_MS+1200L;
+    }
     private static final String THEN="(?iu) *,? *(?:\\b(?:and +)?then\\b|\\b(?:aur +)?phir\\b|(?:और +)?फिर) +";
     private static final String RUN="(?iu)^(?:run plan|plan chalao|प्लान चलाओ)[, ]+";
     private final List<WakeCommand> steps;
@@ -11,6 +15,16 @@ final class BuddyRoute {
     private BuddyRoute(List<WakeCommand> steps,boolean voiceRun,boolean spoken){this.spoken=spoken;this.voiceRun=voiceRun;this.steps=new ArrayList<>(steps);}
     int size(){return steps.size();}
     WakeCommand step(int i){return steps.get(i);}
+    // A verified spoken plan can leave exactly the same minimal context as a
+    // sequence of separate reviewed searches. Never turn an unrelated step,
+    // a relay proposal, or a plain app launch into an implicit return target.
+    WakeCommand.Target priorSearchAt(int i){
+        if(!spoken||i<=0||i>=steps.size())return null;
+        WakeCommand previous=steps.get(i-1),current=steps.get(i);
+        return !current.query.isEmpty() && current.query.equals(previous.query)
+            && BuddyTaskContext.supportsProof(previous.target) && BuddyTaskContext.supportsProof(current.target)
+            ? previous.target : null;
+    }
     static boolean compound(String text){
         return text!=null && text.split(THEN,-1).length>1;
     }
@@ -62,7 +76,7 @@ final class BuddyRoute {
         for(WakeCommand c:steps)text.append(c.preview()).append('\n');
         if(steps.stream().anyMatch(c->!c.query.isEmpty()&&c.target!=WakeCommand.Target.CHROME))
             text.append("Check visible results locally\n");
-        return text.append(voiceRun?"Starts in 5s · tap to cancel":"Tap to run · face cancels").toString();
+        return text.append(voiceRun?"Starts in "+COUNTDOWN_MS/1000+"s · tap to cancel":"Tap to run · face cancels").toString();
     }
     // Explicit destinations, a reviewed saved shortcut or Arrow's visible YouTube topic
     // prompt do not depend on conversational memory. Do not treat a query narrowed with

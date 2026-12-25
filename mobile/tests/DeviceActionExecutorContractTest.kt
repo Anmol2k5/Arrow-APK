@@ -89,5 +89,17 @@ fun main() {
     expect(DeviceStatus.TARGET_NOT_FOUND,0,backRun(r=back.copy(type=DeviceActionType.DISMISS_KEYBOARD)))
     expect(DeviceStatus.EXECUTED_UNVERIFIED,1,backRun(r=back.copy(type=DeviceActionType.DISMISS_KEYBOARD),
         b=page.copy(keyboardVisible=true), f=page.copy(id="fresh",createdAtMs=1050,keyboardVisible=true)))
+    // An invalid input has no action ID to echo; it is not an executable receipt.
+    val malformed=backRun(r=back.copy(actionId=""))
+    check(malformed.status==DeviceStatus.BLOCKED && malformed.actionId.isEmpty() && !malformed.executed &&
+        !malformed.verified && !malformed.retryable && malformed.evidence.isEmpty() && sent==0)
+    cases++
+    val imeSource=page.copy(keyboardVisible=true,rotation=1,widthPx=800,heightPx=500)
+    val imeWindow=AgentScreenPolicy.WindowContext(keyboard=AgentScreenPolicy.Box(0,250,800,500),rotation=1,screenWidth=800,screenHeight=500)
+    fun held(context:AgentScreenPolicy.WindowContext?,window:Int?=7)=
+        DeviceActionExecutor.currentBackWindow(DeviceActionType.DISMISS_KEYBOARD,imeSource,window,context)
+    check(held(imeWindow));check(!held(null));check(!held(imeWindow,8))
+    check(!held(imeWindow.copy(keyboard=null)));check(!held(imeWindow.copy(rotation=2)));check(!held(imeWindow.copy(multiWindow=true)))
+    check(!held(imeWindow.copy(screenWidth=500)));check(!held(imeWindow.copy(screenHeight=null)))
     println("Reviewed device executor: $cases production-gate cases passed (native callback fixture, not a device)")
 }

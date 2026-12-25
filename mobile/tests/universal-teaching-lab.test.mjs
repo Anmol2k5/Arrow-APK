@@ -4,7 +4,7 @@ import {getUniversalLesson,localizedLessonCaption} from '../src/universalLessons
 import {labLessonIds} from '../src/universalTeachingLab.ts';
 import {validateScene} from '../src/universalScene.ts';
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
-test('eleven new bilingual labs produce distinct editable low-tier scenes, references and localized narration',()=>{
+test('twelve bilingual labs produce distinct editable low-tier scenes, references and localized narration',()=>{
  const scenes=new Set();
  for(const id of labLessonIds){
   const a=getUniversalLesson(id),b=getUniversalLesson(id,{language:'hi'});
@@ -17,7 +17,7 @@ test('eleven new bilingual labs produce distinct editable low-tier scenes, refer
    assert.ok(a.steps[i].targets.length);for(const t of a.steps[i].targets)assert.ok(a.nodes.find(n=>n.id===t&&n.visible));
   }
  }
- assert.equal(scenes.size,11);
+ assert.equal(scenes.size,12);
 });
 test('named scientific concepts route to the actual subject, not a similar-looking template',()=>{
  for(const [q,id] of [['H₂O','water'],['पानी का अणु दिखाओ','water'],['विमान की लिफ्ट','flightControls'],['electromagnetic induction','induction'],['electrical transformer','power'],['wind turbine','windTurbine'],['basic circuit','circuit'],['pulley','pulley'],['generator','generator'],['simple machines','simpleMachines']])

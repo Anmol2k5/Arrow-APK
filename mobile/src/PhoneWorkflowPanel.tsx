@@ -9,6 +9,8 @@ import { isSettingGoal, settingPage, settingTitle, type SettingGoal } from './se
 import { PHONE_REVIEW_MS, previewToken } from './phoneCommandCore';
 
 type Launch = {
+  addListener?(event:'onAssistantEmergencyStop',callback:()=>void):{remove():void};
+
   draftLocalSearch(goal:string):unknown;
   readBatterySaverState():Promise<unknown>;
   readScreenTimeoutMs():Promise<unknown>;
@@ -66,6 +68,10 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
 
   useEffect(()=>{
     alive.current=true;
+    const stopped=launch?.addListener?.('onAssistantEmergencyStop',()=>{
+      stopAll();
+      if(alive.current && enabled.current)setNote('Phone workflow stopped. Any action already completed is unchanged.');
+    });
     const sub=AppState.addEventListener('change',status=>{
       if(status!=='active')focus.current=false;
       if(status==='background'&&returning.current)returning.current.away=true;
@@ -74,7 +80,7 @@ export function PhoneWorkflowPanel({active,initialGoal,onClose}:{
     });
     const blur=AppState.addEventListener('blur',()=>{focus.current=false;loseFocus();});
     const gained=AppState.addEventListener('focus',()=>{focus.current=true;setResume(n=>n+1);});
-    return ()=>{alive.current=false;stopAll();sub.remove();blur.remove();gained.remove();};
+    return ()=>{alive.current=false;stopAll();stopped?.remove();sub.remove();blur.remove();gained.remove();};
   },[]);
   useEffect(()=>{if(!active)loseFocus();},[active]);
   useEffect(()=>{

@@ -21,7 +21,7 @@ private class Scenario : AgentBrain.Model {
 
     init { check(policy.startFromNativeUser(session,pkg)) }
     fun scan(): DeviceObservation {
-        val label = if (phase == 0) "Menu" else "Videos"
+        val label = if (phase == 0) "Menu" else if(mode=="locale") "वीडियो" else "Videos"
         val node = P.Node("r/0","Button","menu",box,listOf(label),tap=true,selected=phase==2)
         val other = node.copy(path="r/1",id="other",labels=listOf("Personal inbox"),selected=false)
         val page = P.Page(pkg,3,box,listOf(node,other),++now)
@@ -43,6 +43,14 @@ private class Scenario : AgentBrain.Model {
     override fun cancel() {}
     fun review(request: DeviceActionRequest): DeviceActionResult {
         offers++
+        if (mode=="user-finished" && phase==0){
+            phase=2
+            return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION)
+        }
+        if (mode=="unchanged-stale" && offers==1)
+            return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION)
+        if (mode=="always-stale")
+            return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION)
         if (mode=="native-stale" && phase==0) {
             phase=1
             return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION)
@@ -75,7 +83,9 @@ private class Scenario : AgentBrain.Model {
             scope to if (phase==2 && proofReads==2 && mode=="unstable-final")
                 page.copy(fingerprint="changed-after-observation") else page
         },::review)
-        return AgentBrain(adapter,this,{now}).turn(adapter.goal)
+        return AgentBrain(adapter,this,{now}).turn(adapter.goal).also { result ->
+            check(adapter.verifiedWindow()==if(result==AgentBrain.Result.COMPLETE)3 else -1)
+        }
     }
 }
 
@@ -140,6 +150,11 @@ private class ListScenario(private val mode:String):AgentBrain.Model {
         if(mode=="loading" && reads++==0 || mode=="stuck")
             nodes+=P.Node("r/9","android.widget.ProgressBar","progress",frame,listOf("Loading"))
 
+        if(mode=="hindi-state-stuck" || mode=="unrelated-spinner" || mode=="hindi-state" && reads++==0){
+            // Real reader supplies a boolean derived from stateDescription; raw state is withheld.
+            nodes+=P.Node("r/9","android.widget.ProgressBar","progress",frame,emptyList(),
+                announcesLoading=P.loadingAnnouncement(if(mode=="unrelated-spinner")"Battery 75%" else "कृपया प्रतीक्षा करें…"))
+        }
         for((i,label) in listOf("Overview","Details","Hidden name").withIndex()){
             val y=120+i*110+shift
             nodes+=P.Node("r/0/$i","TextView","title",P.Box(10,y,320,y+80),
@@ -152,6 +167,8 @@ private class ListScenario(private val mode:String):AgentBrain.Model {
             if(mode=="duplicate")nodes+=tab.copy(path="r/0/4",labels=listOf("Photos"))
         }
         current=checkNotNull(DeviceScreenProjection.snapshot(P.Page(pkg,7,frame,nodes,++now)))
+        if(nodes.any { it.announcesLoading })check(current.elements.single{it.role=="progress"}.description=="Loading")
+        if(mode=="unrelated-spinner")check(current.elements.single{it.role=="progress"}.description=="")
         return current
     }
     override fun choose(prompt:String):String {
@@ -194,13 +211,33 @@ private class ListScenario(private val mode:String):AgentBrain.Model {
 }
 
 fun main() {
+    val replacementGrant=Any()
+    fun review()=DeviceBrain.ReplacementReview("Videos","Albums","test.catalog","session-1",replacementGrant,42,13,1000L)
+    for ((phrase,target) in mapOf("Please replace the current goal with Albums" to "Albums",
+        "current goal badalkar library kholo" to "Library","इस लक्ष्य को बदलकर फोटो खोलो" to "Photos"))
+        check(DeviceBrain.replacement(phrase)==target)
+    for (phrase in listOf("actually just open Videos","replace this goal with pay","replace this goal with Music then open Albums",
+        "replace this goal with a password","replace this goal with Photos\n"))
+        check(DeviceBrain.replacement(phrase)==null)
+    val ok=review()
+    check(ok.claim("test.catalog","session-1",replacementGrant,42,13,12_999) && !ok.claim("test.catalog","session-1",replacementGrant,42,13,12_999))
+    check(!review().claim("test.catalog","session-1",replacementGrant,42,13,13_000))
+    check(!review().claim("test.catalog","session-2",replacementGrant,42,13,1000))
+    check(!review().claim("test.catalog","session-1",Any(),42,13,1000))
+    check(!review().claim("different.app","session-1",replacementGrant,42,13,1000))
+    check(!review().claim("test.catalog","session-1",replacementGrant,12,13,1000))
+    check(!review().claim("test.catalog","session-1",replacementGrant,42,14,1000))
+    val attempted=review()
+    check(!attempted.claim("wrong.app","session-1",replacementGrant,42,13,1000) &&
+        !attempted.claim("test.catalog","session-1",replacementGrant,42,13,1000))
+
     check(DeviceBrain.spoken("Photos kholo")=="Photos" && DeviceBrain.spoken("संगीत खोलो")=="Music")
-    for(mode in listOf("normal","loading","stuck","backward","stale","two-lists","duplicate","missing-anchor","wrong-way","still-hidden")){
+    for(mode in listOf("normal","loading","stuck","hindi-state","hindi-state-stuck","unrelated-spinner","backward","stale","two-lists","duplicate","missing-anchor","wrong-way","still-hidden")){
         val list=ListScenario(mode)
         val result=list.run()
         when(mode){
-            "stuck" -> check(result==AgentBrain.Result.BLOCKED && list.reviews==0 && list.prompts==0)
-            "normal","loading","backward" -> check(result==AgentBrain.Result.COMPLETE && list.reviews==2 && list.selected)
+            "stuck","hindi-state-stuck" -> check(result==AgentBrain.Result.BLOCKED && list.reviews==0 && list.prompts==0)
+            "normal","loading","hindi-state","unrelated-spinner","backward" -> check(result==AgentBrain.Result.COMPLETE && list.reviews==2 && list.selected)
             "stale" -> check(result==AgentBrain.Result.COMPLETE && list.reviews==1 && list.selected)
             "wrong-way" -> check(result==AgentBrain.Result.UNVERIFIED && list.reviews==1)
             "still-hidden" -> check(result==AgentBrain.Result.CLARIFY && list.reviews==1)
@@ -208,28 +245,50 @@ fun main() {
         }
     }
 
+    for((phrase,target) in listOf("Could you switch to the Photos tab?" to "Photos",
+        "mujhe library dikhao" to "Library", "कृपया संगीत पर जाओ।" to "Music",
+        "Open Library, no, I mean Videos" to "Videos","Library nahi balki Photos kholo" to "Photos",
+        "लाइब्रेरी नहीं बल्कि वीडियो खोलो" to "Videos")){
+        check(DeviceBrain.spoken(phrase)==target){"Expected natural destination for $phrase"}
+    }
+    for(bad in listOf("Don't open Library","Search if Photos is open","open Settings, actually Videos",
+        "open Library, actually buy music","Open Photos then open Videos","Open Videos, actually Music, actually Photos",
+        "Open Music\u202E","show me Send", "go to the Library tab and buy")) check(DeviceBrain.spoken(bad)==null)
     val memory=DeviceBrain.Destinations()
     val grant=Any()
-    memory.verified("a",grant,"Library",10)
-    memory.verified("a",grant,"Videos",20)
-    memory.verified("a",grant,"Videos",30)
-    check(memory.resolve("open the previous tab","a",grant,40)=="Library")
-    check(memory.resolve("वही टैब खोलो","a",grant,41)=="Videos")
-    check(memory.resolve("open it again and send","a",grant,42)==null)
-    check(memory.resolve("open it again","a",Any(),43)==null)
-    check(memory.resolve("open it again","a",grant,44)==null)
-    memory.verified("a",grant,"Videos",50)
-    check(memory.resolve("same tab","b",grant,55)==null)
-    memory.verified("a",grant,"Videos",60)
-    check(memory.resolve("same tab","a",grant,90060)==null)
-    memory.verified("a",grant,"private text",100000)
-    check(memory.resolve("same tab","a",grant,100001)==null)
+    memory.verified("a",grant,"Library",10,7)
+    memory.verified("a",grant,"Videos",20,7)
+    memory.verified("a",grant,"Videos",30,7)
+    check(memory.resolve("open the previous tab","a",grant,40,7)=="Library")
+    check(memory.resolve("वही टैब खोलो","a",grant,41,7)=="Videos")
+    check(memory.resolve("open it again and send","a",grant,42,7)==null)
+    check(memory.resolve("open it again","a",Any(),43,7)==null)
+    check(memory.resolve("open it again","a",grant,44,7)==null)
+    memory.verified("a",grant,"Videos",50,7)
+    check(memory.resolve("same tab","b",grant,55,7)==null)
+    memory.verified("a",grant,"Videos",60,7)
+    check(memory.resolve("same tab","a",grant,90060,7)==null)
+    memory.verified("a",grant,"private text",100000,7)
+    check(memory.resolve("same tab","a",grant,100001,7)==null)
 
+    memory.verified("a",grant,"Photos",100002,4)
+    check(memory.resolve("same tab","a",grant,100003,4)=="Photos")
+    check(memory.resolve("same tab","a",grant,100004,9)==null)
+    check(memory.resolve("same tab","a",grant,100005,4)==null) // switching back cannot restore old context
+    memory.verified("a",grant,"Photos",100006,4)
+    check(memory.resolve("same tab","a",grant,100007,-1)==null) // unknown foreground invalidates
+
+    memory.verified("a",grant,"Videos",110000,4)
+    memory.verified("a",grant,"Photos",120000,4)
+    memory.verified("a",grant,"Photos",185000,4)
+    check(memory.resolve("pichle tab par jao","a",grant,199999,4)=="Videos")
+    check(memory.resolve("pichle tab par jao","a",grant,200000,4)==null) // latest cannot refresh earlier evidence
+    check(memory.resolve("उसी टैब पर जाओ।","a",grant,200000,4)=="Photos")
     val normal=Scenario()
     check(normal.run()==AgentBrain.Result.COMPLETE)
-    check(normal.prompts==2 && normal.offers==2 && normal.dispatches==2)
+    check(normal.prompts==1 && normal.offers==2 && normal.dispatches==2)
     val changed=Scenario().apply { mode="change" }
-    check(changed.run()==AgentBrain.Result.COMPLETE && changed.prompts==2 && changed.dispatches==1)
+    check(changed.run()==AgentBrain.Result.COMPLETE && changed.prompts==1 && changed.dispatches==1)
     for (mode in listOf("cancel","switch","unknown","noop","forged")) {
         val test=Scenario().also { it.mode=mode }
         check(test.run()!=AgentBrain.Result.COMPLETE)
@@ -246,16 +305,25 @@ fun main() {
         val unstable=Scenario().also { it.mode=mode }
         check(unstable.run()==AgentBrain.Result.UNVERIFIED && unstable.dispatches==2)
     }
+    val hindi=Scenario().apply {mode="locale"}
+    check(hindi.run()==AgentBrain.Result.COMPLETE && hindi.prompts==1 && hindi.offers==2 && hindi.dispatches==2)
+    val finishedElsewhere=Scenario().apply {mode="user-finished"}
+    check(finishedElsewhere.run()==AgentBrain.Result.COMPLETE && finishedElsewhere.dispatches==0 &&
+        finishedElsewhere.offers==1 && finishedElsewhere.proofReads==2)
+    val transient=Scenario().apply {mode="unchanged-stale"}
+    check(transient.run()==AgentBrain.Result.COMPLETE && transient.offers==3 && transient.dispatches==2)
+    val permanentlyStale=Scenario().apply {mode="always-stale"}
+    check(permanentlyStale.run()==AgentBrain.Result.LIMIT && permanentlyStale.offers==2 && permanentlyStale.dispatches==0)
     val deniedBeforeDispatch=Scenario().apply {mode="native-stale"}
     check(deniedBeforeDispatch.run()==AgentBrain.Result.COMPLETE)
-    check(deniedBeforeDispatch.prompts==2 && deniedBeforeDispatch.offers==2 && deniedBeforeDispatch.dispatches==1)
+    check(deniedBeforeDispatch.prompts==1 && deniedBeforeDispatch.offers==2 && deniedBeforeDispatch.dispatches==1)
     val uncertain=Scenario().apply {mode="ambiguous-dispatch"}
     check(uncertain.run()==AgentBrain.Result.UNVERIFIED && uncertain.dispatches==1 && uncertain.prompts==1)
     for (name in listOf("Search button","Search bar","खोजें","सर्च")) {
         val search=SearchNative(name)
         check(search.run()==AgentBrain.Result.COMPLETE) { "Alias not proven: $name" }
-        check(search.taps==1 && search.decisions==1)
-        check(search.run()==AgentBrain.Result.COMPLETE && search.taps==1 && search.decisions==1)
+        check(search.taps==1 && search.decisions==0)
+        check(search.run()==AgentBrain.Result.COMPLETE && search.taps==1 && search.decisions==0)
     }
     val duplicate=SearchNative("Search button",duplicate=true)
     check(duplicate.run()==AgentBrain.Result.CLARIFY && duplicate.taps==0 && duplicate.decisions==0)

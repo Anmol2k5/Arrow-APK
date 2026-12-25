@@ -1,0 +1,35 @@
+# Agent 1: navigation planning, context and learning
+Local source base: ac123544e3ccde34d6a318123712ae8832da6439. Specialist tip: d3336e51c543dbffb4a0ba46ce4c0d619ed8840b. Local work only, no push. No APK or device attestation by this specialist.
+
+| User entry / requirement | What changed | Verification | Remaining limits |
+|---|---|---|---|
+| Selected app → Discover → AI navigation | A unique current public destination is proposed locally. Only indirect choices go to the approved provider. Normal native fresh rebind, per-step review, independent outcome proof still required. Known pre-dispatch stale layout can be resolved once; uncertain inputs never automatically retried. | Production AgentBrain, DeviceBrain, DeviceActionPolicy + DeviceActionVerifier using fixture frames; Android API 37 source compilation. | Bounded public navigation vocabulary; local direct goal still requires selected model access. Live model, arbitrary apps and UI timing not demonstrated. |
+| Bilingual menu navigation | A reviewed native intermediate tap can prove the newly appeared corresponding Hindi or English public control. Rejects existing, passive, duplicate or cross-frame evidence. | DeviceBrain and verifier fixture checks; total 115 native verifier groups in integrated dependency version. | Not all languages, custom-drawn destinations or vendor semantics. |
+| Contextual follow-up | Current/previous verified named tabs tied to exact session, selected model registration and current native window. Individual 90s expiry, including repeated latest selection. Dedicated Assist metadata guard no longer calls the incompatible Buddy idle-only entry. | Host native memory expiry/switch and proof tests; native service compiled. | No global or persistent history of user screen contents. Generic arbitrary pronouns, audio performance and live third-party media receipts unproved. |
+| Correct a draft / replace current goal | Local English, Hindi or Hinglish change/insert/remove a validated step. UI displays exact old/new review and invalidates the receipt on background/draft change. An active discovery may be switched to another scoped destination only before the first device review, while awaiting model choice. Atomic tombstone, new selected-app/window/session/registration consent, no undo claim. | Rendered shipped RN panel, stale blur callback, concurrent late model / Stop / dispatch race host tests, stale session/window/registration/timeout/duplicate/transition tests. Native service compiled. | Does not rewrite executing, queued or verified actions. Voice replacement constrained to explicit wording, not continuously listening over third-party apps. |
+| Learn a workflow | Separate per-app tab-learning opt-in after existing Q/F/B-only default. Records 2–6 verified public step types, fresh query required, at most one query. Eight named public tabs supported. Choose, inspect, rename using curated two-word nicknames, delete, revoke public tabs, forget all. Version/installation and expiry bound. Always review named-tab workflows afresh; no automatic replay. | Host native AgentPlan tests; learned-route storage compiled against API 37; real rendered RN opt-in → name → review → revoke with native store fixture. | No unrestricted demonstration recording, global voice nickname invocation, private text, media names or credentials. Android local no-backup storage, not a separate application-level-encrypted route vault. |
+| Real progress/status | Panel, selected-app status and available Island surface distinguish proposed vs human-approved vs Android-dispatched vs independently verified; stale/missing/no-change recoveries tracked separately. Outcome counts have no app/text/IDs and reset on Stop. A dispatch cannot imply success. | Real native Island controller test, six JS voice/status checks, TypeScript and rendered production Settings/Agent panel; Android API 37 Kotlin/Java compile preflight. | No demonstration of simultaneous independent overlays; existing profile incompatibility unchanged. No new permission or always-on background poll. |
+
+## Local commits (ordered)
+- 6e335bf3a41b8666b514449ab6a32a1f84ead23d — direct native decision, safe pre-dispatch resolution and scoped memory.
+- f91a3a404f75943b006f67022637620685624f2f — verified public-tab workflow learning and opt-in.
+- 9729b88e17281dd231ca72d9aa9d6e49db716da6 — edit unstarted plan with exact preview and review.
+- 82ea8f41fa916df0767faf0ceafb6b2314b513c6 — bilingual goal corrections and per-reference expiry.
+- 4ade63dde1662161257d9721585b92804028ba4a — verify bilingual navigation evidence after reviewed menu/browse.
+- f6cea1b027750f65627664cf40cd9f847354a729 — atomic pre-dispatch cancel-and-replace, Android and speech entry.
+- 598ff37f04e276835d66747eb30062323bc60359 — bounded receipt-derived planner telemetry.
+
+- d3336e51c543dbffb4a0ba46ce4c0d619ed8840b — carry a validated stateDescription-only localized Android loading indicator as constant `Loading`, never its spoken text. The planner waits on a real spinner; a persistent spinner issues zero model requests/reviews, and a determinate non-loading bar does not block it. The manual proof path rejects unreadable/offscreen/seekbar lookalikes. Tested against reconciled `09f679e` production projection with its optimized public resource IDs; no DTO or policy expansion.
+
+## Reproduction
+- `cd mobile && ./node_modules/.bin/tsc --noEmit`
+- `cd mobile && node --test tests/phone-draft-correction.test.mjs tests/phone-playbooks.test.mjs tests/voice-draft-follow-up.test.mjs`
+- `node qa/teaching-component/check-agent-goal.cjs`
+- `scripts/ci/run-arrow-tests.sh` includes AgentPlanTest, AgentBrainTest, DeviceBrainTest and native Island controller checks; `scripts/ci/run-device-engine-tests.sh` exercises the production verifier. Overall branch totals and actual packaging are owned by the integration agent.
+- Changes wire into the actual production service, React Native panel, settings and Java Island. Provider responses, ASR, Android UI observation/dispatch in the noted host tests are fixtures and not independent third-party app acceptance evidence.
+
+## Required real-device acceptance
+1. In a selected test app with observable public tabs, review Menu→Videos then ask for the same/previous tab, first in the same window, then after switching app/window/account; inspect difference.
+2. On a deliberately slow indirect model response, select a different scoped goal before the first review. Check the new review names both goals. Cancel or Stop; ensure no pending action can fire. Repeat once the original review/verification has started; replacement must be unavailable.
+3. Approve two steps, leave second outcome ambiguous. Ensure proposed/approved/dispatched counts differ appropriately from verified and no second tap is generated.
+4. Open Settings, opt into public tab sequence learning, complete two verified steps, choose a nickname, replay fresh with Assist, then disable public-tab learning, update the selected app and recheck old route invalidation.

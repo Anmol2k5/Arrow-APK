@@ -7,6 +7,12 @@ final class ScreenTextTargetsTest {
         assert ScreenTextTargets.unsafeTranscript("Search\nSign in");
         assert ScreenTextTargets.unsafeTranscript("Library\nओटीपी") && ScreenTextTargets.unsafeTranscript(null);
         assert !ScreenTextTargets.unsafeTranscript("Search\nLibrary");
+        for(String split: List.of("Search\nSign\nin", "Security\ncode", "Your API\nkey", "१२ ३\n४", "1-2 3-4", "सत्यापन\nकोड")){
+            assert ScreenTextTargets.unsafeTranscript(split) : split;
+            var splitLines=java.util.Arrays.stream(split.split("\n")).map(x->new ScreenTextTargets.Line(x,1,2,8,10)).toList();
+            assert ScreenTextTargets.unsafeWindowText(splitLines) : split;
+        }
+        assert !ScreenTextTargets.unsafeTranscript("Search\nResult 2\nVideos");
         var battery = new ScreenTextTargets.Line("Battery  Saver", -3, 5, 45, 12);
         var help = new ScreenTextTargets.Line("Help", 2, 32, 50, 42);
         var match = ScreenTextTargets.find("BATTERY saver", List.of(battery, battery, help), 30, 40);
@@ -53,7 +59,23 @@ final class ScreenTextTargetsTest {
         var iconBox=new ScreenTextTargets.Box(40,10,60,30);
         assert ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(45,15,55,25),iconBox);
         assert !ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(10,10,20,20),iconBox);
+        assert !ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(0,12,100,28),iconBox);
+        assert ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(39,12,59,26),iconBox);
         assert !ScreenTextTargets.sameRegion(new ScreenTextTargets.Box(0,0,0,0),iconBox);
+        var hit=new ScreenTextTargets.Line("Menu",42,12,56,24);
+        var same=List.of(hit);
+        var state=ScreenTextTargets.fuse("Menu",same,"Menu",96,96,iconBox,false);
+        assert state.state()==ScreenTextTargets.GuideState.BOTH && state.box().left()==42;
+        assert ScreenTextTargets.fuse("Menu",same,"Menu",96,96,null,false).state()==ScreenTextTargets.GuideState.TEXT;
+        assert ScreenTextTargets.fuse("Menu",List.of(),"",96,96,iconBox,false).state()==ScreenTextTargets.GuideState.SHAPE;
+        assert ScreenTextTargets.fuse("Menu",same,"Menu",96,96,new ScreenTextTargets.Box(4,2,20,18),false).state()==ScreenTextTargets.GuideState.CONFLICT;
+        assert ScreenTextTargets.fuse("Menu",same,"Menu",96,96,iconBox,true).state()==ScreenTextTargets.GuideState.AMBIGUOUS;
+        assert ScreenTextTargets.fuse("Menu",same,"Menu\nMenu",96,96,null,false).state()==ScreenTextTargets.GuideState.INCOMPLETE;
+        assert ScreenTextTargets.fuse("Menu",List.of(),"Menu",96,96,iconBox,false).box()==null;
+        assert ScreenTextTargets.fuse("Menu",same,"Menu\nSecurity\ncode",96,96,iconBox,false).state()==ScreenTextTargets.GuideState.PRIVATE;
+        assert ScreenTextTargets.fuse("Menu",List.of(hit,new ScreenTextTargets.Line("Menu",-1,0,4,6)),
+            "Menu\nMenu",96,96,null,false).state()==ScreenTextTargets.GuideState.INCOMPLETE;
+        assert ScreenTextTargets.fuse("Menu",same,"Menu",96,96,new ScreenTextTargets.Box(-1,0,3,3),false).box()==null;
         int[] exact = GuideCore.region(200, 100, new float[]{.75f, .75f}, new float[]{.25f, .25f});
         assert java.util.Arrays.equals(exact, new int[]{50, 25, 150, 75});
         assert GuideCore.region(200, 100, new float[]{.5f, .5f}, new float[]{.5f, .5f}) == null;

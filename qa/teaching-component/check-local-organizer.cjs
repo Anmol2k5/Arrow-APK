@@ -1,0 +1,27 @@
+const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),Module=require('node:module');
+const root=path.resolve(__dirname,'../..'),ts=require(root+'/mobile/node_modules/typescript');
+const React=require('react'),R=require('react-test-renderer');globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText,file);
+let storage=null,writes=0,alerts=[],network=0,handoffs=[];const listeners=new Set();
+const rn={AppState:{currentState:'active',addEventListener:(_,f)=>{listeners.add(f);return {remove:()=>listeners.delete(f)};}},Platform:{OS:'android',Version:35},Text:'Text',TextInput:'TextInput',Pressable:'Pressable',View:'View',StyleSheet:{create:x=>x},Alert:{alert:(...a)=>alerts.push(a)},Share:{share:async()=>{throw Error('Organizer must not share');}}};
+const load=Module._load;Module._load=function(r,...a){if(r==='react')return React;if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));if(r==='react-native')return rn;
+ if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowPhoneGuide'?{reviewCalendarReminder:async(title,day)=>{handoffs.push([title,day]);return 'EXECUTED_UNVERIFIED';},cancelCalendarReminder:async()=>{},addListener:()=>({remove(){}})}:null};
+ if(r==='expo-secure-store')return{WHEN_UNLOCKED_THIS_DEVICE_ONLY:'local',isAvailableAsync:async()=>true,getItemAsync:async()=>storage,setItemAsync:async(_k,v)=>{storage=v;writes++;},deleteItemAsync:async()=>storage=null};
+ if(r==='expo/fetch'){network++;throw Error('Unexpected network request');}return load.call(this,r,...a);};
+const C=require(root+'/mobile/src/AssistantLocalData.tsx').AssistantLocalData;
+const all=x=>typeof x==='string'?x:(x.children||[]).map(all).join('');
+(async()=>{
+ let ui;await R.act(async()=>{ui=R.create(React.createElement(C,{active:true,section:'settings',defaultOpen:true}));});
+ const button=t=>ui.root.findAllByType('Pressable').find(b=>all(b)===t),tap=t=>R.act(async()=>{const b=button(t);assert.ok(b,t);assert.ok(!b.props.disabled,t);b.props.onPress();});
+ const input=(l,v)=>R.act(async()=>{const f=ui.root.findAllByType('TextInput').find(x=>x.props.accessibilityLabel===l);assert.ok(f,l);f.props.onChangeText(v);});
+ const wait=async f=>{const until=Date.now()+3000;while(!f()&&Date.now()<until)await R.act(async()=>new Promise(r=>setTimeout(r,5)));assert.ok(f(),'UI wait expired');};
+ await wait(()=>button('Allow local opt-ins'));assert.equal(writes,0);await tap('Allow local opt-ins');await wait(()=>button('Enable saved preferences'));await tap('Enable saved preferences');await wait(()=>button('Enable local organizer'));await tap('Enable local organizer');await wait(()=>button('Review organizer item'));
+ await tap('routine');await input('Organizer title','Practice Hindi');const before=writes;await tap('Review organizer item');assert.equal(writes,before);await tap('Confirm organizer change');await wait(()=>all(ui.root).includes('Practice Hindi · Not done today'));await tap('Mark item done');await wait(()=>all(ui.root).includes('Practice Hindi · Done today'));
+ assert.equal(JSON.parse(storage).organizer.items[0].title,'Practice Hindi');
+ await tap('reminder');await input('Organizer title','Check project');await input('Reminder date','2026-12-25');await tap('Review organizer item');await tap('Confirm organizer change');await wait(()=>button('Review in Calendar'));const savedWrites=writes;await tap('Review in Calendar');await wait(()=>all(ui.root).includes('no event or alert has been verified'));assert.deepEqual(handoffs,[['Check project','2026-12-25']]);assert.equal(writes,savedWrites);assert.equal(JSON.parse(storage).organizer.items[1].doneOn,null);
+ await tap('note');await input('Organizer title','Private unsaved note');await tap('Review organizer item');
+ await R.act(async()=>{rn.AppState.currentState='background';for(const f of [...listeners])f('background');});assert.equal(button('Confirm organizer change'),undefined);
+ await R.act(async()=>{rn.AppState.currentState='active';for(const f of [...listeners])f('active');});await wait(()=>button('Turn off and erase organizer'));assert.ok(!all(ui.root).includes('Private unsaved note'));
+ await tap('Turn off and erase organizer');await tap('Confirm organizer change');await wait(()=>button('Enable local organizer'));assert.ok(!JSON.parse(storage).organizer);assert.equal(network,0);
+ await R.act(async()=>ui.unmount());console.log('PASS rendered privacy settings → organizer opt-in → routine review/write/complete → blur revocation → erase; local SecureStore bridge simulated. No notifications or network.');
+})().catch(e=>{console.error(e);process.exitCode=1;});

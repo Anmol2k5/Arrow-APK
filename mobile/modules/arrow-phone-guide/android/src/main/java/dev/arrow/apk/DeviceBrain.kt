@@ -16,54 +16,98 @@ internal class DeviceBrain(
         private var session=""
         private var selection:Any?=null
         private var at=-1L
-        private var latest:String?=null
-        private var previous:String?=null
+        private var windowId=-1
+        private data class Reference(val name:String,val verifiedAt:Long) {
+            fun fresh(now:Long) = now-verifiedAt in 0L until 90_000L
+        }
+        private var latest:Reference?=null
+        private var previous:Reference?=null
 
         fun clear(){
-            latest=null; previous=null; selection=null; session=""; at=-1L
+            latest=null; previous=null; selection=null; session=""; at=-1L; windowId=-1
         }
-        private fun checkScope(owner:String,grant:Any,now:Long){
-            if(owner!=session || grant!==selection || at<0 || now-at !in 0L until 90_000L)clear()
+        private fun checkScope(owner:String,grant:Any,now:Long,window:Int){
+            if(window<0 || window!=windowId || owner!=session || grant!==selection || at<0 || now-at !in 0L until 90_000L)clear()
         }
-        fun verified(owner:String,grant:Any,destination:String,now:Long){
-            checkScope(owner,grant,now)
-            if(owner.isBlank() || destination !in goals || now<0)return
-            if(destination!=latest){previous=latest;latest=destination}
-            at=now; session=owner; selection=grant
+        fun verified(owner:String,grant:Any,destination:String,now:Long,window:Int=-1){
+            checkScope(owner,grant,now,window)
+            if(owner.isBlank() || destination !in goals || now<0 || window<0)return
+            previous=previous?.takeIf { it.fresh(now) }
+            if(destination!=latest?.name)previous=latest?.takeIf { it.fresh(now) }
+            latest=Reference(destination,now)
+            at=now; session=owner; selection=grant; windowId=window
         }
-        fun resolve(phrase:String,owner:String,grant:Any,now:Long):String? {
-            checkScope(owner,grant,now)
-            return when(phrase.lowercase(java.util.Locale.ROOT)){
-                "open the previous tab","go back to the previous tab","previous tab","pichla tab kholo","पिछला टैब खोलो" -> previous
-                "open that tab again","open it again","same tab","wahi tab kholo","वही टैब खोलो" -> latest
+        fun resolve(phrase:String,owner:String,grant:Any,now:Long,window:Int=-1):String? {
+            checkScope(owner,grant,now,window)
+            val words=voiceWords(phrase) ?: return null
+            return when(words){
+                "open the previous tab","go back to the previous tab","go back to that earlier tab","previous tab",
+                "pichla tab kholo","pichle tab par jao","पिछला टैब खोलो","पिछले टैब पर जाओ" -> previous
+                "open that tab again","open it again","same tab","go to the same tab","wahi tab kholo","usi tab par jao",
+                "वही टैब खोलो","उसी टैब पर जाओ" -> latest
                 else -> null
-            }
+            }?.takeIf { it.fresh(now) }?.name
+        }
+    }
+
+    /** One visible, one-use review. An app, window, session, provider, or transition away
+     * and back invalidates it. It authorizes asking about this goal, never an action. */
+    class ReplacementReview(val old:String,val next:String,val pkg:String,private val session:String,
+            private val grant:Any,private val window:Int,private val epoch:Long,private val issued:Long) {
+        private var spent=false
+        init { require(old in goals && next in goals && old!=next && pkg.isNotBlank() && session.isNotBlank() && window>=0) }
+        fun claim(currentPackage:String,owner:String?,selection:Any?,currentWindow:Int,currentEpoch:Long,now:Long):Boolean {
+            if(spent)return false
+            spent=true
+            return currentPackage==pkg && owner==session && selection===grant && window==currentWindow &&
+                epoch==currentEpoch && now-issued in 0L until 12_000L
         }
     }
 
     companion object {
-        private val intermediate = setOf("Menu","Open menu","More options","Browse","Browse books","Explore","Library","Gallery")
-        // Only exact public vocabulary. Never map arbitrary user text or observed private strings.
-        private val keywords = linkedMapOf(
-            "Search" to listOf("search","search field","search box","सर्च","खोज"),
-            "Library" to listOf("library","लाइब्रेरी"), "Videos" to listOf("videos","वीडियो"),
-            "Albums" to listOf("albums","एल्बम"), "Downloads" to listOf("downloads","डाउनलोड"),
-            "Photos" to listOf("photos","फ़ोटो","फोटो"), "Music" to listOf("music","संगीत"),
-            "Explore" to listOf("explore","एक्सप्लोर"), "Trending" to listOf("trending","ट्रेंडिंग"))
+        private val intermediate = DevicePublicNavigation.intermediate
+        private val keywords = DevicePublicNavigation.words
         val goals = keywords.keys.toList()
+        private fun voiceWords(phrase:String):String?{
+            if(phrase.length !in 1..120 || phrase.any { it.isISOControl() || it.category==CharCategory.FORMAT ||
+                    it.category==CharCategory.LINE_SEPARATOR || it.category==CharCategory.PARAGRAPH_SEPARATOR })return null
+            return phrase.trim().lowercase(java.util.Locale.ROOT).trimEnd('!','?','.','।').trim()
+                .replace(Regex(" +")," ").removePrefix("hey arrow, ").removePrefix("please ").removePrefix("कृपया ")
+        }
+        private fun publicName(words:String):String?=keywords.entries.singleOrNull { (_,names)-> words in names }?.key
+        private fun commandDestination(words:String):String? {
+            val w=words.removePrefix("could you ").removePrefix("can you ").removeSuffix(" please")
+            // Whole public noun-phrase equality; never harvest a matching word out of an
+            // unrelated, negative, conditional or compound request.
+            val prefix=listOf("take me to ","switch to ","go to ","show me ","open ","find ")
+                .firstOrNull { w.startsWith(it) }
+            if(prefix!=null)return publicName(w.removePrefix(prefix).removePrefix("the ").removeSuffix(" tab"))
+            val suffix=listOf(" tab kholo"," टैब खोलो"," खोल दीजिए"," पर जाओ"," par jao"," dikhao"," दिखाओ"," kholo"," खोलो")
+                .firstOrNull { w.endsWith(it) } ?: return null
+            return publicName(w.removeSuffix(suffix).removePrefix("mujhe ").removePrefix("मुझे "))
+        }
+        /** A running task can only be replaced by an explicit request, not by "actually",
+         * a new noun, or another compound utterance. The replacement still has no approval. */
+        fun replacement(phrase:String):String? {
+            val s=voiceWords(phrase) ?: return null
+            val prefix=listOf("replace the current goal with ","replace current goal with ","replace this goal with ",
+                "current goal badalkar ","इस लक्ष्य को बदलकर ").firstOrNull { s.startsWith(it) } ?: return null
+            val name=s.removePrefix(prefix)
+            return commandDestination(name) ?: publicName(name)
+        }
         fun spoken(phrase: String): String? {
-            if (phrase.length !in 1..80 || phrase.any(Char::isISOControl)) return null
-            val s = phrase.trim().lowercase(java.util.Locale.ROOT).replace(Regex(" +"), " ")
-            return keywords.entries.singleOrNull { (_, names) -> names.any { name ->
-                s in setOf("open $name","open $name tab","find $name tab","$name kholo",
-                    "$name tab kholo","$name खोलो","$name टैब खोलो")
-            } }?.key
+            val s=voiceWords(phrase) ?: return null
+            commandDestination(s)?.let { return it }
+            // A self-correction replaces (never executes) an unstarted goal. Both sides
+            // must independently name valid public destinations. No screen data or active
+            // action is used to guess which noun the speaker meant.
+            val parts=s.split(Regex("""(?:,? no,? i mean |,? actually,? | नहीं,? बल्कि | nahi,? balki )"""))
+            if(parts.size!=2)return null
+            val old=commandDestination(parts[0]) ?: publicName(parts[0]) ?: return null
+            val next=commandDestination(parts[1]) ?: publicName(parts[1]) ?: return null
+            return next.takeIf { it!=old }
         }
-        private fun meaning(label: String) = when(label) {
-            "Search button", "Search field", "Search box", "Search bar", "सर्च", "खोज", "खोजें" -> "Search"
-            "मेन्यू", "Open menu" -> "Menu"
-            else -> keywords.entries.firstOrNull { label.lowercase(java.util.Locale.ROOT) in it.value }?.key ?: label
-        }
+        private fun meaning(label:String)=DevicePublicNavigation.meaning(label)
     }
 
     init { require(destination in goals) }
@@ -73,9 +117,13 @@ internal class DeviceBrain(
     private var last: DeviceObservation? = null
     private var lastVerified: AgentBrain.Request? = null
     private var attempts = 0
+    private var couldHaveDispatched = false
     private var scrolled = false
     private val liveReads = mutableSetOf<String>() // bounded by the short goal budget; receipt IDs never leave native
     private var newestRead = -1L
+
+    @Volatile private var proofWindow = -1
+    fun verifiedWindow() = if(cancelled) -1 else proofWindow
 
     override fun cancel(session: String) { cancelled = true }
     // Runs on the planner worker. A visible loading indicator can leave stale controls
@@ -160,9 +208,11 @@ internal class DeviceBrain(
         val page = current() ?: return null
         if (attempts >= 3 && !reached(page)) return null
         last = page
-        return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,candidates(page).map {
+        val available = candidates(page)
+        val exact = available.singleOrNull()?.takeIf { it.type == DeviceActionType.TAP && it.label == destination }
+        return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,available.map {
             AgentBrain.Option(it.key,it.tool,it.label)
-        }, destinationObserved = reached(page))
+        }, destinationObserved = reached(page), exactGoalKey = exact?.key)
     }
 
     override fun execute(request: AgentBrain.Request): AgentBrain.Receipt {
@@ -170,20 +220,21 @@ internal class DeviceBrain(
         val old = last ?: return receipt(AgentBrain.Outcome.BLOCKED)
         last = null
         lastVerified = null
-        if (cancelled || request.session != owner || request.observation != old.id || ++attempts > 3)
+        if (cancelled || request.session != owner || request.observation != old.id || attempts >= 3)
             return receipt(AgentBrain.Outcome.BLOCKED)
         val choice = candidates(old).singleOrNull { it.key == request.key } ?: return receipt(AgentBrain.Outcome.BLOCKED)
         val selected = choice.element
         // Inference can outlive the native review TTL. Bind to a fresh equivalent control or replan.
         val fresh = current() ?: return receipt(AgentBrain.Outcome.BLOCKED)
         val button = candidates(fresh).singleOrNull { it.type == choice.type && it.element.label == selected.label }?.element
+        attempts++ // reserve this decision only after both candidate lists used the same budget
         if (button == null || old.windowId != fresh.windowId || old.fingerprint != fresh.fingerprint ||
             old.rotation != fresh.rotation || old.bounds != fresh.bounds || button.bounds != selected.bounds ||
             button.resourceId != selected.resourceId || button.role != selected.role)
             return receipt(AgentBrain.Outcome.STALE_OBSERVATION)
         val expected = when {
             choice.type!=DeviceActionType.TAP -> DeviceExpected(screenChanged=true)
-            meaning(button.label) != destination -> DeviceExpected(elementLabel=destination)
+            meaning(button.label) != destination -> DeviceExpected(revealedNavigationGoal=destination)
             destination == "Search" -> DeviceExpected(keyboardVisible=true)
             else -> DeviceExpected(selectedElement=button.label)
         }
@@ -204,6 +255,7 @@ internal class DeviceBrain(
             DeviceStatus.UNSUPPORTED -> AgentBrain.Outcome.BLOCKED
             else -> AgentBrain.Outcome.FAILED
         })
+        couldHaveDispatched = true
         val afterId = result.afterObservationId
         if (result.beforeObservationId != fresh.id || !result.executed || !result.verified ||
             result.status != DeviceStatus.VERIFIED || afterId.isNullOrBlank() || !liveReads.add(afterId))
@@ -219,7 +271,7 @@ internal class DeviceBrain(
     }
 
     override fun alreadyAtGoal(goal: String, observation: String) =
-        attempts == 0 && lastVerified == null && independentlyReached(goal, observation)
+        !couldHaveDispatched && lastVerified == null && independentlyReached(goal, observation)
 
     private fun independentlyReached(goal: String, observation: String): Boolean {
         val prior = last ?: return false
@@ -227,9 +279,11 @@ internal class DeviceBrain(
         val first = achievedTarget(prior) ?: return false
         val now = current() ?: return false
         val second = achievedTarget(now) ?: return false
-        return !cancelled && prior.windowId == now.windowId && prior.rotation == now.rotation &&
+        val stable = !cancelled && prior.windowId == now.windowId && prior.rotation == now.rotation &&
             prior.bounds == now.bounds && prior.widthPx == now.widthPx && prior.heightPx == now.heightPx &&
             prior.fingerprint == now.fingerprint && first.resourceId == second.resourceId &&
             first.label == second.label && first.role == second.role && first.bounds == second.bounds
+        proofWindow = if(stable) now.windowId else -1
+        return stable
     }
 }

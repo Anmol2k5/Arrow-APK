@@ -89,8 +89,10 @@ public final class ArrowRunner extends Instrumentation {
                     // The test AVD was blank. Open the actual saved project, not the
                     // identically shaped showcase routed above. Show one saved row only.
                     stage="UNIVERSAL_DOC_REOPEN";awaitVisible("Arrow QA Airliner",false,true);
-                    long loadStart=SystemClock.elapsedRealtime();awaitVisible("Open",true,true);
-                    awaitVisible("Hardware 3D",false,true);awaitVisible("Passenger aeroplane",false,true);
+                    long loadStart=SystemClock.elapsedRealtime();activateFixtureButton("Open");
+                    // Opening restores the selected component. The revision-bound status
+                    // is a single accessible string, not a bare generic renderer label.
+                    stage="UNIVERSAL_DOC_REOPEN_FRAME";awaitVisible("Hardware 3D · blue box 1",false,true);awaitVisible("Passenger aeroplane",false,true);
                     stage="UNIVERSAL_DOC_REOPEN_PART";awaitVisible("Parts",true,true);awaitVisible("blue box 1",false,true);
                     result.putString("arrow_named_reopen_part_ms",Long.toString(SystemClock.elapsedRealtime()-loadStart));
                     result.putString("arrow_result","PASS: saved scene reopened after same-APK over-install");
@@ -119,12 +121,16 @@ public final class ArrowRunner extends Instrumentation {
                     result.putString("arrow_showcase_png",first);
                     // Synthetic recognized text uses Buddy's normal route above. Subsequent
                     // commands use Arrow's real, app-owned editable field, not hidden app state.
-                    sceneCommand("make it blue");
+                    // No part is selected in the initial multi-part airliner. Explicitly
+                    // target the whole model, keeping camera and selection unchanged.
+                    stage="UNIVERSAL_BUDDY_PAINT";sceneCommand("paint whole model blue");
+                    awaitVisible("Updated colour.",false,true);
                     awaitVisible("Passenger aeroplane",false,true);
                     awaitVisible("Hardware 3D",false,true);
                     String blue=changedShowcase(capture,homeActivity,first);
                     result.putString("arrow_aircraftblue_png",blue);
-                    sceneCommand("undo");
+                    stage="UNIVERSAL_BUDDY_UNDO";sceneCommand("undo");
+                    awaitVisible("Undone.",false,true);
                     awaitVisible("Passenger aeroplane",false,true);
                     awaitVisible("Hardware 3D",false,true);
                     String restored=restoredShowcase(capture,homeActivity,first,blue);
@@ -259,10 +265,14 @@ public final class ArrowRunner extends Instrumentation {
             if(Math.abs((u&255)-(v&255))+Math.abs(((u>>8)&255)-((v>>8)&255))+Math.abs(((u>>16)&255)-((v>>16)&255))>64)n++;
         }return n;
     }
+    private static int bluePixels(int[] pixels){
+        int n=0;for(int c:pixels){int b=c&255,g=(c>>8)&255,r=(c>>16)&255;if(b>r+18&&b>g+8)n++;}return n;
+    }
     private String changedShowcase(java.lang.reflect.Method capture,Activity home,String first) throws Throwable {
-        int[] reference=sampleColors(first);long end=SystemClock.elapsedRealtime()+12000;
+        int[] reference=sampleColors(first);int initialBlue=bluePixels(reference);long end=SystemClock.elapsedRealtime()+12000;
         do{String current=showcase(capture,home);
-            if(changedColors(reference,sampleColors(current))>80)return current;
+            int[] pixels=sampleColors(current);
+            if(changedColors(reference,pixels)>80&&bluePixels(pixels)>initialBlue+30)return current;
             SystemClock.sleep(100);
         }while(SystemClock.elapsedRealtime()<end);throw new AssertionError("U3D_AIRCRAFT_RECOLOR_PIXELS");
     }

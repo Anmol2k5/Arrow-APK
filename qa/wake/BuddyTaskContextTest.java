@@ -48,6 +48,39 @@ public class BuddyTaskContextTest {
         }
         task.verified(WakeCommand.search(WakeCommand.Target.CHROME,"jazz"),7,100,false);
         assert !task.fresh(101);
+        // Separate reviewed YouTube → Spotify → Maps handoffs. Intent dispatch does
+        // not establish evidence, and only a one-off native result match can advance.
+        var handoff=new BuddyCheckedTransfer(100);
+        assert handoff.sample(200,-1)==BuddyCheckedTransfer.Gate.WAIT;
+        assert handoff.sample(300,12)==BuddyCheckedTransfer.Gate.WAIT;
+        assert handoff.sample(799,12)==BuddyCheckedTransfer.Gate.WAIT;
+        assert handoff.sample(800,12)==BuddyCheckedTransfer.Gate.OPEN;
+        assert handoff.sample(1150,12)==BuddyCheckedTransfer.Gate.CHECK;
+        assert handoff.finish(1150,12);
+        assert handoff.sample(1200,12)==BuddyCheckedTransfer.Gate.END;
+        task.verifiedTransfer(WakeCommand.search(WakeCommand.Target.SPOTIFY,"jazz"),12,1200,WakeCommand.Target.YOUTUBE);
+        assert task.previousLaunch(13,1201)==null;
+        assert task.previousLaunch(12,1201).target==WakeCommand.Target.YOUTUBE;
+        WakeCommand maps=task.forward("search it on Maps",1201);
+        assert maps.target==WakeCommand.Target.MAPS&&maps.query.equals("jazz");
+        task.verifiedTransfer(maps,88,1450,WakeCommand.Target.SPOTIFY);
+        assert task.previousLaunch(88,1500).target==WakeCommand.Target.SPOTIFY;
+        assert task.previousLaunch(88,1500).query.isEmpty(); // never silently replay the previous search
+        assert task.previousLaunch(88,61450)==null;
+        for(String phrase:new String[]{"go back to the previous application","return to the last app","pichli app kholo","पिछली ऐप पर वापस जाओ"})
+          assert BuddyTaskContext.previousRequested(phrase):phrase;
+        for(String phrase:new String[]{"go back","return to previous app then send message","search for previous app","","last app"})
+          assert !BuddyTaskContext.previousRequested(phrase):phrase;
+        handoff=new BuddyCheckedTransfer(0);
+        assert handoff.sample(10,3)==BuddyCheckedTransfer.Gate.WAIT;
+        assert handoff.sample(510,3)==BuddyCheckedTransfer.Gate.OPEN;
+        assert !handoff.finish(511,4); // replacement window never consumes the approval
+        assert handoff.sample(512,3)==BuddyCheckedTransfer.Gate.END;
+        handoff=new BuddyCheckedTransfer(0);handoff.sample(10,3);handoff.sample(510,3);
+        assert handoff.sample(4510,3)==BuddyCheckedTransfer.Gate.END;
+        handoff=new BuddyCheckedTransfer(0);assert handoff.sample(8000,3)==BuddyCheckedTransfer.Gate.END;
+        task.verifiedTransfer(maps,2,100,WakeCommand.Target.MAPS);assert task.previousLaunch(2,101)==null;
+        task.verifiedTransfer(maps,2,100,WakeCommand.Target.CAMERA);assert task.previousLaunch(2,101)==null;
         System.out.println("PASS verified context, scoped transfer, invalidation and expiry");
     }
 }

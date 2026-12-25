@@ -56,7 +56,104 @@ internal object AgentBuddyScreen {
         return name.takeIf { (id.isEmpty() || ids[idKey(id)]==name) &&
             raw.all { Policy.clean(it.trim())!=null && category(clean(it))==name } }
     }
-    data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null)
+    enum class Detail { LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO }
+    data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null,
+                        val detail:Detail?=null,val hindi:Boolean=false)
+    // Commands are user input only, never read from the observed screen.
+    private val detailQuestions=buildMap<String,Pair<Detail,Boolean>> {
+        fun phrases(type:Detail,hindi:Boolean,vararg inputs:String) { for(i in inputs)put(i,type to hindi) }
+        phrases(Detail.LOADING,false,"is this screen loading","is it still loading","is this page loading","is it loading")
+        phrases(Detail.LOADING,true,"kya ye load ho raha hai","abhi load ho raha hai","अभी लोड हो रहा है","क्या यह लोड हो रहा है")
+        phrases(Detail.SELECTED_TAB,false,"which tab is selected","what tab am i on","which tab is active")
+        phrases(Detail.SELECTED_TAB,true,"kaunsa tab selected hai","konsa tab khula hai","कौन सा टैब खुला है","कौन सा टैब चुना है")
+        phrases(Detail.SCROLL_REGION,false,"where can i scroll","what can i scroll","show me the scrolling area")
+        phrases(Detail.SCROLL_REGION,true,"kahan scroll kar sakta hu","scroll kahan karu","स्क्रॉल कहाँ करूँ","कहाँ स्क्रॉल कर सकता हूँ")
+    }
+    private val ordinals=mapOf(
+        "first result" to Detail.FIRST_RESULT,"second result" to Detail.SECOND_RESULT,
+        "first video" to Detail.FIRST_VIDEO,"second video" to Detail.SECOND_VIDEO,
+        "pehla result" to Detail.FIRST_RESULT,"dusra result" to Detail.SECOND_RESULT,
+        "pehla video" to Detail.FIRST_VIDEO,"dusra video" to Detail.SECOND_VIDEO,
+        "पहला नतीजा" to Detail.FIRST_RESULT,"दूसरा नतीजा" to Detail.SECOND_RESULT,
+        "पहला वीडियो" to Detail.FIRST_VIDEO,"दूसरा वीडियो" to Detail.SECOND_VIDEO)
+    private val tabIds=mapOf("home_tab" to "Home","library_tab" to "Library","profile_tab" to "Profile",
+        "search_tab" to "Search","photos_tab" to "Photos","videos_tab" to "Videos","music_tab" to "Music",
+        "explore_tab" to "Explore","history_tab" to "History","albums_tab" to "Albums")
+    private val hindiNames=mapOf("Home" to "होम","Library" to "लाइब्रेरी","Profile" to "प्रोफ़ाइल",
+        "Search" to "खोज","Photos" to "फ़ोटो","Videos" to "वीडियो","Music" to "संगीत",
+        "Explore" to "एक्सप्लोर","History" to "इतिहास","Albums" to "एल्बम")
+    private fun tabKind(label:String)=category(clean(label))?.let { if(it=="Gallery")"Photos" else it } ?:
+        hindiNames.entries.firstOrNull { clean(label)==clean(it.key) || clean(label)==it.value }?.key
+    private fun isTab(n:Policy.Node,page:Policy.Page):Boolean {
+        val cls=n.role
+        return (idKey(n.id) in tabIds || cls=="android.app.ActionBar\$Tab" ||
+            cls=="android.widget.TabWidget\$TabView" || page.nodes.any {
+                it.role=="android.widget.TabWidget" && n.path.substringBeforeLast('/',"")==it.path && page.readable(it) })
+    }
+    private fun structural(page:Policy.Page,q:Question):Answer? {
+        val type=q.detail ?: return null
+        val nodes=page.nodes.filter { page.readable(it) && it.enabled && it.box.overlaps(page.frame) }
+        fun say(en:String,hi:String,box:Policy.Box?=null)=Answer(if(q.hindi)hi else en,box)
+        return when(type) {
+            Detail.FIRST_RESULT,Detail.SECOND_RESULT,Detail.FIRST_VIDEO,Detail.SECOND_VIDEO -> {
+                val video=type==Detail.FIRST_VIDEO || type==Detail.SECOND_VIDEO
+                val second=type==Detail.SECOND_RESULT || type==Detail.SECOND_VIDEO
+                val row=page.indexedRow(if(second)1 else 0,video)
+                if(row==null)say("I couldn't verify that row in a visible indexed list.","दिख रही सूची में उस पंक्ति की पुष्टि नहीं हुई।")
+                else say("The app identifies this as its ${if(second)"second" else "first"} ${if(video)"video" else "result"}. Nothing opened.",
+                    "ऐप की सूची में यह ${if(second)"दूसरा" else "पहला"} ${if(video)"वीडियो" else "नतीजा"} है। कुछ नहीं खोला गया।",row.box)
+            }
+            Detail.LOADING -> {
+                val progress=nodes.filter { it.role=="android.widget.ProgressBar" }
+                when {
+                    progress.any { it.announcesLoading } -> say("The app marks a progress indicator as loading.","ऐप का प्रगति संकेतक लोडिंग दिखा रहा है।")
+                    progress.isNotEmpty() -> say("A progress indicator is visible. It doesn't say whether the page is loading.","प्रगति संकेतक दिख रहा है, लेकिन इससे पेज लोड होने की पुष्टि नहीं होती।")
+                    else -> say("No readable loading indicator. I can't confirm the page is ready.","लोडिंग का कोई स्पष्ट संकेत नहीं मिला। पेज तैयार है या नहीं, इसकी पुष्टि नहीं हुई।")
+                }
+            }
+            Detail.SCROLL_REGION -> {
+                val areas=nodes.filter { it.scrollable && it.kind==Policy.Role.LIST }
+                when(areas.size){
+                    0 -> say("No readable scroll area.","स्क्रॉल करने का कोई स्पष्ट हिस्सा नहीं मिला।")
+                    1 -> {
+                        val area=areas.single()
+                        val where=AgentGuidePosition.describe(area.box,page.frame)
+                        val axis=when(area.collection) {
+                            Policy.CollectionAxis.VERTICAL -> "vertical"
+                            Policy.CollectionAxis.HORIZONTAL -> "horizontal"
+                            else -> if(area.role=="android.widget.HorizontalScrollView")"horizontal"
+                                    else if(area.role=="android.widget.ScrollView")"vertical" else ""
+                        }
+                        val direction=when(axis){"horizontal"->"दाएँ या बाएँ";"vertical"->"ऊपर या नीचे";else->""}
+                        say("The app exposes a ${if(axis.isEmpty())"" else "$axis "}scroll area in the $where.",
+                            "निशान वाले हिस्से में ${if(direction.isEmpty())"" else "$direction "}स्क्रॉल कर सकते हैं।",area.box)
+                    }
+                    else -> say("There are ${areas.size} scroll areas. No single area marked.","स्क्रॉल करने के ${areas.size} हिस्से हैं। एक हिस्सा नहीं चुन पाया।")
+                }
+            }
+            Detail.SELECTED_TAB -> {
+                // Selection needs tab semantics plus the selected state. A bold label, an
+                // arbitrary selected card or a resource ID alone proves no selection.
+                val tabs=nodes.filter { it.selected && isTab(it,page) }
+                when(tabs.size) {
+                    0 -> say("The app doesn't identify a selected tab.","ऐप ने चयनित टैब की पहचान नहीं बताई।")
+                    1 -> {
+                        val tab=tabs.single()
+                        val descendants=page.nodes.filter { it.path.startsWith(tab.path+"/") }
+                        val names=(tab.labels+descendants.flatMap { it.labels })
+                        val known=names.map(::tabKind)
+                        val idName=tabIds[idKey(tab.id)]
+                        val canonical=(if(descendants.any { !page.readable(it) || it.edit || it.tap } ||
+                            known.any { it==null } || (known+listOfNotNull(idName)).distinct().size!=1)null
+                            else idName ?: known.firstOrNull())?.takeIf { it in hindiNames }
+                        if(canonical!=null) say("Selected tab: $canonical.","चयनित टैब: ${hindiNames.getValue(canonical)}।",tab.box)
+                        else say("The app marks this tab as selected; I couldn't verify its name.","ऐप ने इस टैब को चुना हुआ दिखाया है, नाम की पुष्टि नहीं हुई।",tab.box)
+                    }
+                    else -> say("More than one tab is marked selected. I can't identify just one.","एक से ज़्यादा टैब चुने हुए दिखे। किसी एक की पुष्टि नहीं हुई।")
+                }
+            }
+        }
+    }
     data class Answer(val text:String, val box:Policy.Box?=null,val missing:Boolean=false)
 
     // Only these public locator names can enter the one-window visual fallback.
@@ -91,6 +188,7 @@ internal object AgentBuddyScreen {
     @JvmStatic fun parse(raw:String?):Question? {
         if(raw==null || raw.length>120 || raw.any { it.isISOControl() })return null
         val text=clean(raw).trimEnd('.','?','!','।').replaceFirst(Regex("^(hey arrow|हे एरो)[, ]+"),"")
+        detailQuestions[text]?.let { return Question(null,detail=it.first,hindi=it.second) }
         if(text in overview)return Question(null)
         val scoped=text.removePrefix("is screen par ").removePrefix("is screen pe ").removePrefix("इस स्क्रीन पर ")
         val locator=scoped.replaceFirst(Regex("^find (?!the )(?=.+ (?:icon|आइकन)$)"),"find the ")
@@ -100,6 +198,11 @@ internal object AgentBuddyScreen {
             "bottom right " to "lower right","bottom left " to "lower left")
         val position=positions.keys.firstOrNull { label.startsWith(it) }
         val rawTarget=label.removePrefix(position.orEmpty())
+        ordinals[rawTarget]?.let { ordinal->
+            if(position!=null)return null // never mix a positional guess with an index
+            return Question(null,mark?.shape ?: InkShape.POINT,detail=ordinal,
+                hindi=!(rawTarget.startsWith("first ") || rawTarget.startsWith("second ")))
+        }
         val base=rawTarget.removeSuffix(" icon").removeSuffix(" आइकन").removeSuffix(" आइकॉन")
         val target=if(category(base) in visualNames)base else rawTarget
         if(guideLabel(target)==null || target.length !in 2..48 ||
@@ -109,13 +212,16 @@ internal object AgentBuddyScreen {
 
     private fun nodesForGuide(page:Policy.Page)=page.nodes.filter { n->
         n.enabled && (n.tap || n.kind==Policy.Role.SEARCH_FIELD) &&
-            (!n.unsafe || n.guideOnlyName=="Download") && n.box.overlaps(page.frame)
+            (!n.unsafe || n.guideOnlyName=="Download") && !page.hiddenByAncestor(n) && n.box.overlaps(page.frame)
     }
 
     fun answer(page:Policy.Page,question:Question):Answer? {
-        if(!Policy.allowedPackage(page.pkg) || page.context.multiWindow || page.context.keyboardVisible ||
-            page.nodes.any { it.kind==Policy.Role.DIALOG || it.edit && it.kind!=Policy.Role.SEARCH_FIELD })return null
-        val nodes=page.nodes.filter { !it.unsafe && it.enabled }
+        if(!Policy.allowedPackage(page.pkg) || page.context.multiWindow || page.context.keyboardVisible)return null
+        if(page.dialogVisible)return if(question.target!=null)null else Answer(if(question.hindi)
+            "ऐप में संवाद खुला है। उसके विकल्प खुद जाँचें।" else "An app dialog is open. Review it yourself before continuing.")
+        if(page.nodes.any { it.edit && it.kind!=Policy.Role.SEARCH_FIELD })return null
+        if(question.detail!=null)return structural(page,question)
+        val nodes=page.nodes.filter { page.readable(it) && it.enabled }
         val choices=page.targets.filter { "tap" in it.verbs && guideLabel(it.label)!=null }
         val wanted=question.target
         if(wanted!=null){

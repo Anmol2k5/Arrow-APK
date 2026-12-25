@@ -31,6 +31,29 @@ public final class UniversalOrbit {
         z+=gain*(dx*Math.sin(yaw)-dy*Math.cos(yaw)*Math.sin(pitch));
     }
     void zoom(double factor){if(Double.isFinite(factor)&&factor>0){moving=false;span=Math.max(radius*.025,Math.min(radius*50,span/factor));}}
+    /** Apply one bounded camera-only request relative to the last *visible*
+     * pose. Never treat user strings as coordinates, commands or expressions. */
+    boolean moveFromPresented(double[] visible,String action){
+        if(action==null)return false;
+        switch(action){
+            case "left":case "right":case "up":case "down":case "in":case "out":case "front":case "side":case "above":break;
+            default:return false;
+        }
+        if(!restore(visible))return false;
+        switch(action){
+            case "left":yaw=Math.IEEEremainder(yaw-Math.PI/8,2*Math.PI);break;
+            case "right":yaw=Math.IEEEremainder(yaw+Math.PI/8,2*Math.PI);break;
+            case "up":pitch=Math.min(1.52,pitch+Math.PI/12);break;
+            case "down":pitch=Math.max(-1.52,pitch-Math.PI/12);break;
+            case "in":zoom(1.3);break;
+            case "out":zoom(1/1.3);break;
+            case "front":yaw=0;pitch=0;break;
+            case "side":yaw=Math.PI/2;pitch=0;break;
+            case "above":yaw=0;pitch=1.52;break; // avoid the look-at singularity
+            default:throw new AssertionError("invalid camera operation");
+        }
+        return true;
+    }
     boolean advance(double dt){
         if(!moving)return false;double a=1-Math.exp(-15*Math.min(.1,Math.max(.001,dt)));
         x+=(tx-x)*a;y+=(ty-y)*a;z+=(tz-z)*a;span+=(ts-span)*a;

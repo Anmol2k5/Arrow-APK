@@ -10,12 +10,13 @@ final class BuddyTaskContext {
     private int window=-1;
     private long at=-1;
     private boolean channel;
+    private WakeCommand.Target previous;
 
     void clear(){
         search=null;
         window=-1;
         at=-1;
-        channel=false;
+        channel=false;previous=null;
     }
 
     void verified(WakeCommand command,int visibleWindow,long now,boolean onChannel){
@@ -27,6 +28,20 @@ final class BuddyTaskContext {
         window=visibleWindow;
         at=now;
         channel=onChannel;
+    }
+
+    // Only retain an origin after a separately reviewed transfer has verified actual
+    // results in the destination. This is not a history of foreground applications.
+    void verifiedTransfer(WakeCommand command,int visibleWindow,long now,WakeCommand.Target origin){
+        verified(command,visibleWindow,now,false);
+        if(search!=null&&supportsProof(origin)&&origin!=search.target)previous=origin;
+    }
+    static boolean previousRequested(String s){
+        return s!=null&&s.matches("(?iu)(?:go back to|return to|open) (?:the )?(?:previous|last) (?:app|application)|(?:pichli app|pichhle app|पिछली ऐप|पिछले ऐप) (?:kholo|खोलो|par wapas jao|पर वापस जाओ)");
+    }
+    WakeCommand previousLaunch(int currentWindow,long now){
+        if(!matches(currentWindow,now)||previous==null)return null;
+        return WakeCommand.resolve("open "+previous.label,null,false);
     }
 
     static boolean supportsProof(WakeCommand.Target target){

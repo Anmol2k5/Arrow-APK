@@ -1,11 +1,13 @@
 // Original, bounded schematic lessons. Type-only import avoids runtime cycles.
 // SI quantities are explicit where meaningful; drawn dimensions are not construction dimensions.
+import {buildLaptop} from './universalLaptop.ts';
 import type {Diagram} from './universalScience.ts';
 import type {Vec3} from './universalScene.ts';
-export const labLessonIds=['generator','windTurbine','circuit','water','induction','gears','lever','inclinedPlane','pulley','flightControls','simpleMachines'] as const;
+export const labLessonIds=['generator','windTurbine','circuit','water','induction','gears','lever','inclinedPlane','pulley','flightControls','simpleMachines','laptop'] as const;
 export type LabLessonId=typeof labLessonIds[number];
 export function isLabLesson(id:string):id is LabLessonId{return (labLessonIds as readonly string[]).includes(id);}
 export const labEntries:Record<LabLessonId,{aliases:string[];title:[string,string]}>={
+ laptop:{aliases:['laptop','notebook computer','portable computer','inside a laptop','laptop computer','लैपटॉप','लैपटाप'],title:['Inside a laptop','लैपटॉप के अंदर']},
  generator:{aliases:['generator','electric generator','ac generator','alternator','vidyut janitra','जनरेटर','विद्युत जनित्र'],title:['AC generator: mechanical to electrical','एसी जनित्र: यांत्रिक से विद्युत ऊर्जा']},
  windTurbine:{aliases:['wind turbine','windmill','pawan turbine','पवन टरबाइन','पवन चक्की'],title:['Wind turbine energy path','पवन टरबाइन में ऊर्जा का मार्ग']},
  circuit:{aliases:['basic circuit','simple circuit','series circuit','electric circuit','electrical circuit','bijli ka circuit','विद्युत परिपथ'],title:['A closed series circuit','बंद श्रेणी परिपथ']},
@@ -25,6 +27,7 @@ export function buildLabLesson(d:Diagram,id:LabLessonId){
  const ball=(id:string,name:string,c:string,p:Vec3,r:number)=>node(id,name,'sphere',c,p,[r,r,r]);
  const wire=(id:string,a:Vec3,b:Vec3)=>d.segment(id,'Conductor',a,b,copper,.13);
  switch(id){
+ case 'laptop':buildLaptop(d);break;
  case 'water':{
   const half=52.25*Math.PI/180;
   ball('oxygen','Oxygen',red,[0,0,0],1.45);

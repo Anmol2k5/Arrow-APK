@@ -17,6 +17,18 @@ final class WakeActivationV14Test {
         for(boolean tapChoice:new boolean[]{false,true})for(boolean wake:new boolean[]{false,true})
             for(boolean follow:new boolean[]{false,true})for(boolean chosen:new boolean[]{false,true})
                 yes(WakeHandoff.providerAllowed(tapChoice,wake,follow,chosen)==(tapChoice&&!wake&&!follow&&chosen));
+        WakeHandoff.InputHold hold=new WakeHandoff.InputHold();
+        yes(!hold.held() && hold.automatic(true) && !hold.automatic(false));
+        hold.interrupt();hold.interrupt();
+        for(int i=0;i<6;i++)yes(hold.held()&&!hold.automatic(true));
+        // A manual talk request is still gated by visible, unlocked, permitted UI;
+        // it is intentionally independent of re-enabling automatic listening.
+        yes(WakeHandoff.canTap("mic_idle",true,true,true)&&hold.held());
+        yes(!WakeHandoff.canTap("mic_idle",true,false,true));
+        yes(!WakeHandoff.canTap("mic_idle",false,true,true));
+        yes(!WakeHandoff.canTap("mic_idle",true,true,false));
+        hold.resumeFromControls();
+        yes(hold.automatic(true)&&!hold.automatic(false));
         WakeSpeechTurn turn=new WakeSpeechTurn(7);
         yes(!turn.result(7));yes(turn.waiting(7));yes(!turn.ready(8));
         yes(turn.ready(7));yes(!turn.ready(7));yes(!turn.end(8));

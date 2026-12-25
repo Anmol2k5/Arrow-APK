@@ -45,10 +45,27 @@ public final class ArrowIslandSessions {
         owners.put(source, lease); revision++;
         return lease;
     }
+    /** Passive counters. Only actual lifecycle receipts populate these; these objects cannot
+     * execute a step, acquire a grant or authorize input. No identifiers or text fields. */
+    public static final class ReviewCounts {
+        public final int proposed, approved, dispatched, verified;
+        public ReviewCounts() { this(0,0,0,0); }
+        private ReviewCounts(int p,int a,int d,int v) {
+            if (p>3 || a>p || d>a || v>d || v<0) throw new IllegalArgumentException("Invalid review counts");
+            proposed=p; approved=a; dispatched=d; verified=v;
+        }
+        public ReviewCounts proposed() { return new ReviewCounts(proposed+1,approved,dispatched,verified); }
+        public ReviewCounts approved() { return new ReviewCounts(proposed,approved+1,dispatched,verified); }
+        public ReviewCounts dispatched() { return new ReviewCounts(proposed,approved,dispatched+1,verified); }
+        public ReviewCounts verified() { return new ReviewCounts(proposed,approved,dispatched,verified+1); }
+        public String summary() { return proposed+" proposed · "+approved+" approved · "+dispatched+" dispatched · "+verified+" verified"; }
+    }
+
     public static final class Lease implements AutoCloseable {
         private final Source source;
         private Phase phase;
         private int meter = -1;
+        private ReviewCounts reviews;
         private Controls controls;
         private final boolean canPause;
         private Lease(Source source, Phase phase, Controls controls, boolean canPause) {
@@ -61,6 +78,12 @@ public final class ArrowIslandSessions {
                 }
             }
         }
+        /** Merely presentation. Makes no transition and does not invalidate a pending Stop. */
+        public void reviews(ReviewCounts value) {
+            synchronized (ArrowIslandSessions.class) {
+                if (source == Source.TASK && owners.get(source) == this) reviews=value;
+            }
+        }
         /** Optional coarse energy of a *real* sample. Nothing retained after phase transition. */
         public void meter(int bands) {
             synchronized (ArrowIslandSessions.class) {
@@ -71,7 +94,7 @@ public final class ArrowIslandSessions {
         @Override public void close() {
             synchronized (ArrowIslandSessions.class) {
                 if (owners.get(source) == this) { owners.remove(source); revision++; }
-                meter = -1; controls = null;
+                meter = -1; reviews = null; controls = null;
             }
         }
     }
@@ -81,12 +104,14 @@ public final class ArrowIslandSessions {
         public final boolean canPause;
         public final int active;
         public final int meter;
+        public final ReviewCounts reviews;
         private final long revision;
         private final Lease owner;
         private Snapshot(Lease owner, int active, long revision) {
             this.owner = owner; this.active = active; this.revision = revision;
             phase = owner == null ? null : owner.phase;
             meter = owner == null ? -1 : owner.meter;
+            reviews = owner == null ? null : owner.reviews;
             canPause = owner != null && owner.canPause;
         }
     }

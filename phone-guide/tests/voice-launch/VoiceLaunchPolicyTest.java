@@ -54,10 +54,14 @@ public final class VoiceLaunchPolicyTest {
     assert chat.advance(chat.resolve("Open Maps",false),30);
     assert chat.resolve("Ab Hindi wale",false)==null;
     assert !chat.advance(chat.resolve("Open Camera",false),40);
-    for(String stop:new String[]{"Stop","Hey Arrow, stop listening.","bas karo","बंद करो","रुको"})
+    for(String stop:new String[]{"Stop","Hey Arrow, stop listening.","bas karo","बंद करो","रुको","ye kaam rok do","ये काम रोक दो।","ruk jao","Hey Arrow, stop this workflow."})
       assert WakeConversation.stop(stop);
     assert !WakeConversation.stop("search YouTube for stop motion");
     chat.start(10);
+    for(String hold:new String[]{"Please pause the microphone.","mic pause karo","माइक पॉज़ करो","सुनना रोक दो"})
+      assert WakeConversation.pauseInput(hold)&&!WakeConversation.stop(hold)&&chat.resolve(hold,false)==null;
+    for(String other:new String[]{"don't pause listening","search YouTube for pause listening","pause music","resume listening","ये काम रोक दो और खोलो"})
+      assert !WakeConversation.pauseInput(other)&&!WakeConversation.stop(other);
     chat.clear();
     assert !chat.active(11) && !chat.following();
     assert WakeCommand.needsTopic("Open YouTube and search");

@@ -65,6 +65,39 @@ final class AgentMediaPolicy {
         void stop() { stage=4; }
     }
 
+    /** One foreground review, tied to image revision and native emergency-stop epoch.
+     * The caller supplies live Android focus/lifecycle state. Never reutilize a rejected
+     * button callback, even if focus returns before the old dialog is dismissed. */
+    static final class ReviewedDecision {
+        private final int revision;
+        private final long stopEpoch, opened, deadline;
+        private boolean used;
+        ReviewedDecision(int revision,long stopEpoch,long opened,long deadline){
+            this.revision=revision;this.stopEpoch=stopEpoch;this.opened=opened;this.deadline=deadline;
+        }
+        boolean claim(int revision,long stopEpoch,long now,boolean eligible) {
+            if(used)return false;
+            used=true;
+            return eligible && revision==this.revision && stopEpoch==this.stopEpoch &&
+                now>=opened && now<deadline && now-opened<REVIEW_MS;
+        }
+        void cancel(){used=true;}
+    }
+
+    static final class PublicationDecision {
+        enum Outcome { PUBLISH, DISCARD_PENDING, ALREADY_SETTLED }
+        private final ReviewedDecision review;
+        private boolean settled;
+        PublicationDecision(int revision,long stopEpoch,long opened,long deadline){
+            review=new ReviewedDecision(revision,stopEpoch,opened,deadline);
+        }
+        Outcome settle(int revision,long stopEpoch,long now,boolean eligible){
+            if(settled)return Outcome.ALREADY_SETTLED;
+            settled=true;
+            return review.claim(revision,stopEpoch,now,eligible)?Outcome.PUBLISH:Outcome.DISCARD_PENDING;
+        }
+    }
+
     // For JPEG, Camera2 uses clockwise rotation; Android Display returns the
     // opposite of OrientationEventListener's angle used in the camera docs.
     static int jpegRotation(boolean rear,int sensorDegrees,int displayDegrees) {

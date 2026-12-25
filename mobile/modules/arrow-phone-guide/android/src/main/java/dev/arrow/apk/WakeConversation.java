@@ -78,7 +78,13 @@ final class WakeConversation {
     }
 
     static boolean stop(String raw) {
-        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|stop this task|cancel this task|stop this workflow|(?:ye|yeh|is) (?:kaam|task) (?:rok do|band karo)|(?:ये|यह|इस) (?:काम|टास्क) (?:रोक दो|बंद करो)|ruk jao|रुक जाओ|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+    }
+
+    // A final whole-utterance microphone pause is deliberately not a global Stop
+    // or playback pause. No spoken command can rearm automatic listening.
+    static boolean pauseInput(String raw) {
+        return normalize(raw).matches("(?:please )?(?:pause listening|pause the microphone|pause microphone|pause the mic|pause mic|mic pause karo|mic ko pause karo|sunna pause karo|माइक पॉज़ करो|माइक पॉज करो|माइक को पॉज़ करो|सुनना रोक दो)");
     }
 
     String answer(String raw) {
@@ -100,7 +106,7 @@ final class WakeConversation {
 
     WakeCommand resolve(String raw, boolean topic) {
         String text = normalize(raw);
-        if (text.isEmpty() || stop(raw) || WakeCommand.cancelled(text)) return null;
+        if (text.isEmpty() || stop(raw) || pauseInput(raw) || WakeCommand.cancelled(text)) return null;
         if (topic) return WakeCommand.resolve(raw,null,true);
         Matcher filter = FILTER.matcher(text);
         boolean repeat = text.matches("repeat search|same search|phir se|फिर से");

@@ -4,6 +4,10 @@ import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {planSceneRequest,decodeScenePlan,proceduralSceneForPrompt} from '../../mobile/src/universalPlanner.ts';
 const examples={
+ TeachingStack:'stack of a large red block, two small blue spheres and a silver cone',
+ TeachingRow:'row of a large red block, two small blue spheres and a silver cone',
+ TeachingRing:'circle of a large red block, two small blue spheres and a silver cone',
+
  TurnedVase:'purple tall vase with a narrow neck', GlassGoblet:'gold slender goblet with a flared rim',
  Helicopter:'civilian helicopter', PassengerCar:'passenger car', Motorbike:'motorcycle',
  RoadBike:'bicycle', RobotCamera:'robot carrying a camera', GabledHouse:'house',

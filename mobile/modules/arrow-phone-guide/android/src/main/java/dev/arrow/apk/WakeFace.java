@@ -11,7 +11,7 @@ import android.view.View;
 
 /** Original Arrow face. The recognizer supplies levels; this view never opens the mic. */
 final class WakeFace extends View {
-    enum Phase { IDLE, PREPARING, LISTENING, THINKING, COUNTDOWN, PAUSED, EXECUTING, SUCCESS, ERROR, RESULT }
+    enum Phase { IDLE, PREPARING, LISTENING, THINKING, REVIEW, COUNTDOWN, PAUSED, EXECUTING, SUCCESS, ERROR, RESULT }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Shader shell = new LinearGradient(9, 8, 42, 44,
         0xffbeaaff, 0xff7152ed, Shader.TileMode.CLAMP);
@@ -67,7 +67,8 @@ final class WakeFace extends View {
         boolean busy = phase == Phase.PREPARING || phase == Phase.THINKING;
         boolean executing = phase == Phase.EXECUTING;
         boolean paused = phase == Phase.PAUSED;
-        int accent = phase==Phase.SUCCESS ? 0xff68f4d6 : phase==Phase.ERROR ? 0xffff817c : paused ? 0xffffad99 : listening ? 0xff68f4d6 : 0xffc4b4ff;
+        boolean review = phase == Phase.REVIEW;
+        int accent = phase==Phase.SUCCESS ? 0xff68f4d6 : phase==Phase.ERROR ? 0xffff817c : review ? 0xffffd38a : paused ? 0xffffad99 : listening ? 0xff68f4d6 : 0xffc4b4ff;
         c.save();
         c.scale(getWidth()/52f, getHeight()/52f);
         energy += (level - energy) * (level > energy ? .6f : .2f);
@@ -78,8 +79,8 @@ final class WakeFace extends View {
         if (listening) {
             paint.setAlpha(animate ? 120 + (int)(130 * energy) : 225);
             c.drawCircle(26, 26, animate ? 21 + 3 * energy : 22, paint);
-        } else if (phase == Phase.COUNTDOWN) {
-            c.drawArc(3, 3, 49, 49, -90, 360 * Math.max(0, 1 - t / 3), false, paint);
+        } else if (phase == Phase.COUNTDOWN && animate) {
+            c.drawArc(3, 3, 49, 49, -90, 360 * Math.max(0f, 1f - (float)elapsed / BuddyRoute.COUNTDOWN_MS), false, paint);
         } else if (busy) {
             c.drawArc(3, 3, 49, 49, -90 + t * 245, 110, false, paint);
         }
@@ -87,7 +88,7 @@ final class WakeFace extends View {
         if (busy) c.translate(0, (float)Math.sin(t*5)*1.3f);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(accent);
-        if (!listening && !paused && phase!=Phase.SUCCESS && phase!=Phase.ERROR) paint.setShader(shell);
+        if (!review && !listening && !paused && phase!=Phase.SUCCESS && phase!=Phase.ERROR) paint.setShader(shell);
         c.drawRoundRect(7, 10, 45, 42, 14, 14, paint);
         paint.setShader(null);
         paint.setColor(0xff191532);
@@ -107,6 +108,11 @@ final class WakeFace extends View {
                 c.drawLine(20,20,32,32,paint);
                 c.drawLine(20,32,32,20,paint);
             }
+        } else if (review) {
+            // Static hourglass: a real tap is pending, not work in progress.
+            paint.setStrokeWidth(2);
+            c.drawLine(20,20,32,20,paint);c.drawLine(20,32,32,32,paint);
+            c.drawLine(20,20,32,32,paint);c.drawLine(32,20,20,32,paint);
         } else if (busy) {
             for (int i=0; i<3; ++i)
                 c.drawCircle(18+i*8,26-(float)Math.sin(t*7-i)*2,2.4f,paint);
@@ -123,7 +129,7 @@ final class WakeFace extends View {
         c.restore();
         if (animate && isAttachedToWindow() && getWindowVisibility()==VISIBLE && !paused) {
             // Sleep between blinks. No permanent idle animation loop at display refresh rate.
-            if (executing || busy || listening || (phase == Phase.COUNTDOWN && elapsed < 3000))
+            if (executing || busy || listening || (phase == Phase.COUNTDOWN && elapsed < BuddyRoute.COUNTDOWN_MS))
                 postDelayed(tick, 33);
             else if (phase == Phase.IDLE)
                 postDelayed(tick, cycle < 4310 ? 4310-cycle : 30);

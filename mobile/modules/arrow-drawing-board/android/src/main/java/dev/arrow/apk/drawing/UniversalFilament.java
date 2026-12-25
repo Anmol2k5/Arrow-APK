@@ -155,8 +155,16 @@ final class UniversalFilament implements AutoCloseable {
             tm.commitLocalTransformTransaction();
         }
         previousTime=time;
+        // Filament 1.75 FRenderer::beginFrame() consumes and clears mPresentationTime
+        // inside beginFrameInternal (details/Renderer.cpp lines 434-444, 465-470).
+        // Setting it after beginFrame tags the NEXT accepted frame, so the first LT
+        // buffer receives an automatic timestamp and a later camera frame can move
+        // the SurfaceTexture clock backwards. Set the tag before every attempt.
+        // This enables paced mode; UniversalPresentation already admits only one
+        // unlatched submission, so a slow consumer cannot accumulate queued frames.
+        stage="FRAME_PRESENTATION_TIME";renderer.setPresentationTime(presentationTag);
         stage="FRAME_BEGIN";if(!renderer.beginFrame(swap,nanos)){stage="FRAME_SKIPPED";return false;}
-        try{stage="FRAME_PRESENTATION_TIME";renderer.setPresentationTime(presentationTag);stage="FRAME_RENDER";renderer.render(view);}
+        try{stage="FRAME_RENDER";renderer.render(view);}
         finally{renderer.endFrame();}
         stage="FRAME_SUBMITTED";return true;
     }

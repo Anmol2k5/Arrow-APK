@@ -1,3 +1,4 @@
+import {composeArrangement} from './universalArrangement.ts';
 // Compact declarative recipes, not a program or a URL. One primitive may describe a
 // bounded linear/radial array. All expanded geometry follows the same native scene codec.
 import {publicSceneText,sceneBudgets,sceneProfile,universalFinishes,universalShapes,validateScene,type UniversalNode,type UniversalScene,type Vec3} from './universalScene.ts';
@@ -177,6 +178,7 @@ export function proceduralSceneForPrompt(input:string,budget:number=sceneBudgets
  if(!publicSceneText(input,140)||sensitive.test(input))return null;
  const desc=input.normalize('NFKC').toLowerCase().trim().replace(/[.!?]+$/,'')
   .replace(/^(?:hey arrow[, ]+)?(?:(?:make|show|create|build|draw|generate)\s+)?(?:me\s+)?(?:an?\s+)?(?:(?:3d|three dimensional)\s+)?(?:model of\s+)?(?:an?\s+)?/,'');
+ const arrangement=composeArrangement(desc,budget);if(arrangement)return arrangement;
  const workshop=composeWorkshopScene(desc,budget);if(workshop)return workshop;
  const engineering=composeEngineeringScene(desc==='bridge'?'pedestrian truss bridge':desc,budget);if(engineering)return engineering;
  let a:Mechanism|undefined,b:Mechanism|undefined,stages:Mechanism[]=[];

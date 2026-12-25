@@ -11,9 +11,30 @@ import android.widget.*;
 public final class LibraryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getIntent().getBooleanExtra("vision_fixture", false)) { visionFixture(); return; }
         if (getIntent().getBooleanExtra("brain_fixture", false) &&
                 (state == null || !state.getBoolean("catalog_open"))) brainMenu(false);
         else openLobby(false);
+    }
+    // Disposable QA surface. All text and role metadata are synthetic. Nothing
+    // records, shares or sends input to a third-party application.
+    private void visionFixture() {
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        ProgressBar loading=new ProgressBar(this);
+        loading.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        loading.setStateDescription("Loading results");
+        root.addView(loading,96,96);
+        TextView tab=new TextView(this) {
+            @Override public CharSequence getAccessibilityClassName(){return "android.app.ActionBar$Tab";}
+        };
+        tab.setText("Videos");tab.setSelected(true);tab.setTextSize(22);
+        tab.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        root.addView(tab,-1,-2);
+        ScrollView pane=new ScrollView(this);
+        LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
+        for(int i=1;i<=22;i++){TextView row=new TextView(this);row.setText("Fixture item");rows.addView(row,-1,180);}
+        pane.addView(rows);root.addView(pane,new LinearLayout.LayoutParams(-1,0,1f));
+        setContentView(root);
     }
     private Button button(String text, Runnable onClick) {
         Button b = new Button(this);

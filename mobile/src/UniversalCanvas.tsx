@@ -11,13 +11,17 @@ import {SceneVoiceSession} from './SceneVoiceSession';
 import {InteractiveFloatButton} from './InteractiveFloatButton';
 import {useUniversalCapabilityBinding} from './UniversalCapabilityBinding';
 import {UniversalAIRequest,disableUniversalAI,universalAIEnabled} from './UniversalAIRequest';
-import {createSceneHistory,applySceneCommand,applySceneEdit,replaceSceneInHistory,type SceneEdit,type EditResult,type SceneHistory} from './universalEdits';
+import {createSceneHistory,applySceneCommand,applySceneEdit,answerSceneChoice,replaceSceneInHistory,type SceneChoice,type SceneEdit,type EditResult,type SceneHistory} from './universalEdits';
+import {answerTeachingQuestion} from './universalTeachingQuestions';
+import {captionTokenRange} from './universalNarrationCore';
 import {useUniversalNarration} from './useUniversalNarration';
 import {migrateAssembly,validateScene,type UniversalScene} from './universalScene';
 import {getUniversalLesson,lessonDetail,lessonIdFor,universalLessonIds,tuneUniversalLesson,localizedLessonCaption} from './universalLessons';
 import {localParts} from './parts3d';
 import {localCatalogForSubject,proceduralSceneForPrompt} from './universalPlanner';
 import {scienceLessonIds} from './universalScience';
+import {sceneCameraCommand,type SceneCameraAction} from './universalCameraCommands';
+import {captureEditRecovery,restoreEditRecovery} from './universalEditRecovery';
 import {encodeUniversalShelf,readUniversalLibrary,saveUniversalProject,renameUniversalProject,duplicateUniversalProject,removeUniversalProject,importUniversalJson,parseCameraBookmark,type CameraBookmark,type SceneEditorState,type SceneShelf} from './universalShelf';
 
 type ShelfModule={load():Promise<string|null>;loadRecovery?():Promise<string|null>;save(json:string):Promise<void>;importScene():Promise<string|null>};
@@ -26,7 +30,7 @@ type AssetModule={pickAsset():Promise<AssetEntry|null>;openCatalogAsset?(id:stri
 type PipModule={available():Promise<boolean>;open(json:string):Promise<boolean>;stop():Promise<boolean>};
 const pip=Platform.OS==='android'?requireOptionalNativeModule<PipModule>('ArrowUniversalPip'):null;
 const assets=Platform.OS==='android'?requireOptionalNativeModule<AssetModule>('ArrowUniversalAsset'):null;
-type ExportModule={universalNodeBudget?():number;captureUniversalPreview?(json:string):Promise<{bookmark:string;thumbnail:string}|null>;restoreUniversalCamera?(json:string,bookmark:string):Promise<boolean>;exportUniversalScene(json:string,format:'json'|'glb'|'png'):Promise<boolean>;shareUniversalScene?(json:string,format:'json'|'glb'|'png'):Promise<boolean>};
+type ExportModule={universalNodeBudget?():number;captureUniversalPreview?(json:string):Promise<{bookmark:string;thumbnail:string}|null>;restoreUniversalCamera?(json:string,bookmark:string):Promise<boolean>;moveUniversalCamera?(scene:string,move:SceneCameraAction):Promise<boolean>;exportUniversalScene(json:string,format:'json'|'glb'|'png'):Promise<boolean>;shareUniversalScene?(json:string,format:'json'|'glb'|'png'):Promise<boolean>};
 const shelfModule=Platform.OS==='android'?requireOptionalNativeModule<ShelfModule>('ArrowUniversalShelf'):null;
 const drawing=Platform.OS==='android'?requireOptionalNativeModule<ExportModule>('ArrowDrawingBoard'):null;
 function deviceBudget(){try{const n=drawing?.universalNodeBudget?.();return n===96||n===256||n===512?n:256;}catch{return 256;}}
@@ -60,15 +64,21 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   function openAI(text:string,source?:UniversalScene){aiOpen.current=true;setAISource(source);setAIRequest(text);}
   function closeAI(){aiOpen.current=false;setAIRequest(null);setAISource(undefined);}
   const [selected,select]=useState<string>();
+  const [partChoice,setPartChoice]=useState<{choice:SceneChoice;until:number}|null>(null);
+  useEffect(()=>{if(!partChoice)return;const t=setTimeout(()=>setPartChoice(v=>v===partChoice?null:v),Math.max(0,partChoice.until-Date.now()));return()=>clearTimeout(t);},[partChoice]);
   const [inspectIds,setInspectIds]=useState<string[]>([]),[groupName,setGroupName]=useState(''),[shelfLoad,setShelfLoad]=useState(0),[shelfError,setShelfError]=useState(false);
-  const [spokenStep,setSpokenStep]=useState(-1);
+  const [spokenStep,setSpokenStep]=useState(-1),[speechTurn,setSpeechTurn]=useState(0),[oneStep,setOneStep]=useState(false);
+  const [spokenTokens,setSpokenTokens]=useState<{caption:string;range:[number,number]}|null>(null);
   const narration=useUniversalNarration();
   function selectPart(id:string){if(!history)return;const result=applySceneEdit(history,{type:'select',id});setHistory(result.history);select(result.history.selection);setFocus(result.targetId);setInspectIds([id]);}
-  function applyResult(result:EditResult){setHistory(result.history);select(result.history.selection);if(result.targetId)setFocus(result.targetId);setNotice(result.message);}
+  function applyResult(result:EditResult){setPartChoice(result.choice?{choice:result.choice,until:Date.now()+30000}:null);setHistory(result.history);select(result.history.selection);if(result.targetId)setFocus(result.targetId);setNotice(result.message);}
   function editPart(action:SceneEdit){if(!history||!fg.owns())return;applyResult(applySceneEdit(history,action));}
   const [focus,setFocus]=useState<string>();
   const [projection,setProjection]=useState<'perspective'|'orthographic'>('perspective');
   const [reset,setReset]=useState(0), [speed,setSpeed]=useState(1);
+  // A load is a new document owner, even when its JSON is byte-identical to the
+  // open scene. Native setScene() deliberately deduplicates identical strings.
+  const owner=useRef(0),[documentOwner,setDocumentOwner]=useState(0);
   const [playing,setPlaying]=useState(false);
   const [canPip,setCanPip]=useState(false);
   const [step,setStep]=useState(0),[teaching,setTeaching]=useState(!!boot.scene&&boot.explain);
@@ -91,14 +101,15 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   const [bookmarkIndex,setBookmarkIndex]=useState(0);
   function pause(){
     ++speechGeneration.current;
-    narration.stop();narrator.current?.stop();setSpokenStep(-1);setTeaching(false);setPlaying(false);
+    narration.stop();narrator.current?.stop();setSpokenTokens(null);setSpokenStep(-1);setTeaching(false);setPlaying(false);
   }
   function stop(){
+    setPartChoice(null);
     ++ioCancel.current;assets?.cancel?.();void pip?.stop().catch(()=>{});pause();disableUniversalAI();closeAI();setImported(null);setVoiceKey(++voiceReset.current);
     setNotice('Stopped. Your model is unchanged.');
   }
   const fg=useSketchForeground(active,()=>{
-    ++epoch.current;pause();setVoiceKey(++voiceReset.current);
+    ++epoch.current;setPartChoice(null);pause();setVoiceKey(++voiceReset.current);
     // An explicit sign-in picker can background the app; its own scoped
     // provider session handles consent/cancellation. Nothing may auto-render on return.
   });
@@ -129,59 +140,76 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(!fg.ready||!teaching||!caption)return;
     const token=++speechGeneration.current;
     let live=true;
-    setPlaying(false);setSpokenStep(-1);
+    setPlaying(false);setSpokenTokens(null);setSpokenStep(-1);
     void narration.narrate(caption,language==='hi'?'hi-IN':'en-IN',speed<1?.85:speed>1?1.2:1,()=>{
       if(!live||!mounted.current||token!==speechGeneration.current||!fg.owns())return;
       setSpokenStep(step);setPlaying(!reduceMotion);
+    },(start,end)=>{
+      if(!live||!mounted.current||token!==speechGeneration.current||!fg.owns())return;
+      const range=captionTokenRange(caption,start,end);
+      if(range)setSpokenTokens(old=>old?.caption===caption&&old.range[0]===range[0]&&old.range[1]===range[1]?old:{caption,range});
     }).then(result=>{
       if(!live||!mounted.current||token!==speechGeneration.current||!fg.owns())return;
-      setSpokenStep(-1);setPlaying(false);
+      setSpokenStep(-1);setSpokenTokens(null);setPlaying(false);
       if(result!=='done'){setTeaching(false);if(result==='unavailable')setNotice('Read the caption, then tap Next. Offline narration is unavailable.');return;}
       setCaptionOverride(undefined);
-      if(step+1<(model?.steps?.length??0))setStep(s=>s+1);else setTeaching(false);
+      if(!oneStep&&step+1<(model?.steps?.length??0))setStep(s=>s+1);else setTeaching(false);
     }).catch(()=>{if(live&&token===speechGeneration.current){setTeaching(false);setPlaying(false);setSpokenStep(-1);}});
     return ()=>{live=false;++speechGeneration.current;narration.stop();};
-  },[fg.ready,teaching,caption,step,model?.id,language,speed,reduceMotion]);
+  },[fg.ready,teaching,caption,step,model?.id,language,speed,reduceMotion,speechTurn,oneStep]);
   function loadModel(next:UniversalScene,explain=false,id?:string,editor?:SceneEditorState,bookmark?:CameraBookmark){
-    let checked:UniversalScene;try{checked=validateScene(next,deviceBudget());}catch{setNotice('This model exceeds this device’s safe scene budget. Previous model preserved.');return;}
+    let checked:UniversalScene;try{checked=validateScene(next,deviceBudget());}catch{setNotice('This model exceeds this device’s safe scene budget. Previous model preserved.');return false;}
     pause();closeAI();setImported(null);
+    setDocumentOwner(++owner.current);lastPresented.current=null;setPartChoice(null);
     pendingBookmark.current=bookmark?{scene:checked,bookmark}:null;setPresentedRevision(undefined);
-    const base=createSceneHistory(checked,deviceBudget()),restored=editor?.selectedId?applySceneEdit(base,{type:'select',id:editor.selectedId}).history:base;
-    setAsset(null);setHistory(restored);select(restored.selection);setInspectIds(restored.selection?[restored.selection]:[]);setFocus(restored.selection);setReset(x=>x+1);
+    const base=createSceneHistory(checked,deviceBudget()),restored=restoreEditRecovery(editor?.selectedId?applySceneEdit(base,{type:'select',id:editor.selectedId}).history:base,editor?.recovery);
+    setAsset(null);setHistory(restored);select(restored.selection);setInspectIds(restored.activeIds??(restored.selection?[restored.selection]:[]));setFocus(restored.selection);setReset(x=>x+1);
     setStep(editor?.step??0);setSpeed(editor?.speed??1);setProjection(editor?.projection??'perspective');setCaptionOverride(undefined);setTeaching(explain&&!!checked.steps?.length);setPlaying(false);
-    setProjectId(id);setProjectName(checked.title);setStatus('loading');setNotice('');setBookmarkIndex(0);
+    setOneStep(false);setProjectId(id);setProjectName(checked.title);setStatus('loading');setNotice('');setBookmarkIndex(0);return true;
   }
   function speakCommand(raw:string){
     if(!fg.owns())return;
     const text=raw.trim();
     const cmd=text.toLowerCase().replace(/[.!?।]+$/u,'').trim();
     if(/^(?:stop|arrow stop|hey arrow stop|cancel|रुको|रोको|बंद करो|ruk jao|band karo)$/u.test(cmd)){stop();return;}
-    if(/^(?:save this model|save model|save project|save this|model save karo|मॉडल सेव करो)$/u.test(cmd)){void saveCurrent(false);return;}
+    if(partChoice&&history){const answer=Date.now()<partChoice.until&&answerSceneChoice(history,partChoice.choice,text,selected);setPartChoice(null);if(answer){applyResult(answer);return;}}
+    if(/^(?:save this model|save model|save project|save this|save it|ise save karo|इसे सेव करो|model save karo|मॉडल सेव करो)$/u.test(cmd)){void saveCurrent(false);return;}
     if(/^(?:pause|pause lesson|pause animation|ठहरो|pause karo)$/u.test(cmd)){pause();return;}
     if(/^(?:next(?: step)?|agla step|अगला कदम)$/u.test(cmd)){narration.stop();narrator.current?.stop();setPlaying(false);setSpokenStep(-1);setCaptionOverride(undefined);setStep(s=>Math.min((model?.steps?.length??1)-1,s+1));return;}
     if(/^(?:previous(?: step)?|back one step|पिछला कदम)$/u.test(cmd)){narration.stop();narrator.current?.stop();setPlaying(false);setSpokenStep(-1);setCaptionOverride(undefined);setStep(s=>Math.max(0,s-1));return;}
-    if(/^(?:explain how it works|explain it|start lesson|resume lesson|repeat|replay|samjhao|समझाओ)$/u.test(cmd)){
+    if(/^(?:repeat(?: (?:this|the current) step)?|repeat (?:the )?previous step|pichla step dobara(?: batao)?|yeh step dobara|पिछला कदम दोहराओ|यह कदम दोहराओ)$/u.test(cmd)){
       if(!model?.steps?.length){setNotice('No teaching steps for this scene.');return;}
-      if(cmd==='replay')setStep(0);
-      setCaptionOverride(undefined);setTeaching(true);setPlaying(false);return;
+      // Invalidate a possibly late callback now; React effect cleanup alone
+      // leaves a short window in which the old speech could advance the step.
+      ++speechGeneration.current;narration.stop();setSpokenTokens(null);setPlaying(false);setSpokenStep(-1);
+      if(/previous|pichla|पिछला/u.test(cmd))setStep(s=>Math.max(0,s-1));
+      setCaptionOverride(undefined);setOneStep(true);setTeaching(true);setSpeechTurn(x=>x+1);return;
+    }
+    if(/^(?:explain how it works|explain it|start lesson|resume lesson|replay|samjhao|समझाओ)$/u.test(cmd)){
+      if(!model?.steps?.length){setNotice('No teaching steps for this scene.');return;}
+      if(cmd==='replay'){++speechGeneration.current;narration.stop();setStep(0);setSpeechTurn(x=>x+1);}
+      setOneStep(false);setCaptionOverride(undefined);setTeaching(true);setPlaying(false);return;
     }
     if(/^(?:explain this part(?: in hindi)?|explain selected(?: part)?|is part ko(?: hindi mein)? samjhao|इस हिस्से को समझाओ)$/u.test(cmd)&&model){
       const node=model.nodes.find(n=>n.id===selected);
       if(!node){setNotice('Select a component first.');return;}
       const idx=model.steps?.findIndex(st=>st.targets.includes(node.id))??-1;
       if(idx<0){setNotice('No verified local explanation for this component.');return;}
-      setFocus(node.id);setStep(idx);setCaptionOverride(undefined);
+      setFocus(node.id);setStep(idx);setOneStep(true);setCaptionOverride(undefined);
       if(cmd.includes('hindi')||cmd.includes('समझाओ'))setLanguage('hi');
       setTeaching(true);setPlaying(false);return;
     }
-    if(/^(?:explain in hindi|hindi mein samjhao|हिंदी में समझाओ)$/u.test(cmd)){
-      setLanguage('hi');setCaptionOverride(undefined);setTeaching(!!model?.steps?.length);return;
+    if(/^(?:(?:explain in|switch to) (?:hindi|english)|(?:hindi|english) mein samjhao|(?:हिंदी|अंग्रेज़ी) में समझाओ)$/u.test(cmd)){
+      setLanguage(/english|अंग्रेज़ी/u.test(cmd)?'en':'hi');setCaptionOverride(undefined);setTeaching(!!model?.steps?.length);return;
     }
+    const answer=model&&!asset?answerTeachingQuestion(model,cmd,step,language):null;
+    if(answer){++speechGeneration.current;narration.stop();narrator.current?.stop();setPlaying(false);setSpokenTokens(null);setSpokenStep(-1);
+      setStep(answer.step);setCaptionOverride(answer.caption);setOneStep(true);setTeaching(true);setSpeechTurn(x=>x+1);return;}
     if(/^(?:explain more simply|give an example|show (?:the )?formula)$/u.test(cmd)&&model){
       const id=lessonIdFor(model.id);
       if(id){
         const detail=lessonDetail(id,step,language,cmd.includes('formula')?'formula':cmd.includes('example')?'example':'simpler');
-        if(detail){narration.stop();narrator.current?.stop();setCaptionOverride(detail);setTeaching(true);return;}
+        if(detail){narration.stop();narrator.current?.stop();setCaptionOverride(detail);setOneStep(true);setTeaching(true);setSpeechTurn(x=>x+1);return;}
       }
       setNotice('No additional local explanation for this step.');return;
     }
@@ -189,6 +217,8 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(/^(?:slow down|thoda slow karo|धीमा करो)$/u.test(cmd)){setSpeed(s=>Math.max(.25,s*.5));return;}
     if(/^(?:speed up|tez karo|तेज करो)$/u.test(cmd)){setSpeed(s=>Math.min(2,s*2));return;}
     if(/^(?:reset view|reset camera)$/u.test(cmd)){setFocus(undefined);setReset(x=>x+1);return;}
+    const camera=sceneCameraCommand(cmd,!!selected||!!history?.activeIds?.length);
+    if(camera){void adjustView(camera);return;}
     const subject=cmd.replace(/^(?:hey arrow[, ]+)?(?:make|create|show|draw|build|explain) (?:a |an |the )?(?:3d )?/,'').replace(/ in 3d$/,'');
     const requested=/^(?:make|create|build|draw|show|explain) .*3d\b|^(?:make|create) /u.test(cmd);
     if(history&&!asset&&!requested){const edit=applySceneCommand(history,text,selected);if(edit.kind!=='unknown'){applyResult(edit);return;}}
@@ -207,8 +237,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       const result=applySceneCommand(history,text,selected);
       if(result.kind!=='unknown'){
         try{validateScene(result.history.scene,deviceBudget());}catch{setNotice('This edit is too large for this device. Nothing changed.');return;}
-        setHistory(result.history);select(result.history.selection);if(result.targetId)setFocus(result.targetId);
-        setNotice(result.message);return;
+        applyResult(result);return;
       }
     }
     if(requested){pause();openAI(subject);return;}
@@ -230,8 +259,8 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     if(failedRecovery.current===JSON.stringify(model)||shelf.draft&&JSON.stringify(shelf.draft)===JSON.stringify(model)&&JSON.stringify(shelf.draftEditor)===JSON.stringify(copy.draftEditor))return;
     const timer=setTimeout(()=>{if(fg.owns()&&!io.current)updateProjectData(copy);},700);
     return ()=>clearTimeout(timer);
-  },[autoSave,model,shelf,fg.ready,ioBusy,selected,step,speed,playing,projection]);
-  function editorState():SceneEditorState{return {selectedId:selected??null,step:Math.max(0,Math.min(step,(model?.steps?.length??1)-1)),speed,playing,projection};}
+  },[autoSave,history,model,shelf,fg.ready,ioBusy,selected,step,speed,playing,projection]);
+  function editorState():SceneEditorState{const recovery=history?captureEditRecovery(history):undefined;return {...(recovery?{recovery}:{}),selectedId:selected??null,step:Math.max(0,Math.min(step,(model?.steps?.length??1)-1)),speed,playing,projection};}
   async function importScene(){
     if(!shelfModule||!fg.owns()||io.current)return;
     io.current=true;setIoBusy(true);pause();const token=ioCancel.current;
@@ -296,6 +325,14 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     catch{if(mounted.current)setNotice('Share not completed. No recipient was selected by Arrow.');}
     finally{io.current=false;if(mounted.current)setIoBusy(false);}
   }
+  async function adjustView(action:SceneCameraAction){
+    if(!model||asset||!fg.owns()||!drawing?.moveUniversalCamera){setNotice('Camera controls need an open editable scene.');return;}
+    const snapshot=model,token=epoch.current,cancel=ioCancel.current,scope=owner.current;
+    try{const dispatched=await drawing.moveUniversalCamera(JSON.stringify(model),action);
+      if(mounted.current&&fg.owns()&&token===epoch.current&&cancel===ioCancel.current&&scope===owner.current&&modelRef.current===snapshot)
+        setNotice(dispatched?'Camera move requested.':'Wait for the current scene frame before moving the camera.');
+    }catch{if(mounted.current&&fg.owns()&&scope===owner.current&&cancel===ioCancel.current)setNotice('The camera could not move. Your model was not changed.');}
+  }
   async function restoreBookmark(bookmark:CameraBookmark){
     if(!model||asset||!fg.owns()||io.current||!drawing?.restoreUniversalCamera)return;
     const snapshot=model,token=epoch.current,cancel=ioCancel.current;
@@ -308,7 +345,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       }
     }catch{if(mounted.current)setNotice('Camera bookmark could not be restored.');}
   }
-  useUniversalCapabilityBinding(fg.ready&&!asset,{
+  const buddyReceipt:unknown=useUniversalCapabilityBinding(fg.ready&&!asset,{
     owns:()=>fg.owns()&&!asset,
     snapshot:()=>({scene:model,selectedId:selected,step,playing,generationPending:aiRequest!==null,
       presented:model&&lastPresented.current?.scene===model&&(status==='ready'||status==='software')?(status==='ready'?'hardware':'software'):undefined}),
@@ -322,7 +359,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
           const subject=req.subject??req.instruction??'';
           const catalog=localCatalogForSubject(subject);if(catalog){void importAsset(catalog);return {status:'accepted',viewOnly:true};}
           const scene=local(subject,req.language??language);
-          if(scene){loadModel(scene);return {status:'accepted'};}
+          if(scene)return loadModel(scene)?{status:'accepted'}:{status:'unavailable',message:'This scene exceeds the current device budget.'};
           pause();openAI(subject);return {status:'needsConsent',message:'Review optional model generation in the viewer.'};
         }
         case 'updateScene':case 'addObject':case 'editObject':case 'editScene':{
@@ -341,23 +378,23 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
           if(!a)return {status:'needsClarification'};const result=applySceneEdit(history,a);if(result.kind!=='edited')return {status:'needsClarification',message:result.message};applyResult(result);return {status:'accepted'};
         }
         case 'saveProject':if(!model||!shelfRef.current)return {status:'unavailable',message:'Open saved scenes and wait for the library.'};void saveCurrent(false);return {status:'accepted',viewOnly:true,message:'Save requested; wait for the on-device receipt.'};
-        case 'loadProject':{const p=shelfRef.current?.projects.find(p=>p.id===req.projectId);if(!p)return {status:'needsClarification',message:'Choose a saved project in the viewer.'};loadModel(p.scene,false,p.id,p.editor,p.bookmarks?.[0]);setProjectName(p.name);return {status:'accepted'};}
+        case 'loadProject':{const p=shelfRef.current?.projects.find(p=>p.id===req.projectId);if(!p)return {status:'needsClarification',message:'Choose a saved project in the viewer.'};if(!loadModel(p.scene,false,p.id,p.editor,p.bookmarks?.[0]))return {status:'unavailable',message:'This project exceeds the current device budget.'};setProjectName(p.name);return {status:'accepted'};}
         case 'nextLessonStep':case 'previousLessonStep':if(!model?.steps?.length)return {status:'unavailable'};speakCommand(req.operation==='nextLessonStep'?'next':'previous');return {status:'accepted',viewOnly:true};
         case 'stopAnimation':case 'pauseAnimation':pause();return {status:'accepted',viewOnly:true};
         case 'startAnimation':case 'resumeAnimation':if(reduceMotion)return {status:'unavailable',message:'Motion is disabled.'};setPlaying(true);return {status:'accepted',viewOnly:true};
         case 'animateComponent':{
           if(!model?.nodes.find(n=>n.id===req.targetObjectId)?.spin)return {status:'unavailable',message:'This component has no existing animation.'};
           if(reduceMotion)return {status:'unavailable',message:'Motion is disabled.'};
-          select(req.targetObjectId);setFocus(req.targetObjectId);setPlaying(true);return {status:'accepted'};
+          selectPart(req.targetObjectId!);setPlaying(true);return {status:'accepted'};
         }
         case 'startLesson':case 'explainObject':case 'explainScene':{
           if(!model?.steps?.length)return {status:'unavailable',message:'No lesson for this scene.'};
           if(req.targetObjectId){
             const idx=model.steps.findIndex(st=>st.targets.includes(req.targetObjectId!));
             if(idx<0)return {status:'unavailable',message:'No verified local explanation for this component.'};
-            setStep(idx);select(req.targetObjectId);setFocus(req.targetObjectId);
+            setStep(idx);selectPart(req.targetObjectId);
           }
-          setCaptionOverride(undefined);setTeaching(true);setPlaying(false);return {status:'accepted',viewOnly:true};
+          setCaptionOverride(undefined);setOneStep(!!req.targetObjectId);setTeaching(true);setPlaying(false);return {status:'accepted',viewOnly:true};
         }
         case 'pauseScene':pause();return {status:'accepted'};
         case 'resumeScene':if(reduceMotion)return {status:'unavailable',message:'Motion is disabled.'};setPlaying(true);return {status:'accepted'};
@@ -367,6 +404,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       }
     }
   });
+  const buddyEditNotice=typeof buddyReceipt==='string'?buddyReceipt:'';
   const selectedNode=model?.nodes.find(n=>n.id===selected);
   const sceneJson=useMemo(()=>model?JSON.stringify(model):'',[model]);
   const nativeState=useMemo(()=>JSON.stringify({playing:playing&&fg.ready&&!reduceMotion,projection,reducedMotion:reduceMotion,
@@ -377,6 +415,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
   useEffect(()=>{const pending=pendingBookmark.current;if(!pending||!model||asset||!fg.ready||status!=='ready'||presentedRevision!==javaHash(sceneJson))return;
     if(JSON.stringify(pending.scene)!==sceneJson){pendingBookmark.current=null;return;}pendingBookmark.current=null;void restoreBookmark(pending.bookmark);
   },[model,asset,fg.ready,status,presentedRevision,sceneJson]);
+  const tokenRange=teaching&&spokenStep===step&&spokenTokens?.caption===caption?spokenTokens?.range:undefined;
   const statusText=viewStatus==='ready'?'Hardware 3D':viewStatus==='software'?'Software 3D fallback':status==='invalid'?'Scene rejected':status==='unavailable'?'3D renderer unavailable':'Preparing 3D…';
   // While the AI panel is in progress, keep the previous native scene and edit history.
   return <View testID="universal-3d-canvas" style={{gap:10}}>
@@ -387,10 +426,10 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
       <TeachButton label="Close 3D" onPress={()=>{stop();close();}}/>
     </View>
     {(model||asset)&&Surface&&<View style={{...(largeCanvas?{height:Math.max(300,Math.min(900,(Dimensions?.get('window')?.height??700)-132))}:{aspectRatio:1.05}),width:'100%',overflow:'hidden',borderRadius:18,backgroundColor:'#101827'}}>
-      <Surface testID="universal-3d-surface" style={{width:'100%',height:'100%'}} key={asset?'asset-'+asset.id:'scene'} {...(asset?{universalAsset:asset.id}:{universalScene:sceneJson})} universalState={nativeState}
-        onUniversalPick={event=>{const {id,revision}=event.nativeEvent;if(typeof revision==='number'&&revision!==javaHash(sceneJson))return;if(!asset&&fg.owns()&&model?.nodes.some(n=>n.id===id))selectPart(id);}}
+      <Surface testID="universal-3d-surface" style={{width:'100%',height:'100%'}} key={asset?'asset-'+asset.id:'scene-'+documentOwner} {...(asset?{universalAsset:asset.id}:{universalScene:sceneJson})} universalState={nativeState}
+        onUniversalPick={event=>{if(owner.current!==documentOwner)return;const {id,revision}=event.nativeEvent;if(typeof revision==='number'&&revision!==javaHash(sceneJson))return;if(!asset&&fg.owns()&&model?.nodes.some(n=>n.id===id))selectPart(id);}}
         onUniversalStatus={event=>{
-          if(!mounted.current)return;
+          if(!mounted.current||owner.current!==documentOwner)return;
           const {status:state,revision}=event.nativeEvent;
           if(typeof revision==='number'&&revision!==javaHash(asset?'asset:'+asset.id:sceneJson))return;
           setStatus(state);setPresentedRevision(state==='ready'||state==='software'?revision:undefined);
@@ -404,13 +443,17 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
     {request.startsWith('topic|')&&<Text style={{color:c.muted,fontSize:12}}>Topic-based explanation from the visible video title; not the current video frame.</Text>}
     {(!!model||!!asset)&&<Text accessibilityLiveRegion="polite" style={{fontSize:12,color:c.muted}}>{statusText}{selectedNode?' · '+selectedNode.name:''}</Text>}
     {asset&&<View style={row}><Text style={{color:c.muted}}>Local asset · {Math.round(asset.bytes/1024)} KiB. Orbit, pan and zoom.</Text><TeachButton label={playing?'Pause clip':'Play supported clip'} onPress={()=>playing?setPlaying(false):speakCommand('play')}/><TeachButton label="Stop" onPress={stop}/><TeachButton label="Return to editable scene"  onPress={()=>{pause();setAsset(null);setReset(x=>x+1);}}/></View>}
-    {!asset&&!!caption&&<Text style={{color:c.text,fontSize:17,lineHeight:26}}>{step+1} / {model?.steps?.length} · {caption}</Text>}
+    {!asset&&!!caption&&<Text style={{color:c.text,fontSize:17,lineHeight:26}}>{step+1} / {model?.steps?.length} · {tokenRange?<>{caption.slice(0,tokenRange[0])}<Text testID="spoken-caption-token" style={{fontWeight:'bold',textDecorationLine:'underline'}}>{caption.slice(...tokenRange)}</Text>{caption.slice(tokenRange[1])}</>:caption}</Text>}
     {!asset&&model&&<View style={row}>
       {model.steps?.length?<TeachButton primary label={teaching?'Pause explanation':'Explain'} onPress={()=>teaching?pause():speakCommand('start lesson')}/>:null}
       {!!model.steps?.length&&!teaching&&step>0&&<TeachButton label="Resume lesson" onPress={()=>speakCommand('resume lesson')}/>}
+      {(model.id==='power'||model.id==='laptop')&&!!model.steps?.length&&<TeachButton label={language==='hi'?'मुझसे सवाल पूछो':'Quiz me'} onPress={()=>speakCommand('quiz me')}/>}
+      {!!model.steps?.length&&<TeachButton label="Repeat step" onPress={()=>speakCommand('repeat this step')}/>}
       {!!model.steps?.length&&<TeachButton label="Replay lesson" onPress={()=>speakCommand('replay')}/>}
       {model.steps?.length&&step>0?<TeachButton label="Previous" onPress={()=>speakCommand('previous')}/>:null}
       {model.steps?.length&&step<model.steps.length-1?<TeachButton label="Next" onPress={()=>speakCommand('next')}/>:null}
+      {model.id==='laptop'&&<><TeachButton label={model.nodes.find(n=>n.id==='lidHinge')?.rotation[0]===88?'Open lid':'Close lid'} onPress={()=>speakCommand(model.nodes.find(n=>n.id==='lidHinge')?.rotation[0]===88?'open lid':'close lid')}/>
+      <TeachButton label={model.nodes.find(n=>n.id==='keyboardDeck')?.visible?'Show laptop internals':'Hide laptop internals'} onPress={()=>speakCommand(model.nodes.find(n=>n.id==='keyboardDeck')?.visible?'show laptop internals':'hide laptop internals')}/></>}
       <TeachButton label={playing?'Pause motion':'Animate'} onPress={()=>playing?setPlaying(false):speakCommand('play')}/>
       <TeachButton label="Stop" onPress={stop}/>
     </View>}
@@ -433,11 +476,18 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
         style={{flex:1,minWidth:120,minHeight:44,color:c.text,borderWidth:1,borderColor:c.border,borderRadius:12,padding:10}}/>
       <TeachButton label="Apply" disabled={!command.trim()} onPress={()=>{speakCommand(command);setCommand('');}}/>
     </View>
+    {partChoice&&history===partChoice.choice.history&&(selected??history.selection)===partChoice.choice.selectedId&&<View style={row}>{partChoice.choice.candidates.map((candidate,index)=>
+      <TeachButton key={candidate.id} label={(index+1)+'. '+candidate.name} onPress={()=>{
+        if(!fg.owns()||Date.now()>=partChoice.until)return;
+        const answer=answerSceneChoice(history,partChoice.choice,candidate.id,selected,true);if(answer)applyResult(answer);
+      }}/>)}</View>}
+    {!!buddyEditNotice&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{buddyEditNotice}</Text>}
     {!!notice&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>{notice}</Text>}
     {menu&&<View style={{gap:9,padding:10,borderColor:c.border,borderWidth:1,borderRadius:12}}>
       <View style={row}>
         <TeachButton label={projection==='perspective'?'Orthographic':'Perspective'} onPress={()=>setProjection(p=>p==='perspective'?'orthographic':'perspective')}/>
-        <TeachButton label="Reset camera" onPress={()=>speakCommand('reset view')}/>
+        {!asset&&model&&<>{(['left','right','up','down','in','out'] as const).map(k=><TeachButton key={k} label={(k==='in'||k==='out'?'Zoom ':'Orbit ')+k} onPress={()=>void adjustView(k)}/>)}</>}
+        <TeachButton label="Reset camera"  onPress={()=>speakCommand('reset view')}/>
         <TeachButton label="Undo" disabled={!history?.past.length} onPress={()=>speakCommand('undo')}/>
         <TeachButton label="Redo" disabled={!history?.future.length} onPress={()=>speakCommand('redo')}/>
         {canPip&&model&&!asset&&<TeachButton label="Prepare floating model" onPress={()=>{
@@ -498,7 +548,7 @@ export function UniversalCanvas({request,active,close}:{request:string;active:bo
         {shelf?.projects.map(p=><View key={p.id} style={row}>
           {p.thumbnail&&<Image accessibilityLabel={'Saved preview of '+p.name} source={{uri:'data:image/jpeg;base64,'+p.thumbnail}} style={{width:54,height:54,borderRadius:8}}/>}
           <Text style={{flex:1,color:c.text}}>{p.name}</Text>
-          <TeachButton label="Open" onPress={()=>{loadModel(p.scene,false,p.id,p.editor,p.bookmarks?.[0]);setProjectName(p.name);}}/>
+          <TeachButton label="Open" onPress={()=>{if(loadModel(p.scene,false,p.id,p.editor,p.bookmarks?.[0]))setProjectName(p.name);}}/>
           <TeachButton label="Rename" disabled={ioBusy} onPress={()=>{setRenameId(p.id);setRenameName(p.name);}}/>
           {renameId===p.id&&<><TextInput accessibilityLabel="New project name" value={renameName} onChangeText={setRenameName} maxLength={80} style={{color:c.text,borderColor:c.border,borderWidth:1,minWidth:140,padding:8}}/><TeachButton label="Confirm rename" disabled={ioBusy||!renameName.trim()} onPress={()=>{if(!shelfRef.current)return;try{updateProjectData(renameUniversalProject(shelfRef.current,p.id,renameName,Date.now()),()=>{if(projectId===p.id)setProjectName(renameName.trim());setRenameId(undefined);});}catch(e){setNotice(String(e));}}}/><TeachButton label="Cancel rename" onPress={()=>setRenameId(undefined)}/></>}
           <TeachButton label="Duplicate" disabled={ioBusy} onPress={()=>{if(!shelfRef.current)return;try{updateProjectData(duplicateUniversalProject(shelfRef.current,p.id,'project-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8),p.name.slice(0,74)+' copy',Date.now()));}catch(e){setNotice(String(e));}}}/>

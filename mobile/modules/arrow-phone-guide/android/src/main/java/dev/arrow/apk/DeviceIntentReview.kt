@@ -61,6 +61,28 @@ internal object DeviceIntentReview {
     }
     private val kinds=setOf(DeviceActionType.OPEN_APP,DeviceActionType.PREPARE_DIAL,DeviceActionType.PREPARE_SMS,
         DeviceActionType.PREPARE_SHARE,DeviceActionType.OPEN_MAPS,DeviceActionType.OPEN_CAMERA,DeviceActionType.OPEN_SETTINGS)
+    /** Product communication handoff. There is no arbitrary package, phone number, contact
+     * identifier, SEND_SMS or CALL_PHONE on this interface. Android chooses the role holder;
+     * the person selects one contact and reviews the exact number and draft natively. */
+    fun reviewContact(activity:Activity,mode:String,text:String,done:(String)->Unit){
+        if(Looper.myLooper()!=Looper.getMainLooper() || !activity.hasWindowFocus()){
+            done(DeviceStatus.BLOCKED.name);return
+        }
+        val type=when{
+            mode=="dial" && text.isEmpty() -> DeviceActionType.PREPARE_DIAL
+            mode=="sms" && DeviceAppMatch.draft(text) -> DeviceActionType.PREPARE_SMS
+            else->{done(DeviceStatus.BLOCKED.name);return}
+        }
+        val target=runCatching { if(type==DeviceActionType.PREPARE_SMS)
+            android.provider.Telephony.Sms.getDefaultSmsPackage(activity)
+            else activity.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+        }.getOrNull()
+        if(target.isNullOrBlank()){done(DeviceStatus.UNSUPPORTED.name);return}
+        val args=if(type==DeviceActionType.PREPARE_SMS) mapOf("pickContact" to "true","text" to text)
+            else mapOf("pickContact" to "true")
+        review(activity,type.name,target,args){ done(it.status.name) }
+    }
+
     fun review(activity:Activity,type:String,targetPackage:String,args:Map<String,String>,done:(DeviceActionResult)->Unit) {
         val fixed=args.toMap()
         if(Looper.myLooper()!=Looper.getMainLooper()){ main.post{review(activity,type,targetPackage,fixed,done)}; return }

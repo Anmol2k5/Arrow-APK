@@ -1,3 +1,4 @@
+import {arrangementTranslation} from './universalArrangement.ts';
 // Original offline, schematic teaching scenes. Coordinates are illustrative, not engineering CAD.
 import {getScienceLesson,segmentPose} from './universalScience.ts';
 import {validateScene,type UniversalNode,type UniversalScene,type UniversalShape,type Vec3} from './universalScene.ts';
@@ -385,6 +386,7 @@ export function transformerLessonOptions(scene:UniversalScene):Pick<LessonOption
  * In React, memoize on (scene, step, language); does not mutate or read outside the scene. */
 export function localizedLessonCaption(scene:UniversalScene,step:number,language:LessonLanguage):string|undefined{
  const caption=scene.steps?.[step]?.caption;if(!caption||!Number.isInteger(step)||step<0)return;
+ const arranged=arrangementTranslation(scene,step,language==='hi');if(arranged)return arranged;
  const isHi=/[\u0900-\u097F]/u.test(caption);if(isHi===(language==='hi'))return caption;
  const from:LessonLanguage=isHi?'hi':'en',id=lessonIdFor(scene.id);
  const options=transformerLessonOptions(scene)??{};
