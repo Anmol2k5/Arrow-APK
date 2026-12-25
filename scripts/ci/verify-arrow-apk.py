@@ -103,6 +103,13 @@ permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permis
 assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
 try:
     validate_camera_manifest(root, permissions)
+    from apk_contact_review import confirm_empty_affinity, ACTIVITY
+    import os, subprocess
+    contact = root.find(f"./application/activity[@{ns}name='{ACTIVITY}']")
+    if contact is not None and contact.get(ns+'taskAffinity') != '':
+        tool = Path(os.environ['ANDROID_HOME']) / 'build-tools/37.0.0/aapt2'
+        binary = subprocess.check_output([str(tool), 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], text=True)
+        confirm_empty_affinity(root, binary)
     validate_contact_review(root, permissions)
     validate_nano_manifest('base' if mode == 'overlay' else mode, permissions, uses.get(ns + 'minSdkVersion'))
     validate_overlay_manifest(mode, root, permissions)
