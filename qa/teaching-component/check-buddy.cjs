@@ -10,11 +10,12 @@ rn.AccessibilityInfo={isReduceMotionEnabled:async()=>reduced,addEventListener:(_
 rn.Animated={Value:class{setValue(){} interpolate(){return 0;}},View:'AnimatedView',timing:()=>({}),delay:()=>({}),sequence:()=>({}),
   loop:()=>({start(){animationStarts++;},stop(){animationStops++;}})};
 let settings=0,starts=0,stops=0,tools=0,setup=0,chats=0,reviews=0;
-let status={supported:true,canVerify:true,speech:true,running:false,state:'off'};
+let status={manualVoice:true,supported:true,canVerify:true,speech:true,running:false,state:'off'};
 // Never settling encrypted-read setup cannot stall a legitimate Start or become
 // a second/replacement start after this component receives Stop.
 let attemptedReads=0;
 const guide={
+  async setManualVoice(enabled){assert(!status.running);status.manualVoice=enabled;return true;},
   beginBuddyMusicPreference:()=>{attemptedReads++;return new Promise(()=>{});},applyBuddyMusicPreference:async()=>false,
   async openBuddySystemSpeechSetup(verify){assert.equal(verify,false);reviews++;return 'setup';},
   async openAgentSettings(){settings++;},
@@ -61,6 +62,8 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    await R.act(async()=>follow().props.onPress());
    assert.equal(follow().props.accessibilityState.checked,false);
    await press('Stop');assert.equal(stops,1);
+   await press("Mode A · One step at a time · On");assert.equal(status.manualVoice,false);
+   await press("Mode A · One step at a time · Off");assert.equal(status.manualVoice,true);assert.equal(starts,1);
    await press('Keep talking · Off');
    await press('Hands-free · Off');
    await press('Verify launches and searches locally · Off');
