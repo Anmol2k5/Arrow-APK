@@ -256,14 +256,14 @@ internal class VoiceAppSearch private constructor(val launch:String?,val words:S
     companion object {
         private val split=Regex("""(?iu) (?:and then|then|and|aur phir|aur|phir|और फिर|और|फिर) """)
         private val named=Regex("""(?iu)search (?!for )(.+?) for (.+)""")
-        private val inApp=Regex("""(?iu)(.+?) (?:mein|me|में) (.+?) (?:search karo|ढूंढो|खोजो)""")
-        private val search=Regex("""(?iu)(?:search(?: for)?|find) (.+)""")
-        private val hindi=Regex("""(?iu)(.+?) (?:search karo|ढूंढो|खोजो)""")
+        private val inApp=Regex("""(?iu)(.+?) (?:mein|me|में) (.+?) (?:search karo|सर्च करो|ढूँढो|ढूंढो|खोजो)""")
+        private val search=Regex("""(?iu)(?:search(?: for)?|find|dhundo|dhoondho|khojo|सर्च|खोजो|ढूँढो|ढूंढो) (.+)""")
+        private val hindi=Regex("""(?iu)(.+?) (?:search karo|सर्च करो|ढूँढो|ढूंढो|खोजो)""")
         private val type=Regex("""(?iu)(?:type|enter) (.+?) (?:in|into) (?:the )?search (?:box|field|bar)""")
         private val conditional=Regex("""(?iu)(?:^| )(?:if|unless|then|phir|फिर|अगर|cancel|stop|mat|नहीं|and (?:open|launch|share|play|tap|type|search|select|call|send|delete))(?: |$)""")
         @JvmStatic fun parse(raw:String):VoiceAppSearch? {
             if(raw.length !in 3..160 || raw.any{it.isISOControl() || it.category==CharCategory.FORMAT})return null
-            val phrase=raw.trim()
+            val phrase=raw.trim().replaceFirst(Regex("""(?iu)^(?:now|ab|अब) +"""),"")
             val parts=phrase.split(split,limit=2)
             val first=parts.first().trimEnd(',')
             val combined=parts.size==2 && DeviceVoiceLaunch.query(first)!=null
@@ -311,6 +311,24 @@ internal class VoiceAppSearch private constructor(val launch:String?,val words:S
             .map{ComponentName(pkg,it.name)}.distinct().singleOrNull()
         Plan(this,target,handler)
     }.getOrNull()
+    fun submitButton(session:String,page:DeviceObservation):DeviceActionRequest? {
+        if(draft || page.protected || page.multiWindow || page.windowId<0 || !page.keyboardVisible ||
+            !DeviceActionPolicy.allowedPackage(page.packageName) || page.elements.any{it.sensitive ||
+                it.packageName!=page.packageName || it.windowId!=page.windowId ||
+                it.role in setOf("dialog","web_content","other_field")})return null
+        val field=page.elements.singleOrNull{it.editable} ?: return null
+        if(field.role!="search_field" || !field.enabled || !field.visible || !field.focused ||
+            field.source!="accessibility" || !AgentScreenPolicy.searchField(listOf(field.resourceId)))return null
+        val button=page.elements.singleOrNull{!it.editable && DevicePublicNavigation.goal(it.label)=="Search"} ?: return null
+        if(button.role!="button" || !button.enabled || !button.visible || button.source!="accessibility" ||
+            !button.clickable || button.selected || button.checked!=null || "TAP" !in button.actions ||
+            button.resourceId.isBlank() || !AgentScreenPolicy.searchField(listOf(button.resourceId)) ||
+            button.bounds.overlaps(field.bounds) || button.bounds.top>=field.bounds.bottom ||
+            button.bounds.bottom<=field.bounds.top || page.elements.any{it!==button && it.clickable && it.bounds.overlaps(button.bounds)})return null
+        return DeviceActionRequest(sessionId=session,actionId=java.util.UUID.randomUUID().toString(),
+            observationId=page.id,targetPackage=page.packageName,type=DeviceActionType.TAP,targetElementId=button.id,
+            expected=DeviceExpected(keyboardVisible=false))
+    }
     fun request(session:String,page:DeviceObservation,allowOpen:Boolean):DeviceActionRequest? {
         if(page.protected || page.multiWindow || page.windowId<0 || !DeviceActionPolicy.allowedPackage(page.packageName) ||
             page.elements.any{it.sensitive || it.role in setOf("dialog","web_content","other_field")})return null

@@ -94,6 +94,14 @@ final class BuddyRoute {
         return selected!=null && !selected.query.isEmpty() && !topic && !saved &&
             WakeCommand.resolve(heard,null,false)==null;
     }
+    static WakeCommand foregroundSearch(String phrase,String pkg){
+        if(pkg==null||!WakeCommand.isSearchPhrase(phrase)||WakeCommand.resolve(phrase,null,false)!=null)return null;
+        for(WakeCommand.Target target:WakeCommand.Target.values()){
+            if(pkg.equals(target.pkg)&&WakeCommand.searchable(target))
+                return WakeCommand.resolve(phrase,target,false);
+        }
+        return null;
+    }
     enum SearchGate { EXPLICIT, REVIEW, CURRENT_WINDOW, CANCEL }
     static SearchGate searchGate(boolean contextual,boolean verification,int window){
         if(!contextual)return SearchGate.EXPLICIT;

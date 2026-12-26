@@ -95,6 +95,36 @@ fun main(){
     fun submittedObservation(id:String="n-submit",p:P.Page=submitPage(),metadata:Map<Int,DeviceScreenProjection.Extra> =extras)=
         checkNotNull(DeviceScreenProjection.snapshot(p,metadata,true,id))
     val before= submittedObservation()
+    val reader="org.example.reader"
+    fun readerReceipt(node:P.Node=ownedNode)=DeviceOwnedSearch.verified("s",page(listOf(node),reader),"Mumbai",5,1050,submitOnly=true)
+    val readerPage=P.Page(reader,4,frame,listOf(ownedNode),1080,ime)
+    val readerFrame=submittedObservation(p=readerPage)
+    val actions=readerFrame.elements.single().actions
+    expect("SUBMIT_SEARCH" in actions && "CLEAR_TEXT" !in actions && "REPLACE_TEXT" !in actions)
+    expect(readerReceipt(n)==null && readerReceipt(ownedNode.copy(id="query"))==null)
+    expect(readerReceipt(ownedNode.copy(value="Delhi"))==null)
+    val readerGrant=checkNotNull(readerReceipt())
+    expect(readerGrant.proposal("s",5,readerFrame,"Delhi",1100)==null)
+    expect(readerGrant.submitProposal("s",6,readerFrame,1100)==null)
+    expect(readerGrant.submitProposal("s",5,before,1100)==null)
+    val enter=checkNotNull(readerGrant.submitProposal("s",5,readerFrame,1100))
+    var readerTime=900L
+    val readerPolicy=DeviceActionPolicy{readerTime}
+    expect(readerPolicy.startFromNativeUser("s",reader))
+    readerTime=1100
+    expect(readerPolicy.stage(enter,readerFrame).ticket==null)
+    val readerTicket=checkNotNull(readerPolicy.stage(enter,readerFrame,readerGrant,5).ticket)
+    val nextReader=submittedObservation("n-reader-next",P.Page(reader,4,frame,listOf(ownedNode),1110,ime))
+    readerTime=1120
+    expect(readerPolicy.approveFromNativeUser(readerTicket,enter,nextReader))
+    val readerLease=checkNotNull(readerPolicy.consume(readerTicket,enter,nextReader))
+    expect(readerGrant.claim(enter,5,4,1120) && !readerGrant.claim(enter,5,4,1121))
+    var count=0
+    val readerResult=DeviceActionExecutor.checked(enter,readerFrame,{readerTime},{readerPolicy.isCurrent(readerLease)},true){_,go->
+        go(DeviceActionExecutor.NativeOperation{count++;true})
+    }
+    expect(readerResult.executed && !readerResult.verified && count==1)
+    readerPolicy.finish(readerLease)
     val nativeField=before.elements.single()
     expect("SUBMIT_SEARCH" in nativeField.actions)
     expect(receipt().submitProposal("s",5,before,1100)==null,"original typed field must be app-owned to submit")

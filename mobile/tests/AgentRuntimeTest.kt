@@ -2,6 +2,7 @@ package dev.arrow.apk
 
 import dev.arrow.apk.AgentScreenPolicy as P
 import dev.arrow.apk.AgentRuntime as Runtime
+import dev.arrow.apk.AgentRuntime.SearchState as S
 
 private val frame=P.Box(0,0,900,1200)
 private fun button(label:String,y:Int=0)=P.Node("r/$y","android.widget.Button","item",P.Box(0,y,400,y+80),listOf(label),tap=true)
@@ -29,6 +30,20 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     override fun read()=P.Page("io.example.unknown",window,frame,nodes,time)
     override fun later(ms:Long,run:()->Unit){events.add(time+ms to run)}
     override fun review(label:String,accept:()->Unit){reviews+=label;onReview();callback=accept;accept()}
+    val states=ArrayDeque<S>()
+    var edits=0
+    var editorClosed=false
+    override fun reviewSearch(prompt:String,accept:()->Unit){
+        reviews+=prompt
+        onReview()
+        accept()
+        accept()
+    }
+    override fun editor(input:VoiceAppSearch)=object:Runtime.Editor{
+        override fun sample()=states.removeFirstOrNull() ?: S.STOP
+        override fun confirm():Boolean{check(!editorClosed && live);edits++;return true}
+        override fun close(){editorClosed=true}
+    }
     override fun share(labels:List<String>,accept:()->Unit){disclosures+=labels;onShare();accept()}
     override fun locate(page:P.Page,label:String,reply:(Boolean)->Unit){
         captures++
@@ -63,7 +78,46 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
         return result.startsWith("Verified")
     }
 }
+private fun searchCases(){
+    fun world(vararg states:S)=World(listOf(button("Cobalt"))).also{it.states.addAll(states.toList())}
+    val draft=world(S.OPEN,S.WAIT,S.TYPE,S.TYPED)
+    check(draft.run("type Red Pandas in the search box") && draft.edits==2 && draft.editorClosed)
+    val journey=world(S.TYPE,S.WAIT,S.SUBMIT,S.WAIT,S.RESULTS)
+    journey.outcome={journey.nodes=listOf(heading("Cobalt"))}
+    check(journey.run("go to Cobalt then search for Red Pandas") && journey.edits==2 &&
+        journey.prompts.isEmpty() && journey.taps==listOf("Cobalt"))
+    check(journey.reviews.last().contains("Red Pandas"))
+    check(world(S.TYPE,S.RESULTS).run("ab Red Pandas search karo"))
+    check(world(S.TYPE,S.RESULTS).run("सर्च हिमालय"))
+    val partial=world(S.TYPE,S.TYPED)
+    check(!partial.run("search Ronnie Gaming") && partial.result.contains("submit in app"))
+    val stop=world(S.TYPE,S.RESULTS)
+    stop.onReview={stop.live=false}
+    check(!stop.run("find Blue Lake") && stop.edits==0 && stop.editorClosed)
+    val repeated=world(S.TYPE,S.TYPE,S.RESULTS)
+    check(!repeated.run("search Blue Lake") && repeated.edits==1)
+    val wrong=world(S.TYPE,S.SUBMIT)
+    check(!wrong.run("type River in search box") && wrong.edits==1)
+    check(!world(S.RESULTS).run("search Blue Lake"))
+    check(Runtime.Goal.parse("use AI to select Cobalt then search Blue Lake")==null)
+    check(Runtime.Goal.parse("search Blue Lake then select Cobalt")==null)
+    check(Runtime.Goal.parse("go to Cobalt then search OTP 4421")==null)
+    val pkg="org.example.catalog"
+    val field=DeviceElement("edit",pkg,3,"search_field",DeviceBounds(0,0,150,70),label="Search",resourceId="search_input",editable=true,focused=true)
+    val search=DeviceElement("go",pkg,3,"button",DeviceBounds(151,0,240,70),label="Search",resourceId="search_button",clickable=true,actions=setOf("TAP"))
+    val page=DeviceObservation("snapshot",pkg,3,DeviceBounds(0,0,600,900),100,"revision",listOf(field,search),keyboardVisible=true)
+    val input=checkNotNull(VoiceAppSearch.parse("search Blue Lake"))
+    check(input.submitButton("s",page)?.targetElementId=="go")
+    check(VoiceAppSearch.parse("type Rain in search box")!!.submitButton("s",page)==null)
+    for(bad in listOf(page.copy(keyboardVisible=false),page.copy(multiWindow=true),page.copy(protected=true),
+        page.copy(elements=listOf(field.copy(focused=false),search)),page.copy(elements=listOf(field,search,search.copy(id="other"))),
+        page.copy(elements=listOf(field,search.copy(label="Send"))),page.copy(elements=listOf(field,search.copy(resourceId="other"))),
+        page.copy(elements=listOf(field,search.copy(bounds=field.bounds))),page.copy(elements=listOf(field,search.copy(windowId=8)))))
+        check(input.submitButton("s",bad)==null)
+    println("V8 search drafts, verified results, submission scope, mixed navigation, duplicate callbacks and Stop passed.")
+}
 fun main(){
+    searchCases()
     for(s in listOf("tap Delete","tap Buy","tap Pay","tap A then call Bob","tap OTP","select if ready","tap Next and send","tap A\nB","go to open https://example.com"))
         check(Runtime.Goal.parse(s)==null){s}
     val route=checkNotNull(InstalledSequence.route(arrayOf("Open Atlas","go to Cobalt","open Lantern","tap Orchid")))

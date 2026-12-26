@@ -5,19 +5,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class AgentRuntime(private val goal:Goal,private val port:Port,private val model:AgentBrain.AdaptiveModel?=null) {
-    class Goal private constructor(val labels:List<String>,val ai:Boolean,val tabs:Set<Int>,val taps:Set<Int>) {
-        val summary=labels.joinToString(" → ")
+    class Goal private constructor(val labels:List<String>,val ai:Boolean,val tabs:Set<Int>,val taps:Set<Int>,val search:VoiceAppSearch?=null) {
+        val summary=labels.joinToString(" → ")+if(search==null)"" else " “${search.words}”"
         companion object {
             private val first=Regex("""(?iu)(?:please )?(?:navigate to|go to|take me to|switch to|select|tap(?: on)?|open(?: the)?(?= .+ (?:tab|button)$)) (.+)""")
             private val suffix=Regex("""(?iu)(.+?) (?:par tap karo|pe tap karo|tab kholo|पर टैप करो|टैब खोलो)""")
             private val split=Regex("""(?iu) *,? (?:and then|then|aur phir|phir|फिर) """)
             private val unsafe=Regex("""(?iu)(?:^| )(?:not|don't|instead|except|unless|if|or|and|aur|mat|nahi|नहीं|या|और|अगर|stop|cancel|type|search|launch|play|scroll|swipe)(?: |$)""")
+            @JvmStatic fun editor(input:VoiceAppSearch)=Goal(listOf(if(input.draft)"Type in Search" else "Search"),false,emptySet(),emptySet(),input)
             @JvmStatic fun parse(raw:String):Goal? {
                 if(raw.length !in 4..140 || !P.safeText(raw))return null
                 val s=raw.trim().trimEnd('.','।')
                 val ai=s.startsWith("use ai to ",true)
                 val parts=(if(ai)s.drop(10) else s).split(split)
                 if(parts.size !in 1..6)return null
+                val input=VoiceAppSearch.parse(parts.last())?.takeIf{it.launch==null}
+                if(input!=null){
+                    if(ai)return null
+                    if(parts.size==1)return editor(input)
+                    val firstSteps=parse(parts.dropLast(1).joinToString(" then ")) ?: return null
+                    if(firstSteps.ai || firstSteps.search!=null)return null
+                    return Goal(firstSteps.labels+editor(input).labels,false,firstSteps.tabs,firstSteps.taps,input)
+                }
                 val tabs=parts.indices.filter{Regex("""(?iu) (?:tab|tab kholo|टैब खोलो)$""").containsMatchIn(parts[it])}.toSet()
                 val labels=parts.mapIndexed { i,part ->
                     val name=(first.matchEntire(part) ?: suffix.matchEntire(part))?.groupValues?.get(1)
@@ -33,7 +42,15 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             }
         }
     }
+    enum class SearchState { OPEN, TYPE, SUBMIT, WAIT, TYPED, RESULTS, STOP }
+    interface Editor {
+        fun sample():SearchState
+        fun confirm():Boolean
+        fun close()
+    }
     interface Port {
+        fun editor(input:VoiceAppSearch):Editor?
+        fun reviewSearch(prompt:String,accept:()->Unit)
         fun now():Long
         fun active():Boolean
         fun read():P.Page?
@@ -63,12 +80,14 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     private var closed=false
     private val start=port.now()
     private var initial:P.Page?=null
+    private var editing:Editor?=null
     private val wanted get()=goal.labels[next]
 
     fun cancel(){
         if(closed)return
         closed=true
         generation++
+        editing?.close();editing=null
         port.clear()
         model?.cancel()
     }
@@ -171,6 +190,11 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         val token=++generation
         if(!current(token))return
         if(!nextTurn())return finish("Navigation limit reached")
+        if(goal.search!=null && next==goal.labels.lastIndex){
+            val editor=port.editor(goal.search) ?: return finish("Search unavailable here")
+            editing=editor
+            return searchStep(editor,goal.search,token)
+        }
         val page=read() ?: return finish("Screen unavailable or private")
         if(page.loading)return port.later(400){if(current(token))observe()}
         val reached=at(page,wanted)
@@ -211,6 +235,52 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(current(token)){
                 if(read()?.changeSince(page)!=P.Change.STABLE)retry()
                 else plan(page,options,++generation,returned)
+            }
+        }
+    }
+    private var opened=false
+    private var typed=false
+    private var submitted=false
+    private var samples=0
+    private fun searchStep(editor:Editor,input:VoiceAppSearch,token:Int){
+        if(!current(token))return
+        if(++samples>36)return finish("Search timed out")
+        val state=editor.sample()
+        if(!current(token))return
+        val prompt=when(state){
+            SearchState.STOP->return finish("Search unverified · check the app")
+            SearchState.WAIT->return port.later(350){searchStep(editor,input,token)}
+            SearchState.TYPED->{
+                if(!typed || submitted)return finish("Edit unverified")
+                if(!input.draft)return finish("Text verified · submit in app if needed")
+                next++
+                return finish("Verified · search draft")
+            }
+            SearchState.RESULTS->{
+                if(!typed || input.draft)return finish("Unexpected results")
+                next++
+                return finish("Verified · matching search results")
+            }
+            SearchState.OPEN->if(opened || typed)null else "Open Search?"
+            SearchState.TYPE->if(typed)null else "Type “${input.words}”? App may search as you type."
+            SearchState.SUBMIT->if(!typed || submitted || input.draft)null else "Submit “${input.words}” with Search?"
+        }
+        if(prompt==null || inputs>=10)return finish("Search stopped · no repeat")
+        val review=++generation
+        port.reviewSearch(prompt){
+            if(current(review)){
+                val lease=++generation
+                inputs++
+                if(!editor.confirm())finish("Search changed · check the app")
+                else {
+                    when(state){
+                        SearchState.OPEN->opened=true
+                        SearchState.TYPE->typed=true
+                        SearchState.SUBMIT->submitted=true
+                        else->error("Unexpected review")
+                    }
+                    port.later(350){searchStep(editor,input,lease)}
+                }
             }
         }
     }

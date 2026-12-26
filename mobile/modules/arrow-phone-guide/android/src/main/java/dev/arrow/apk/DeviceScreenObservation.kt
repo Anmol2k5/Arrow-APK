@@ -159,6 +159,9 @@ internal object DeviceScreenObservation {
         if(plan.handler?.packageName!=pkg || plan.input.draft)return false
         return resultEvidence(service,pkg,after,plan.input.words,true,stillAuthorized)
     }
+    fun inlineResult(service:AccessibilityService,pkg:String,after:DeviceObservation,query:String,active:()->Boolean)=
+        resultEvidence(service,pkg,after,query,true,active)
+
     private fun resultEvidence(service:AccessibilityService,selectedPackage:String,after:DeviceObservation,
         expected:String,handoff:Boolean,stillAuthorized:()->Boolean):Boolean {
         if(!P.permittedQuery(expected) || after.keyboardVisible || after.packageName!=selectedPackage)return false

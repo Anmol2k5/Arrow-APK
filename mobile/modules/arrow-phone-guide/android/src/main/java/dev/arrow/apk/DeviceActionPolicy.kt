@@ -97,7 +97,7 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
         if(a==DeviceActionType.WAIT_ELEMENT)return true
         if(a.name !in e.actions)return false
         if(a in searchActions)return e.editable && AgentScreenPolicy.searchField(flags(e)) &&
-            (a!=DeviceActionType.SUBMIT_SEARCH || (p.ime && e.focused && DeviceOwnedSearch.eligibleId(p.pkg,e.resourceId)))
+            (a!=DeviceActionType.SUBMIT_SEARCH || (p.ime && e.focused && DeviceOwnedSearch.submitId(p.pkg,e.resourceId)))
         if(isScroll)return e.scrollable
         if(flags(e).none{it.isNotBlank()})return false
         return if(a==DeviceActionType.LONG_PRESS) e.longClickable else e.clickable

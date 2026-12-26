@@ -244,8 +244,10 @@ internal object DeviceScreenProjection {
                     if(n.forward)caps+=DeviceActionType.SCROLL_FORWARD.name
                     if(n.backward)caps+=DeviceActionType.SCROLL_BACKWARD.name
                 }
-                if(!page.loading && detailed && fields.singleOrNull()==i && n.edit && !n.unsafe && x.ownedSetText && DeviceOwnedSearch.eligibleId(page.pkg,n.id)){
-                    caps+=DeviceActionType.REPLACE_TEXT.name;caps+=DeviceActionType.CLEAR_TEXT.name
+                if(!page.loading && detailed && fields.singleOrNull()==i && n.edit && !n.unsafe && x.ownedSetText && DeviceOwnedSearch.submitId(page.pkg,n.id)){
+                    if(DeviceOwnedSearch.eligibleId(page.pkg,n.id)){
+                        caps+=DeviceActionType.REPLACE_TEXT.name;caps+=DeviceActionType.CLEAR_TEXT.name
+                    }
                     // Still inert until exact native owned-query receipt and user review.
                     if(page.context.keyboardVisible && n.appOwnedId && x.focused && x.imeEnter && projectedIds[i]==n.id)
                         caps+=DeviceActionType.SUBMIT_SEARCH.name

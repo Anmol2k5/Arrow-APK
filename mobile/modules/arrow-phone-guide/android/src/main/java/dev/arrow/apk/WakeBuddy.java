@@ -1419,7 +1419,7 @@ final class WakeBuddy implements AutoCloseable {
                     if(savedScene!=null){forgetTask();recentApp.clear();openScene(savedScene,ticket);return;}
                     if(!topic&&provider==null&&!privateMemory&&acceptsRoute()){
                         AgentRuntime.Goal goal=AgentRuntime.Goal.parse(phrase);
-                        if(goal!=null){
+                        if(goal!=null&&(goal.getSearch()==null||goal.getLabels().size()>1)){
                             var offer=PhoneAgentService.runtimeOffer(goal);
                             if(offer!=null){startRuntime(offer,ticket);return;}
                             if(goal.getAi()){done("Check the current app and AI navigation connection");return;}
@@ -1527,10 +1527,15 @@ final class WakeBuddy implements AutoCloseable {
                     WakeCommand saved=topic||privateMemory?null:BuddyShortcutShelf.spoken(service,wordsHeard);
                     WakeCommand command=topic?topicPrompt.answer(wordsHeard,SystemClock.elapsedRealtime()):
                         saved!=null?saved:conversation.resolve(wordsHeard,false);
-                    if(command==null&&inferred==null&&!topic&&WakeCommand.isSearchPhrase(phrase)&&
-                            acceptsRoute()&&PhoneAgentService.canCheckYouTube()&&
-                            PhoneAgentService.buddyForegroundWindow(VoiceLaunchPolicy.YOUTUBE)>=0){
-                        inferred=WakeCommand.resolve(phrase,WakeCommand.Target.YOUTUBE,false);
+                    if(!topic&&saved==null&&acceptsRoute()&&WakeCommand.isSearchPhrase(phrase)&&
+                            WakeCommand.resolve(phrase,null,false)==null&&(localSearch==null||localSearch.getLaunch()==null)){
+                        String foreground=PhoneAgentService.searchForeground();
+                        WakeCommand visible=BuddyRoute.foregroundSearch(phrase,foreground);
+                        if(visible!=null){
+                            command=visible;
+                        }else if(foreground!=null&&localSearch!=null){
+                            searchApp(localSearch,ticket);return;
+                        }
                     }
                     if(!permitted()){done("Cancelled");return;}
                     if(command==null && (topic || inferred==null)){
@@ -1552,7 +1557,7 @@ final class WakeBuddy implements AutoCloseable {
                     // Both forms of remembered context (another manual tap or an opted-in
                     // conversational turn) must use the same destination review boundary.
                     boolean contextual=BuddyRoute.usesSearchContext(selected,wordsHeard,topic,saved!=null);
-                    int window=contextual&&verifySearch?PhoneAgentService.buddyForegroundWindow(selected.target.pkg):-1;
+                    int window=contextual&&verifySearch?PhoneAgentService.searchWindow(selected.target.pkg):-1;
                     switch(BuddyRoute.searchGate(contextual,verifySearch,window)){
                         case CANCEL -> done("App changed or unavailable · search cancelled");
                         case CURRENT_WINDOW -> launchNow(selected,ticket,window);
@@ -1591,29 +1596,30 @@ final class WakeBuddy implements AutoCloseable {
     private void startRuntime(PhoneAgentService.Companion.RuntimeOffer offer,long ticket,Runnable verified){
         ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();
         service.buddyPhase("Review navigation",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-        routePrompt(offer.getPreview(),()->{
-            if(ticket!=serial||closed)return;
-            runtime=offer.begin(new PhoneAgentService.Companion.RuntimeUi(){
-                public boolean current(){return ticket==serial&&!closed&&permitted()&&acceptsRoute()&&service.checkHeadsets();}
-                public void status(String message){show(WakeFace.Phase.EXECUTING,message);}
-                public void ask(String prompt,Runnable accept){
-                    service.buddyPhase("Review control",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-                    routePrompt(prompt,()->{
-                        show(WakeFace.Phase.EXECUTING,"Checking result…");
-                        accept.run();
-                    });
-                }
-                public void end(String message){
-                    if(ticket!=serial||closed)return;
-                    if(verified!=null&&runtime!=null&&runtime.completed(offer.getGoal()))verified.run();
-                    else done(message);
-                }
-            });
-            if(runtime==null){done("Screen changed · ask again");return;}
-            service.buddyPhase("Navigating",ArrowIslandSessions.Phase.EXECUTING);
-            show(WakeFace.Phase.EXECUTING,"Navigating…");
-            runtime.start();
+        routePrompt(offer.getPreview(),()->runRuntime(offer,ticket,verified));
+    }
+    private void runRuntime(PhoneAgentService.Companion.RuntimeOffer offer,long ticket,Runnable verified){
+        if(ticket!=serial||closed)return;
+        runtime=offer.begin(new PhoneAgentService.Companion.RuntimeUi(){
+            public boolean current(){return ticket==serial&&!closed&&permitted()&&acceptsRoute()&&service.checkHeadsets();}
+            public void status(String message){show(WakeFace.Phase.EXECUTING,message);}
+            public void ask(String prompt,Runnable accept){
+                service.buddyPhase("Review control",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                routePrompt(prompt,()->{
+                    show(WakeFace.Phase.EXECUTING,"Checking result…");
+                    accept.run();
+                });
+            }
+            public void end(String message){
+                if(ticket!=serial||closed)return;
+                if(verified!=null&&runtime!=null&&runtime.completed(offer.getGoal()))verified.run();
+                else done(message);
+            }
         });
+        if(runtime==null){done("Screen changed · ask again");return;}
+        service.buddyPhase("Navigating",ArrowIslandSessions.Phase.EXECUTING);
+        show(WakeFace.Phase.EXECUTING,"Navigating…");
+        runtime.start();
     }
     private void searchApp(VoiceAppSearch input,long ticket){
         ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();conversation.forgetDestination();
@@ -1670,6 +1676,15 @@ final class WakeBuddy implements AutoCloseable {
         if(!proof.sample(SystemClock.elapsedRealtime(),window)){
             ui.postDelayed(()->searchArrival(plan,ticket,epoch,proof,expected),350);return;
         }
+        if(plan.getHandler()==null){
+            String pkg=plan.getTarget().getApp().getPackageName();
+            var offer=PhoneAgentService.runtimeOffer(AgentRuntime.Goal.editor(plan.getInput()));
+            if(offer==null||!offer.matches(pkg,window)||DeviceVoiceLaunch.installedIdentity(service,plan.getTarget(),true)==null){
+                done("Search app changed");return;
+            }
+            runRuntime(offer,ticket,null);
+            return;
+        }
         PhoneAgentService.AppSearch session=PhoneAgentService.beginAppSearch(plan,window,epoch);
         if(session==null){done("Search session unavailable");return;}
         searchStep(plan,session,ticket,epoch);
@@ -1677,21 +1692,10 @@ final class WakeBuddy implements AutoCloseable {
     private void searchStep(VoiceAppSearch.Plan plan,PhoneAgentService.AppSearch run,long ticket,long epoch){
         if(ticket!=serial||closed)return;
         if(epoch!=ArrowIslandSessions.stopEpoch()||!permitted()||!acceptsRoute()){done("Search stopped");return;}
-        PhoneAgentService.AppSearch.State state=run.sample();
-        switch(state){
+        switch(run.sample()){
             case RESULTS: done("Matching search results visible");return;
-            case TYPED: done("Search text verified · submit in app if needed");return;
-            case STOP: done(plan.getHandler()==null?"No verified edit · check Search":"Search sent · results unverified");return;
             case WAIT: ui.postDelayed(()->searchStep(plan,run,ticket,epoch),350);return;
-            case OPEN: case TYPE:
-                String action=state==PhoneAgentService.AppSearch.State.OPEN?"Open Search":"Type “"+plan.getInput().getWords()+"”\nApp may search as you type";
-                service.buddyPhase("Review search action",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-                routePrompt(plan.getTarget().getApp().getLabel()+"\n"+action+"\nTap to approve",()->{
-                    if(ticket!=serial||closed)return;
-                    if(epoch!=ArrowIslandSessions.stopEpoch()||!run.confirm()){done("Search changed · check the app");return;}
-                    show(WakeFace.Phase.EXECUTING,"Verifying Search…");
-                    ui.postDelayed(()->searchStep(plan,run,ticket,epoch),350);
-                });
+            default: run.close();done("Search sent · results unverified");
         }
     }
     private void prepareInstalled(String[] parts,long ticket,String tab){
@@ -1997,7 +2001,7 @@ final class WakeBuddy implements AutoCloseable {
         }
         if(ticket!=serial||closed)return;
         if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())){done("Cancelled");return;}
-        if(expectedWindow>=0&&PhoneAgentService.buddyForegroundWindow(command.target.pkg)!=expectedWindow){
+        if(expectedWindow>=0&&PhoneAgentService.searchWindow(command.target.pkg)!=expectedWindow){
             done("App changed · search cancelled");return;
         }
         launch(command,origin,reviewedList);

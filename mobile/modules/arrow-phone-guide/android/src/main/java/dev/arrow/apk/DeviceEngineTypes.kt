@@ -113,7 +113,7 @@ internal data class DeviceVisualResult(val status:DeviceStatus,val observationId
 internal class DeviceOwnedSearch private constructor(
     private val owner:String,private val pkg:String,private val win:Int,private val revision:Long,
     private val rect:DeviceBounds,private val rotation:Int,private val fieldId:String,private val fieldBox:DeviceBounds,
-    private val issued:Long,private val words:String,private val ownedResource:Boolean
+    private val issued:Long,private val words:String,private val ownedResource:Boolean,private val submitOnly:Boolean
 ) {
     private var proposed:DeviceActionRequest?=null
     private var consumed=false
@@ -127,7 +127,7 @@ internal class DeviceOwnedSearch private constructor(
             it.visible && it.enabled && !it.sensitive && it.source=="accessibility" }
     }
     fun proposal(session:String?,epoch:Long,o:DeviceObservation,change:String,now:Long):DeviceActionRequest?{
-        if(change==words || change.isNotEmpty() && !AgentScreenPolicy.permittedQuery(change))return null
+        if(submitOnly || change==words || change.isNotEmpty() && !AgentScreenPolicy.permittedQuery(change))return null
         val field=boundField(session,epoch,o,now) ?: return null
         val type=if(change.isEmpty())DeviceActionType.CLEAR_TEXT else DeviceActionType.REPLACE_TEXT
         if(type.name !in field.actions)return null
@@ -156,6 +156,8 @@ internal class DeviceOwnedSearch private constructor(
         private val apps=setOf("com.google.android.apps.maps","com.spotify.music")
         private val ids=setOf("search","search_field","search_input","search_box","query","search_query","search_bar","search_src_text","search_edit_text")
         fun eligibleId(pkg:String,id:String)=pkg in apps && id in ids
+        fun submitId(pkg:String,id:String)=eligibleId(pkg,id) || (AgentScreenPolicy.allowedPackage(pkg) &&
+            id in ids && id!="query")
         fun edited(type:DeviceActionType)=type==DeviceActionType.CLEAR_TEXT || type==DeviceActionType.REPLACE_TEXT
         fun requiresGrant(type:DeviceActionType)=edited(type)||type==DeviceActionType.SUBMIT_SEARCH
         private val submitExpected=DeviceExpected(screenChanged=true,keyboardVisible=false)
@@ -166,7 +168,7 @@ internal class DeviceOwnedSearch private constructor(
                         (it.label.equals("Loading",true)||it.description.equals("Loading",true))) } &&
                 field.packageName==o.packageName && field.windowId==o.windowId && field.focused && field.visible &&
                 field.enabled && field.editable && field.role=="search_field" && field.source=="accessibility" &&
-                eligibleId(o.packageName,field.resourceId) && DeviceActionType.SUBMIT_SEARCH.name in field.actions
+                submitId(o.packageName,field.resourceId) && DeviceActionType.SUBMIT_SEARCH.name in field.actions
         fun validArguments(r:DeviceActionRequest):Boolean {
             val a=r.arguments
             if(!requiresGrant(r.type)||!AgentScreenPolicy.permittedQuery(a["previous"].orEmpty()))return false
@@ -181,14 +183,14 @@ internal class DeviceOwnedSearch private constructor(
         @JvmStatic fun submitRequested(utterance:String)=utterance.trim().lowercase(java.util.Locale.ROOT) in
             setOf("submit my search","submit my last search","submit this search","mera search submit karo",
                 "meri search submit karo","मेरी खोज सबमिट करो","यह खोज सबमिट करो")
-        fun verified(session:String?,p:AgentScreenPolicy.Page,requested:String,epoch:Long,now:Long):DeviceOwnedSearch?{
-            if(session.isNullOrBlank() || epoch<0 || p.pkg !in apps || p.window<0 || p.context.multiWindow || p.loading ||
+        fun verified(session:String?,p:AgentScreenPolicy.Page,requested:String,epoch:Long,now:Long,submitOnly:Boolean=false):DeviceOwnedSearch?{
+            if(session.isNullOrBlank() || epoch<0 || (!submitOnly && p.pkg !in apps) || p.window<0 || p.context.multiWindow || p.loading ||
                 now-p.time !in 0L..550L || !AgentScreenPolicy.permittedQuery(requested) ||
                 p.nodes.any{it.kind in setOf(AgentScreenPolicy.Role.WEB_CONTENT,AgentScreenPolicy.Role.DIALOG,AgentScreenPolicy.Role.OTHER_FIELD)})return null
             val n=p.nodes.filter{it.edit}.singleOrNull()?.takeIf{!it.unsafe && it.enabled && it.value==requested &&
-                it.kind==AgentScreenPolicy.Role.SEARCH_FIELD && eligibleId(p.pkg,it.id) && p.readable(it)} ?: return null
+                it.kind==AgentScreenPolicy.Role.SEARCH_FIELD && (if(submitOnly)it.appOwnedId && submitId(p.pkg,it.id) else eligibleId(p.pkg,it.id)) && p.readable(it)} ?: return null
             fun rect(b:AgentScreenPolicy.Box)=DeviceBounds(b.left,b.top,b.right,b.bottom)
-            return DeviceOwnedSearch(session,p.pkg,p.window,epoch,rect(p.frame),p.context.rotation?:0,n.id,rect(n.box),now,requested,n.appOwnedId)
+            return DeviceOwnedSearch(session,p.pkg,p.window,epoch,rect(p.frame),p.context.rotation?:0,n.id,rect(n.box),now,requested,n.appOwnedId,submitOnly)
         }
         fun correction(utterance:String):String?{
             if(utterance.length !in 4..110 || utterance.any{it.isISOControl()||it.category==CharCategory.FORMAT})return null

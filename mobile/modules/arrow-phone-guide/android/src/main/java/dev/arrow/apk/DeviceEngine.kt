@@ -20,7 +20,7 @@ internal class DeviceEngine(private val service: AccessibilityService) {
     private var detailedObservation=true
     private var scopeCheck:()->Boolean={false}
     private var epoch=0L
-    internal data class Review(val request:DeviceActionRequest,val before:DeviceObservation,val ticket:String,val epoch:Long,val detailed:Boolean,val edit:DeviceOwnedSearch?=null,val editEpoch:Long=-1)
+    internal data class Review(val request:DeviceActionRequest,val before:DeviceObservation,val ticket:String,val epoch:Long,val detailed:Boolean,val edit:DeviceOwnedSearch?=null,val editEpoch:Long=-1, val beforeTap:(()->Boolean)?=null)
     private fun main()=Looper.myLooper()==Looper.getMainLooper()
     fun active():Boolean=main() && sessionId?.let(policy::isActive)==true && scopeCheck()
     fun startFromNativeUser(pkg:String, stillScoped:()->Boolean):Boolean {
@@ -110,7 +110,7 @@ internal class DeviceEngine(private val service: AccessibilityService) {
             val editing=DeviceOwnedSearch.requiresGrant(request.type)
             if(editing && review.edit?.claim(request,review.editEpoch,fresh.windowId,SystemClock.elapsedRealtime())!=true)
                 rejected(DeviceStatus.BLOCKED,"Owned search expired")
-            else DeviceActionExecutor.execute(service,request,review.before,editing){remains() && policy.isCurrent(lease)}
+            else DeviceActionExecutor.execute(service,request,review.before,editing,review.beforeTap){remains() && policy.isCurrent(lease)}
         } finally { policy.finish(lease);observation=null }
     }
     fun verify(review:Review,after:DeviceObservation?,dispatched:Boolean,started:Long):DeviceActionResult =

@@ -2,7 +2,7 @@ runtime-voice	@BuddyRecognition	onResults	AgentRuntime$Goal	parse	2
 runtime-journey	@BuddyRecognition	onResults	InstalledSequence	route	2
 runtime-offer	@BuddyRecognition	onResults	PhoneAgentService	runtimeOffer	2
 runtime-review	WakeBuddy	startRuntime	WakeBuddy	routePrompt	2
-runtime-start	WakeBuddy	@lambda:startRuntime	AgentRuntime	start	1
+runtime-start	WakeBuddy	@lambda:startRuntime	AgentRuntime	start	2
 runtime-stop	WakeBuddy	clearRead	AgentRuntime	cancel	1
 runtime-model	PhoneAgentService$Companion$RuntimeOffer	begin	PhonePlanning	runtimeModel	1
 runtime-control	PhoneAgentService$Companion$RuntimeOffer$begin$port$1	perform	AgentScreen	perform	1
@@ -11,3 +11,11 @@ runtime-provider	AgentRuntime	@ktlambda:plan	AgentBrain$AdaptiveModel	chooseStep
 runtime-resample	AgentRuntime	@ktlambda:verify	AgentScreenPolicy	verified	1
 runtime-settle	WakeBuddy	@lambda:verifyInstalled	InstalledSequence	settle	1
 runtime-proof	InstalledSequence	settle	AgentRuntime	completed	1
+runtime-search-current	@BuddyRecognition	onResults	BuddyRoute	foregroundSearch	2
+runtime-search-handoff	WakeBuddy	searchArrival	WakeBuddy	runRuntime	1
+runtime-search-step	AgentRuntime	observe	AgentRuntime	searchStep	1
+runtime-search-review	AgentRuntime	searchStep	AgentRuntime$Port	reviewSearch	1
+runtime-search-submit	PhoneAgentService$AppSearch	advance	VoiceAppSearch	submitButton	1
+runtime-inline-result	PhoneAgentService$AppSearch	advance	DeviceScreenObservation	inlineResult	1
+runtime-search-guard	PhoneAgentService$AppSearch	confirm	PhoneAgentService$AppSearch	unchanged	1
+runtime-search-ime	PhoneAgentService$AppSearch	advance	DeviceOwnedSearch	submitProposal	1

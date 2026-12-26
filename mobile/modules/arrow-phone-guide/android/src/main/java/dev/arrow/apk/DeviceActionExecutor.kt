@@ -149,7 +149,7 @@ internal object DeviceActionExecutor {
         context.keyboardVisible==before.keyboardVisible &&
         (type!=DeviceActionType.DISMISS_KEYBOARD || context.keyboardVisible)
 
-    fun execute(service: AccessibilityService, request: DeviceActionRequest, before: DeviceObservation,ownedSearch:Boolean=false,
+    fun execute(service: AccessibilityService, request: DeviceActionRequest, before: DeviceObservation,ownedSearch:Boolean=false, beforeTap:(()->Boolean)?=null,
                 stillValid: () -> Boolean): DeviceActionResult {
         if (Build.VERSION.SDK_INT < 33)
             return DeviceActionResult(request.sessionId, request.actionId, DeviceStatus.UNSUPPORTED,
@@ -173,7 +173,9 @@ internal object DeviceActionExecutor {
             val nativeType = if (type == DeviceActionType.PLAY_MEDIA || type == DeviceActionType.PAUSE_MEDIA) DeviceActionType.TAP else type
             DeviceScreenObservation.withFreshTarget(service, frozen.targetPackage, before, element.id, nativeType, stillValid,
                 onObscured={complete(NativeOperation(refusal=DeviceStatus.BLOCKED,obscured=true));Unit}) { n ->
-                complete(operation(n, frozen, before.windowId))
+                if(beforeTap!=null && (type!=DeviceActionType.TAP || !beforeTap() || !stillValid()))
+                    complete(NativeOperation(refusal=DeviceStatus.STALE_OBSERVATION))
+                else complete(operation(n, frozen, before.windowId))
             }
         }
     }
@@ -237,7 +239,7 @@ internal object DeviceActionExecutor {
                 // No global Enter, custom keyboard, arbitrary form action or multiline.
                 // Re-read the exact owned value and Android's focused field action.
                 if(!n.isEditable || !n.isFocused || !DeviceScreenObservation.singleLineSearchInput(n.inputType) ||
-                    n.viewIdResourceName!="${r.targetPackage}:id/$fieldId" || !DeviceOwnedSearch.eligibleId(r.targetPackage,fieldId) ||
+                    n.viewIdResourceName!="${r.targetPackage}:id/$fieldId" || !DeviceOwnedSearch.submitId(r.targetPackage,fieldId) ||
                     !DeviceOwnedSearch.validArguments(r) || n.isShowingHintText || !exactWords(n.text,previous))
                     return NativeOperation(DeviceStatus.STALE_OBSERVATION)
                 Info.AccessibilityAction.ACTION_IME_ENTER.id

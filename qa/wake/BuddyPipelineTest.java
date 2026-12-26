@@ -8,6 +8,15 @@ public final class BuddyPipelineTest {
         assert java.util.Arrays.equals(BuddyRoute.launchClauses("Open Atlas and select Trips tab"),new String[]{"Open Atlas","select Trips tab"});
         assert java.util.Arrays.equals(BuddyRoute.launchClauses("Atlas kholo aur Trips tab dikhao"),new String[]{"Atlas kholo","Trips tab dikhao"});
         assert BuddyRoute.launchClauses("open Atlas and open Notes and open Clock").length==1;
+        for(WakeCommand.Target t:WakeCommand.Target.values())if(WakeCommand.searchable(t)){
+            WakeCommand local=BuddyRoute.foregroundSearch("search Ronnie Gaming",t.pkg);
+            assert local!=null&&local.target==t&&local.query.equals("Ronnie Gaming");
+            assert BuddyRoute.foregroundSearch("ab Delhi search karo",t.pkg).target==t;
+        }
+        assert BuddyRoute.foregroundSearch("search YouTube for Rain",WakeCommand.Target.SPOTIFY.pkg)==null;
+        assert BuddyRoute.foregroundSearch("search for Rain","org.example.other")==null;
+        assert BuddyRoute.foregroundSearch("search for Rain",null)==null;
+        assert BuddyRoute.foregroundSearch("search PIN 1234",WakeCommand.Target.YOUTUBE.pkg)==null;
         // Production resolves this neutral public word locally, without input data or launching any Intent.
         if(WakeCommand.search(WakeCommand.Target.MAPS,"Arrow")==null || WakeCommand.search(WakeCommand.Target.SPOTIFY,"Arrow")==null)
             throw new AssertionError("Owned search handler probe must be a valid launcher resolution");

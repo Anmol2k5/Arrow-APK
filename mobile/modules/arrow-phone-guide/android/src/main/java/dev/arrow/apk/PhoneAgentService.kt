@@ -13,6 +13,7 @@ import android.os.*
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import android.widget.*
+import dev.arrow.apk.AgentRuntime.SearchState as EditorState
 import org.json.JSONArray
 import dev.arrow.apk.AgentScreenPolicy as Policy
 
@@ -2331,9 +2332,11 @@ class PhoneAgentService : AccessibilityService() {
     }
 
     /** Ephemeral Buddy search. Reuses the native policy and never sends a global key. */
-    internal class AppSearch(private val owner:PhoneAgentService,private val plan:VoiceAppSearch.Plan,
-        private val window:Int,private val stop:Long,private val epoch:Long) {
-        private val pkg=plan.target.app.packageName
+    internal class AppSearch(private val owner:PhoneAgentService,private val plan:VoiceAppSearch.Plan?,
+        private val window:Int,private val stop:Long,private val epoch:Long,
+        private val pkg:String=checkNotNull(plan).target.app.packageName,
+        private val input:VoiceAppSearch=checkNotNull(plan).input,
+        private val scoped:()->Boolean={true}):AgentRuntime.Editor {
         private val engine=DeviceEngine(owner)
         private val start=owner.now()
         private var review:DeviceEngine.Review?=null
@@ -2343,57 +2346,109 @@ class PhoneAgentService : AccessibilityService() {
         private var previous:DeviceObservation?=null
         private var attempts=0
         private var ended=false
-        enum class State { OPEN, TYPE, WAIT, TYPED, RESULTS, STOP }
+        private var typed=false
+        private var submitted=false
+        private var submitFrame:DeviceObservation?=null
+        private var receipt:DeviceOwnedSearch?=null
+        override fun close(){ended=true;review=null;poll=null;previous=null;submitFrame=null;receipt?.clear();receipt=null;engine.stop()}
         private fun active()=!ended && live===owner && owner.plan==null && owner.readEpoch==epoch &&
             owner.now()-start in 0L until 40_000L && stop==ArrowIslandSessions.stopEpoch() && owner.allowed()
-        private fun current()=active() && DeviceVoiceLaunch.installedGuide(owner,plan.target)!=null &&
+        private fun current()=active() && scoped() && (plan==null || DeviceVoiceLaunch.installedGuide(owner,plan.target)!=null) &&
             AgentScreen.focused(owner,pkg)?.windowId==window && AgentScreen.windowContext(owner,pkg)?.multiWindow==false
         private fun matches(frame:DeviceObservation)=frame.packageName==pkg && frame.windowId==window &&
             !frame.protected && !frame.multiWindow && current()
-        private fun stage(frame:DeviceObservation):State {
-            val req=plan.input.request(engine.session() ?: return State.STOP,frame,!opened) ?: return State.STOP
-            if(req.type==DeviceActionType.TYPE_TEXT && !empty(frame,req))return State.STOP
-            if(!matches(frame))return State.STOP
+        private fun stage(frame:DeviceObservation):EditorState {
+            val req=input.request(engine.session() ?: return EditorState.STOP,frame,!opened) ?: return EditorState.STOP
+            if(req.type==DeviceActionType.TYPE_TEXT && !empty(frame,req))return EditorState.STOP
+            if(!matches(frame))return EditorState.STOP
             revision=owner.launchWindowRevision
-            review=engine.stage(req) ?: return State.STOP
-            return if(req.type==DeviceActionType.TYPE_TEXT)State.TYPE else State.OPEN
+            review=engine.stage(req) ?: return EditorState.STOP
+            return if(req.type==DeviceActionType.TYPE_TEXT)EditorState.TYPE else EditorState.OPEN
         }
         private fun empty(frame:DeviceObservation,req:DeviceActionRequest)=DeviceScreenObservation.matchesCurrentSearchText(
             owner,pkg,frame,req.targetElementId ?: "", "",::active)
-        fun confirm():Boolean=runCatching {
+        private fun unchanged(frame:DeviceObservation):Boolean {
+            val id=frame.elements.singleOrNull{it.editable}?.id ?: return false
+            return DeviceScreenObservation.matchesCurrentSearchText(owner,pkg,frame,id,input.words,::active)
+        }
+        override fun confirm():Boolean=runCatching {
             val item=review ?: return false
             review=null
             if(!current() || revision!=owner.launchWindowRevision)return false
+            val submit=submitFrame
+            submitFrame=null
+            if(submit!=null && (!typed || submitted || input.draft || !unchanged(submit)))return false
             val started=owner.now()
             val dispatched=engine.nativeReviewAccepted(item){ active() && revision==owner.launchWindowRevision }
             if(!dispatched.executed || dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED)return false
-            if(item.request.type==DeviceActionType.TAP)opened=true else poll=engine.poll(item,started)
+            when {
+                submit!=null->submitted=true
+                item.request.type==DeviceActionType.TAP->opened=true
+                else->poll=engine.poll(item,started)
+            }
             attempts=0;previous=null
             true
         }.getOrDefault(false)
-        private fun advance():State {
-            if(!current() || review!=null || ++attempts>9)return State.STOP
-            if(engine.session()==null && !engine.startFromNativeUser(pkg,::active))return State.STOP
-            val frame=engine.observe()?.takeIf(::matches) ?: return State.STOP
+        private fun advance():EditorState {
+            if(!current() || review!=null || ++attempts>9)return EditorState.STOP
+            if(engine.session()==null && !engine.startFromNativeUser(pkg,::active))return EditorState.STOP
+            val frame=engine.observe()?.takeIf(::matches) ?: return EditorState.STOP
             val verifier=poll
             if(verifier!=null){
-                val proof=verifier.sample(frame,owner.now()) ?: return State.WAIT
-                return if(proof.verified && "approved_field_value_matches" in proof.evidence &&
-                    "confirmed_on_second_sample" in proof.evidence)State.TYPED else State.STOP
+                val proof=verifier.sample(frame,owner.now()) ?: return EditorState.WAIT
+                if(!proof.verified || "approved_field_value_matches" !in proof.evidence ||
+                    "confirmed_on_second_sample" !in proof.evidence)return EditorState.STOP
+                poll=null
+                typed=true
+                attempts=0
+                if(input.draft)return EditorState.TYPED
+                revision=owner.launchWindowRevision
+                val page=AgentScreen.scan(owner,pkg,strictResourceOwner=true)
+                if(page!=null && page.window==window && current())
+                    receipt=DeviceOwnedSearch.verified(engine.session(),page,input.words,revision,owner.now(),submitOnly=true)
+                return EditorState.WAIT
             }
-            val results=plan.handler!=null
+            if(typed){
+                val hit=DeviceScreenObservation.inlineResult(owner,pkg,frame,input.words,::active)
+                val old=previous
+                previous=if(hit)frame else null
+                if(hit && old!=null && old.id!=frame.id && old.fingerprint==frame.fingerprint &&
+                    old.bounds==frame.bounds && old.rotation==frame.rotation && frame.createdAtMs-old.createdAtMs>=250L)
+                    return EditorState.RESULTS
+                if(!submitted && !hit && attempts>=2){
+                    val req=input.submitButton(engine.session() ?: return EditorState.STOP,frame)
+                    if(req!=null && unchanged(frame) && matches(frame)){
+                        revision=owner.launchWindowRevision
+                        review=engine.stage(req)?.copy(beforeTap={ current() && unchanged(frame) })
+                            ?: return EditorState.STOP
+                        submitFrame=frame
+                        return EditorState.SUBMIT
+                    }
+                    if(req==null && revision==owner.launchWindowRevision && unchanged(frame) && matches(frame)){
+                        val enter=receipt?.submitProposal(engine.session(),revision,frame,owner.now())
+                        if(enter!=null){
+                            review=engine.stage(enter,receipt,revision) ?: return EditorState.STOP
+                            submitFrame=frame
+                            return EditorState.SUBMIT
+                        }
+                    }
+                    if(attempts>=7)return if(unchanged(frame))EditorState.TYPED else EditorState.STOP
+                }
+                return EditorState.WAIT
+            }
+            val results=plan?.handler!=null
             if(!results && !opened)return stage(frame)
-            val match=if(results)DeviceScreenObservation.matchesSearchHandoff(owner,plan,frame,::active)
-                else plan.input.request(engine.session() ?: return State.STOP,frame,false)!=null
+            val match=if(results)DeviceScreenObservation.matchesSearchHandoff(owner,checkNotNull(plan),frame,::active)
+                else input.request(engine.session() ?: return EditorState.STOP,frame,false)!=null
             val last=previous
             previous=if(match)frame else null
             if(!match || last==null || last.id==frame.id || last.fingerprint!=frame.fingerprint ||
-                last.bounds!=frame.bounds || last.rotation!=frame.rotation || frame.createdAtMs-last.createdAtMs<250L)return State.WAIT
-            return if(results)State.RESULTS else stage(frame)
+                last.bounds!=frame.bounds || last.rotation!=frame.rotation || frame.createdAtMs-last.createdAtMs<250L)return EditorState.WAIT
+            return if(results)EditorState.RESULTS else stage(frame)
         }
-        fun sample():State {
-            val state=runCatching{advance()}.getOrDefault(State.STOP)
-            if(state in setOf(State.STOP,State.RESULTS,State.TYPED)){ended=true;engine.stop()}
+        override fun sample():EditorState {
+            val state=runCatching{advance()}.getOrDefault(EditorState.STOP)
+            if(state in setOf(EditorState.STOP,EditorState.RESULTS,EditorState.TYPED)){ended=true;engine.stop()}
             return state
         }
     }
@@ -2966,19 +3021,21 @@ class PhoneAgentService : AccessibilityService() {
             private val serial=++owner.readEpoch
             fun matches(expected:String,id:Int)=expected==pkg && id==window
             private var used=false
-            val preview="$pkg · ${goal.summary}\nAuto-scroll & select named tabs" +
+            val preview="$pkg · ${goal.summary}" + (if(goal.search!=null && goal.labels.size==1)"\nInspect Search · review typing" else "\nAuto-scroll & select named tabs") +
                 (selection?.let{"\nShare goals + public routes with ${it.recipient} (${it.reviewModels}) · ≤3 calls"} ?: " · local")
             fun begin(ui:RuntimeUi):AgentRuntime? {
                 if(used || owner.now()-created !in 0L until 12_000L)return null
                 used=true
                 val handler=Handler(Looper.getMainLooper())
                 var disposed=false
+                var editing=false
                 val port=object:AgentRuntime.Port {
                     override fun now()=owner.now()
                     override fun active()=runCatching {
                         !disposed && live===owner && ui.current() && owner.plan==null && owner.readEpoch==serial &&
-                            owner.launchWindowRevision==revision && ArrowIslandSessions.stopEpoch()==stop &&
-                            owner.now()-created in 0L until 87_000L && buddyForegroundWindow(pkg)==window &&
+                            (editing || owner.launchWindowRevision==revision) && ArrowIslandSessions.stopEpoch()==stop &&
+                            owner.now()-created in 0L until 87_000L &&
+                            (if(editing || goal.search!=null && goal.labels.size==1)searchWindow(pkg) else buddyForegroundWindow(pkg))==window &&
                             owner.packageManager.getPackageInfo(pkg,0).lastUpdateTime==version &&
                             (selection==null || PhonePlanning.selection()===selection)
                     }.getOrDefault(false)
@@ -2988,6 +3045,12 @@ class PhoneAgentService : AccessibilityService() {
                         }
                     }.getOrNull()
                     override fun later(ms:Long,run:()->Unit){ handler.postDelayed({run()},ms) }
+                    override fun editor(input:VoiceAppSearch):AgentRuntime.Editor? {
+                        if(editing || goal.search!==input || !active())return null
+                        editing=true
+                        return AppSearch(owner,null,window,stop,serial,pkg,input,::active)
+                    }
+                    override fun reviewSearch(prompt:String,accept:()->Unit){ui.ask(prompt,Runnable{accept()})}
                     override fun review(label:String,accept:()->Unit){ui.ask("Tap “$label”?",Runnable {accept()})}
                     override fun share(labels:List<String>,accept:()->Unit){
                         val recipient=selection?.recipient ?: return
@@ -3035,7 +3098,7 @@ class PhoneAgentService : AccessibilityService() {
         internal fun runtimeOffer(goal:AgentRuntime.Goal):RuntimeOffer?=runCatching {
             val owner=live ?: return null
             val pkg=searchForeground() ?: return null
-            val window=buddyForegroundWindow(pkg)
+            val window=if(goal.search!=null && goal.labels.size==1)searchWindow(pkg) else buddyForegroundWindow(pkg)
             val info=owner.packageManager.getPackageInfo(pkg,0)
             val app=info.applicationInfo ?: return null
             if(window<0 || pkg==owner.packageName || !DeviceActionPolicy.allowedPackage(pkg) ||
