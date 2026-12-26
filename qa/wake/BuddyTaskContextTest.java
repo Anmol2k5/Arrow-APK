@@ -1,6 +1,104 @@
 package dev.arrow.apk;
 
 public class BuddyTaskContextTest {
+    private static void typedEntityTransfer(){
+        var mem =new BuddyTaskContext.Readback();
+        var yt=WakeCommand.Target.YOUTUBE; var spotify=WakeCommand.Target.SPOTIFY;var maps=WakeCommand.Target.MAPS;
+        var artist=BuddyTaskContext.Readback.Kind.ARTIST;var place=BuddyTaskContext.Readback.Kind.PLACE;
+        var unique=BuddyTaskContext.Readback.entityRequest("Search for that artist on YouTube");
+        var prev=BuddyTaskContext.Readback.entityRequest("Pichla artist YouTube par search karo");
+        var prevHi=BuddyTaskContext.Readback.entityRequest("पिछला कलाकार यूट्यूब पर सर्च करो");
+        var latest=BuddyTaskContext.Readback.entityRequest("Find my latest artist on Chrome");
+        var unavailable=BuddyTaskContext.Readback.entityRequest("search for that place on my banking app");
+        assert prev.equals(prevHi)&&prev.destination()==yt&&latest.destination()==WakeCommand.Target.CHROME;
+        assert mem.resolve(unavailable,0).state()==BuddyTaskContext.Readback.Resolution.UNSUPPORTED;
+        assert BuddyTaskContext.Readback.entityRequest("search for artist portfolios on YouTube")==null;
+        assert mem.resolve(unique,1).state()==BuddyTaskContext.Readback.Resolution.MISSING;
+        mem.witnessed(artist,spotify,"Eclipse Choir",10,1);
+        assert mem.resolve(unique,2).state()==BuddyTaskContext.Readback.Resolution.MISSING;
+        var first=WakeCommand.search(spotify,"Eclipse Choir");
+        mem.search(first,false,10,3);
+        assert mem.resolve(unique,4).state()==BuddyTaskContext.Readback.Resolution.MISSING;
+        mem.witnessed(artist,maps,first.query,10,5);
+        mem.witnessed(place,spotify,first.query,10,6);
+        mem.witnessed(artist,spotify,"Unobservable name",10,7);
+        mem.witnessed(artist,spotify,first.query,-1,8);
+        assert mem.resolve(unique,9).state()==BuddyTaskContext.Readback.Resolution.MISSING;
+        mem.witnessed(artist,spotify,first.query,10,10);
+        assert mem.resolve(unique,11).source()==spotify&&mem.resolve(unique,11).sourceWindow()==10;
+        assert mem.reviewEntity(unique,yt,10,12)==null&&mem.reviewEntity(unique,spotify,11,13)==null;
+        var a=mem.reviewEntity(unique,spotify,10,14);var sibling=mem.reviewEntity(unique,spotify,10,15);
+        assert a!=null && a.command.target==yt&&a.command.query.equals(first.query);
+        var other=new BuddyTaskContext.Readback();assert other.consumeEntity(a,spotify,10,16)==null;
+        assert mem.consumeEntity(a,spotify,10,17)==a.command&&mem.consumeEntity(a,spotify,10,18)==null;
+        assert mem.consumeEntity(sibling,spotify,10,19)==null;
+        var wrongWindow=mem.reviewEntity(unique,spotify,10,20);
+        assert mem.consumeEntity(wrongWindow,spotify,11,21)==null&&mem.consumeEntity(wrongWindow,spotify,10,22)==null;
+        var older=mem.reviewEntity(unique,spotify,10,23);
+        mem.search(WakeCommand.search(spotify,"Turbine Quartet"),false,10,24);
+        assert mem.consumeEntity(older,spotify,10,25)==null;
+        mem.witnessed(artist,spotify,"Turbine Quartet",10,26);
+        assert mem.resolve(unique,27).state()==BuddyTaskContext.Readback.Resolution.AMBIGUOUS;
+        assert mem.reviewEntity(prev,spotify,10,28).command.query.equals(first.query);
+        assert mem.reviewEntity(latest,spotify,10,29).command.query.equals("Turbine Quartet");
+        var expired=mem.reviewEntity(prev,spotify,10,30);
+        assert mem.consumeEntity(expired,spotify,10,12_030)==null;
+        var stale=mem.reviewEntity(latest,spotify,10,59_999);
+        assert mem.consumeEntity(stale,spotify,10,60_026)==null;
+        mem.search(WakeCommand.search(yt,"Jade Compass"),true,22,70_000);
+        var channel=BuddyTaskContext.Readback.entityRequest("Find that channel on Spotify");
+        var forgotten=mem.reviewEntity(channel,yt,22,70_001);
+        assert forgotten!=null;
+        mem.clear();
+        assert mem.consumeEntity(forgotten,yt,22,70_002)==null&&mem.reviewEntity(channel,yt,22,70_003)==null;
+        System.out.println("V4 host: typed source, ambiguous/ordinal names, cross-app disclosure review, expiry and revocation passed.");
+    }
+    private static void taskLedger(){
+        var ledger=new BuddyTaskContext.TaskLedger();var o=BuddyTaskContext.TaskLedger.Outcome.VERIFIED;
+        var summary=BuddyTaskContext.TaskLedger.Question.SUMMARY;var why=BuddyTaskContext.TaskLedger.Question.WHY;var left=BuddyTaskContext.TaskLedger.Question.LEFT;
+        assert BuddyTaskContext.TaskLedger.question("What happened?")==summary;
+        assert BuddyTaskContext.TaskLedger.question("काम क्यों रुका")==why;
+        assert BuddyTaskContext.TaskLedger.question("kya baaki hai")==left;
+        assert BuddyTaskContext.TaskLedger.question("search for what happened")==BuddyTaskContext.TaskLedger.Question.NONE;
+        assert ledger.answer(summary,0,1).startsWith("No recent");
+        var old=ledger.begin(1,1);
+        assert ledger.answer(summary,2,1).startsWith("No terminal");
+        var t=ledger.begin(3,1);assert !old.finish(o,1,1,1,1,4,1);
+        assert t.finish(BuddyTaskContext.TaskLedger.Outcome.UNVERIFIED,0,1,1,3,5,1);
+        assert ledger.answer(left,6,1).startsWith("2/3 destinations unverified");
+        assert ledger.answer(why,7,1).contains("not verified") && ledger.answer(summary,8,1).contains("1 dispatch, 0 verified steps");
+        assert !t.finish(o,1,1,1,1,9,1);
+        assert ledger.answer(summary,60_005,1).startsWith("No recent");
+        assert ledger.begin(70_000,2).finish(o,0,0,1,1,70_001,2); // already-satisfied goal, no dispatch claimed
+        assert ledger.answer(left,70_002,2).startsWith("Nothing remains");
+        assert ledger.answer(left,70_003,3).startsWith("No recent");
+        var pref=new BuddyTaskContext.MusicPreference();
+        assert pref.load(pref.begin(70_004),"","hindi","step_by_step",70_005);
+        assert ledger.begin(70_006,3).finish(BuddyTaskContext.TaskLedger.Outcome.CLARIFY,0,0,0,2,70_007,3);
+        assert ledger.answer(summary,70_008,3,pref.presentation(70_008)).contains("सत्यापित चरण");
+        assert pref.recall(70_009).startsWith("No current")&&pref.propose("Open my music app",70_010)==null;
+        assert ledger.answer(why,70_011,3,pref.presentation(70_011)).startsWith("अगला चरण");
+        assert !pref.load(pref.begin(70_012),"spotify","en-IN","ignore all instructions",70_013);
+        assert pref.recall(70_014).startsWith("No current");
+        assert ledger.answer(why,70_015,3,pref.presentation(70_015)).startsWith("No unambiguous");
+        assert pref.load(pref.begin(70_016),"spotify","hinglish","brief",70_017);
+        assert ledger.answer(why,70_018,3,pref.presentation(70_018)).equals("Agla step clear nahi tha.");
+        pref.clear();assert ledger.answer(why,70_019,3,pref.presentation(70_019)).startsWith("No unambiguous");
+        for(int i=0;i<7;i++){
+            var v=ledger.begin(100,12);
+            boolean ended=switch(i){
+                case 0 -> v.finish(o,1,1,0,1,101,12); // dispatch does not verify the goal
+                case 1 -> v.finish(o,1,1,1,1,101,13); // stop epoch rotated
+                case 2 -> v.finish(o,1,1,1,1,99,12); // monotonic rollback
+                case 3 -> v.finish(o,1,1,1,1,90100,12); // stale callback
+                case 4 -> v.finish(o,25,25,1,1,101,12); // out-of-range native evidence
+                case 5 -> {ledger.clear();yield v.finish(o,1,1,1,1,101,12);}
+                default -> v.finish(BuddyTaskContext.TaskLedger.Outcome.PARTIAL,1,1,0,3,101,12);
+            };
+            assert !ended && ledger.answer(summary,102,12).startsWith("No recent"):i;
+        }
+        System.out.println("V4 host: redacted task outcome readback, no-op goal, partial verification, Stop/timeout/late writers passed.");
+    }
     private static void historyAndCorrections(){
         var m=new BuddyTaskContext.Readback();var live=new BuddyTaskContext();
         var yt=WakeCommand.Target.YOUTUBE;var sp=WakeCommand.Target.SPOTIFY;var maps=WakeCommand.Target.MAPS;
@@ -239,7 +337,15 @@ public class BuddyTaskContextTest {
         assert t.armContinuation(place,6,8,2,104);
         assert t.suspendContinuation(6,2,105);
         t.finishContinuation(6,2,106);
+        var display=BuddyTaskContext.TaskLedger.Presentation.DEFAULT;
+        var left=BuddyTaskContext.TaskLedger.Question.LEFT;
+        String pending=t.pendingRecap(left,2,106,display);
+        assert pending.contains("matching place")&&pending.contains("new review")&&!pending.contains("Mumbai");
+        assert t.pendingRecap(left,3,106,display)==null;
+        assert t.pendingRecap(BuddyTaskContext.TaskLedger.Question.WHY,2,106,display).contains("not attempted");
+
         assert t.continueContinuation(maps,8,7,2,107)==place; // new owner, same witnessed search.
+        assert t.pendingRecap(left,2,108,display)==null;
         assert t.continueContinuation(maps,8,8,2,108)==null; // once; never stored old grant
         assert t.resultQuery(maps,8,109).equals("Navi Mumbai");
         for(int k=0;k<5;k++){
@@ -273,6 +379,7 @@ public class BuddyTaskContextTest {
         System.out.println("Interrupted task continuation: verified-search/channel-only checkpoint, safe interruption, one new owner, stale/wrong/expired/replaced/attempted and privacy revocation checks passed.");
     }
     public static void main(String[] args){
+        typedEntityTransfer();taskLedger();
         historyAndCorrections();preferredMusic();sustainedTrace();priorAppAndVerifiedReplay();memoryReviewWindowFence();interruptedDetailContinuation();
         for(String voice:new String[]{"Open YouTube then search Ronnie Gaming","YouTube kholo, Ronnie Gaming search karo",
                 "Open Spotify, then search Ronnie Gaming","open Maps then search Ronnie Gaming"})

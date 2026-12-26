@@ -59,9 +59,9 @@ internal object AgentBuddyScreen {
         return name.takeIf { (id.isEmpty() || ids[idKey(id)]==name) &&
             raw.all { Policy.clean(it.trim())!=null && category(clean(it))==name } }
     }
-    enum class Detail { VISIBLE_RESULT,VISIBLE_VIDEO,LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT, SCREEN_KIND, PREVIOUS_TAB, NEXT_TAB, BELOW_SELECTED }
+    enum class Detail { HEADING_BUTTON, HEADING_SEARCH, VISIBLE_RESULT,VISIBLE_VIDEO,LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT, SCREEN_KIND, PREVIOUS_TAB, NEXT_TAB, BELOW_SELECTED }
     data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null,
-                        val detail:Detail?=null,val hindi:Boolean=false,val ordinal:Int?=null)
+                        val detail:Detail?=null,val hindi:Boolean=false,val ordinal:Int?=null,val headingName:String?=null)
     // Commands are user input only, never read from the observed screen.
     private val detailQuestions=buildMap<String,Pair<Detail,Boolean>> {
         fun phrases(type:Detail,hindi:Boolean,vararg inputs:String) { for(i in inputs)put(i,type to hindi) }
@@ -130,6 +130,16 @@ internal object AgentBuddyScreen {
         val nodes=page.nodes.filter { page.readable(it) && it.enabled && it.box.overlaps(page.frame) }
         fun say(en:String,hi:String,box:Policy.Box?=null)=Answer(if(q.hindi)hi else en,box)
         return when(type) {
+            Detail.HEADING_BUTTON,Detail.HEADING_SEARCH -> {
+                val relation=if(type==Detail.HEADING_BUTTON)Policy.HeadingRelation.BUTTON_BESIDE else Policy.HeadingRelation.SEARCH_BELOW
+                val hit=page.atHeading(relation,q.headingName)?.let(page::element)
+                if(hit==null)say("I couldn't identify one matching control and heading in the same section. Nothing marked.",
+                    "एक ही हिस्से में शीर्षक और उससे जुड़ा एक स्पष्ट नियंत्रण नहीं मिला। निशान नहीं लगाया।")
+                else if(type==Detail.HEADING_BUTTON)say("This is the button beside the heading. Its function isn't verified. Nothing pressed.",
+                    "शीर्षक के पास यह बटन है। इसका काम सत्यापित नहीं है। बटन नहीं दबाया।",hit.region)
+                else say("This is the reported search field below the heading. Nothing entered.",
+                    "शीर्षक के नीचे यह खोज फ़ील्ड है। कुछ नहीं लिखा गया।",hit.region)
+            }
             Detail.VISIBLE_RESULT,Detail.VISIBLE_VIDEO -> {
                 val pos=q.ordinal
                 val hit=pos?.let{page.visibleRow(it,type==Detail.VISIBLE_VIDEO)}?.let(page::element)
@@ -170,6 +180,8 @@ internal object AgentBuddyScreen {
                     else -> null
                 }
                 when {
+                    s.role==Policy.ScreenRole.SEARCHABLE_LIST -> say("A search field and an indexed list are in the same section. I can't tell whether these are results for your query.",
+                        "एक ही हिस्से में खोज फ़ील्ड और क्रमबद्ध सूची हैं। ये आपकी खोज के नतीजे हैं या नहीं, इसकी पुष्टि नहीं हुई।")
                     label!=null -> say("The visible controls suggest a ${label.first} screen.",
                         "दिख रहे नियंत्रणों के अनुसार यह ${label.second} स्क्रीन लगती है।")
                     s.role==Policy.ScreenRole.LOADING -> say("The app marks this screen as loading.","ऐप लोडिंग दिखा रहा है।")
@@ -382,9 +394,21 @@ internal object AgentBuddyScreen {
         return name
     }
 
+    // Only owner's spoken locator is parsed. The optional heading name is matched
+    // locally, never sent to a provider, spoken back, logged or used as an action.
+    private val headingLocator=Regex("""(?:where(?: is|'s)|show me|point to|locate) (?:the )?(?:(button) (?:beside|next to)|(search (?:field|box)) (?:below|under)) (?:the )?(?:title|heading)(?: (.+))?""")
+    private val headingLocatorHi=Regex("""(?:शीर्षक|हेडिंग|heading|title) (?:के|ke) (?:(पास|paas) (?:वाला |wala )?(?:बटन|button)|(नीचे|neeche) (?:का |वाला |wala )?(?:खोज फ़ील्ड|सर्च बॉक्स|search box))(?: (?:कहाँ है|कहां है|kahan hai|kaha hai|दिखाओ|dikhao))""")
     @JvmStatic fun parse(raw:String?):Question? {
         if(raw==null || raw.length>120 || raw.any { it.isISOControl() })return null
         val text=clean(raw).trimEnd('.','?','!','।').replaceFirst(Regex("^(hey arrow|हे एरो)[, ]+"),"")
+        headingLocator.matchEntire(text)?.let { match->
+            val name=match.groupValues[3].takeIf(String::isNotEmpty)
+            if(name!=null && (guideLabel(name)!=name || !Policy.permittedLabel(name)))return null
+            return Question(null,detail=if(match.groupValues[1].isNotEmpty())Detail.HEADING_BUTTON else Detail.HEADING_SEARCH,headingName=name)
+        }
+        headingLocatorHi.matchEntire(text)?.let { match->
+            return Question(null,detail=if(match.groupValues[1].isNotEmpty())Detail.HEADING_BUTTON else Detail.HEADING_SEARCH,hindi=true)
+        }
         if(text in setOf("where is the blue button","point to the blue button","blue button kahan hai",
             "नीला बटन कहाँ है","नीले बटन की जगह दिखाओ"))return Question("Blue button",
             hindi=text.contains("kahan") || text.any{it.code in 0x0900..0x097f})

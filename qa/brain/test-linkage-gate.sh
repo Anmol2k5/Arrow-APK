@@ -12,6 +12,7 @@ final class Ingress {
   static void heard(){Bridge.choose(1);}
   static String dead(){ return "HiddenGoal.finished"; }
   static Runnable offer(){return HiddenGoal::finished;}
+  static void propose$lambda$10$lambda$82(){ Accepted.review(); }
   static Runnable review(){return ()->{Accepted.review();};}
 }
 final class Bridge {
@@ -27,8 +28,9 @@ JAVA
 run(){ "$java" "${option[@]}" -cp "$d/tool" ReleaseBrainPaths "$d/fixture.jar" "$d/rules" >"$d/out" 2>&1; }
 printf 'verified\tIngress\theard\tAccepted\treview\t2\n' >"$d/rules";run;grep -q 'Bridge.choose(I)V' "$d/out"
 printf 'reviewed\tIngress\t@lambda:review\tAccepted\treview\t1\n' >"$d/rules";run;grep -Fq 'lambda$review$' "$d/out"
-for row in $'not-a-callback\tIngress\t@lambda:heard\tAccepted\treview\t3' $'disconnected\tIngress\theard\tHiddenGoal\tfinished\t4' $'mere-string\tIngress\tdead\tHiddenGoal\tfinished\t7' $'queued-not-called\tIngress\toffer\tHiddenGoal\tfinished\t4' $'too-deep\tIngress\theard\tAccepted\treview\t1' $'missing-entry\tIngress\toffline\tAccepted\treview\t2'; do
+printf 'kotlin-reviewed\tIngress\t@ktlambda:propose\tAccepted\treview\t1\n' >"$d/rules";run;grep -Fq 'propose$lambda$10$lambda$82' "$d/out"
+for row in $'wrong-kotlin-enclosing\tIngress\t@ktlambda:other\tAccepted\treview\t1' $'not-a-callback\tIngress\t@lambda:heard\tAccepted\treview\t3' $'disconnected\tIngress\theard\tHiddenGoal\tfinished\t4' $'mere-string\tIngress\tdead\tHiddenGoal\tfinished\t7' $'queued-not-called\tIngress\toffer\tHiddenGoal\tfinished\t4' $'too-deep\tIngress\theard\tAccepted\treview\t1' $'missing-entry\tIngress\toffline\tAccepted\treview\t2'; do
  printf '%s\n' "$row" >"$d/rules"; if run; then echo 'Invalid execution link accepted' >&2; exit 1; fi; grep -q 'Missing compiled production path' "$d/out"
 done
 : >"$d/rules"; if run; then exit 1; fi; grep -q 'No compiled paths' "$d/out"
-echo '9 bytecode auditor cases passed: positive and negative callback identity, real two-hop, overload isolation, inert text, unexecuted callback, hop budget, missing and empty requirements.'
+echo '11 bytecode auditor cases passed: positive and negative callback identity, real two-hop, overload isolation, inert text, unexecuted callback, hop budget, missing and empty requirements.'

@@ -82,6 +82,31 @@ final class UniversalPrepared {
         if(seen)for(int j=0;j<3;j++){center[j]=(lo[j]+hi[j])*.5f;float d=(hi[j]-lo[j])*.5f;sum+=d*d;}
         radius=Math.max(.001f,(float)Math.sqrt(sum));
     }
+    /** Frame the selected native hierarchy, not just the anchor's own mesh. A
+     * fully transparent joint may own visible geometry at a substantial offset.
+     * Explicit visibility, in contrast, hides the entire branch. Use current
+     * evaluated transforms and per-mesh dimensions (Arrow does not inherit mesh
+     * scale into child translations). Called on explicit focus, not every frame. */
+    boolean frameComponent(UniversalOrbit camera,String id,boolean smooth) {
+        Node target=byId.get(id);
+        if(target==null || !target.branchVisible)return false;
+        boolean[] member=new boolean[nodes.length];boolean seen=false;
+        double[] lo={Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY};
+        double[] hi={Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY};
+        for(int i=0;i<nodes.length;i++){
+            Node n=nodes[i];member[i]=n==target || (n.parentIndex>=0 && member[n.parentIndex]);
+            if(!member[i] || !n.shown)continue;
+            seen=true;
+            for(int j=0;j<3;j++){
+                double e=(Math.abs(n.world[j])*n.s[0]+Math.abs(n.world[4+j])*n.s[1]+Math.abs(n.world[8+j])*n.s[2])*.5;
+                double c=n.world[12+j];lo[j]=Math.min(lo[j],c-e);hi[j]=Math.max(hi[j],c+e);
+            }
+        }
+        if(!seen)return false;
+        double r=Math.hypot(Math.hypot(hi[0]-lo[0],hi[1]-lo[1]),hi[2]-lo[2])*.65;
+        camera.frame((lo[0]+hi[0])*.5,(lo[1]+hi[1])*.5,(lo[2]+hi[2])*.5,Math.max(radius*.045,r),smooth);
+        return true;
+    }
     private double evaluated=Double.NaN;
     void evaluate(double time){
         // Camera-only changes and paused motion never require recomputing hierarchy.

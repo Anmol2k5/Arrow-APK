@@ -18,6 +18,10 @@ public final class ReminderSchedulePolicyTest {
   check(ReminderSchedulePolicy.next(gap,time("2027-03-14T03:30",ny),ny,"daily")==time("2027-03-15T02:30",ny),"anchor does not drift after gap");
   check(ReminderSchedulePolicy.validTimerSeconds(1)&&ReminderSchedulePolicy.validTimerSeconds(7200)&&!ReminderSchedulePolicy.validTimerSeconds(0)&&!ReminderSchedulePolicy.validTimerSeconds(7201),"timer bounds");
   check(ReminderSchedulePolicy.timerRemaining(8000,3000,4,4)==5000&&ReminderSchedulePolicy.timerRemaining(8000,9000,4,4)==0&&ReminderSchedulePolicy.timerRemaining(8000,3000,4,5)==-1,"monotonic elapsed / reboot");
-  System.out.println("PASS 12 reminder/timer scheduling policy checks (JVM, not Android delivery)");
+  long lateFold=Instant.parse("2027-11-07T06:45:00Z").toEpochMilli();
+  check(ReminderSchedulePolicy.next(lateFold,lateFold-3600000,ny,"weekly")==lateFold,"second occurrence retained if not yet due");
+  check(ReminderSchedulePolicy.next(lateFold,lateFold,ny,"weekly")==Instant.parse("2027-11-14T06:45:00Z").toEpochMilli(),"no replay of another offset after selected overlap occurrence");
+  check(ReminderSchedulePolicy.next(lateFold,lateFold,ny,"daily")==Instant.parse("2027-11-08T06:45:00Z").toEpochMilli(),"continue using the reviewed original zone and wall time");
+  System.out.println("PASS reminder/timer scheduling policy, including explicit second fold and next daily/weekly occurrence (JVM, not Android delivery)");
  }
 }

@@ -26,6 +26,45 @@ public final class RealtimeVoiceActivity extends Activity {
  private WebView rtc; private LinearLayout layout; private TextView state,caption; private EditText key; private Spinner language;
  private Button start,stop,mute,interrupt,permission,captions;private AudioFocusRequest focus;
  private boolean grantedToPage,resumed,sessionLive,muted,showCaptions;private String oneUse;
+ private AudioManager routeManager; private AudioDeviceCallback routeCallback;
+ private final WakeHandoff.HeadsetPorts routePorts=new WakeHandoff.HeadsetPorts();
+ // Only ephemeral port IDs, never device addresses or names. A changed route closes
+ // the explicitly authorized stream instead of silently switching microphone/speaker.
+ private java.util.Set<Integer> headsetSnapshot(){
+  if(routeManager==null)return null;
+  try{
+   java.util.Set<Integer> ids=new java.util.HashSet<>();
+   for(AudioDeviceInfo port:routeManager.getDevices(AudioManager.GET_DEVICES_ALL)){
+    switch(port.getType()){
+     case AudioDeviceInfo.TYPE_WIRED_HEADSET: case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+     case AudioDeviceInfo.TYPE_USB_HEADSET: case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+     case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP: case AudioDeviceInfo.TYPE_BLE_HEADSET:
+     case AudioDeviceInfo.TYPE_HEARING_AID: ids.add(port.getId());break;
+     default:break;
+    }
+   }
+   return ids;
+  }catch(RuntimeException unavailable){return null;}
+ }
+ private boolean startRouteWatch(AudioManager manager,long id){
+  routeManager=manager;routePorts.clear();
+  if(routePorts.sample(headsetSnapshot()))return false;
+  routeCallback=new AudioDeviceCallback(){
+   private void changed(){
+    if(routeCallback==this&&ticket==id&&routePorts.sample(headsetSnapshot()))
+     end("Audio route changed. Live voice stopped; choose Start to reconnect.");
+   }
+   @Override public void onAudioDevicesAdded(AudioDeviceInfo[] ignored){changed();}
+   @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] ignored){changed();}
+  };
+  try{manager.registerAudioDeviceCallback(routeCallback,main);return true;}
+  catch(RuntimeException unavailable){routeCallback=null;return false;}
+ }
+ private void stopRouteWatch(){
+  AudioDeviceCallback old=routeCallback;routeCallback=null;
+  if(old!=null&&routeManager!=null)try{routeManager.unregisterAudioDeviceCallback(old);}catch(RuntimeException ignored){}
+  routeManager=null;routePorts.clear();
+ }
  private int pad(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
  private TextView label(String text,int size){
   TextView v=new TextView(this);v.setText(text);v.setTextSize(size);v.setTextColor(Color.rgb(240,242,250));v.setPadding(0,pad(7),0,pad(7));layout.addView(v);return v;
@@ -89,6 +128,7 @@ public final class RealtimeVoiceActivity extends Activity {
       new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
     .setOnAudioFocusChangeListener(change->{if(change<0 && ticket==id)end("Voice stopped because the phone’s audio focus changed.");},main).build();
    if(audio==null||audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){end("Audio is busy. Try again when no other call is active.");return;}
+   if(!startRouteWatch(audio,id)){end("Audio route unavailable. Live voice stayed off.");return;}
    WebView view=new WebView(this);rtc=view;view.setSaveEnabled(false);view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
    view.setContentDescription("OpenAI live audio connection");layout.addView(view,new LinearLayout.LayoutParams(-1,pad(30)));
    WebSettings s=view.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(false);
@@ -126,6 +166,7 @@ public final class RealtimeVoiceActivity extends Activity {
  private void poll(long id,WebView view){
   if(id!=ticket||view!=rtc)return;
   if(!inFront()||!hasMic()){end("Voice stopped when Arrow lost focus or microphone access.");return;}
+  if(routeCallback==null||routePorts.sample(headsetSnapshot())){end("Audio route changed. Live voice stopped; choose Start to reconnect.");return;}
   view.evaluateJavascript("window.arrowRtc.snapshot()",value->{
    if(id!=ticket||view!=rtc)return;
    try{
@@ -151,7 +192,7 @@ public final class RealtimeVoiceActivity extends Activity {
  }
  private void end(String reason){
   ++ticket;showCaptions=false;oneUse=null;sessionLive=false;grantedToPage=false;muted=false;
-  main.removeCallbacksAndMessages(null);
+  main.removeCallbacksAndMessages(null);stopRouteWatch();
   HttpsURLConnection c;synchronized(lock){c=signal;signal=null;}
   if(c!=null){Thread cleanup=new Thread(c::disconnect,"arrow-stop-signaling");cleanup.setDaemon(true);cleanup.start();}
   WebView v=rtc;rtc=null;

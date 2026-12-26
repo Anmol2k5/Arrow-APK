@@ -1,24 +1,56 @@
 import type {OrganizerEntry} from './organizerCore.ts';
 export const repeats=['once','daily','weekly'] as const;
 export type ReminderRepeat=typeof repeats[number];
-export type ReminderAlert={id:string;token:string;at:number;zone:string;repeat:ReminderRepeat;handlePresent:boolean};
+export type ReminderAlert={id:string;token:string;at:number;anchorAt?:number;zone:string;repeat:ReminderRepeat;handlePresent:boolean};
 export type ReminderAlertDraft={at:number;zone:string;repeat:ReminderRepeat};
-/** Resolve the displayed local date/time, rejecting normalization and past/date-range errors. */
+const minute=60_000;
+type Wall={day:string;time:string;offset:number};
+function formatter(zone:string){
+ if(!zone||zone.length>80)throw Error('Reminder timezone unavailable.');
+ return new Intl.DateTimeFormat('en-GB-u-ca-gregory-nu-latn',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+}
+function wall(f:Intl.DateTimeFormat,at:number):Wall{
+ const p=Object.fromEntries(f.formatToParts(new Date(at)).map(part=>[part.type,part.value]));
+ const h=p.hour==='24'?'00':p.hour;
+ if(!/^\d{4}$/.test(p.year)||![p.month,p.day,h,p.minute].every(v=>/^\d{2}$/.test(v)))throw Error('Could not resolve the reminder timezone.');
+ return {day:p.year+'-'+p.month+'-'+p.day,time:h+':'+p.minute,offset:
+   Math.round((Date.UTC(+p.year,+p.month-1,+p.day,+h,+p.minute)-Math.floor(at/minute)*minute)/minute)};
+}
+export function reminderEditFields(alert:ReminderAlert){
+ const f=formatter(alert.zone);
+ return {day:wall(f,alert.at).day,time:wall(f,alert.anchorAt??alert.at).time,zone:alert.zone,repeat:alert.repeat};
+}
+/** Civil time is interpreted in the timezone being reviewed, not the traveler's
+ * current OS zone. Round-trip each plausible offset; a gap has zero answers and
+ * a fold has two. Require an explicit selection rather than silently guessing. */
+export function reminderTimeChoices(day:string,time:string,repeat:ReminderRepeat,zone:string,now=Date.now()):ReminderAlertDraft[]{
+ if(!/^20\d\d-\d{2}-\d{2}$/.test(day)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||!repeats.includes(repeat)||!Number.isFinite(now))throw Error('Enter a valid date and 24-hour time.');
+ const [y,m,d]=day.split('-').map(Number),[h,min]=time.split(':').map(Number),nominal=Date.UTC(y,m-1,d,h,min);
+ if(new Date(nominal).toISOString().slice(0,10)!==day)throw Error('That calendar date does not exist.');
+ const f=formatter(zone);
+ // Modern IANA zones relevant to this one-year scheduler have at most one
+ // offset transition within 24 h. Include both sides, including half-hour folds.
+ const offsets=new Set([-48,-24,0,24,48].map(hours=>wall(f,nominal+hours*3600000).offset));
+ const candidates=[...offsets].map(offset=>nominal-offset*minute).filter(at=>{const w=wall(f,at);return w.day===day&&w.time===time;}).sort((a,b)=>a-b);
+ if(!candidates.length)throw Error('That local time does not exist in '+zone+' (clock change).');
+ const options=candidates.filter(at=>at>now&&at-now<=366*24*60*60*1000);
+ if(!options.length)throw Error('Choose a future date and time within one year.');
+ return options.map(at=>({at,zone,repeat}));
+}
 export function resolveReminderTime(day:string,time:string,repeat:ReminderRepeat,now=Date.now()):ReminderAlertDraft{
- if(!/^20\d\d-\d{2}-\d{2}$/.test(day)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||!repeats.includes(repeat))throw Error('Enter a valid date and 24-hour time.');
- const [y,m,d]=day.split('-').map(Number),[h,min]=time.split(':').map(Number),date=new Date(y,m-1,d,h,min,0,0);
- const at=date.getTime();if(!Number.isFinite(at)||date.getFullYear()!==y||date.getMonth()!==m-1||date.getDate()!==d||date.getHours()!==h||date.getMinutes()!==min)throw Error('That local time does not exist (date or daylight saving change).');
- if(at<=now||at-now>366*24*60*60*1000)throw Error('Choose a future time within one year.');
- const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
- if(!zone||zone.length>80)throw Error('Phone timezone unavailable.');
- return {at,zone,repeat};
+ const options=reminderTimeChoices(day,time,repeat,Intl.DateTimeFormat().resolvedOptions().timeZone,now);
+ if(options.length!==1)throw Error('That local time occurs twice. Choose the intended UTC offset.');
+ return options[0];
 }
 export function formatReminderAlert(alert:ReminderAlertDraft){
- return new Intl.DateTimeFormat(undefined,{timeZone:alert.zone,dateStyle:'medium',timeStyle:'short'}).format(new Date(alert.at))+' · '+alert.zone+' · '+alert.repeat;
+ const offset=wall(formatter(alert.zone),alert.at).offset,mag=Math.abs(offset);
+ const label='UTC'+(offset<0?'−':'+')+String(Math.floor(mag/60)).padStart(2,'0')+':'+String(mag%60).padStart(2,'0');
+ return new Intl.DateTimeFormat(undefined,{timeZone:alert.zone,dateStyle:'medium',timeStyle:'short'}).format(new Date(alert.at))+' · '+alert.zone+' ('+label+') · '+alert.repeat;
 }
 export function validReminderAlert(v:unknown,id:number):v is ReminderAlert{
  if(!v||typeof v!=='object')return false;const x=v as ReminderAlert;
- return x.id===String(id)&&typeof x.token==='string'&&/^[0-9a-f-]{36}$/.test(x.token)&&Number.isSafeInteger(x.at)&&x.at>0&&typeof x.zone==='string'&&x.zone.length>0&&x.zone.length<=80&&repeats.includes(x.repeat)&&typeof x.handlePresent==='boolean';
+ try{formatter(x.zone);}catch{return false;}
+ return x.id===String(id)&&typeof x.token==='string'&&/^[0-9a-f-]{36}$/.test(x.token)&&Number.isSafeInteger(x.at)&&x.at>0&&(x.anchorAt===undefined||Number.isSafeInteger(x.anchorAt)&&x.anchorAt>0&&x.anchorAt<=x.at)&&typeof x.zone==='string'&&x.zone.length>0&&x.zone.length<=80&&repeats.includes(x.repeat)&&typeof x.handlePresent==='boolean';
 }
 export function matchesAlertRow(current:OrganizerEntry|undefined,expected:OrganizerEntry):boolean{
  return !!current&&current.id===expected.id&&current.kind==='reminder'&&current.due===expected.due&&current.title===expected.title&&current.doneOn===null&&expected.doneOn===null;

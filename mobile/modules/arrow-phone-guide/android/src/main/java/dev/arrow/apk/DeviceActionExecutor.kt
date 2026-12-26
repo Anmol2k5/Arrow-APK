@@ -20,7 +20,7 @@ internal object DeviceActionExecutor {
         DeviceActionType.PAUSE_MEDIA)
 
     /** A native target can reject before dispatch, or offer exactly one reviewed Android call. */
-    internal data class NativeOperation(val refusal: DeviceStatus? = null, val send: (() -> Boolean)? = null)
+    internal data class NativeOperation(val refusal: DeviceStatus? = null, val obscured:Boolean=false, val send: (() -> Boolean)? = null)
     internal fun checked(request: DeviceActionRequest, before: DeviceObservation, now: () -> Long,
                          stillValid: () -> Boolean, ownedSearch:Boolean=false,
                          resolve: (DeviceElement, (NativeOperation) -> Boolean) -> Boolean): DeviceActionResult {
@@ -80,6 +80,7 @@ internal object DeviceActionExecutor {
                     !stillValid() -> result(DeviceStatus.CANCELLED, "Review cancelled before dispatch.")
                     timedOut() -> result(DeviceStatus.TIMEOUT, "Action deadline expired before dispatch.")
                     stale() -> result(DeviceStatus.STALE_OBSERVATION, "Screen review expired before dispatch.")
+                    op.obscured -> result(DeviceStatus.BLOCKED, "Another window overlaps the reviewed control. No input was sent. Use the app manually, or uncover the control and review it again.")
                     op.refusal != null || op.send == null -> result(op.refusal ?: DeviceStatus.BLOCKED, "Target no longer supports that reviewed action.")
                     else -> {
                         // Never retry a negative/exceptional native acknowledgement: it is not evidence of no effect.
@@ -170,7 +171,8 @@ internal object DeviceActionExecutor {
         val frozen = request.copy(arguments = request.arguments.toMap())
         return checked(frozen, before, SystemClock::elapsedRealtime, stillValid,ownedSearch) { element, complete ->
             val nativeType = if (type == DeviceActionType.PLAY_MEDIA || type == DeviceActionType.PAUSE_MEDIA) DeviceActionType.TAP else type
-            DeviceScreenObservation.withFreshTarget(service, frozen.targetPackage, before, element.id, nativeType, stillValid) { n ->
+            DeviceScreenObservation.withFreshTarget(service, frozen.targetPackage, before, element.id, nativeType, stillValid,
+                onObscured={complete(NativeOperation(refusal=DeviceStatus.BLOCKED,obscured=true));Unit}) { n ->
                 complete(operation(n, frozen, before.windowId))
             }
         }

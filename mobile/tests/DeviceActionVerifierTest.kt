@@ -5,6 +5,22 @@ import dev.arrow.apk.DeviceStatus as S
 
 /** Pure deterministic postcondition regressions. These are not emulator or external-app claims. */
 fun main() {
+    // The event is solely a bounded scheduling hint. It cannot satisfy poll.sample,
+    // generate a receipt, stage an action, or accelerate more than one observation.
+    fun arm()=DeviceActionVerifier.FirstSampleHint("fixture.unseen",7,1000L)
+    val first=arm()
+    check(first.earlierDelay("other.app",7,1010,1020)==null)
+    check(first.earlierDelay("fixture.unseen",6,1010,1020)==null)
+    check(first.earlierDelay("fixture.unseen",7,999,1020)==null)
+    check(first.earlierDelay("fixture.unseen",7,1021,1020)==null)
+    check(first.earlierDelay("fixture.unseen",7,1010,1020)==76L)
+    check(first.earlierDelay("fixture.unseen",7,1010,1021)==null)
+    check(arm().earlierDelay("fixture.unseen",7,1001,1275)==null)
+    check(arm().earlierDelay("fixture.unseen",7,1260,1275)==48L)
+    check(arm().earlierDelay("fixture.unseen",7,1280,1360)==null)
+    val cancelledHint=arm();cancelledHint.stop()
+    check(cancelledHint.earlierDelay("fixture.unseen",7,1001,1002)==null)
+
     val pkg = "dev.arrow.catalog"
     val frame = DeviceBounds(0,0,300,500)
     val box = DeviceBounds(0,0,100,40)
@@ -112,6 +128,19 @@ fun main() {
     expect(verify(q=base.copy(expected=DeviceExpected(elementGone="Search")),n=obs("n",190,"B")),S.EXECUTED_UNVERIFIED)
     expect(verify(q=base.copy(expected=DeviceExpected(selectedElement="Search")),b=toggleOld),S.VERIFIED)
     expect(verify(q=base.copy(expected=DeviceExpected(selectedElement="Missing")),b=toggleOld),S.EXECUTED_UNVERIFIED)
+    val structural=button.copy(checked=null,publicTabMember=true)
+    val structuralOld=obs("b",90,"tab",structural)
+    val expectTab=base.copy(expected=DeviceExpected(selectedElement="Search"))
+    expect(verify(q=expectTab,b=structuralOld,n=obs("n",190,"selected tab",structural.copy(selected=true))),S.VERIFIED)
+    expect(verify(q=expectTab,b=structuralOld,n=obs("n",190,"loose selected control",structural.copy(publicTabMember=false,selected=true))),S.EXECUTED_UNVERIFIED)
+    val sibling=structural.copy(id="1",label="Library",bounds=box.copy(top=100,bottom=140),selected=true)
+    val sharedIdOld=obs("b",90,"native tabs",structural,sibling)
+    val sharedIdNew=obs("n",190,"selected native tab",structural.copy(selected=true),sibling.copy(selected=false))
+    expect(verify(q=expectTab,b=sharedIdOld,n=sharedIdNew),S.VERIFIED)
+    expect(verify(q=expectTab,b=sharedIdOld,n=obs("n",190,"ambiguous tabs",structural.copy(selected=true),sibling.copy(label="Search",selected=false))),S.EXECUTED_UNVERIFIED)
+    expect(verify(q=expectTab,b=sharedIdOld,n=obs("n",190,"wrong role",structural.copy(selected=true,publicTabMember=false),sibling.copy(selected=false))),S.EXECUTED_UNVERIFIED)
+
+
     expect(verify(q=base.copy(type=A.WAIT_ELEMENT,expected=DeviceExpected(elementLabel="Search")),ok=false),S.VERIFIED,false)
     expect(verify(q=base.copy(type=A.WAIT_ELEMENT,expected=DeviceExpected()),ok=false),S.NO_CHANGE,false)
     expect(verify(q=base.copy(type=A.WAIT_SCREEN,expected=DeviceExpected(screenChanged=true)),ok=false),S.VERIFIED,false)
@@ -173,6 +202,20 @@ fun main() {
         obs("b",90,"A",field.copy(resourceId=""),keyboard=true),obs("b",90,"A",field.copy(sensitive=true),keyboard=true)))
         check(!DeviceActionVerifier.recoverableKeyboard(page))
     expect(verify(ime,shown,fNew),S.VERIFIED)
+    val withDims=shown.copy(widthPx=300,heightPx=700,bounds=DeviceBounds(0,0,300,430))
+    val expanded=fNew.copy(widthPx=300,heightPx=700,bounds=DeviceBounds(0,0,300,700))
+    expect(verify(ime,withDims,expanded),S.VERIFIED)
+    expect(verify(ime,withDims,expanded.copy(widthPx=600)),S.EXECUTED_UNVERIFIED)
+    expect(verify(ime,withDims,expanded.copy(bounds=DeviceBounds(10,0,300,700))),S.EXECUTED_UNVERIFIED)
+    expect(verify(ime,shown,obs("n",190,"B",field.copy(bounds=box.copy(top=10)))),S.EXECUTED_UNVERIFIED)
+    var gateTime=1L;val keyboardGate=DeviceActionPolicy{gateTime}
+    check(keyboardGate.startFromNativeUser(ime.sessionId,pkg));gateTime=95L
+    check(keyboardGate.stage(ime,shown).status==S.CONFIRMATION_REQUIRED)
+    check(keyboardGate.stage(ime.copy(expected=null),shown).ticket==null)
+    check(keyboardGate.stage(ime,shown.copy(keyboardVisible=false)).ticket==null)
+    check(keyboardGate.stage(ime,obs("b",90,"A",button,keyboard=true)).ticket==null)
+    check(keyboardGate.stage(ime,obs("b",90,"A",field.copy(focused=false),keyboard=true)).ticket==null)
+    check(keyboardGate.stage(ime,obs("b",90,"A",field.copy(bounds=box.copy(top=-1)),keyboard=true)).ticket==null)
     expect(verify(ime,shown,fNew.copy(rotation=1)),S.EXECUTED_UNVERIFIED)
     expect(verify(ime,shown,obs("n",190,"B",button)),S.EXECUTED_UNVERIFIED)
     expect(verify(ime,shown,obs("n",190,"B",field.copy(resourceId="different"))),S.EXECUTED_UNVERIFIED)
@@ -183,6 +226,22 @@ fun main() {
     fun poll()=DeviceActionVerifier.Poll(base,toggleOld,true,100,{false})
     val stable=poll();check(stable.sample(after,200)==null);check(stable.sample(obs("s1",250,"B",button.copy(checked=true)),251)==null)
     val won=stable.sample(obs("s2",489,"B",button.copy(checked=true)),490)!!;expect(won,S.VERIFIED);check(stable.sample(null,999)==won)
+    // Switching away from and back to a visually identical app window does not
+    // resurrect a pending review or its prior verified result.
+    fun window()=DeviceActionVerifier.ReviewWindow("dev.arrow.fixture",7,100)
+    val same=window();check(same.stateEvent("com.android.inputmethod",99,110,115) && same.foreground(7))
+    check(same.stateEvent("dev.arrow.fixture",8,95,115) && same.stateEvent("dev.arrow.fixture",7,111,115))
+    check(!same.stateEvent("dev.arrow.fixture",8,112,115) && !same.foreground(7))
+    val switched=window();check(switched.foreground(7) && !switched.foreground(8) && !switched.foreground(7))
+    val unavailable=window();check(!unavailable.foreground(null) && !unavailable.foreground(7))
+    check(DeviceActionVerifier.ReviewWindow.forAction(base.copy(type=A.BACK,targetElementId=null),toggleOld,100)==null)
+    var expired=false;val late=DeviceActionVerifier.Poll(base,toggleOld,true,100,{expired})
+    check(late.sample(after,200)==null)
+    val original=checkNotNull(late.sample(obs("late1",500,"B",button.copy(checked=true)),501))
+    expect(original,S.VERIFIED);expired=true
+    val revoked=checkNotNull(late.sample(null,502));expect(revoked,S.CANCELLED)
+    check(revoked.executed && !revoked.verified && revoked.evidence.isEmpty() && original.verified)
+    expired=false;expect(checkNotNull(late.sample(null,503)),S.CANCELLED)
     val recheck=poll();check(recheck.sample(after,200)==null);check(recheck.sample(null,250)==null);check(recheck.sample(obs("s2",620,"B",button.copy(checked=true)),630)==null)
     val repeats=poll();check(repeats.sample(after,200)==null);expect(repeats.sample(after,210)!!,S.STALE_OBSERVATION)
     val outOfOrder=poll();check(outOfOrder.sample(null,210)==null);expect(outOfOrder.sample(null,200)!!,S.STALE_OBSERVATION)

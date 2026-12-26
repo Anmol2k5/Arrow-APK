@@ -3,7 +3,7 @@ package dev.arrow.apk
 /** Transient public-destination itinerary. Does not possess device actions or carry screen text.
  * A leg is issued only once, and only independent proof in its original scope advances it. */
 internal class NavigationJourney private constructor(private val destinations:List<String>,private val scope:Scope,
-    val deadline:Long,val source:Source?) {
+    val deadline:Long,val source:Source?,val structuralScope:VoiceChoiceCohort.Binding?) {
     data class Scope(val session:String,val pkg:String,val window:Int,val epoch:Long)
     data class Source(val name:String,val shape:String,val stamp:String)
     enum class Status { READY, RUNNING, COMPLETE, STOPPED }
@@ -75,6 +75,20 @@ internal class NavigationJourney private constructor(private val destinations:Li
             }
             return DevicePublicNavigation.goal(pair.second)?.takeUnless { it=="Search" }?.let {Correction(index,it)}
         }
+        /** Unresolved explicit user-named tab sequence. It yields *words*, never
+         * executable labels. A single fresh native group must resolve every word. */
+        fun observedTabOrder(phrase:String):List<String>? {
+            val input=words(phrase) ?: return null
+            val parts=input.split(Regex("""(?:,? (?:and then|then|phir|fir|फिर|और फिर) )"""))
+            if(parts.size !in 2..4)return null
+            var novel=false
+            val refs=parts.map{p->
+                val tab=DeviceBrain.observedTabWords(p)
+                if(tab!=null){novel=true;tab}
+                else DeviceBrain.spoken(p)?.lowercase(java.util.Locale.ROOT) ?: return null
+            }
+            return refs.takeIf{novel && "search" !in it && it.distinct().size==it.size}
+        }
         fun spoken(phrase:String):List<String>? {
             val parts=words(phrase)?.split(Regex("""(?:,? (?:and then|then|phir|fir|फिर|और फिर) )""")) ?: return null
             if(parts.size !in 2..4)return null
@@ -96,14 +110,17 @@ internal class NavigationJourney private constructor(private val destinations:Li
                 .takeIf(VerifiedRoute::validName)
             return canonical(name) ?: name.takeIf { it.startsWith("my ") }?.removePrefix("my ")?.let(::canonical)
         }
-        fun permitted(goals:List<String>)=goals.size in 2..6 && goals.all { it in DeviceBrain.goals } &&
+        fun permitted(goals:List<String>,structural:VoiceChoiceCohort.Binding?=null)=goals.size in 2..6 &&
+            goals.all { it in DeviceBrain.goals || structural?.structuralName(it)==true } &&
             goals.zipWithNext().none { it.first==it.second } && goals.none {it=="Search"}
-        fun start(goals:List<String>,scope:Scope,now:Long,source:Source?=null):NavigationJourney? {
-            if(!permitted(goals) || scope.session.isBlank() || !AgentScreenPolicy.allowedPackage(scope.pkg) ||
+        fun start(goals:List<String>,scope:Scope,now:Long,source:Source?=null,
+            structural:VoiceChoiceCohort.Binding?=null):NavigationJourney? {
+            if(structural!=null && (source!=null || !structural.sameWindow(scope.session,scope.pkg,scope.window)))return null
+            if(!permitted(goals,structural) || scope.session.isBlank() || !AgentScreenPolicy.allowedPackage(scope.pkg) ||
                 scope.window<0 || scope.epoch<0 || now<0 || now>Long.MAX_VALUE-90_000L)return null
             if(source!=null && (!VerifiedRoute.validName(source.name) || source.stamp.isBlank() ||
                 VerifiedRoute.tabOrder(source.shape)!=goals))return null
-            return NavigationJourney(goals.toList(),scope,now+90_000L,source)
+            return NavigationJourney(goals.toList(),scope,now+90_000L,source,structural)
         }
     }
 }

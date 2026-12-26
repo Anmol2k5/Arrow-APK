@@ -210,5 +210,14 @@ const all=x=>typeof x==='string'?x:(x.children||[]).map(all).join('');
  await R.act(async()=>{board().props.onResponderGrant(touch(182,150));board().props.onResponderMove(touch(238,110));board().props.onResponderMove(touch(200,60));board().props.onResponderRelease(touch(216,25));});
  const ink=surf().props.scenePacket;await tap('Revolve selected profile');assert.equal(packet().nodes[0].shape,'lathe');assert.equal(packet().nodes[0].profile.length,4);
  await command('what is its volume');assert.match(spoken.at(-1).text,/turned profile/);await tap('Close 3D');assert.equal(surf().props.scenePacket,ink);
- await R.act(async()=>ui.unmount());console.log('PASS real VoiceCanvas → airliner >18 nodes → native pick → material edit → ambiguous engine rejection → inside left engine → slow down → synchronized highlights → Stop rejecting late speech → explicit save → offline composed pump → reopen editable scene. Native services are simulated; no speech recognition or GPU claims here.');
+ await R.act(async()=>ui.unmount());
+ // Only opening the review below cannot read/mutate past projects or mount the surface.
+ const {BuddySkillWorkspace}=require(root+'/mobile/src/BuddySkillWorkspace.tsx');
+ let claimed=0;const written=writes.length;
+ await R.act(async()=>{ui=R.create(React.createElement(BuddySkillWorkspace,{draft:{skill:'skill.match',topic:'airplane'},active:true,close:()=>{},onDocument:()=>claimed++}));});
+ await tap('Editable 3D workspace');await tap('Open this tool for review');assert.equal(claimed,0);assert.equal(ui.root.findAllByType('NativeSurfaceFixture').length,0);
+ await tap('Open editable 3D workspace');assert.equal(claimed,1);assert.equal(packet().title,'Passenger aeroplane');assert(packet().nodes.length>18);
+ await command('paint whole model blue');assert(packet().nodes.every(n=>n.color==='#5B9BFF'),'requested edit changes each serialized material');
+ assert.equal(writes.length,written);await R.act(async()=>ui.unmount());console.log('PASS reviewed first-party skill to editable 3D scene packet. No GPU or provider claim.');
+ console.log('PASS real VoiceCanvas → airliner >18 nodes → native pick → material edit → ambiguous engine rejection → inside left engine → slow down → synchronized highlights → Stop rejecting late speech → explicit save → offline composed pump → reopen editable scene. Native services are simulated; no speech recognition or GPU claims here.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

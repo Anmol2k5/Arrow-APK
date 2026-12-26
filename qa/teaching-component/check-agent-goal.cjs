@@ -94,13 +94,13 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    // Render the real learned-workflow UI, with a native storage boundary fixture supplying a
    // verified shape. It is intentionally not evidence of recording a third-party Android screen.
    const prevPick=guide.pickLaunchApp;const operations=[];
-   let learned={enabled:true,publicTabs:false,routes:[],names:{}};
+   let learned={enabled:true,publicTabs:false,routes:[],names:{},revision:"a".repeat(64)};
    guide.learnedRoutes=async()=>({...learned,routes:[...learned.routes],names:{...learned.names}});
    guide.changeLearnedRoutes=async(_pkg,op)=>{
      operations.push(op);
-     if(op==='enableTabs'){learned.publicTabs=true;learned.routes=['LVQ'];}
-     else if(op==='name:LVQ:Quick Study')learned.names.LVQ='Quick Study';
-     else if(op==='forgetTabs')learned={enabled:true,publicTabs:false,routes:[],names:{}};
+     if(op==='enableTabs'){learned.publicTabs=true;learned.routes=['LVQ'];learned.revision='b'.repeat(64);}
+     else if(op==='review:'+'b'.repeat(64)+':name:LVQ:Quick Study'){learned.names.LVQ='Quick Study';learned.revision='c'.repeat(64);}
+     else if(op==='forgetTabs')learned={enabled:true,publicTabs:false,routes:[],names:{},revision:'d'.repeat(64)};
      else return false;return true;
    };
    guide.pickLaunchApp=async()=>({...chosen,packageName:'com.google.android.youtube',label:'YouTube'});
@@ -112,7 +112,7 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    await fill('Shortcut nickname','quick study');await press('Save nickname');
    assert.match(text(ui.root),/Quick Study: Open Library → Open Videos → Search/);
    await fill('Fresh shortcut search words','planets');await press('Draft shortcut 1');
-   assert.deepEqual(operations,['enableTabs','name:LVQ:Quick Study']); // no input, launch or automatic execution
+   assert.deepEqual(operations,['enableTabs','review:'+'b'.repeat(64)+':name:LVQ:Quick Study']); // no input, launch or automatic execution
    assert.equal(launches.length,3);assert.equal(requests.length,1);
    assert.ok(!ui.root.findAllByType('Button').some(x=>text(x)==='Auto search and scroll'));
    await press('Review agent plan');assert.match(text(ui.root),/Assist: each action needs a separate approval/);

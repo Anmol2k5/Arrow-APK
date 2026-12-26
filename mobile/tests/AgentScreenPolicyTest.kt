@@ -2,6 +2,9 @@ package dev.arrow.apk
 import dev.arrow.apk.AgentScreenPolicy as P
 
 fun main(){
+    v4StructuralGuide()
+    v4UnknownFormAdmission()
+    v4LegacyCaptionTargets()
     v3ScreenRoleAndTransitionFixtures()
     v3ReadBeforeClassifyingFixtures()
     v3SemanticNeighbourFixtures()
@@ -695,4 +698,144 @@ private fun v3StandaloneGuidePublication(){
     val stopped=AgentGuidePublication(pkg,2,context,1000);stopped.stop()
     check(sample(stopped,page(1300)).state==AgentGuidePublication.State.CLOSED)
     println("V3 standalone Guide publication: two fresh observations, movement/rotation/scope/expiry/Stop fences passed")
+}
+
+/** Unfamiliar app; different locales, wrappers, mirrored layout, no app IDs. */
+private fun v4StructuralGuide(){
+    val box=P.Box(0,0,400,800)
+    val root=P.Node("r","android.widget.FrameLayout","",box)
+    val pane=P.Node("r/0","android.widget.LinearLayout","",P.Box(0,0,400,190))
+    val h=P.Node("r/0/0","android.widget.TextView","",P.Box(30,25,145,65),
+        labels=listOf("Aurora"),heading=true)
+    val b=P.Node("r/0/1","android.widget.ImageButton","",P.Box(154,20,194,66),tap=true)
+    val e=P.Node("r/0/2","android.widget.EditText","",P.Box(20,71,295,115),listOf("Search"),edit=true)
+    fun page(vararg items:P.Node,env:P.WindowContext=P.WindowContext(),pkg:String="org.fixture.unfamiliar")=
+        P.Page(pkg,7,box,listOf(root,pane)+items,100L,env)
+    fun answer(p:P.Page,q:String)=AgentBuddyScreen.answer(p,checkNotNull(AgentBuddyScreen.parse(q)))
+    val beside="Where is the button beside the title?"
+    val below="Point to the search box below the heading Aurora"
+    val rel=P.HeadingRelation.BUTTON_BESIDE
+    val names=listOf("Aurora","Riverside","अंकुर")
+    for(name in names){
+        val head=h.copy(labels=listOf(name))
+        val p=page(head,b,e)
+        check(p.element(checkNotNull(p.atHeading(rel,name)))?.region==b.box)
+        check(answer(p,"show me the button next to the heading $name")?.box==b.box)
+        check(answer(p,"शीर्षक के पास वाला बटन कहाँ है?")?.box==b.box)
+        check(answer(p,"heading ke neeche search box kahan hai")?.box==e.box)
+        check(p.resolveLabel("tap","button beside the title")==null)
+    }
+    val p=page(h,b,e)
+    check(answer(p,below)?.box==e.box && answer(p,below)?.text?.contains("Aurora")!=true)
+    val rid=checkNotNull(p.atHeading(rel))
+    check(page(h,b,e).element(rid)==null)
+    // Semantic peers in an RTL/reordered tree remain resolvable, but IDs expire.
+    check(answer(page(b.copy(box=P.Box(5,20,42,67)),h.copy(box=P.Box(48,23,175,65))),beside)?.box?.left==5)
+    val wrapped=b.copy(path="r/0/1/0")
+    val wrap=P.Node("r/0/1","android.widget.FrameLayout","",b.box)
+    check(answer(page(h,e,wrap,wrapped),beside)?.box==b.box)
+    check(answer(page(h,e,wrapped),beside)?.box==null)
+    check(answer(page(h,b.copy(path="r/2/0"),root.copy(path="r/2",box=b.box)),beside)?.box==null)
+    val h2=h.copy(path="r/0/9",labels=listOf("Solar"),box=P.Box(20,135,120,175))
+    check(answer(page(h,b,e,h2),beside)?.box==null)
+    check(answer(page(h,b,e,h2),"locate the button beside the title Aurora")?.box==b.box)
+    check(answer(page(h,b,e,h2.copy(labels=h.labels)),"locate the button beside the title Aurora")?.box==null)
+    check(answer(page(h.copy(heading=false),b),beside)?.box==null)
+    check(answer(page(h,b.copy(tap=false)),beside)?.box==null)
+    check(answer(page(h,b.copy(box=P.Box(270,25,320,64))),beside)?.box==null)
+    check(answer(page(h,b.copy(box=P.Box(130,25,160,64))),beside)?.box==null)
+    check(answer(page(h,b,b.copy(path="r/0/7",box=P.Box(6,22,29,65))),beside)?.box==null)
+    check(answer(page(h,b,pane.copy(path="r/0/6",box=P.Box(146,26,152,60))),beside)?.box==null)
+    check(answer(page(h,b,b.copy(path="r/0/1/4")),beside)?.box==null)
+    check(answer(page(h,b,b.copy(path="r/3",unsafe=true)),beside)?.box==null)
+    check(answer(page(h,b.copy(clippedAtWindow=true)),beside)?.box==null)
+    check(answer(page(h,b,env=P.WindowContext(keyboard=box)),beside)==null)
+    check(answer(page(h,b,pkg="org.example.wallet"),beside)==null)
+    check(AgentBuddyScreen.parse("point to the button beside the heading send private details")==null)
+    val native=P.Node("r/0/3","android.widget.SearchView","",P.Box(0,0,360,70))
+    val editor=e.copy(path=native.path+"/0",box=P.Box(20,8,285,55))
+    val search=page(native,editor)
+    check(search.scene.role==P.ScreenRole.SEARCH && P.Basis.NATIVE_SEARCH_CONTAINER in search.scene.evidence)
+    check(search.compactSummary().endsWith("screen: search"))
+    check(answer(search,"Which screen am I on?")?.text?.contains("search")==true)
+    check(page(native,editor.copy(path="r/0/4")).scene.role!=P.ScreenRole.SEARCH)
+    check(page(native,editor.copy(path=native.path+"/0/3")).scene.role!=P.ScreenRole.SEARCH)
+    check(page(native,editor.copy(box=P.Box(20,75,285,115))).scene.role!=P.ScreenRole.SEARCH)
+    check(page(native.copy(role="vendor.app.SearchView"),editor).scene.role!=P.ScreenRole.SEARCH)
+    val list=P.Node("r/0/4","androidx.recyclerview.widget.RecyclerView","",P.Box(5,75,390,175),
+        labels=listOf("Results"),collection=P.CollectionAxis.VERTICAL)
+    val item=P.Node("r/0/4/0","android.widget.TextView","",P.Box(10,82,320,125),listOf("Aurora"),row=0,column=0)
+    check(page(native,editor,list,item).scene.role==P.ScreenRole.SEARCH_RESULTS)
+    val plain=list.copy(labels=emptyList())
+    check(page(native,editor,plain,item).scene.role==P.ScreenRole.LIST)
+    val neighbor=item.copy(path="r/0/4/1",box=P.Box(10,126,320,170),row=1,labels=listOf("Different"))
+    val searchable=page(native,editor,plain,item,neighbor)
+    check(searchable.scene.role==P.ScreenRole.SEARCHABLE_LIST &&
+        searchable.compactSummary().endsWith("screen: searchable list"))
+    check(answer(searchable,"which screen am I on?")?.text?.contains("can't tell whether")==true)
+    check(!searchable.compactSummary().contains("Aurora") && !searchable.compactSummary().contains("Different"))
+    val bare=editor.copy(path="r/0/3",id="unknown",box=native.box)
+    check(page(bare,plain,item,neighbor).scene.role==P.ScreenRole.SEARCHABLE_LIST)
+    check(page(bare,plain,item,neighbor.copy(row=0)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(page(bare,plain,item,neighbor.copy(box=item.box)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(page(bare,plain,item,neighbor.copy(foreignResource=true)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(page(bare,plain,item,neighbor.copy(row=5)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(page(native,editor,h.copy(path="r/5")).scene.role!=P.ScreenRole.SEARCH)
+    check(page(native,editor.copy(foreignResource=true)).scene.role!=P.ScreenRole.SEARCH)
+    println("V4 local structural heading relations/native search widget: multilingual, unowned IDs, mirrored, wrapped, ambiguous and stale cases passed")
+}
+
+private fun v4UnknownFormAdmission(){
+    // A late ordinary editable node (without credential bits or recognizable
+    // private ID) must withhold all earlier labels before they are projected.
+    data class Meta(val id:String="",val hint:String?=null,val edit:Boolean=false,val private:Boolean=false,
+                    val children:List<Meta> = emptyList())
+    val first=Meta("ordinary_title")
+    fun run(last:Meta):Triple<Boolean,Int,Int>{
+        var hints=0;var reads=0
+        val ok=AgentSafeTraversal.scanWithAdmission(Meta(children=listOf(first,last)),{true},{
+            if(it.private)AgentSafeTraversal.Gate.PRIVATE else AgentSafeTraversal.Gate.ALLOW
+        },{it.children.size},{n,i->n.children[i]}, {},{n->
+            !n.edit || run {hints++;AgentSafeTraversal.publicEditor(n.id,n.hint)}
+        },{_,_->reads++;true})
+        return Triple(ok,hints,reads)
+    }
+    check(run(Meta("editor","Your name",true))==Triple(false,1,0))
+    check(run(Meta("search","OTP",true))==Triple(false,1,0))
+    check(run(Meta("editor","Search",true,private=true))==Triple(false,0,0))
+    check(run(Meta("editor","Search",true))==Triple(true,1,3))
+    check(run(Meta("search_src_text",null,true))==Triple(true,1,3))
+    check(run(Meta("editor","Search "+"x".repeat(90),true))==Triple(false,1,0))
+    println("V4 metadata then editor-admission fence: zero projected labels on late undeclared/private inputs")
+}
+
+/** Exercises exactly the before/fresh Page target resolution and authorization consumed by
+ * AgentScreen.perform. No dispatch or device execution is inferred from this host test. */
+private fun v4LegacyCaptionTargets(){
+    val frame=P.Box(0,0,480,800);val bb=P.Box(12,12,220,110)
+    val parent=P.Node("r/0","android.widget.Button","",bb,tap=true)
+    val text=P.Node("r/0/0","android.widget.TextView","",P.Box(36,26,145,84),listOf("Browse exhibits"))
+    fun page(vararg n:P.Node)=P.Page("org.example.unseen",2,frame,n.toList(),100)
+    val ok=page(parent,text);val index=checkNotNull(ok.resolveLabel("tap","Browse exhibits"))
+    check(P.authorized(ok,page(parent,text),index,"tap",""))
+    val short=page(parent.copy(role="Button"),text.copy(role="TextView"))
+    val shortIndex=checkNotNull(short.resolveLabel("tap","Browse exhibits"))
+    check(P.authorized(short,short,shortIndex,"tap",""))
+    fun denied(vararg n:P.Node){val q=page(*n);check(q.resolveLabel("tap","Browse exhibits")==null)}
+    val detached=text.copy(box=P.Box(240,18,410,82))
+    denied(parent,detached)
+    denied(parent,text.copy(role="com.other.TextView"))
+    denied(parent,text.copy(role="TextView",foreignResource=true))
+    val namesake=parent.copy(path="r/5",box=P.Box(12,210,220,300),labels=listOf("Browse exhibits"))
+    denied(parent,detached,namesake) // dropping an unproven owner must not promote its competing namesake
+    denied(parent,text.copy(path="r/0/2/3"))
+    denied(parent,text.copy(foreignResource=true))
+    denied(parent,text.copy(clippedAtWindow=true))
+    denied(parent,text,text.copy(path="r/0/1"))
+    denied(parent,text,text.copy(path="r/8",labels=listOf("Overlay")))
+    denied(parent,text.copy(role="android.widget.Button",tap=true,labels=listOf("Inside")),text)
+    check(!P.authorized(ok,page(parent,text.copy(box=P.Box(26,25,144,84))),index,"tap",""))
+    // Direct labels don't borrow child identity.
+    check(page(parent.copy(labels=listOf("Browse exhibits"))).targets.single().label=="Browse exhibits")
+    println("V4 legacy and projected semantic-action paths both reject ungrounded inherited captions")
 }

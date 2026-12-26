@@ -24,7 +24,12 @@ internal data class DeviceElement(
     val editable:Boolean=false, val scrollable:Boolean=false, val selected:Boolean=false, val checked:Boolean?=null,
     val focused:Boolean=false, val parentId:String?=null, val childIds:List<String> = emptyList(),
     val actions:Set<String> = emptySet(), val sensitive:Boolean=false, val source:String="accessibility",
-    val confidence:Double=1.0
+    val confidence:Double=1.0,
+    // Native structural observation only; never authorize a tap from this bit.
+    val publicTabMember:Boolean=false,
+    // Local layout evidence only, never text, target identity or a grant. An ordinal
+    // is exposed only for an unclipped direct row of a native single-column collection.
+    val verticalCollection:Boolean=false, val singleColumnRow:Int?=null
 )
 internal data class DeviceObservation(
     val id:String, val packageName:String,val windowId:Int,val bounds:DeviceBounds,val createdAtMs:Long,

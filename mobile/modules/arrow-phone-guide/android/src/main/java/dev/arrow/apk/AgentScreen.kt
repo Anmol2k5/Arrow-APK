@@ -179,18 +179,22 @@ internal object AgentScreen {
                         ?.takeIf{!edit && Policy.permittedLabel(it)},guideOnlyName=guideOnly,
                     appOwnedId=id.isNotEmpty() && fullId.startsWith("$pkg:id/"),
                     clippedAtWindow=clippedAtWindow,
+                    foreignResource=fullId.contains(':') && !fullId.startsWith("$pkg:id/") && !fullId.startsWith("android:id/"),
                     announcesLoading=klass=="android.widget.ProgressBar" &&
                         (Policy.loadingAnnouncement(n.stateDescription) || raw.any(Policy::loadingAnnouncement))))
                 refs.add(n)
             }
             return true
         }
-        if(!AgentSafeTraversal.scan(root,::valid,::gate,{it.childCount},{n,i->n.getChild(i,0)},{n->
+        val editorAdmission:((Info)->Boolean)?=if(guideActive==null)null else { n->
+            !n.isEditable || AgentSafeTraversal.publicEditor(n.viewIdResourceName.orEmpty().substringAfterLast('/'),n.hintText)
+        }
+        if(!AgentSafeTraversal.scanWithAdmission(root,::valid,::gate,{it.childCount},{n,i->n.getChild(i,0)},{n->
             val rect=Rect().also(n::getBoundsInScreen)
             if(rect.intersect(frame)){
                 nodes.add(Policy.Node("r","android.app.Dialog","",rect.box()));refs.add(n)
             }
-        },::project))return null
+        },editorAdmission,::project))return null
         val end=source() ?: return null
         val endFrame=Rect()
         end.window?.getBoundsInScreen(endFrame)

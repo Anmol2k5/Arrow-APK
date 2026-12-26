@@ -147,6 +147,103 @@ internal class AgentPlan(val steps:List<AgentStep>) {
   }
 }
 
+/** A local Buddy draft is neither a request to run a search nor evidence of results.
+ * Native SearchView structure + one real empty public editor are required, not a
+ * button's label, OCR, a model's proposed coordinates or a known application ID. */
+internal object ObservedSearchDraft {
+    private val english=Regex("""(?:prepare|draft) a search for (.+?) (?:in|on) this app""",RegexOption.IGNORE_CASE)
+    private val hindi=Regex("""(?:is app (?:mein|me)|इस ऐप में) (.+?) (?:search ke liye likho|सर्च के लिए लिखो)""",RegexOption.IGNORE_CASE)
+    @JvmStatic fun matches(raw:String)=(english.matches(raw.trim()) || hindi.matches(raw.trim()))
+    fun authored(raw:String):AgentStep?{
+        if(raw.length !in 1..140 || raw.any{it.isISOControl() || it.category==CharCategory.FORMAT})return null
+        val text=(english.matchEntire(raw.trim()) ?: hindi.matchEntire(raw.trim()))?.groupValues?.get(1) ?: return null
+        if(!AgentScreenPolicy.permittedQuery(text)||!AgentScreenPolicy.permittedLabel(text))return null
+        return runCatching{AgentStep("type","Search",text)}.getOrNull()
+    }
+    private val editors=setOf("android.widget.EditText","android.widget.AutoCompleteTextView",
+        "android.widget.SearchView\$SearchAutoComplete","androidx.appcompat.widget.SearchView\$SearchAutoComplete")
+    fun proposal(step:AgentStep,page:AgentScreenPolicy.Page):AgentPlanner.Proposal?{
+        if(step.verb!="type" || step.label!="Search" || !AgentScreenPolicy.permittedQuery(step.text) ||
+            !AgentScreenPolicy.permittedLabel(step.text) || page.context.multiWindow || page.context.keyboardVisible ||
+            page.nodes.any{it.unsafe || it.foreignResource} || page.scene.role!=AgentScreenPolicy.ScreenRole.SEARCH ||
+            AgentScreenPolicy.Basis.NATIVE_SEARCH_CONTAINER !in page.scene.evidence)return null
+        val node=page.nodes.singleOrNull{it.edit} ?: return null
+        if(node.kind!=AgentScreenPolicy.Role.SEARCH_FIELD || node.role !in editors || node.value!="" ||
+            !node.enabled || node.clippedAtWindow || !page.readable(node))return null
+        val proposal=AgentPlanner.propose(step,page,0)?.takeIf{it.advances && it.step==step} ?: return null
+        val target=page.targets.getOrNull(proposal.index) ?: return null
+        return proposal.takeIf{page.nodes[target.index]===node &&
+            AgentScreenPolicy.authorized(page,page,proposal.index,step.verb,step.text)}
+    }
+}
+
+/** One narrowly scoped, local-ASR inference handoff. The only model-visible
+ * data is the explicitly disclosed user utterance and the existence of an empty
+ * Search editor. A model can quote a contiguous span or abstain, never mint a
+ * destination, text, operation or authority. */
+internal class VoiceSearchDraft private constructor(private val scope:VoiceChoiceCohort.Scope,
+    private val fingerprint:String,val words:String,private val capturedAt:Long,
+    private var lastRevision:Long,private var lastTime:Long) {
+    private enum class State { CAPTURED, AUTHORIZED, REQUESTED, ACCEPTED, CLOSED }
+    private var state=State.CAPTURED
+    private fun sameField(current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):Boolean {
+        if(current.copy(generation=scope.generation)!=scope || page.window!=scope.window || page.pkg!=scope.pkg ||
+            page.revision<=lastRevision || page.time<lastTime || now-page.time !in 0L..750L ||
+            observation(page)!=fingerprint)return false
+        lastRevision=page.revision;lastTime=page.time;return true
+    }
+    @Synchronized fun authorize(current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):Boolean{
+        if(state!=State.CAPTURED||current!=scope||now-capturedAt !in 0L until 15_000L||!sameField(current,page,now))return false
+        state=State.AUTHORIZED;return true
+    }
+    @Synchronized fun claimSend():Boolean{
+        if(state!=State.AUTHORIZED)return false
+        state=State.REQUESTED;return true
+    }
+    @Synchronized fun result(raw:String,current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):AgentStep? {
+        if(state!=State.REQUESTED)return null
+        state=State.CLOSED
+        if(current!=scope || now-capturedAt !in 0L until 40_000L || !sameField(current,page,now))return null
+        val step=extract(words,raw) ?: return null
+        state=State.ACCEPTED;return step
+    }
+    @Synchronized fun ready(current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):Boolean{
+        if(state!=State.ACCEPTED)return false
+        state=State.CLOSED
+        return current.generation!=scope.generation && now-capturedAt in 0L until 52_000L && sameField(current,page,now)
+    }
+    @Synchronized fun cancel(){if(state!=State.ACCEPTED)state=State.CLOSED}
+    companion object {
+        private val response=Regex("""[ \t\r\n]*\{[ \t\r\n]*"query"[ \t\r\n]*:[ \t\r\n]*"([\p{L}\p{M}\p{N} .,+&()'-]{0,80})"[ \t\r\n]*\}[ \t\r\n]*""")
+        private fun word(c:Char)=c.isLetterOrDigit() || c.category in setOf(CharCategory.NON_SPACING_MARK,CharCategory.COMBINING_SPACING_MARK)
+        fun eligible(words:String)=words.length in 1..80 && BuddyVoiceChoice.eligible(words) &&
+            !Regex("""(?i)(?:^|[ ,])(?:and then|actually|instead|rather|correct|except|but|lekin|बल्कि)(?:[ ,]|$)""").containsMatchIn(words)
+        fun extract(words:String,raw:String):AgentStep?{
+            if(!eligible(words)||raw.length>128)return null
+            val query=response.matchEntire(raw)?.groupValues?.get(1)?.takeIf{it.isNotEmpty()} ?: return null
+            if(!AgentScreenPolicy.permittedQuery(query)||!AgentScreenPolicy.permittedLabel(query))return null
+            var index=words.indexOf(query)
+            while(index>=0){
+                val end=index+query.length
+                if((index==0||!word(words[index-1]))&&(end==words.length||!word(words[end])))
+                    return runCatching{AgentStep("type","Search",query)}.getOrNull()
+                index=words.indexOf(query,index+1)
+            }
+            return null
+        }
+        private fun observation(page:AgentScreenPolicy.Page):String? {
+            // Never send or retain raw query fields. Existing strict native
+            // safe empty editor predicate must pass on every fresh observation.
+            if(ObservedSearchDraft.proposal(AgentStep("type","Search","Example"),page)==null)return null
+            return DeviceScreenProjection.snapshot(page)?.fingerprint
+        }
+        fun capture(scope:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,words:String,now:Long):VoiceSearchDraft? {
+            if(!eligible(words)||page.pkg!=scope.pkg||page.window!=scope.window||now-page.time !in 0L..750L)return null
+            return observation(page)?.let{VoiceSearchDraft(scope,it,words,now,page.revision,page.time)}
+        }
+    }
+}
+
 /** A missing goal may need navigation first. Never substitute a different final action. */
 internal object AgentPlanner {
     private val searchLabels=setOf("search","open search","खोजें","खोज","सर्च")

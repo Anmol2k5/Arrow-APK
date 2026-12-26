@@ -109,6 +109,11 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
         if(protected(o))return deny("Restricted screen")
         if(t-o.createdAtMs !in 0L..OBS_MS || o.createdAtMs<started || (initial && o.id!=r.observationId))
             return deny("A current observation is required",DeviceStatus.STALE_OBSERVATION)
+        // Back is only a reviewed keyboard-recovery tool when a fresh native
+        // Search owns the visible IME. Model/voice mention of a keyboard alone
+        // cannot turn this into a global Back on an unrelated editor.
+        if(r.type==DeviceActionType.DISMISS_KEYBOARD && (r.expected!=DeviceExpected(keyboardVisible=false) ||
+            !DeviceActionVerifier.recoverableKeyboard(o)))return deny("No reviewed focused Search keyboard")
         if(r.type !in targeted && r.type !in navigation)return deny("Use a separate native handoff or act manually",manual=true)
         if(r.type in targeted && r.targetElementId.isNullOrBlank() || r.type !in targeted && r.targetElementId!=null)return deny("Invalid target")
         if(DeviceOwnedSearch.requiresGrant(r.type)){

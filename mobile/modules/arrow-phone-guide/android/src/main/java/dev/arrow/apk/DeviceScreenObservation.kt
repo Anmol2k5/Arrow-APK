@@ -68,20 +68,28 @@ internal object DeviceScreenObservation {
 
     /** Higher windows are checked by geometry only, never by title, package of an unrelated
      * root, or keyboard contents. Do not route through an overlay even when it is ours. */
-    private fun uncovered(service:AccessibilityService,selectedWindow:Int,b:DeviceBounds):Boolean {
+    internal enum class Coverage{CLEAR,OBSCURED,UNKNOWN}
+    internal fun coverage(target:DeviceBounds,occluders:List<DeviceBounds>):Coverage{
+        if(!target.valid || occluders.size>39 || occluders.any{!it.valid})return Coverage.UNKNOWN
+        return if(occluders.any(target::overlaps))Coverage.OBSCURED else Coverage.CLEAR
+    }
+    private fun uncovered(service:AccessibilityService,selectedWindow:Int,b:DeviceBounds,onObscured:(()->Unit)?=null):Boolean {
         val windows=service.windows.takeIf { it.size in 1..40 } ?: return false
         val w=windows.singleOrNull { it.id==selectedWindow && it.displayId==Display.DEFAULT_DISPLAY &&
             it.type==Window.TYPE_APPLICATION && it.isFocused && it.isActive } ?: return false
-        for(other in windows){
-            if(other.displayId!=w.displayId || other.id==w.id || other.layer<w.layer)continue
+        val higher=windows.filter{it.displayId==w.displayId && it.id!=w.id && it.layer>=w.layer}.map{other->
             val box=Rect().also(other::getBoundsInScreen)
-            if(box.isEmpty || b.overlaps(DeviceBounds(box.left,box.top,box.right,box.bottom)))return false
+            DeviceBounds(box.left,box.top,box.right,box.bottom)
         }
-        return true
+        return when(coverage(b,higher)){
+            Coverage.OBSCURED->{onObscured?.invoke();false}
+            Coverage.UNKNOWN->false
+            Coverage.CLEAR->true
+        }
     }
 
     private fun inspect(service:AccessibilityService,selectedPackage:String,before:DeviceObservation,
-                        elementId:String,stillAuthorized:()->Boolean,comparisonOnly:Boolean=false,
+                        elementId:String,stillAuthorized:()->Boolean,comparisonOnly:Boolean=false,onObscured:(()->Unit)?=null,
                         visit:(DeviceElement,Info)->Boolean):Boolean {
         if(selectedPackage!=before.packageName || before.protected || before.multiWindow || !stillAuthorized())return false
         val index=indexForId(before,elementId) ?: return false
@@ -98,7 +106,7 @@ internal object DeviceScreenObservation {
             val n=nodes.getOrNull(index) ?: return@scan
             if(n.packageName?.toString()!=selectedPackage || n.windowId!=before.windowId ||
                 !n.isVisibleToUser || !n.isEnabled || n.isPassword || Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive ||
-                !uncovered(service,before.windowId,elem.bounds))return@scan
+                !uncovered(service,before.windowId,elem.bounds,onObscured))return@scan
             if(!stillAuthorized() || !DeviceScreenProjection.currentRead(page.time,SystemClock.elapsedRealtime()))return@scan
             ok=visit(elem,n)
         }
@@ -108,8 +116,9 @@ internal object DeviceScreenObservation {
     /** Only a native caller rechecking action authorization may enter use(). A semantic handle
      * is valid only in this callback, not after a coroutine, another call, or another screen. */
     fun withFreshTarget(service:AccessibilityService,selectedPackage:String,before:DeviceObservation,
-                        elementId:String,action:DeviceActionType,stillAuthorized:()->Boolean,use:(Info)->Boolean):Boolean =
-        inspect(service,selectedPackage,before,elementId,stillAuthorized){e,n->
+                        elementId:String,action:DeviceActionType,stillAuthorized:()->Boolean,
+                        onObscured:(()->Unit)?=null,use:(Info)->Boolean):Boolean =
+        inspect(service,selectedPackage,before,elementId,stillAuthorized,onObscured=onObscured){e,n->
             action.name in e.actions && stillAuthorized() && use(n)
         }
 

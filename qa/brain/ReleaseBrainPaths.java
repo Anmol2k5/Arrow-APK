@@ -14,6 +14,7 @@ public final class ReleaseBrainPaths {
   }
   record Seen(Key k, Seen from,int depth) {}
   final Map<Key, Set<Key>> calls = new HashMap<>();
+  final Map<String, String> parents=new HashMap<>();
   final Map<String, Set<String>> interfaces = new HashMap<>();
   static final String PKG="dev/arrow/apk/";
   void load(Path file) throws Exception {
@@ -23,6 +24,7 @@ public final class ReleaseBrainPaths {
         try(InputStream in=jar.getInputStream(entry)){
           ClassReader reader=new ClassReader(in);
           String owner=reader.getClassName();
+          parents.put(owner,reader.getSuperName());
           interfaces.put(owner,new HashSet<>(Arrays.asList(reader.getInterfaces())));
           reader.accept(new ClassVisitor(Opcodes.ASM8){
             // Sealed-class metadata is irrelevant to checking INVOKE instructions.
@@ -52,7 +54,20 @@ public final class ReleaseBrainPaths {
       String enclosing=name.substring("@lambda:".length());
       if(!enclosing.matches("[A-Za-z][A-Za-z0-9_]*") ||
          !k.name.matches("lambda\\$"+java.util.regex.Pattern.quote(enclosing)+"\\$[0-9]+")) return false;
+    } else if(name.startsWith("@ktlambda:")) {
+      // Kotlin IR 2.x emits <enclosing>$lambda$N, or a nested $lambda$N chain.
+      // Restrict the selector to this exact method and numbered bodies. As with
+      // javac, a scheduler/queue does not establish execution of the callback.
+      String enclosing=name.substring("@ktlambda:".length());
+      if(!enclosing.matches("[A-Za-z][A-Za-z0-9_]*") ||
+         !k.name.matches(java.util.regex.Pattern.quote(enclosing)+"(?:\\$lambda\\$[0-9]+)+"))return false;
     } else if(!k.name.equals(name))return false;
+    // Expo's typed bridge inlines each AsyncFunction callback. Match only these
+    // emitted native invoke bodies, not utility code in an arbitrary class.
+    if(owner.equals("@NativeAccountExport"))return k.name.equals("invoke") &&
+        k.owner.matches(PKG+"ChatGptPlanModule\\$definition\\$lambda\\$[0-9]+\\$\\$inlined\\$AsyncFunction(?:WithPromise)?\\$[0-9]+");
+    if(owner.equals("@RealtimePorts")) return k.owner.startsWith(PKG+"RealtimeVoiceActivity$") &&
+        "android/media/AudioDeviceCallback".equals(parents.get(k.owner));
     if(owner.equals("@BuddyRecognition")) return k.owner.startsWith(PKG+"WakeBuddy$") &&
         interfaces.getOrDefault(k.owner,Set.of()).contains("android/speech/RecognitionListener") &&
         k.desc.equals("(Landroid/os/Bundle;)V");

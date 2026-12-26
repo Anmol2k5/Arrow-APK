@@ -59,7 +59,7 @@ public final class OrganizerAlarmReceiver extends BroadcastReceiver {
             return new Entry(x.getString("id"),x.getString("token"),x.getLong("anchor"),x.getLong("at"),x.getString("zone"),x.getString("repeat"),timer?x.getLong("elapsedEnd"):0,timer?x.getInt("boot"):-1);
         }
         Map<String,Object> summary(Context c,boolean handlePresent) {
-            Map<String,Object> out=new LinkedHashMap<>();out.put("id",id);out.put("token",token);out.put("at",(double)at);out.put("zone",zone);out.put("repeat",repeat);out.put("handlePresent",handlePresent);if(timer())out.put("remainingMs",(double)ReminderSchedulePolicy.timerRemaining(elapsedEnd,SystemClock.elapsedRealtime(),boot,boot(c)));return out;
+            Map<String,Object> out=new LinkedHashMap<>();out.put("id",id);out.put("token",token);out.put("at",(double)at);out.put("zone",zone);out.put("repeat",repeat);out.put("handlePresent",handlePresent);if(!timer())out.put("anchorAt",(double)anchor);if(timer())out.put("remainingMs",(double)ReminderSchedulePolicy.timerRemaining(elapsedEnd,SystemClock.elapsedRealtime(),boot,boot(c)));return out;
         }
     }
     private static AtomicFile storage(Context c){return new AtomicFile(new File(c.getNoBackupFilesDir(),"arrow-organizer-alarms-v1.json"));}

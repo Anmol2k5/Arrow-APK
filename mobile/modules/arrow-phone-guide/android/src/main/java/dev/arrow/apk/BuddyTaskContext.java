@@ -50,6 +50,22 @@ final class BuddyTaskContext {
         var r=pendingContinuation;
         if(r!=null&&(!liveContinuation(r,stop,now)||(r.owner==owner&&!r.waiting)))forgetContinuation();
     }
+    /** Read-only explanation of an unfinished, undispatched next objective. Never renews
+     * its TTL, saves a grant, exposes the query, or asserts that the screen is still current. */
+    String pendingRecap(TaskLedger.Question q,long stop,long now,TaskLedger.Presentation f){
+        Continuation r=pendingContinuation;
+        if(q==TaskLedger.Question.NONE||r==null||!r.waiting||!liveContinuation(r,stop,now))return null;
+        if(q==TaskLedger.Question.WHY)return f.words("The next step was not attempted. No new result was verified.",
+            "अगला चरण चलाया नहीं गया। कोई नया परिणाम सत्यापित नहीं हुआ।","Agla step try nahi hua. Koi naya result verify nahi hua.");
+        String action=switch(r.kind){
+            case PLACE->f.words("open the matching place","सही जगह खोलना","sahi jagah kholna");
+            case ARTIST->f.words("open the matching artist","सही कलाकार खोलना","sahi artist kholna");
+            case ALBUM->f.words("open the matching album","सही एल्बम खोलना","sahi album kholna");
+            case LATEST_VIDEO->f.words("find the latest video on the verified channel","सत्यापित चैनल का नवीनतम वीडियो ढूँढना","verified channel ka latest video dhoondhna");
+        };
+        return f.words("Still unverified: ","अभी सत्यापित नहीं: ","Abhi verify nahi hua: ")+action+
+            f.words(". A new review is required to continue.","। जारी रखने से पहले नई समीक्षा ज़रूरी है।",". Continue karne ke liye fresh review zaroori hai.");
+    }
     void forgetContinuation(){pendingContinuation=null;}
     ContinuationKind continueContinuation(WakeCommand.Target foreground,int observedWindow,long newOwner,long stop,long now){
         var r=pendingContinuation;forgetContinuation();
@@ -205,6 +221,107 @@ final class BuddyTaskContext {
         };
     }
 
+    /**
+     * A read-only account of the last selected-app navigation. The writer is bound to the
+     * original opted-in local Buddy and Stop generation. The API cannot accept a screen
+     * label, query, element, tool call, user instruction or secret. It cannot resume or act.
+     * Aggregate verified destinations come from NavigationJourney, NOT an API's dispatch.
+     */
+    static final class TaskLedger {
+        enum Outcome { VERIFIED, PARTIAL, CLARIFY, LIMIT, SCOPE_CHANGED, PROVIDER, UNVERIFIED, TIMED_OUT, ENDED, FAILED }
+        enum Question { NONE, SUMMARY, WHY, LEFT }
+        static Question question(String raw){
+            if(!validSpeech(raw))return Question.NONE;
+            String text=WakeCommand.normalize(raw).toLowerCase(java.util.Locale.ROOT);
+            return switch(text){
+                case "what happened","what happened with the task","what did you verify","what did you finish",
+                    "task status","kaam kahan tak hua","kya verify hua","काम कहाँ तक हुआ","क्या पूरा हुआ" -> Question.SUMMARY;
+                case "why did it stop","why did the task stop","what went wrong","kyun ruka","kaam kyun ruka",
+                    "क्यों रुका","काम क्यों रुका" -> Question.WHY;
+                case "what is left","what's left","what remains","what is still pending","kya baaki hai",
+                    "kya baki hai","क्या बाकी है","क्या रह गया" -> Question.LEFT;
+                default -> Question.NONE;
+            };
+        }
+        private Writer current;
+        private Digest digest;
+        private record Digest(Outcome outcome,int verified,int dispatched,int done,int total,long time,long stop){}
+        void clear(){current=null;digest=null;}
+        void expire(long now){
+            if(digest!=null&&(now<digest.time||now-digest.time>=TTL))digest=null;
+            if(current!=null&&(now<current.at||now-current.at>=90_000))current=null;
+        }
+        static final class Writer {
+            private final TaskLedger owner;private final long at,stop;
+            private Writer(TaskLedger owner,long at,long stop){this.owner=owner;this.at=at;this.stop=stop;}
+            /** One terminal fact-set; budget, clock, Stop and lease replacement must agree. */
+            boolean finish(Outcome result,int verified,int dispatched,int done,int total,long now,long stop){
+                owner.expire(now);
+                if(owner.current!=this)return false;
+                owner.current=null;
+                if(result==null||stop!=this.stop||verified<0||verified>24||dispatched<0||dispatched>24||
+                    done<0||total<1||total>24||done>total||
+                    ((result==Outcome.VERIFIED)!=(done==total))||(result==Outcome.PARTIAL&&done==0))return false;
+                owner.digest=new Digest(result,verified,dispatched,done,total,now,stop);return true;
+            }
+        }
+        Writer begin(long now,long stop){
+            clear();
+            if(now<0||stop<0)return null;
+            return current=new Writer(this,now,stop);
+        }
+        static final class Presentation {
+            enum Language { EN, HI, HINGLISH }
+            enum Style { DEFAULT, BRIEF, STEPS, PLAIN }
+            static final Presentation DEFAULT=new Presentation(Language.EN,Style.DEFAULT);
+            final Language language;final Style style;
+            private Presentation(Language l,Style s){language=l;style=s;}
+            static Presentation parse(String locale,String manner){
+                if(locale==null||manner==null)return null;
+                Language l=switch(locale){case "", "english"->Language.EN;case "hindi"->Language.HI;case "hinglish"->Language.HINGLISH;default->null;};
+                Style s=switch(manner){case ""->Style.DEFAULT;case "brief"->Style.BRIEF;case "step_by_step"->Style.STEPS;case "plain_language"->Style.PLAIN;default->null;};
+                return l==null||s==null?null:new Presentation(l,s);
+            }
+            String words(String en,String hi,String hinglish){
+                return language==Language.HI?hi:language==Language.HINGLISH?hinglish:en;
+            }
+        }
+        String answer(Question q,long now,long stop){return answer(q,now,stop,Presentation.DEFAULT);}
+        String answer(Question q,long now,long stop,Presentation format){
+            if(q==Question.NONE)return null;
+            expire(now);if(digest!=null&&digest.stop!=stop||current!=null&&current.stop!=stop)clear();
+            if(digest==null)return current==null?
+                format.words("No recent reviewed navigation outcome to recall.","हाल का कोई सत्यापित नेविगेशन परिणाम नहीं है।","Koi recent reviewed navigation result nahi hai."):
+                format.words("No terminal receipt yet. Check the visible Phone Agent for current progress.","अभी अंतिम परिणाम नहीं मिला। प्रगति फ़ोन एजेंट में देखें।","Final result abhi nahi mila. Phone Agent mein progress dekho.");
+            Digest d=digest;
+            String progress=d.done+"/"+d.total+format.words(" destinations verified."," लक्ष्य सत्यापित।"," destinations verify hue.");
+            String reason=switch(d.outcome){
+                case VERIFIED -> format.words("The requested navigation was independently verified.","माँगे गए नेविगेशन की जाँच हो गई।","Requested navigation verify hua.");
+                case PARTIAL -> format.words("A leg was verified; later destinations were not.","एक चरण सत्यापित हुआ; आगे के लक्ष्य सत्यापित नहीं हुए।","Ek step verify hua; baad ke destinations verify nahi hue.");
+                case CLARIFY -> format.words("No unambiguous next step was established.","अगला चरण स्पष्ट नहीं था।","Agla step clear nahi tha.");
+                case LIMIT -> format.words("The planning budget ended.","योजना की सीमा पूरी हो गई।","Planning ki limit poori ho gayi.");
+                case SCOPE_CHANGED -> format.words("The reviewed scope changed.","समीक्षा का दायरा बदल गया।","Reviewed scope badal gaya.");
+                case PROVIDER -> format.words("The selected reasoning provider was unavailable.","चुना हुआ एआई प्रदाता उपलब्ध नहीं था।","Selected AI provider uplabdh nahi tha.");
+                case TIMED_OUT -> format.words("The time limit expired.","समय सीमा समाप्त हो गई।","Time limit khatam ho gayi.");
+                case UNVERIFIED -> format.words("The resulting screen was not verified.","बाद की स्क्रीन सत्यापित नहीं हुई।","Result screen verify nahi hui.");
+                case ENDED -> format.words("Navigation ended before a final verification receipt.","अंतिम जाँच से पहले नेविगेशन समाप्त हुआ।","Final verification se pehle navigation khatam hua.");
+                case FAILED -> format.words("The goal could not be verified.","लक्ष्य सत्यापित नहीं हुआ।","Goal verify nahi hua.");
+            };
+            if(q==Question.WHY)return format.style==Presentation.Style.BRIEF?reason:reason+" "+progress;
+            if(q==Question.LEFT)return d.total==d.done?format.words("Nothing remains in that verified navigation task.",
+                "उस सत्यापित कार्य का कोई लक्ष्य बाकी नहीं।","Us verified task ka koi goal baaki nahi."):
+                (d.total-d.done)+"/"+d.total+format.words(" destinations unverified. Nothing will be replayed.",
+                " लक्ष्य सत्यापित नहीं। कोई चरण दोहराया नहीं जाएगा।"," destinations verify nahi hue. Koi step repeat nahi hoga.");
+            if(format.style==Presentation.Style.BRIEF)return progress+" "+reason;
+            if(format.style==Presentation.Style.PLAIN)return reason+" "+format.words("Goals I could check: ","जिन लक्ष्यों की पुष्टि हो सकी: ","Jitne goals confirm hue: ")+d.done+"/"+d.total+".";
+            if(format.style==Presentation.Style.STEPS)return format.words("Sent","भेजे गए","Bheje")+": "+d.dispatched+
+                " · "+format.words("Verified steps","सत्यापित चरण","Verified steps")+": "+d.verified+" · "+progress+" "+reason;
+            String stats=format.language==Presentation.Language.EN?"Last leg: "+d.dispatched+(d.dispatched==1?" dispatch, ":" dispatches, ")+d.verified+(d.verified==1?" verified step.":" verified steps."):
+                format.words("","अंतिम चरण","Last leg")+": "+format.words("","भेजे गए","sent")+" "+d.dispatched+", "+format.words("","सत्यापित","verified")+" "+d.verified+".";
+            return progress+" "+stats+" "+reason;
+        }
+    }
+
     /** A history receipt is a description of a native observation, never an element ID,
      * authority to perform an action, transcript, screen title or durable search log.
      * Only an already validated user-supplied search may be retained. Per Buddy instance. */
@@ -214,6 +331,7 @@ final class BuddyTaskContext {
             final Kind kind; final WakeCommand.Target app; final String userQuery; final long at;
             Ref(Kind k,WakeCommand.Target a,String q,long t){kind=k;app=a;userQuery=q;at=t;}
         }
+        final TaskLedger ledger=new TaskLedger();
         private Ref currentSearch, priorSearch, media, detail, currentApp, priorApp;
         // Never a string from the tree, never a target. Set only after per-item human
         // consent and an independent exact player match of words the user supplied.
@@ -227,10 +345,10 @@ final class BuddyTaskContext {
             media=new Ref(state==1?Kind.PLAYING:Kind.PAUSED,WakeCommand.Target.YOUTUBE,null,now);
             approvedTitle=candidate;titleWindow=window;
         }
-        void clear(){replayEpoch++;currentSearch=priorSearch=media=detail=currentApp=priorApp=null;forgetTitle();}
+        void clear(){ledger.clear();entities.clear();entityEpoch++;replayEpoch++;currentSearch=priorSearch=media=detail=currentApp=priorApp=null;forgetTitle();}
         private static Ref recent(Ref r,long now){return r!=null&&now>=r.at&&now-r.at<TTL?r:null;}
         void expire(long now){
-            currentSearch=recent(currentSearch,now);priorSearch=recent(priorSearch,now);
+            entities.removeIf(e->now<e.at||now-e.at>=TTL);ledger.expire(now);currentSearch=recent(currentSearch,now);priorSearch=recent(priorSearch,now);
             media=recent(media,now);if(media==null)forgetTitle();detail=recent(detail,now);
             currentApp=recent(currentApp,now);priorApp=recent(priorApp,now);
         }
@@ -242,10 +360,11 @@ final class BuddyTaskContext {
             if(currentApp!=null&&currentApp.app!=app)priorApp=currentApp;
             currentApp=new Ref(Kind.APPLICATION,app,null,now);
         }
-        void search(WakeCommand c,boolean channel,long now){
+        void search(WakeCommand c,boolean channel,long now){search(c,channel,-1,now);}
+        void search(WakeCommand c,boolean channel,int window,long now){
             expire(now);
             if(c==null||!supportsProof(c.target)||WakeCommand.search(c.target,c.query)==null||now<0)return;
-            forgetTitle();foreground(c.target,now);
+            entityEpoch++;forgetTitle();foreground(c.target,now);
             if(!channel){
                 replayEpoch++; // even a freshly verified same query supersedes a pending review
                 if(currentSearch!=null&&(!currentSearch.userQuery.equals(c.query)||currentSearch.app!=c.target))
@@ -253,10 +372,11 @@ final class BuddyTaskContext {
                 currentSearch=new Ref(Kind.RESULTS,c.target,c.query,now);
                 detail=null;
             }else if(c.target==WakeCommand.Target.YOUTUBE){
-                detail=new Ref(Kind.CHANNEL,c.target,c.query,now);
+                detail=new Ref(Kind.CHANNEL,c.target,c.query,now);recordEntity(Kind.CHANNEL,c.target,c.query,window,now);
             }
         }
-        void witnessed(Kind k,WakeCommand.Target app,String userQuery,long now){
+        void witnessed(Kind k,WakeCommand.Target app,String userQuery,long now){witnessed(k,app,userQuery,-1,now);}
+        void witnessed(Kind k,WakeCommand.Target app,String userQuery,int window,long now){
             expire(now); if(now<0)return;
             boolean player=(k==Kind.PLAYING||k==Kind.PAUSED)&&app==WakeCommand.Target.YOUTUBE;
             boolean details=(k==Kind.ARTIST||k==Kind.ALBUM)&&app==WakeCommand.Target.SPOTIFY||
@@ -266,7 +386,98 @@ final class BuddyTaskContext {
             // A player can be verified independently. A search does not prove the video's title.
             String q=currentSearch!=null&&app==currentSearch.app&&currentSearch.userQuery.equals(userQuery)?userQuery:null;
             Ref ref=new Ref(k,app,q,now);
-            if(player){forgetTitle();media=ref;}else if(q!=null)detail=ref;
+            if(player){forgetTitle();media=ref;}else if(q!=null){detail=ref;recordEntity(k,app,q,window,now);}
+        }
+        /** Historical entity references are names the user supplied and the local verifier
+         * matched, not screen contents or live element handles. A new disclosure of a name
+         * requires its own labelled review in the verified source window. */
+        private record Entity(Kind kind,WakeCommand.Target app,String words,int window,long at){}
+        private final java.util.ArrayDeque<Entity> entities=new java.util.ArrayDeque<>(4);
+        private long entityEpoch;
+        private void recordEntity(Kind kind,WakeCommand.Target app,String words,int window,long now){
+            if(window<0||!validSpeech(words)||WakeCommand.search(app,words)==null||
+                !(kind==Kind.CHANNEL&&app==WakeCommand.Target.YOUTUBE||
+                  kind==Kind.PLACE&&app==WakeCommand.Target.MAPS||
+                  (kind==Kind.ARTIST||kind==Kind.ALBUM)&&app==WakeCommand.Target.SPOTIFY))return;
+            entityEpoch++;
+            entities.removeIf(e->e.kind==kind&&e.app==app&&e.words.equalsIgnoreCase(words));
+            if(entities.size()==4)entities.removeLast();
+            entities.addFirst(new Entity(kind,app,words,window,now));
+        }
+        enum Order { UNIQUE,LATEST,PREVIOUS }
+        record EntityRequest(Kind kind,Order order,WakeCommand.Target destination){}
+        private static Kind entityType(String word){
+            return switch(word){
+                case "artist","kalakar","कलाकार" -> Kind.ARTIST;
+                case "album","एल्बम","अल्बम" -> Kind.ALBUM;
+                case "channel","चैनल" -> Kind.CHANNEL;
+                case "place","jagah","जगह" -> Kind.PLACE;
+                default -> null;
+            };
+        }
+        private static final String ENTITY="(artist|album|channel|place|kalakar|jagah|कलाकार|एल्बम|अल्बम|चैनल|जगह)";
+        private static final Pattern EN_ENTITY=Pattern.compile("(?iu)(?:search|find)(?: for)? (?:the |my )?(that|this|same|latest|last|previous|earlier) "+ENTITY+" (?:in|on) (.+)");
+        private static final Pattern HI_ENTITY=Pattern.compile("(?iu)(?:ab |अब )?(wahi|usi|pichla|pichli|वही|उसी|पिछला|पिछली) "+ENTITY+" (.+?) (?:par|pe|mein|पर|में) (?:search karo|dhundo|सर्च करो|खोजो)");
+        static EntityRequest entityRequest(String raw){
+            if(!validSpeech(raw)||BuddyRoute.compound(raw))return null;
+            String p=WakeCommand.normalize(raw).toLowerCase(java.util.Locale.ROOT);
+            Matcher m=EN_ENTITY.matcher(p);if(!m.matches()){m=HI_ENTITY.matcher(p);if(!m.matches())return null;}
+            Order o=switch(m.group(1)){
+                case "last","latest" -> Order.LATEST;
+                case "previous","earlier","pichla","pichli","पिछला","पिछली" -> Order.PREVIOUS;
+                default -> Order.UNIQUE;
+            };
+            String app=m.group(3);
+            WakeCommand.Target destination=null;
+            for(WakeCommand.Target t:WakeCommand.Target.values())if(WakeCommand.searchable(t))
+                for(String name:t.names)if(name.equalsIgnoreCase(app))destination=t;
+            // Return a recognized but unavailable request as well: never search some
+            // other app for the LITERAL pronoun if the named destination was unsupported.
+            return new EntityRequest(entityType(m.group(2)),o,destination);
+        }
+        enum Resolution { OK,MISSING,AMBIGUOUS,UNSUPPORTED }
+        record EntityResolution(Resolution state,WakeCommand.Target source,int sourceWindow){}
+        private Entity selected(EntityRequest r){
+            Entity first=null,second=null;
+            for(Entity e:entities)if(e.kind==r.kind){
+                if(first==null)first=e;else {second=e;break;}
+            }
+            return switch(r.order){
+                case PREVIOUS -> second;
+                case LATEST -> first;
+                case UNIQUE -> second==null?first:null;
+            };
+        }
+        EntityResolution resolve(EntityRequest r,long now){
+            expire(now);
+            if(r==null||r.destination==null||r.kind==null||r.order==null)
+                return new EntityResolution(Resolution.UNSUPPORTED,null,-1);
+            var e=selected(r);
+            if(e==null){
+                boolean ambiguous=r.order==Order.UNIQUE&&entities.stream().filter(x->x.kind==r.kind).count()>1;
+                return new EntityResolution(ambiguous?Resolution.AMBIGUOUS:Resolution.MISSING,null,-1);
+            }
+            return new EntityResolution(Resolution.OK,e.app,e.window);
+        }
+        static final class EntityReview {
+            private final Readback owner;private final Entity entity;private final EntityRequest request;
+            final WakeCommand command;private final long epoch,at;private boolean used;
+            EntityReview(Readback owner,Entity e,EntityRequest r,WakeCommand command,long epoch,long at){
+                this.owner=owner;entity=e;request=r;this.command=command;this.epoch=epoch;this.at=at;
+            }
+        }
+        EntityReview reviewEntity(EntityRequest r,WakeCommand.Target source,int window,long now){
+            var result=resolve(r,now);
+            if(result.state!=Resolution.OK||result.source!=source||window<0||result.sourceWindow!=window)return null;
+            Entity e=selected(r);WakeCommand cmd=WakeCommand.search(r.destination,e.words);
+            return cmd==null?null:new EntityReview(this,e,r,cmd,entityEpoch,now);
+        }
+        WakeCommand consumeEntity(EntityReview r,WakeCommand.Target source,int window,long now){
+            expire(now);if(r==null||r.owner!=this||r.used)return null;
+            r.used=true;
+            if(r.epoch!=entityEpoch||now<r.at||now-r.at>=12_000||source!=r.entity.app||window!=r.entity.window||
+                    selected(r.request)!=r.entity)return null;
+            entityEpoch++;return r.command;
         }
         enum SearchKind { NONE, CURRENT, PREVIOUS }
         static SearchKind replayRequested(String phrase){
@@ -393,16 +604,22 @@ final class BuddyTaskContext {
         static final long TTL=30*60_000L;
         private long epoch;private long loaded=-1;private long readAt=-1;private boolean reading;
         private WakeCommand.Target target;
-        synchronized void clear(){epoch++;loaded=-1;target=null;reading=false;readAt=-1;}
+        private TaskLedger.Presentation presentation=TaskLedger.Presentation.DEFAULT;
+        synchronized void clear(){epoch++;loaded=-1;target=null;presentation=TaskLedger.Presentation.DEFAULT;reading=false;readAt=-1;}
         synchronized long begin(long now){clear();readAt=now;reading=now>=0;return epoch;}
-        synchronized boolean load(long token,String value,long now){
+        synchronized boolean load(long token,String value,long now){return load(token,value,"","",now);}
+        synchronized boolean load(long token,String value,String locale,String style,long now){
             if(token!=epoch||!reading)return false;
             reading=false;
             if(now<readAt||now-readAt>=10_000)return false;
-            if("spotify".equals(value))target=WakeCommand.Target.SPOTIFY;
-            else if("youtube".equals(value))target=WakeCommand.Target.YOUTUBE;
-            else return value!=null&&value.isEmpty(); // memory off/unknown fails closed
-            loaded=now;return true;
+            var display=TaskLedger.Presentation.parse(locale,style);
+            if(display==null||value==null||!value.isEmpty()&&!"spotify".equals(value)&&!"youtube".equals(value))return false;
+            target="spotify".equals(value)?WakeCommand.Target.SPOTIFY:"youtube".equals(value)?WakeCommand.Target.YOUTUBE:null;
+            presentation=display;loaded=now;return true;
+        }
+        synchronized TaskLedger.Presentation presentation(long now){
+            if(!validProjection(now)){if(loaded>=0)clear();return TaskLedger.Presentation.DEFAULT;}
+            return presentation;
         }
         private static final Pattern MUSIC=Pattern.compile("(?iu)(?:find|search(?: for)?) (.+?) (?:in|on) my (?:preferred )?music app|(?:search (?:my )?music(?: app)? for|find (?:a )?song (?:called|named)) (.+)|(?:mere music app (?:par|pe)|मेरे म्यूज़िक ऐप पर) (.+?) (?:search karo|सर्च करो)");
         private static final Pattern OPEN=Pattern.compile("(?iu)(?:open my (?:preferred )?music app|mera music app kholo|मेरा म्यूज़िक ऐप खोलो)");
@@ -411,18 +628,19 @@ final class BuddyTaskContext {
             private final MusicPreference owner;private final long epoch,at;private boolean spent;final WakeCommand command;
             private Proposal(MusicPreference o,long e,long n,WakeCommand c){owner=o;epoch=e;at=n;command=c;}
         }
-        private boolean fresh(long now){return target!=null&&loaded>=0&&now>=loaded&&now-loaded<TTL;}
-        synchronized void expire(long ticket,long now){if(ticket==epoch && loaded>=0 && !fresh(now))clear();}
+        private boolean validProjection(long now){return loaded>=0&&now>=loaded&&now-loaded<TTL;}
+        private boolean fresh(long now){return target!=null&&validProjection(now);}
+        synchronized void expire(long ticket,long now){if(ticket==epoch && loaded>=0 && !validProjection(now))clear();}
         static boolean asksPreference(String phrase){
             String s=WakeCommand.normalize(phrase).toLowerCase(java.util.Locale.ROOT);
             return s.matches("(?:(?:what|which) is my (?:preferred|saved) music app|which music app did i (?:choose|save)|mera (?:preferred |saved )?music app (?:kya|kaunsa) hai|मेरा (?:पसंदीदा )?म्यूज़?िक ऐप कौन सा है)");
         }
         synchronized String recall(long now){
-            if(!fresh(now)){if(loaded>=0)clear();return "No current music preference is available to this Buddy.";}
+            if(!fresh(now)){if(loaded>=0&&!validProjection(now))clear();return "No current music preference is available to this Buddy.";}
             return "Your saved music app is "+target.label+".";
         }
         synchronized Proposal propose(String phrase,long now){
-            if(!fresh(now)){clear();return null;}
+            if(!fresh(now)){if(!validProjection(now))clear();return null;}
             String p=WakeCommand.normalize(phrase);WakeCommand c;
             if(OPEN.matcher(p).matches())c=WakeCommand.resolve("open "+target.label,null,false);
             else{

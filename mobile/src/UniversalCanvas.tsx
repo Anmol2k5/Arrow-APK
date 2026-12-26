@@ -502,7 +502,7 @@ export function UniversalCanvas({request,active,close,localScene}:{request:strin
       <TeachButton label={playing?'Pause motion':'Animate'} onPress={()=>playing?setPlaying(false):speakCommand('play')}/>
       <TeachButton label="Stop" onPress={stop}/>
     </View>}
-    {aiRequest!==null&&<UniversalAIRequest key={aiRequest} active={active&&fg.ready} initial={aiRequest} source={aiSource} selectedId={aiSource?selected:undefined} budget={universalDeviceBudget()} accept={scene=>{
+    {aiRequest!==null&&<UniversalAIRequest key={aiRequest} oneShot={request.startsWith('skill|')} active={active&&fg.ready} initial={aiRequest} source={aiSource} selectedId={aiSource?selected:undefined} budget={universalDeviceBudget()} accept={scene=>{
       if(!mounted.current||!fg.owns()||!aiOpen.current)return;
       if(aiSource&&history?.scene===aiSource){
         let checked:UniversalScene;try{checked=validateScene(scene,universalDeviceBudget());}catch{setNotice('AI edit exceeds device limits. Previous model preserved.');return;}try{const edited=replaceSceneInHistory(history,{...checked,id:history.scene.id});pause();closeAI();setHistory(edited);select(edited.selection);setFocus(undefined);setNotice('AI edit applied. Undo restores the previous scene.');}catch(e){setNotice(e instanceof Error?e.message:'Unsafe edit refused.');}

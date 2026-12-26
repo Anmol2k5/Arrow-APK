@@ -20,11 +20,12 @@ export function workflowNameKey(input:string):string|null{
   const [p,n]=clean.split(' ');const pi=HI_PREFIX.indexOf(p),ni=HI_PURPOSE.indexOf(n);
   return pi>=0&&ni>=0?PREFIX[pi]+' '+PURPOSE[ni]:clean;
 }
-export type LearningState={enabled:boolean;publicTabs:boolean;routes:string[];names:Record<string,string>};
+export type LearningState={enabled:boolean;publicTabs:boolean;revision?:string;routes:string[];names:Record<string,string>};
 
 export function learnedState(value:unknown):LearningState|null{
   if(!value||typeof value!=='object')return null;
-  const {enabled,routes,publicTabs=false,names={}}=value as Record<string,unknown>;
+  const {enabled,routes,publicTabs=false,names={},revision}=value as Record<string,unknown>;
+  if(revision!==undefined&&(typeof revision!=='string'||! /^[a-f0-9]{64}$/.test(revision)))return null;
   if(typeof enabled!=='boolean'||typeof publicTabs!=='boolean'||!Array.isArray(routes)||routes.length>4||
     (!enabled&&(routes.length||publicTabs)))return null;
   if(!routes.every(shape=>typeof shape==='string'&&shape.length>=2&&shape.length<=6&&
@@ -33,7 +34,7 @@ export function learnedState(value:unknown):LearningState|null{
   if(!names || typeof names!=='object'||Array.isArray(names)||
     !Object.entries(names).every(([shape,n])=>routes.includes(shape)&&typeof n==='string'&&n===shortcutName(n))||
     new Set(Object.values(names).map(n=>workflowNameKey(String(n)))).size!==Object.values(names).length)return null;
-  return new Set(routes).size===routes.length?{enabled,publicTabs,routes:routes.slice(),names:{...names} as Record<string,string>}:null;
+  return new Set(routes).size===routes.length?{enabled,publicTabs,...(typeof revision==='string'?{revision}:{}),routes:routes.slice(),names:{...names} as Record<string,string>}:null;
 }
 
 /** Only an already verified second, unnamed public-tab route can become the new
@@ -60,4 +61,12 @@ export function draftRoute(pkg:string,state:unknown,shape:string,query:string):r
     steps.push(step);
   }
   return Object.freeze(steps);
+}
+
+/** Targeted alias and deletion operations require the exact opaque native snapshot. */
+export function reviewedRouteMutation(state:LearningState,operation:string):string|null{
+  if(!state.enabled||!state.revision||! /^[a-f0-9]{64}$/.test(state.revision))return null;
+  const match=/^(delete):([A-Z]{2,6})$|^(name):([A-Z]{2,6}):(.*)$/u.exec(operation);
+  if(!match||!state.routes.includes(match[2]||match[4])||match[3]&&match[5]!==''&&shortcutName(match[5])!==match[5])return null;
+  return 'review:'+state.revision+':'+operation;
 }

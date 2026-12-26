@@ -40,7 +40,7 @@ test('real-time audio stays off until the audio-only policy is acknowledged; mut
  const m=mock();await negotiate(m);m.emit(safeSession);await flush();
  assert.equal(m.calls(),1);assert.equal(m.rtc.snapshot().phase,'live');assert.equal(m.track.enabled,true);
  m.rtc.mute(true);assert.equal(m.track.enabled,false);m.rtc.mute(false);assert.equal(m.track.enabled,true);
- m.emit({type:'response.created'});m.rtc.interrupt();
+ m.emit({type:'response.created',response:{id:'reply1'}});m.rtc.interrupt();
  assert.deepEqual(m.sent.slice(-2).map(v=>v.type),['response.cancel','output_audio_buffer.clear']);
  m.emit({type:'response.function_call_arguments.done',name:'tap',arguments:'{}'});
  assert.equal(m.sent.length,3);m.rtc.stop();assert.equal(m.track.readyState,'ended');assert.ok(m.log.includes('pc closed'));
@@ -83,10 +83,31 @@ test('spoken barge-in silences in-flight playback and drops stale captions until
  assert.equal(m.track.enabled,true);assert.equal(m.calls(),1);
  assert.equal(m.sent.length,1,'WebRTC server VAD handles cancellation');
  play('old');delta('old','stale');assert.equal(m.audio.muted,true);assert.equal(m.rtc.snapshot().caption,'');
+ // A delayed response creation itself is stale, not just output from the old ID.
+ create('late');play('late');delta('late','stale');assert.equal(m.audio.muted,true);
+ m.emit({type:'input_audio_buffer.speech_stopped'});
+ create('late');play('late');assert.equal(m.audio.muted,true);
  create('next');play('old');assert.equal(m.audio.muted,true);
  play('next');delta('next','new answer');assert.equal(m.audio.muted,false);
  assert.equal(m.rtc.snapshot().caption,'new answer');
  m.rtc.mute(true);m.emit({type:'input_audio_buffer.speech_started'});
  assert.equal(m.audio.muted,false,'late VAD cannot interrupt while the mic is muted');
  m.rtc.stop();play('next');assert.equal(m.track.readyState,'ended');assert.equal(m.audio.srcObject,null);
+});
+
+test('manual interruption waits for a fresh spoken turn and rejects duplicate response creation',async()=>{
+ const m=mock();await negotiate(m);m.emit(safeSession);await flush();m.rtc.captions(true);
+ const create=id=>m.emit({type:'response.created',response:{id}});
+ const play=id=>m.emit({type:'output_audio_buffer.started',response_id:id});
+ create('old');play('old');assert.equal(m.audio.muted,false);
+ m.rtc.interrupt();
+ create('old');create('late');play('old');play('late');assert.equal(m.audio.muted,true);
+ m.emit({type:'input_audio_buffer.speech_stopped'}); // late event from an old turn
+ create('not-new');play('not-new');assert.equal(m.audio.muted,true);
+ m.emit({type:'input_audio_buffer.speech_started'});
+ m.emit({type:'input_audio_buffer.speech_stopped'});
+ create('not-new');play('not-new');assert.equal(m.audio.muted,true);
+ create('fresh');play('fresh');assert.equal(m.audio.muted,false);
+ create('fresh');assert.equal(m.audio.muted,false);
+ m.rtc.stop();assert.equal(m.track.readyState,'ended');
 });

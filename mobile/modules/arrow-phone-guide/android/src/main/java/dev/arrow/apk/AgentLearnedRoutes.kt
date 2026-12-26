@@ -114,9 +114,12 @@ internal object LearnedRoutes {
         }
     }
 
+    private fun revision(pkg:String,state:Enrollment?) =
+        LearnedRouteRevision.of(pkg,state?.stamp.orEmpty(),state?.routes.orEmpty().map{it.record()})
+
     fun settings(c:Context,pkg:String):Map<String,Any> {
         val state=read(c,pkg)
-        return mapOf("enabled" to (state!=null),"publicTabs" to (state?.publicTabs ?: false),"routes" to (state?.routes?.map{it.shape} ?: emptyList<String>()),
+        return mapOf("revision" to revision(pkg,state),"enabled" to (state!=null),"publicTabs" to (state?.publicTabs ?: false),"routes" to (state?.routes?.map{it.shape} ?: emptyList<String>()),
             "names" to state?.routes.orEmpty().mapNotNull { route->route.name?.let { route.shape to it } }.toMap())
     }
 
@@ -186,16 +189,17 @@ internal object LearnedRoutes {
             }
             else -> {
                 val state=read(c,pkg) ?: return false
-                if(operation.startsWith("name:")){
-                    val fields=operation.split(':')
+                val mutation=LearnedRouteRevision.reviewed(operation,revision(pkg,state)) ?:return false
+                if(mutation.startsWith("name:")){
+                    val fields=mutation.split(':')
                     if(fields.size!=3 || !VerifiedRoute.valid(fields[1],state.publicTabs))return false
                     val renamed=VerifiedRoute.rename(state.routes,fields[1],fields[2].takeUnless(String::isEmpty)) ?: return false
                     // Rename → delete → recreate must not revive a previously shown review.
                     if(renamed!=state.routes)write(c,pkg,Enrollment(version(c,pkg)+System.nanoTime()+(if(state.publicTabs)":tabs" else ""),renamed))
                     return true
                 }
-                val shape=operation.removePrefix("delete:")
-                if(operation==shape || !VerifiedRoute.valid(shape,state.publicTabs))return false
+                val shape=mutation.removePrefix("delete:")
+                if(mutation==shape || !VerifiedRoute.valid(shape,state.publicTabs))return false
                 val kept=state.routes.filterNot{it.shape==shape}
                 if(kept!=state.routes)write(c,pkg,Enrollment(version(c,pkg)+System.nanoTime()+(if(state.publicTabs)":tabs" else ""),kept))
             }

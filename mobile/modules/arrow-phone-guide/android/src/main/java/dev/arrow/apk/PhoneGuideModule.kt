@@ -43,6 +43,18 @@ class PhoneGuideModule : Module() {
   private val voiceLaunch = VoiceLaunchController()
   private val launchHandler = Handler(Looper.getMainLooper())
   private var forgetMusic:Runnable?=null
+  private fun applyLocalPreferences(token:Double,music:String,language:String,style:String):Boolean {
+    val a=appContext.currentActivity
+    val grant=token.toLong()
+    val loaded=a!=null&&!a.isFinishing&&!a.isDestroyed&&a.hasWindowFocus()&&!WakeService.locked(a)&&
+      token.isFinite()&&token==grant.toDouble()&&
+      BuddyTaskContext.MusicPreference.active.load(grant,music,language,style,SystemClock.elapsedRealtime())
+    if(loaded&&(music.isNotEmpty()||language.isNotEmpty()||style.isNotEmpty())){
+      val purge=Runnable{BuddyTaskContext.MusicPreference.active.expire(grant,SystemClock.elapsedRealtime())}
+      forgetMusic=purge;launchHandler.postDelayed(purge,BuddyTaskContext.MusicPreference.TTL)
+    }
+    return loaded
+  }
   private fun revokeMusic(){
     forgetMusic?.let(launchHandler::removeCallbacks);forgetMusic=null;BuddyTaskContext.MusicPreference.active.clear()
   }
@@ -424,16 +436,11 @@ class PhoneGuideModule : Module() {
       BuddyTaskContext.MusicPreference.active.begin(SystemClock.elapsedRealtime()).toDouble()
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("applyBuddyMusicPreference") { token:Double,value:String ->
-      val a=appContext.currentActivity
-      val grant=token.toLong()
-      val loaded=a!=null&&!a.isFinishing&&!a.isDestroyed&&a.hasWindowFocus()&&!WakeService.locked(a)&&
-        token.isFinite()&&token==grant.toDouble()&&
-        BuddyTaskContext.MusicPreference.active.load(grant,value,SystemClock.elapsedRealtime())
-      if(loaded&&value.isNotEmpty()){
-        val purge=Runnable{BuddyTaskContext.MusicPreference.active.expire(grant,SystemClock.elapsedRealtime())}
-        forgetMusic=purge;launchHandler.postDelayed(purge,BuddyTaskContext.MusicPreference.TTL)
-      }
-      loaded
+      applyLocalPreferences(token,value,"","")
+    }.runOnQueue(Queues.MAIN)
+    // Both applications and response formatting are closed enums, not arbitrary personal facts.
+    AsyncFunction("applyBuddyLocalPreferences") { token:Double,music:String,language:String,style:String ->
+      applyLocalPreferences(token,music,language,style)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("revokeBuddyMusicPreference") {
       revokeMusic();true

@@ -93,8 +93,11 @@ final class WakeBuddy implements AutoCloseable {
         expiry.postDelayed(expireReadback,BuddyTaskContext.TTL);
     }
     private void rememberResult(BuddyTaskContext.Readback.Kind kind,WakeCommand.Target app,String query){
+        rememberResult(kind,app,query,-1);
+    }
+    private void rememberResult(BuddyTaskContext.Readback.Kind kind,WakeCommand.Target app,String query,int verifiedWindow){
         if(rememberLocally()){
-            readback.witnessed(kind,app,query,SystemClock.elapsedRealtime());scheduleHistoryExpiry();
+            readback.witnessed(kind,app,query,verifiedWindow,SystemClock.elapsedRealtime());scheduleHistoryExpiry();
         }
     }
     private final Handler expiry=new Handler(Looper.getMainLooper());
@@ -125,7 +128,7 @@ final class WakeBuddy implements AutoCloseable {
         expiry.removeCallbacks(forget);
         expiry.postDelayed(forget,BuddyTaskContext.TTL);
         if(rememberLocally()&&task.matches(window,SystemClock.elapsedRealtime())){
-            readback.search(search,channel,SystemClock.elapsedRealtime());scheduleHistoryExpiry();
+            readback.search(search,channel,window,SystemClock.elapsedRealtime());scheduleHistoryExpiry();
         }
     }
     private final WakeConversation.RecentApp recentApp=new WakeConversation.RecentApp();
@@ -195,7 +198,7 @@ final class WakeBuddy implements AutoCloseable {
         if(provider!=null){done("Use on-device speech or type in Skills");return;}
         release();ui.removeCallbacksAndMessages(null);forgetTask();recentApp.clear();conversation.forgetDestination();
         boolean draw=request.skill==BuddySkillRouter.Skill.DRAW;
-        reviewPrompt(draw?"Open this sketch idea in Arrow?":request.skill==BuddySkillRouter.Skill.NOTE_LOOKUP?"Review a local saved-note search in Arrow?":request.skill==BuddySkillRouter.Skill.EXCERPT?"Choose your own subtitle excerpt in Arrow?":"Open this lesson topic in Arrow?",false,()->{
+        reviewPrompt(request.skill==BuddySkillRouter.Skill.MATCH?"Review this request and choose an Arrow skill locally?":draw?"Open this sketch idea in Arrow?":request.skill==BuddySkillRouter.Skill.NOTE_LOOKUP?"Review a local saved-note search in Arrow?":request.skill==BuddySkillRouter.Skill.EXCERPT?"Choose your own subtitle excerpt in Arrow?":"Open this lesson topic in Arrow?",false,()->{
             if(ticket!=serial||closed||!permitted()||!conversation.active(SystemClock.elapsedRealtime())){
                 done("Skill review expired");return;
             }
@@ -381,8 +384,12 @@ final class WakeBuddy implements AutoCloseable {
         WakeMic.releaseExternal(this);
     }
     private AgentBrain pendingVoice;
+    private AgentBrain.Model pendingDraft;
+    private VoiceSearchDraft draftTicket;
     private void clearRead(){
         if(pendingVoice!=null){pendingVoice.cancel();pendingVoice=null;}
+        if(pendingDraft!=null){pendingDraft.cancel();pendingDraft=null;}
+        if(draftTicket!=null){draftTicket.cancel();draftTicket=null;}
         routeTap=null;
         chip.setEnabled(true);
         if(reader!=null){reader.close();reader=null;}
@@ -563,8 +570,27 @@ final class WakeBuddy implements AutoCloseable {
         routePrompt("Keep your matched words for 60s?\n"+words+"\nLocal only · no upload",
             ()->checkSuppliedTitle(words,window,false,true,ticket,null));
     }
+    BuddyTaskContext.TaskLedger.Writer beginTaskReceipt(){
+        if(closed||!rememberLocally())return null;
+        // Timer captures neither the writer nor user data. Covers maximum run plus receipt TTL.
+        expiry.postDelayed(expireReadback,90_000L+BuddyTaskContext.TTL);
+        return readback.ledger.begin(SystemClock.elapsedRealtime(),ArrowIslandSessions.stopEpoch());
+    }
     private boolean routeTask(String phrase,long ticket){
         long now=SystemClock.elapsedRealtime();
+        var statusQuestion=BuddyTaskContext.TaskLedger.question(phrase);
+        if(statusQuestion!=BuddyTaskContext.TaskLedger.Question.NONE){
+            String status="Task history is unavailable in this session.";
+            if(rememberLocally()){
+                var format=BuddyTaskContext.MusicPreference.active.presentation(now);
+                long stop=ArrowIslandSessions.stopEpoch();
+                String pending=task.pendingRecap(statusQuestion,stop,now,format);
+                status=pending!=null?pending:readback.ledger.answer(statusQuestion,now,stop,format);
+            }
+            ui.removeCallbacksAndMessages(null);release();show(WakeFace.Phase.RESULT,status);
+            ui.postDelayed(()->{if(serial==ticket&&!closed)continueAfterTurn(null,"Ready");},2900);
+            return true;
+        }
         if(BuddyTaskContext.forgetTitleRequested(phrase)){
             readback.forgetTitle();done("Any remembered video title was cleared");return true;
         }
@@ -668,6 +694,33 @@ final class WakeBuddy implements AutoCloseable {
                 }
                 forgetTask();returning=offer;
                 launchNow(offer.command,ticket,-1);
+            });return true;
+        }
+        var entityRequest=BuddyTaskContext.Readback.entityRequest(phrase);
+        if(entityRequest!=null){
+            if(!rememberLocally()||!acceptsRoute()){done("Use local verified follow-ups or name the search yourself");return true;}
+            var ref=readback.resolve(entityRequest,now);
+            if(ref.state()!=BuddyTaskContext.Readback.Resolution.OK){
+                done(switch(ref.state()){
+                    case AMBIGUOUS -> "Multiple verified matches. Say latest or previous, or give the exact name.";
+                    case UNSUPPORTED -> "Name an available search app and the exact words.";
+                    default -> "No matching verified entity. Say the exact search words.";
+                });return true;
+            }
+            var origin=ref.source();int window=PhoneAgentService.buddyForegroundWindow(origin.pkg);
+            var offer=readback.reviewEntity(entityRequest,origin,window,now);
+            var fence=offer==null?null:PhoneAgentService.reviewBuddyMemoryWindow(origin.pkg,window);
+            if(offer==null||fence==null){done("The original verified app window is unavailable. Name your search.");return true;}
+            ui.removeCallbacksAndMessages(null);release();
+            service.buddyPhase("Review remembered name",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+            routePrompt("Use the name verified in "+origin.label+"?\nSearch "+offer.command.target.label+" for: "+offer.command.query,()->{
+                if(ticket!=serial||closed||!rememberLocally()||!acceptsRoute()||
+                    !conversation.active(SystemClock.elapsedRealtime())||!fence.getAsBoolean()){
+                    done("Review ended · nothing sent");return;
+                }
+                WakeCommand cmd=readback.consumeEntity(offer,origin,PhoneAgentService.buddyForegroundWindow(origin.pkg),SystemClock.elapsedRealtime());
+                if(cmd==null){done("Remembered name or window changed · nothing sent");return;}
+                forgetTask();launchNow(cmd,ticket,-1,origin);
             });return true;
         }
         if(!BuddyRoute.compound(phrase)&&BuddyTaskContext.repeats(phrase)){
@@ -956,7 +1009,7 @@ final class WakeBuddy implements AutoCloseable {
                             case ALBUM -> BuddyTaskContext.Readback.Kind.ALBUM;
                             case PLACE -> BuddyTaskContext.Readback.Kind.PLACE;
                         };
-                        rememberResult(ref,app,query);forgetTask();
+                        rememberResult(ref,app,query,win);forgetTask();
                         if(kind==PublicResultStep.Kind.PLACE&&rememberLocally()){
                             directionsPlace=review.takeDirectionsSource();
                             if(directionsPlace!=null)expiry.postDelayed(expireDirectionsPlace,AgentMapsRoute.PLACE_TTL);
@@ -1300,7 +1353,10 @@ final class WakeBuddy implements AutoCloseable {
                         if(!session.submit(voiceTurn,"Continue reviewed task")){done("No speech heard");return;}
                         resumeContinuation(ticket);return;
                     }
-                    task.forgetContinuation();
+                    // Checking progress neither executes nor abandons the independently
+                    // verified, time-limited checkpoint. Any other new command still drops it.
+                    if(topic||BuddyTaskContext.TaskLedger.question(wordsHeard)==BuddyTaskContext.TaskLedger.Question.NONE)
+                        task.forgetContinuation();
                     if(!topic && DeviceAppMatch.INSTANCE.contactPhrase(wordsHeard)){
                         if(!session.submit(voiceTurn,"Private contact review")){done("No speech heard");return;}
                         var goal=DeviceAppMatch.INSTANCE.contactGoal(wordsHeard);
@@ -1357,13 +1413,20 @@ final class WakeBuddy implements AutoCloseable {
                     if(!topic && BuddyRoute.compound(wordsHeard)){
                         if(provider==null&&!privateMemory&&PhoneAgentService.proposeLocalJourney(phrase)){done("Review workflow on Phone Agent");return;}
                         BuddyRoute route=BuddyRoute.spoken(wordsHeard);
-                        if(route==null)done("Heard you · try one action at a time");
+                        if(route==null && provider==null && !privateMemory && BuddyVoiceChoice.planEligible(phrase))
+                            offerVoiceNavigation(phrase,wordsHeard,ticket);
+                        else if(route==null)done("Heard you · try one action at a time");
                         else reviewRoute(route,next);
                         return;
                     }
                     BuddySkillRouter.Request skill=topic?null:BuddySkillRouter.creative(wordsHeard);
                     if(skill!=null&&skill.skill==BuddySkillRouter.Skill.THREE_D){openScene(skill.input,ticket);return;}
                     if(!topic&&BuddyPause.requested(phrase)){pauseMedia(ticket);return;}
+                    if(!topic&&ObservedSearchDraft.matches(wordsHeard)){
+                        if(provider==null&&!privateMemory&&PhoneAgentService.proposeSearchDraft(wordsHeard))done("Review the exact search draft on Phone Agent");
+                        else done("A local search draft needs a visible selected-app Assist session and non-sensitive words");
+                        return;
+                    }
                     if(!topic&&PhoneAgentService.proposeNavigation(phrase,provider==null&&!privateMemory)){
                         done("Review on Phone Agent");return;
                     }
@@ -1429,7 +1492,7 @@ final class WakeBuddy implements AutoCloseable {
                             return;
                         }
                         if(topic)done("Search not supported · try another topic");
-                        else offerVoiceNavigation(phrase,ticket);
+                        else offerVoiceNavigation(phrase,wordsHeard,ticket);
                         return;
                     }
                     ui.removeCallbacksAndMessages(null);release();
@@ -1509,7 +1572,7 @@ final class WakeBuddy implements AutoCloseable {
             });
         },"Arrow-app-lookup").start();
     }
-    private void offerVoiceNavigation(String phrase,long ticket){
+    private void offerVoiceNavigation(String phrase,String original,long ticket){
         ui.removeCallbacksAndMessages(null);
         release();
         String localDestination=BuddyVoiceChoice.localDestination(phrase);
@@ -1526,30 +1589,50 @@ final class WakeBuddy implements AutoCloseable {
             });
             return; // No fallback or provider charge, including when the control is absent.
         }
-        if(!BuddyVoiceChoice.eligible(phrase)){
+        final boolean multipleGoals=provider==null&&!privateMemory;
+        if(!(multipleGoals?BuddyVoiceChoice.planEligible(phrase):BuddyVoiceChoice.eligible(phrase))){
+            var match=BuddySkillRouter.match(original,provider==null,privateMemory);
+            if(match!=null){reviewCreative(match,ticket);return;}
             done("Heard you · only public navigation is supported");return;
         }
         PhonePlanning.NavigationSelection selection=PhonePlanning.INSTANCE.selection();
-        if(selection==null){done("Heard you · enable ChatGPT phone navigation in Settings");return;}
-        if(!PhoneAgentService.buddyConnected()){done("Heard you · enable Phone Agent");return;}
-        final VoiceChoiceCohort.Scope scope=PhoneAgentService.offerVoiceChoiceScope();
-        if(scope==null){done("Open reviewed discovery in Phone Agent first");return;}
+        if(selection==null){
+            var match=BuddySkillRouter.match(original,provider==null,privateMemory);
+            if(match!=null){reviewCreative(match,ticket);return;}
+            done("Heard you · enable ChatGPT phone navigation in Settings");return;
+        }
+        final boolean connected=PhoneAgentService.buddyConnected();
+        final VoiceChoiceCohort.Scope scope=connected?PhoneAgentService.offerVoiceChoiceScope():null;
+        if(scope==null){
+            var alternative=BuddySkillRouter.matchCreativeAlternative(original,provider==null,privateMemory);
+            if(alternative!=null){reviewCreative(alternative,ticket);return;}
+            done(connected?"Open reviewed discovery in Phone Agent first":"Heard you · enable Phone Agent");
+            return;
+        }
         service.buddyPhase("Review local public controls",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
         reviewPrompt("Inspect public controls locally in "+scope.getPkg()+"?\nNothing sent yet.",false,()->{
             if(closed||ticket!=serial||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
                 selection!=PhonePlanning.INSTANCE.selection()){done("Navigation expired");return;}
             final VoiceChoiceCohort cohort=PhoneAgentService.captureVoiceChoice(scope);
-            if(cohort==null){done("No unique public controls · open reviewed discovery in Phone Agent");return;}
+            if(cohort==null){
+                if(multipleGoals){
+                    VoiceSearchDraft draft=PhoneAgentService.captureVoiceSearchDraft(scope,original);
+                    if(draft!=null){offerSearchDraft(draft,selection,ticket);return;}
+                }
+                done("No unique public controls · open reviewed discovery in Phone Agent");return;
+            }
             service.buddyPhase("Review AI request",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
             // Both the exact utterance and the complete bounded canonical choices are
             // visible here. No app identity, screen contents or other actions are sent.
             reviewPrompt("Send once to OpenAI ("+selection.getModel()+")?\n“"+phrase+"”\n"+
-                "Choices: "+String.join(", ",cohort.getLabels())+"\nTap to send",false,()->{
+                "Choices: "+String.join(", ",cohort.getLabels())+
+                (multipleGoals?"\nSelected: "+(cohort.getSelectedLabels().isEmpty()?"none":String.join(", ",cohort.getSelectedLabels()))+
+                    "\nMay suggest up to four public destinations.":"")+"\nTap to send",false,()->{
                 if(closed||ticket!=serial||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
                     selection!=PhonePlanning.INSTANCE.selection()||!PhoneAgentService.authorizeVoiceChoice(cohort)){
                     cohort.cancel();done("Public screen or model changed · nothing sent");return;
                 }
-                BuddyVoiceChoice choice=new BuddyVoiceChoice(cohort,SystemClock::elapsedRealtime);
+                BuddyVoiceChoice choice=new BuddyVoiceChoice(cohort,SystemClock::elapsedRealtime,multipleGoals);
                 AgentBrain brain=PhonePlanning.INSTANCE.brain(choice,selection);
                 if(brain==null){cohort.cancel();done("Reconnect ChatGPT in Settings");return;}
                 pendingVoice=brain;
@@ -1558,23 +1641,57 @@ final class WakeBuddy implements AutoCloseable {
                 ui.postDelayed(()->{if(pendingVoice==brain)done("ChatGPT timed out");},20000);
                 new Thread(()->{
                     AgentBrain.Result result=brain.turn(phrase);
+                    java.util.List<String> milestones=choice.proposedPlan(result);
                     String label=choice.proposed(result);
                     ui.post(()->{
                         if(closed||ticket!=serial||pendingVoice!=brain)return;
                         if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
                             selection!=PhonePlanning.INSTANCE.selection()){done("Navigation expired");return;}
-                        if(label==null){
+                        if(milestones==null){
                             done(result==AgentBrain.Result.FAILED?"ChatGPT unavailable · check connection":
                                 "No clear public destination · name the tab");return;
                         }
                         // Independently re-observe the original candidate cohort before
                         // handing off one local review. Never recast the nomination as
                         // a general spoken command on whatever app happens to be open.
-                        if(PhoneAgentService.reviewVoiceChoice(cohort,label))done("Review "+label+" in Phone Agent");
+                        if(label!=null&&PhoneAgentService.reviewVoiceChoice(cohort,label))done("Review "+label+" in Phone Agent");
+                        else if(label==null && multipleGoals && PhoneAgentService.reviewVoiceMilestones(cohort,milestones))
+                            done("Review "+milestones.size()+" destinations in Phone Agent");
                         else done("Screen or consent changed · no navigation");
                     });
                 },"BuddyVoiceChoice").start();
             });
+        });
+    }
+    private void offerSearchDraft(VoiceSearchDraft draft,PhonePlanning.NavigationSelection selection,long ticket){
+        draftTicket=draft;
+        service.buddyPhase("Review AI request",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        reviewPrompt("Send once to OpenAI ("+selection.getModel()+")?\n“"+draft.getWords()+"”\n"+
+            "One empty Search editor is available. Ask for your exact search words only, not a search or any action.\nTap to send",false,()->{
+            if(closed||ticket!=serial||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
+                draftTicket!=draft||selection!=PhonePlanning.INSTANCE.selection()||
+                !PhoneAgentService.authorizeVoiceSearchDraft(draft)){
+                draft.cancel();done("Editor or review changed · nothing sent");return;
+            }
+            AgentBrain.Model model=PhonePlanning.INSTANCE.searchDraftModel(draft,selection);
+            if(model==null){done("Reconnect ChatGPT in Settings");return;}
+            pendingDraft=model;
+            show(WakeFace.Phase.THINKING,"Finding your search words · Tap to cancel");
+            service.buddyPhase("Understanding search draft",ArrowIslandSessions.Phase.THINKING);
+            ui.postDelayed(()->{if(pendingDraft==model)done("ChatGPT timed out");},20000);
+            new Thread(()->{
+                String response;
+                try{response=model.choose(draft.getWords());}catch(Exception failed){response=null;}
+                final String reply=response;
+                ui.post(()->{
+                    if(closed||ticket!=serial||pendingDraft!=model||draftTicket!=draft)return;
+                    if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
+                        selection!=PhonePlanning.INSTANCE.selection()){done("Search draft review expired");return;}
+                    if(reply!=null&&PhoneAgentService.reviewVoiceSearchDraft(draft,reply))
+                        done("Review the exact draft in Phone Agent");
+                    else done("No safe exact search topic or current editor · no action. Try Prepare a search for … in this app.");
+                });
+            },"BuddySearchDraft").start();
         });
     }
     private void launchNow(WakeCommand command,long ticket,int expectedWindow){launchNow(command,ticket,expectedWindow,null);}

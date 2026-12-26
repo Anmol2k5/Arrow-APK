@@ -6,10 +6,16 @@
   const audio = document.querySelector('audio');
   const languages = {auto:'Respond in the language the speaker uses.',en:'Respond in English.',hi:'Respond in Hindi.',mix:'Respond in natural conversational Hindi and English (Hinglish).'};
   let showCaptions=false, caption='', responseId=null;
+  let speechActive=false, awaitingFreshTurn=false;
+  const retired=new Set();
+  function retire(id) {
+    if(typeof id!=='string'||!id||id.length>256) return;
+    retired.add(id); if(retired.size>64) retired.delete(retired.values().next().value);
+  }
   function clean(s) {return s.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,' ');}
   function release(stream) { for (const t of stream?.getTracks() || []) t.stop(); }
   function close(reason = 'stopped') {
-    phase = reason; awaiting = false; offer = ''; showCaptions=false; caption=''; responseId=null; audio.pause(); audio.srcObject = null;
+    phase = reason; awaiting = false; offer = ''; showCaptions=false; caption=''; responseId=null; speechActive=false; awaitingFreshTurn=false; retired.clear(); audio.pause(); audio.srcObject = null;
     release(mic); mic = null;
     if (dc) { dc.onclose = dc.onerror = dc.onmessage = dc.onopen = null; dc.close(); dc = null; }
     if (pc) { pc.onconnectionstatechange = pc.ontrack = null; pc.close(); pc = null; }
@@ -28,7 +34,7 @@
       await sender.replaceTrack(track);
       if (phase !== 'microphone') return;
       track.enabled = !muted;
-      phase = 'live'; audio.muted=false;
+      phase = 'live'; audio.muted=true;
       if (audio.srcObject) { await audio.play(); }
     } catch { release(source); if (phase !== 'stopped') fail(); }
   }
@@ -36,7 +42,7 @@
   // output buffer. Locally silence any in-flight audio and drop late captions;
   // only a fresh response starting playback can reopen the speaker.
   function discardPlayback() {
-    audio.muted=true; played=false; caption=""; responseId=null;
+    audio.muted=true; played=false; caption=""; retire(responseId); responseId=null;
   }
   function onEvent(event) {
     if (typeof event.data !== 'string' || event.data.length > 131072) { fail(); return; }
@@ -48,11 +54,21 @@
           s.audio.input.turn_detection.interrupt_response !== true) { fail(); return; }
       void activate();
     } else if (data.type === 'input_audio_buffer.speech_started' && phase==='live' && !muted) {
+      speechActive=true; awaitingFreshTurn=true;
       discardPlayback();
+    } else if (data.type === 'input_audio_buffer.speech_stopped' && phase==='live' && speechActive) {
+      speechActive=false; awaitingFreshTurn=false;
     } else if (data.type === 'response.created' && phase==='live') {
-      played = true; caption=''; responseId=typeof data.response?.id==='string'?data.response.id:null;
+      const id=data.response?.id;
+      if(typeof id!=='string'||!id||id.length>256||retired.has(id))return;
+      // A late response.created (not only a late output buffer) must not reopen
+      // interrupted playback. Require the ordered VAD end of a fresh turn.
+      if(speechActive||awaitingFreshTurn){retire(id);return;}
+      if(responseId===id)return;
+      retire(responseId); played=true; caption=''; responseId=id;
+      audio.muted=true;
     } else if (data.type === 'output_audio_buffer.started' && phase==='live' &&
-        responseId && data.response_id===responseId) {
+        !speechActive && !awaitingFreshTurn && responseId && data.response_id===responseId) {
       audio.muted=false;
     } else if ((data.type==='response.output_audio_transcript.delta' || data.type==='response.output_audio_transcript.done') &&
         showCaptions && phase==='live' && responseId && data.response_id===responseId) {
@@ -115,6 +131,7 @@
   function interrupt() {
     if (phase!=='live'||dc?.readyState!=='open') return;
     if (played) dc.send(JSON.stringify({type:'response.cancel'}));
+    speechActive=false; awaitingFreshTurn=true;
     discardPlayback();
     dc.send(JSON.stringify({type:'output_audio_buffer.clear'}));
   }

@@ -7,6 +7,7 @@ import { requestTeachingLesson, teachingRequestText, type TeachingLesson } from 
 import type { DrawingScene } from './drawingScene';
 import {plotVideoEquation,videoEquation} from './videoEquation';
 import {VideoExcerptPicker} from './VideoExcerptPicker';
+import {buildCueConcept,cueConcepts,type CueConcept} from './videoCueConcept';
 import {showCueTime,type VideoExcerpt} from './approvedVideoExcerpt';
 import { TeachButton } from './TeachingControls';
 import type { TeachingLanguage } from './teachingPlayback';
@@ -76,6 +77,13 @@ export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onC
       cancel();latest.current=initial;setForm(initial);onLesson(lesson,'diagram');
     }catch{setNotice('Could not plot this equation. The previous board is unchanged.');}
   }
+  function openCueExample(cue:VideoExcerpt,choice:CueConcept){
+    if(ownsDraft?.()===false||!alive.current||AppState.currentState!=='active'||latest.current.video!==cue||!currentCue(latest.current)||flight.current)return;
+    try{const example=buildCueConcept(cue,choice.kind,locale);if(!example)return;
+      cancel();latest.current=initial;setForm(initial);onLesson(example,'diagram');
+    }catch{setNotice('The local example could not be built. The previous board is unchanged.');}
+  }
+  const concepts=form.video?cueConcepts(form.video,locale):[];
   const interpreted=form.video?videoEquation(form.video):null;
   const input={color:c.text,borderColor:c.border,borderWidth:1,borderRadius:10,minHeight:44,padding:10};
   return <View style={{gap:8}}>
@@ -88,6 +96,9 @@ export function TeachingRequestPanel({locale,contextCaption,diagram,onLesson,onC
       {!contextCaption&&!diagram&&(form.video?<><Text selectable style={{color:c.text}}>Selected subtitle: {showCueTime(form.video.startMs)} – {showCueTime(form.video.endMs)}: {form.video.text}</Text>
         {interpreted&&<><Text style={{color:c.text}}>Local plot: {interpreted.formula}</Text>
           <TeachButton label="Plot this equation offline" onPress={()=>{if(form.video)plotSelected(form.video);}}/></>}
+        {concepts.length>0&&<View style={{gap:5}}><Text style={{color:c.muted}}>The cue mentions these topics. Choose a separate offline example; its numbers are teaching defaults, not measurements from the video. The board will not contain your transcript.</Text>
+          {concepts.map(choice=><View key={choice.kind}><Text style={{color:c.text}}>{choice.name} · example settings: {choice.exampleParameters}</Text>
+            <TeachButton label={'Open offline example: '+choice.name} onPress={()=>{if(form.video)openCueExample(form.video,choice);}}/></View>)}</View>}
         <TeachButton label="Forget selected subtitle" onPress={()=>edit({video:undefined,videoUntil:undefined})}/></>:
         <TeachButton label="Use a timed video excerpt" onPress={()=>{if(alive.current&&AppState.currentState==='active')setSelectVideo(true);}}/>)}
       <TeachButton label="Build a step-by-step flowchart" selected={!!form.flow} onPress={()=>edit({flow:!form.flow})}/>

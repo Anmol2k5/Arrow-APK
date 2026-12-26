@@ -20,6 +20,9 @@ internal open class PlanningHttp {
 
     fun <T> request(endpoint:String,body:String?=null,session:P.Session?=null,read:(InputStream)->T):T{
         check(!closed)
+        // Metadata/catalog access does not grant inference. Recheck before even
+        // opening the HTTPS connection (also protects non-Buddy native callers).
+        if(endpoint==P.resource+"/responses")PhonePlanning.invocationIssue(session)?.let{throw P.HttpFailure(it)}
         val http=URL(endpoint).openConnection() as HttpsURLConnection
         connection=http
         try{
@@ -61,13 +64,18 @@ internal object PhonePlanning {
         val selection = NavigationSelection(model)
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
-        fun valid() = (grant?.expires ?: 0L) > System.currentTimeMillis()/1000 + 30
+        fun valid() = invocationIssue(grant)==null
+    }
+    internal fun invocationIssue(grant:P.Session?,nowSeconds:Long=System.currentTimeMillis()/1000):Int?=when{
+        grant==null || grant.expires-nowSeconds<=30L -> 401
+        !grant.canInvoke -> 403
+        else->null
     }
     private var access: Access? = null
 
     @Synchronized fun register(grant: P.Session, model: String) {
         revoke(access?.grant)
-        access = Access(grant, model)
+        access = if(invocationIssue(grant)==null) Access(grant,model) else null
     }
 
     @Synchronized fun revoke(grant: P.Session?) {
@@ -97,8 +105,9 @@ internal object PhonePlanning {
         "PLAN_NETWORK" -> AgentBrain.ProviderIssue.NETWORK
         else -> AgentBrain.ProviderIssue.INVALID_REPLY
     }
-    private class ChoiceModel(private val account: Access) : AgentBrain.Model {
-        private val budget=ChoiceBudget()
+    private class ChoiceModel(private val account: Access,private val milestones:Boolean=false,
+        private val draft:VoiceSearchDraft?=null) : AgentBrain.Model {
+        private val budget=ChoiceBudget(if(draft==null)3 else 1)
         private val call = PlanningHttp()
         override fun active() = !call.closed && account.valid()
         override fun cancel() = call.cancel()
@@ -108,7 +117,10 @@ internal object PhonePlanning {
             }
             try {
                 budget.claim()
-                val body = P.planning(account.model, prompt)
+                val body = if(draft!=null){
+                    check(prompt==draft.words && draft.claimSend())
+                    P.searchDraft(account.model,prompt)
+                }else P.planning(account.model, prompt, milestones)
                 val answer = try {
                     call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
                 } catch (e:Exception) {
@@ -129,10 +141,15 @@ internal object PhonePlanning {
     // Caller must obtain separate consent for sharing goals and redacted options.
     @Synchronized fun brain(device: AgentBrain.Device, approvedSelection: NavigationSelection): AgentBrain? {
         val current = access?.takeIf { it.valid() && it.selection === approvedSelection } ?: return null
-        val model=ChoiceModel(current)
+        val model=ChoiceModel(current,device is BuddyVoiceChoice && device.acceptsMilestones)
         // For voice nomination, the reviewed live cohort owns a one-send lease. Other
         // selected-app planner sessions retain their own native action/provider bounds.
         return AgentBrain(device,(device as? BuddyVoiceChoice)?.scopedModel(model) ?: model)
+    }
+
+    @Synchronized fun searchDraftModel(ticket:VoiceSearchDraft,approvedSelection:NavigationSelection):AgentBrain.Model? {
+        val account=access?.takeIf{it.valid()&&it.selection===approvedSelection} ?: return null
+        return ChoiceModel(account,draft=ticket)
     }
 
     @Synchronized fun navigation(): NavigationPlanner? {

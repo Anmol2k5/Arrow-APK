@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
  */
 final class BuddySkillRouter {
     enum Skill {
+        MATCH("skill.match","local-dictation","prepare an on-device skill choice; no remote request or action"),
         NOTE_LOOKUP("organizer.find-note","local-dictation","one read of opted-in local notes; no mutation, narration or provider"),
         ORGANIZER("organizer.draft","local-dictation","review editable draft; no save or alarm"),
         SAVED_SCENE("scene.reopen","local-dictation","one-use local project lookup; viewer verifies revision"),
@@ -78,13 +79,40 @@ final class BuddySkillRouter {
         if(topic.toLowerCase(Locale.ROOT).matches(".*(?:^| )(?:3d|three dimensional|थ्री डी)(?: |$).*"))return scene==null?null:new Request(Skill.THREE_D,scene);
         return new Request(isDraw?Skill.DRAW:Skill.TEACH,topic);
     }
+    /** Only a terminal, unmatched on-device utterance may open the private, editable
+     * chooser. It is not itself consent to a provider or to any selected skill. */
+    static Request match(String raw, boolean local, boolean privateSession) {
+        if (!local || privateSession || raw == null || raw.length() > 110) return null;
+        String goal=raw.trim();
+        if (goal.length() < 3 || !goal.matches("[\\p{L}\\p{M}\\p{N} .,'’?!+*^=()²³−-]{3,110}") ||
+            UNSAFE.matcher(goal).find() || goal.matches("(?iu).*(?:[a-z0-9]\\.[a-z]{2,}|\\b(?:bank|account|private|login|unlock|permission|record|start recording|message|email|dial|purchase)\\b|अनुमति|खाता|बैंक|संदेश).*") ||
+            !goal.matches("(?s).*\\p{L}.*")) return null;
+        return new Request(Skill.MATCH,goal);
+    }
+    // When phone discovery is unavailable, offer a local creative review only
+    // on affirmative creative/learning evidence. An unknown app or navigation
+    // command must not be misrouted just because it is safe to display.
+    private static final String WORD_LEFT="(?<![\\p{L}\\p{M}\\p{N}])", WORD_RIGHT="(?![\\p{L}\\p{M}\\p{N}])";
+    private static final Pattern CREATIVE_ALTERNATIVE=Pattern.compile(
+        "(?iu)"+WORD_LEFT+"(?:visual (?:help|aid|explanation|representation)|visuali[sz](?:e|ation)|illustrat(?:e|ion)|diagram(?:matic)?|sketch|drawing|graph(?:ical)?|interactive lesson|teach(?:ing)?|3d|three dimensional|samjha(?:o|na)|चित्र|आरेख|ग्राफ|समझाओ|समझाना|त्रिआयामी)"+WORD_RIGHT);
+    private static final Pattern CREATIVE_INTENT=Pattern.compile(
+        "(?iu)"+WORD_LEFT+"(?:show|help|need|want|please|could|can|make|create|generate|explain|about|of|mujhe|chahiye|bana(?:o|na)|क्या|चाहिए|मुझे|बनाओ|बनाना|का|की|के)"+WORD_RIGHT);
+    private static final Pattern DEVICE_ALTERNATIVE=Pattern.compile(
+        "(?iu)"+WORD_LEFT+"(?:not|do not|don.t|never|instead|if|unless|nahi|nahin|mat|नहीं|मत|अगर|वरना|open|launch|find|search|browse|tap|click|scroll|swipe|go back|home|navigate|press|select|type|keyboard|settings|app(?:lication)?s?|gallery|files|youtube|spotify|whatsapp|chrome|instagram|maps|email|phone|camera|contacts?|kholo|kholna|dhoond(?:o|na)|dhund(?:o|na)|chalao|kh[o]?j(?:o|na)|खोलो|खोलना|खोजो|ढूँढो|ढूंढो|चलाओ|फोन|ऐप|सेटिंग्स)"+WORD_RIGHT);
+    static Request matchCreativeAlternative(String raw,boolean local,boolean privateSession){
+        Request eligible=match(raw,local,privateSession);
+        if(eligible==null)return null;
+        String goal=java.text.Normalizer.normalize(eligible.input,java.text.Normalizer.Form.NFKC);
+        return CREATIVE_ALTERNATIVE.matcher(goal).find()&&CREATIVE_INTENT.matcher(goal).find()&&!DEVICE_ALTERNATIVE.matcher(goal).find()?eligible:null;
+    }
     private static Request pending;
     private static long opened,stop;
     private static String nonce;
     static final long TTL=30000;
     static synchronized String stage(Request r,long now,long epoch,String newNonce){
         clear();
-        if(r==null||(r.skill!=Skill.DRAW&&r.skill!=Skill.TEACH&&r.skill!=Skill.EXCERPT&&r.skill!=Skill.NOTE_LOOKUP)||now<0||epoch<0||newNonce==null||!newNonce.matches("[a-f0-9]{32}"))return null;
+        if(r==null||(r.skill!=Skill.MATCH&&r.skill!=Skill.DRAW&&r.skill!=Skill.TEACH&&r.skill!=Skill.EXCERPT&&r.skill!=Skill.NOTE_LOOKUP)||now<0||epoch<0||newNonce==null||!newNonce.matches("[a-f0-9]{32}"))return null;
+        if(r.skill==Skill.MATCH && match(r.input,true,false)==null)return null;
         pending=r;opened=now;stop=epoch;nonce=newNonce;return nonce;
     }
     static synchronized Request take(String key,long now,long epoch,boolean visible){

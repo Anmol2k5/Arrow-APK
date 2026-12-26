@@ -8,9 +8,16 @@ internal class DeviceBrain(
     private val engineSession: String,
     private val pkg: String,
     private val destination: String,
+    private val structuralScope:VoiceChoiceCohort.Binding?,
     private val read: () -> Pair<String,DeviceObservation>?,
     private val review: (DeviceActionRequest) -> DeviceActionResult?,
 ) : AgentBrain.Device {
+    constructor(engineSession:String,pkg:String,destination:String,read:()->Pair<String,DeviceObservation>?,
+        review:(DeviceActionRequest)->DeviceActionResult?):this(engineSession,pkg,destination,null,read,review)
+    // The reviewed role is authoritative even when its caption happens to be
+    // a legacy destination. Never downgrade an enrolled tab to a loose button.
+    private val structuralGoal=destination !in goals || structuralScope?.structuralName(destination)==true
+    private fun goalMember(e:DeviceElement)=meaning(e.label)==destination && (!structuralGoal||e.publicTabMember)
     /** Main-thread history of verified public goals. Holds no model prompts, screen data or actions. */
     class Destinations {
         private var session=""
@@ -29,9 +36,16 @@ internal class DeviceBrain(
         private fun checkScope(owner:String,grant:Any,now:Long,window:Int){
             if(window<0 || window!=windowId || owner!=session || grant!==selection || at<0 || now-at !in 0L until 90_000L)clear()
         }
-        fun verified(owner:String,grant:Any,destination:String,now:Long,window:Int=-1){
+        fun verified(owner:String,grant:Any,destination:String,now:Long,window:Int=-1,
+            pkg:String?=null,structural:VoiceChoiceCohort.Binding?=null){
             checkScope(owner,grant,now,window)
-            if(owner.isBlank() || destination !in goals || now<0 || window<0)return
+            if(owner.isBlank() || now<0 || window<0)return
+            if(destination !in goals && (pkg==null || structural?.sameWindow(owner,pkg,window)!=true ||
+                !structural.structuralName(destination))){
+                // A newly verified but unrepresentable destination cannot leave a stale
+                // previous goal masquerading as the last thing the user selected.
+                clear();return
+            }
             previous=previous?.takeIf { it.fresh(now) }
             if(destination!=latest?.name)previous=latest?.takeIf { it.fresh(now) }
             latest=Reference(destination,now)
@@ -92,6 +106,18 @@ internal class DeviceBrain(
             val suffix=listOf(" tab kholo"," टैब खोलो"," खोल दीजिए"," पर जाओ"," par jao"," dikhao"," दिखाओ"," kholo"," खोलो")
                 .firstOrNull { w.endsWith(it) } ?: return null
             return publicName(w.removeSuffix(suffix).removePrefix("mujhe ").removePrefix("मुझे "))
+        }
+        // Parse only the user's explicit tab reference, not an app catalogue entry. Neither
+        // these words nor the locale can mint a target. The current projected TabWidget
+        // must expose exactly one eligible public member with this wording after local review.
+        private val explicitTab=Regex("""(?:open|select|show me|show|switch to|go to) (?:the )?([\p{L}\p{M} ]{1,32}) tab""")
+        private val explicitTabHi=Regex("""([\p{L}\p{M} ]{1,32}) (?:tab|टैब) (?:kholo|dikhao|par jao|खोलो|दिखाओ|पर जाओ)""")
+        fun observedTabWords(raw:String):String?{
+            val phrase=voiceWords(raw) ?: return null
+            if(!BuddyVoiceChoice.planEligible(phrase) || spoken(phrase)!=null)return null
+            val command=phrase.removePrefix("could you ").removePrefix("can you ").removeSuffix(" please")
+            return (explicitTab.matchEntire(command) ?: explicitTabHi.matchEntire(command))?.groupValues?.get(1)
+                ?.trim()?.takeIf{it.isNotEmpty() && AgentScreenPolicy.permittedLabel(it)}
         }
         /** A running task can only be replaced by an explicit request, not by "actually",
          * a new noun, or another compound utterance. The replacement still has no approval. */
@@ -203,7 +229,8 @@ internal class DeviceBrain(
             label !in choice.alternatives || choice.alternatives.size !in 2..3)return false
         preference=choice to label;return true
     }
-    init { require(destination in goals) }
+    init { require(destination in goals || (structuralScope?.matchesOwner(engineSession,pkg)==true &&
+        structuralScope.structuralName(destination))) }
     val goal = if (destination == "Search") "Open the Search field" else "Select the $destination tab"
     @Volatile private var cancelled = false
     private var owner: String? = null
@@ -242,6 +269,7 @@ internal class DeviceBrain(
         if (cancelled) return null
         val (session, page) = read() ?: return null
         if (cancelled || session != engineSession || page.packageName != pkg || page.protected ||
+            structuralGoal && structuralScope?.sameWindow(session,pkg,page.windowId)!=true ||
             page.multiWindow || page.windowId < 0 || !page.bounds.valid || page.id.isBlank() ||
             page.fingerprint.isBlank() || page.createdAtMs < 0 || page.createdAtMs < newestRead ||
             page.elements.size !in 1..220 || page.elements.any { it.sensitive ||
@@ -262,6 +290,7 @@ internal class DeviceBrain(
     }
     private fun achievedTarget(page: DeviceObservation): DeviceElement? {
         val matching = eligible(page).filter { meaning(it.label) == destination }
+        if(structuralGoal && matching.singleOrNull()?.publicTabMember!=true)return null
         // Toolbars may keep their search icon next to the now-visible editor. The goal is one
         // genuine enabled search editor, not the presence of (or only) a button named Search.
         return if (destination == "Search") matching.singleOrNull { it.editable && it.role == "search_field" }
@@ -277,9 +306,13 @@ internal class DeviceBrain(
         if (page.keyboardVisible || reached(page)) return emptyList()
         val controls = eligible(page)
         val direct = controls.any { meaning(it.label) == destination }
+        // Never explore, scroll or guess an alternate control for a user-reviewed
+        // non-catalogue structural tab. Its unique role must still exist on this page.
+        if(structuralGoal && controls.singleOrNull{meaning(it.label)==destination}?.let(::goalMember)!=true)
+            return emptyList()
         val taps = controls.filter { it.clickable && !it.selected && !it.editable && it.checked == null &&
             "TAP" in it.actions && it.label.isNotBlank() &&
-            (if (direct) meaning(it.label)==destination else meaning(it.label) in intermediate) &&
+            (if (direct) goalMember(it) else meaning(it.label) in intermediate) &&
             controls.count { other -> meaning(other.label) == meaning(it.label) } == 1
         }.map { Candidate(it,DeviceActionType.TAP,AgentBrain.Tool.TAP,meaning(it.label)) }
         // Never scroll away from a visible or ambiguous goal. Reserve one decision for its selection.
@@ -287,11 +320,9 @@ internal class DeviceBrain(
         val list=controls.singleOrNull { it.scrollable } ?: return taps
         if (list.editable || list.checked!=null || list.clickable || list.role!="list" ||
             list.className=="android.widget.HorizontalScrollView") return taps
-        // Mirror the directional verifier's minimum evidence. Row text stays on the device.
-        val rows=controls.filter { it.parentId==list.id && it.id in list.childIds &&
-            !it.editable && !it.scrollable && it.bounds.overlaps(list.bounds) && it.label.isNotBlank() }
-        val unique=rows.filter { row -> rows.count { it.label==row.label }==1 }
-        if (unique.none { top -> unique.any { bottom -> top.bounds.bottom<=bottom.bounds.top } }) return taps
+        // Use precisely the same preconditions as post-action directional proof.
+        // In particular anonymous rows require official single-column semantics.
+        if(!DeviceActionVerifier.canTrackVerticalRows(page,list))return taps
         return buildList {
             addAll(taps)
             if ("SCROLL_FORWARD" in list.actions)

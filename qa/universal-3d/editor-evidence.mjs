@@ -42,7 +42,7 @@ try{
    const volume=solidMeasure(n)?.volume;assert(Number.isFinite(volume));return {shape,profile,scale:n.scale,volume};
  });
  writeFileSync(join(work,'solid-measures.json'),JSON.stringify(shapeChecks));
- const files=['UniversalGeometry','UniversalGlb','UniversalAssetGuard','UniversalOrbit','UniversalMotion','UniversalMatrices','UniversalPrepared','UniversalSoftware','UniversalCaptureSize'].map(n=>join(src,'main',pkg,n+'.java'));
+ const files=['UniversalGeometry','UniversalGlb','UniversalAssetGuard','UniversalOrbit','UniversalMotion','UniversalMatrices','UniversalPrepared','UniversalSoftware','UniversalCaptureSize','SceneShelfFile'].map(n=>join(src,'main',pkg,n+'.java'));
  const run=(cmd,args)=>{const r=spawnSync(cmd,args,{stdio:'inherit'});if(r.error)throw r.error;if(r.status!==0)throw Error(cmd+' failed ('+r.status+')');};
  run('java',['-m','jdk.compiler/com.sun.tools.javac.Main','-source','17','-target','17','-cp',jar,'-d',work,...files,join(src,'test',pkg,'UniversalPixelsSelfTest.java'),join(root,'qa/universal-3d/EditorPixelReceipt.java'),join(root,'qa/universal-3d/AircraftColorReceipt.java'),join(root,'qa/universal-3d/SolidVolumeReceipt.java'),join(root,'qa/universal-3d/RefinementPixelReceipt.java'),join(root,'qa/universal-3d/TeachingPixelReceipt.java'),join(root,'qa/universal-3d/CaptureBoundsReceipt.java')]);
  run('java',['-Djava.awt.headless=true','-ea','-cp',work+':'+jar,'dev.arrow.apk.drawing.EditorPixelReceipt',work,out]);
