@@ -150,10 +150,20 @@ internal object DeviceScreenObservation {
      * value is returned or sent; no second operation is dispatched. */
     fun matchesSubmittedResult(service:AccessibilityService,selectedPackage:String,after:DeviceObservation,
                                expected:String,stillAuthorized:()->Boolean):Boolean {
-        if(!P.permittedQuery(expected) || after.keyboardVisible || after.packageName!=selectedPackage ||
-            selectedPackage !in AgentSearchResultCheck.supported)return false
+        if(selectedPackage !in AgentSearchResultCheck.supported)return false
+        return resultEvidence(service,selectedPackage,after,expected,false,stillAuthorized)
+    }
+    fun matchesSearchHandoff(service:AccessibilityService,plan:VoiceAppSearch.Plan,after:DeviceObservation,
+                             stillAuthorized:()->Boolean):Boolean {
+        val pkg=plan.target.app.packageName
+        if(plan.handler?.packageName!=pkg || plan.input.draft)return false
+        return resultEvidence(service,pkg,after,plan.input.words,true,stillAuthorized)
+    }
+    private fun resultEvidence(service:AccessibilityService,selectedPackage:String,after:DeviceObservation,
+        expected:String,handoff:Boolean,stillAuthorized:()->Boolean):Boolean {
+        if(!P.permittedQuery(expected) || after.keyboardVisible || after.packageName!=selectedPackage)return false
         val field=after.elements.filter{it.editable}.singleOrNull()?.takeIf {
-            it.role=="search_field" && DeviceOwnedSearch.eligibleId(selectedPackage,it.resourceId)
+            it.role=="search_field" && (if(handoff)P.searchField(listOf(it.resourceId)) else DeviceOwnedSearch.eligibleId(selectedPackage,it.resourceId))
         } ?: return false
         val index=indexForId(after,field.id) ?: return false
         var matched=false
@@ -170,8 +180,9 @@ internal object DeviceScreenObservation {
             if(!stillAuthorized() || !DeviceActionExecutor.exactWords(native.text,expected))return@scan
             val bound=page.nodes.toMutableList()
             bound[index]=bound[index].copy(value=expected)
-            val row=AgentSearchResultCheck.matchingRow(P.Page(page.pkg,page.window,page.frame,bound,page.time,page.context),expected)
-                ?: return@scan
+            val checked=P.Page(page.pkg,page.window,page.frame,bound,page.time,page.context)
+            val row=(if(handoff)AgentSearchResultCheck.handoffRow(checked,expected)
+                else AgentSearchResultCheck.matchingRow(checked,expected)) ?: return@scan
             matched=uncovered(service,after.windowId,DeviceBounds(row.left,row.top,row.right,row.bottom)) &&
                 stillAuthorized() && DeviceScreenProjection.currentRead(page.time,SystemClock.elapsedRealtime())
         }

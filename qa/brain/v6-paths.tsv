@@ -15,3 +15,11 @@ launch-tab-native	PhoneAgentService$LaunchedTab	confirm	DeviceEngine	nativeRevie
 launch-tab-projection	PhoneAgentService$LaunchedTab	prepare	LaunchTab	target	1
 launch-tab-stage	PhoneAgentService$LaunchedTab	prepare	DeviceEngine	stage$default	1
 launch-tab-proof	PhoneAgentService$LaunchedTab	sample	DeviceActionVerifier$Poll	sample	1
+# Local voice search: app identity, reviewed typing and independent evidence.
+search-local-voice	@BuddyRecognition	onResults	VoiceAppSearch	parse	2
+search-app-resolve	WakeBuddy	@lambda:resolveSearch	VoiceAppSearch	resolve	1
+search-app-approval	WakeBuddy	@lambda:resolveSearch	VoiceAppSearch$Plan	claim	1
+search-app-editor	PhoneAgentService$AppSearch	stage	VoiceAppSearch	request	1
+search-app-dispatch	PhoneAgentService$AppSearch	confirm	DeviceEngine	nativeReviewAccepted	1
+search-app-proof	PhoneAgentService$AppSearch	advance	DeviceActionVerifier$Poll	sample	1
+search-app-result	PhoneAgentService$AppSearch	advance	DeviceScreenObservation	matchesSearchHandoff	1

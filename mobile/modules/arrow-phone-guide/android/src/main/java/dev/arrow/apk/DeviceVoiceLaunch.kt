@@ -214,3 +214,81 @@ internal object LaunchTab {
             (e.selected || (e.clickable && "TAP" in e.actions))}
     }
 }
+
+/** Local speech only. Preserve the user's exact query and never infer a second operation. */
+internal class VoiceAppSearch private constructor(val launch:String?,val words:String,val draft:Boolean) {
+    companion object {
+        private val split=Regex("""(?iu) (?:and then|then|and|aur phir|aur|phir|और फिर|और|फिर) """)
+        private val named=Regex("""(?iu)search (?!for )(.+?) for (.+)""")
+        private val inApp=Regex("""(?iu)(.+?) (?:mein|me|में) (.+?) (?:search karo|ढूंढो|खोजो)""")
+        private val search=Regex("""(?iu)(?:search(?: for)?|find) (.+)""")
+        private val hindi=Regex("""(?iu)(.+?) (?:search karo|ढूंढो|खोजो)""")
+        private val type=Regex("""(?iu)(?:type|enter) (.+?) (?:in|into) (?:the )?search (?:box|field|bar)""")
+        private val conditional=Regex("""(?iu)(?:^| )(?:if|unless|then|phir|फिर|अगर|cancel|stop|mat|नहीं|and (?:open|launch|share|play|tap|type|search|select|call|send|delete))(?: |$)""")
+        @JvmStatic fun parse(raw:String):VoiceAppSearch? {
+            if(raw.length !in 3..160 || raw.any{it.isISOControl() || it.category==CharCategory.FORMAT})return null
+            val phrase=raw.trim()
+            val parts=phrase.split(split,limit=2)
+            val first=parts.first().trimEnd(',')
+            val combined=parts.size==2 && DeviceVoiceLaunch.query(first)!=null
+            val command=if(combined)parts.last() else phrase
+            val app=if(combined)null else named.matchEntire(command) ?: inApp.matchEntire(command)
+            if(combined && named.matches(command))return null
+            val launcher=when {
+                combined->first
+                app!=null->"open "+app.groupValues[1]
+                else->null
+            }
+            if(launcher!=null && (DeviceVoiceLaunch.query(launcher)==null || !BuddyVoiceChoice.planEligible(launcher)))return null
+            val typing=type.matchEntire(command)
+            val query=app?.groupValues?.get(2) ?: (typing ?: search.matchEntire(command) ?: hindi.matchEntire(command))
+                ?.groupValues?.get(1) ?: return null
+            if(query.lowercase(java.util.Locale.ROOT) in setOf("for","this","it","same","again","karo","करो"))return null
+            if(query.length !in 1..64 || !query.any(Char::isLetterOrDigit) || conditional.containsMatchIn(query) ||
+                !AgentScreenPolicy.permittedLabel(query) || !AgentScreenPolicy.permittedQuery(query) ||
+                runCatching{AgentStep("type","Search",query)}.isFailure)return null
+            return VoiceAppSearch(launcher,query,typing!=null)
+        }
+    }
+    class Plan(val input:VoiceAppSearch,val target:DeviceVoiceLaunch.Target,val handler:ComponentName?) {
+        private val used=AtomicBoolean()
+        fun claim(current:Plan?):Boolean=used.compareAndSet(false,true) && current!=null &&
+            current.input===input && current.target==target && current.handler==handler
+        fun searchIntent():Intent?=handler?.let{
+            Intent(Intent.ACTION_SEARCH).setComponent(it).putExtra(android.app.SearchManager.QUERY,input.words)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    fun resolve(context:Context,foreground:String?):Plan?=runCatching {
+        val target=if(launch!=null)DeviceVoiceLaunch.resolve(context,launch) ?: return null else {
+            val pkg=foreground ?: return null
+            val app=visibleLaunchers(context){it==pkg}.distinctBy{it.component}.singleOrNull() ?: return null
+            val info=context.packageManager.getPackageInfo(pkg,0)
+            DeviceVoiceLaunch.Target(app,info.lastUpdateTime,info.applicationInfo?.uid ?: return null)
+        }
+        if(DeviceVoiceLaunch.installedGuide(context,target)==null ||
+            !DeviceAppMatch.plain(target.app.label,60) || !AgentScreenPolicy.permittedLabel(target.app.label))return null
+        val pkg=target.app.packageName
+        val handler=if(draft)null else context.packageManager.queryIntentActivities(Intent(Intent.ACTION_SEARCH).setPackage(pkg),0)
+            .mapNotNull{it.activityInfo}.filter{it.enabled && it.exported && it.packageName==pkg &&
+                it.applicationInfo.uid==target.uid && it.permission.isNullOrEmpty()}
+            .map{ComponentName(pkg,it.name)}.distinct().singleOrNull()
+        Plan(this,target,handler)
+    }.getOrNull()
+    fun request(session:String,page:DeviceObservation,allowOpen:Boolean):DeviceActionRequest? {
+        if(page.protected || page.multiWindow || page.windowId<0 || !DeviceActionPolicy.allowedPackage(page.packageName) ||
+            page.elements.any{it.sensitive || it.role in setOf("dialog","web_content","other_field")})return null
+        val editors=page.elements.filter{it.editable}
+        val node=if(editors.isEmpty() && allowOpen && !page.keyboardVisible)
+            page.elements.singleOrNull{DevicePublicNavigation.goal(it.label)=="Search" && it.clickable &&
+                it.checked==null && !it.selected && "TAP" in it.actions}
+        else editors.singleOrNull()?.takeIf{it.role=="search_field" && "TYPE_TEXT" in it.actions}
+        if(node==null || !node.enabled || !node.visible || node.source!="accessibility" ||
+            node.packageName!=page.packageName || node.windowId!=page.windowId)return null
+        return DeviceActionRequest(sessionId=session,actionId=java.util.UUID.randomUUID().toString(),
+            observationId=page.id,targetPackage=page.packageName,targetElementId=node.id,
+            type=if(node.editable)DeviceActionType.TYPE_TEXT else DeviceActionType.TAP,
+            arguments=if(node.editable)mapOf("text" to words) else emptyMap(),
+            expected=if(node.editable)DeviceExpected(textEquals=words) else DeviceExpected(keyboardVisible=true))
+    }
+}

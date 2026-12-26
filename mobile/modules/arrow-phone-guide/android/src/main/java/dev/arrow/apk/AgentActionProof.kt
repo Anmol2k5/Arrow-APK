@@ -204,6 +204,9 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
         fun matchingRow(page:Policy.Page,query:String):Policy.Box? =
             if(page.pkg !in supported || !Policy.permittedQuery(query))null
             else AgentSearchResultCheck(page.pkg,page.window,page.frame,query,page.time).evidence(page)?.geometry
+        fun handoffRow(page:Policy.Page,query:String):Policy.Box? =
+            if(!Policy.allowedPackage(page.pkg) || !Policy.permittedQuery(query))null
+            else AgentSearchResultCheck(page.pkg,page.window,page.frame,query,page.time).evidence(page)?.geometry
         fun matchesOne(page:Policy.Page,query:String)=matchingRow(page,query)!=null
         private val resultLabels=setOf("Search results","Top results","Results","खोज परिणाम","खोज के नतीजे")
     }

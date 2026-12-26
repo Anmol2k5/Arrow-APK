@@ -97,3 +97,33 @@ generic buttons. It never sends a screen to a provider.
 On-device checks still needed include a slow launch, a duplicate app name,
 replacing the active app between cards, Stop during verification, already
 selected tabs, and both Android TabWidget and Compose tab strips.
+
+### Search or type in an unfamiliar app
+
+Use on-device speech in regular Buddy mode with Phone Agent verification on
+Android 13 or later. Try these commands with the exact name of an installed,
+non-system app. Existing app-specific routes still have priority.
+
+- “Open Atlas and search for Red Pandas”
+- “Search Atlas for Blue Lake”
+- “Atlas mein Mumbai search karo”
+- “Type Red Pandas in the search box” while the app is in front
+
+Review the package, app and exact query. A search can send the query to the
+destination app and its services. If the app exposes one eligible Android
+ACTION_SEARCH handler, Buddy rechecks the installation and handler before
+sending an explicit intent. Reporting visible results requires the query in
+the app-owned search field and matching text in a labelled, indexed results
+list on two stable observations. A sent but unverified intent is never retried.
+
+Typing requests skip that intent. Apps without a unique search handler use
+the same local typing path. An optional reviewed tap opens a visible Search
+control. Buddy requires a unique, accessible, empty search editor and a new
+approval before typing. Two fresh local comparisons verify the exact text.
+The app may search as you type. Submit manually if needed. No global Enter,
+clipboard paste, replacement of existing text, or typing into other fields.
+
+Device checks still needed include microphone routing, changing apps before
+approval, Stop during each review, duplicate editors, keyboard opening,
+live filtering and an app that handles ACTION_SEARCH without displaying a
+verifiable results list. The host tests simulate native callbacks.

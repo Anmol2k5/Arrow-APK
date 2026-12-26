@@ -1430,6 +1430,10 @@ final class WakeBuddy implements AutoCloseable {
                         if(!acceptsRoute()){done("Enable local app verification before starting Guide");return;}
                         ui.removeCallbacksAndMessages(null);release();lookupApp(ticket,guideLaunch,null,true);return;
                     }
+                    VoiceAppSearch localSearch=topic||provider!=null||privateMemory?null:VoiceAppSearch.parse(phrase);
+                    if(localSearch!=null && localSearch.getLaunch()!=null && WakeCommand.resolve(phrase,null,false)==null){
+                        searchApp(localSearch,ticket);return;
+                    }
                     String[] launchParts=BuddyRoute.launchClauses(wordsHeard);
                     String finalTab=topic?null:InstalledSequence.finalTab(launchParts);
                     if(!topic && (finalTab!=null || BuddyRoute.compound(wordsHeard))){
@@ -1516,6 +1520,7 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     if(!permitted()){done("Cancelled");return;}
                     if(command==null && (topic || inferred==null)){
+                        if(localSearch!=null){searchApp(localSearch,ticket);return;}
                         if(!topic && DeviceVoiceLaunch.query(phrase)!=null){
                             ui.removeCallbacksAndMessages(null);
                             release();
@@ -1565,6 +1570,85 @@ final class WakeBuddy implements AutoCloseable {
             preferences.configure(request,provider==null);
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
+    }
+    private void searchApp(VoiceAppSearch input,long ticket){
+        ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();conversation.forgetDestination();
+        if(!acceptsRoute()||!permitted()){done("Enable Phone Agent verification for app searches");return;}
+        String foreground=input.getLaunch()==null?PhoneAgentService.searchForeground():null;
+        int window=foreground==null?-1:PhoneAgentService.searchWindow(foreground);
+        if(input.getLaunch()==null&&window<0){done("Open the app or name it in your search");return;}
+        resolveSearch(input,ticket,ArrowIslandSessions.stopEpoch(),foreground,window,null);
+    }
+    private void resolveSearch(VoiceAppSearch input,long ticket,long epoch,String foreground,int window,VoiceAppSearch.Plan reviewed){
+        long start=SystemClock.elapsedRealtime();
+        show(WakeFace.Phase.THINKING,"Checking search…");
+        Runnable timeout=()->{if(ticket==serial&&!closed)done("Search lookup expired");};
+        ui.postDelayed(timeout,4500);
+        new Thread(()->{
+            VoiceAppSearch.Plan plan=input.resolve(service,foreground);
+            ui.post(()->{
+                if(ticket!=serial||closed)return;
+                ui.removeCallbacks(timeout);
+                if(!sequenceActive(epoch,start)||SystemClock.elapsedRealtime()-start>=4500||
+                    (foreground!=null&&PhoneAgentService.searchWindow(foreground)!=window)){done("Search scope changed");return;}
+                if(plan==null){done("No unique supported app found");return;}
+                DeviceInstalledApp app=plan.getTarget().getApp();
+                if(reviewed==null){
+                    service.buddyPhase("Review search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                    String action=plan.getHandler()!=null?"Send search and check results":"Inspect Search locally · typing needs review";
+                    routePrompt(app.getLabel()+" · "+app.getPackageName()+"\n“"+input.getWords()+"”\n"+action,
+                        ()->resolveSearch(input,ticket,epoch,foreground,window,plan));
+                    return;
+                }
+                if(!reviewed.claim(plan)){done("App or search handler changed");return;}
+                try{
+                    Intent intent=plan.searchIntent();
+                    if(intent==null&&foreground==null){
+                        intent=new DeviceVoiceLaunch.Review(reviewed.getTarget()).consume(plan.getTarget());
+                        if(intent==null){done("Cannot open app");return;}
+                    }
+                    if(!sequenceActive(epoch,start)){done("Search cancelled");return;}
+                    if(intent!=null)service.startActivity(intent);
+                    show(WakeFace.Phase.EXECUTING,"Checking "+app.getLabel());
+                    BuddyWindowProof proof=new BuddyWindowProof(SystemClock.elapsedRealtime());
+                    ui.postDelayed(()->searchArrival(plan,ticket,epoch,proof,plan.getHandler()==null?window:-1),350);
+                }catch(RuntimeException blocked){done("Search unavailable · check the app");}
+            });
+        },"Arrow-voice-search").start();
+    }
+    private void searchArrival(VoiceAppSearch.Plan plan,long ticket,long epoch,BuddyWindowProof proof,int expected){
+        if(ticket!=serial||closed)return;
+        if(epoch!=ArrowIslandSessions.stopEpoch()||!permitted()||!acceptsRoute()||proof.expired(SystemClock.elapsedRealtime())){
+            done("Could not verify search app");return;
+        }
+        int window=PhoneAgentService.searchWindow(plan.getTarget().getApp().getPackageName());
+        if(expected>=0&&window!=expected){done("App changed · stopped");return;}
+        if(!proof.sample(SystemClock.elapsedRealtime(),window)){
+            ui.postDelayed(()->searchArrival(plan,ticket,epoch,proof,expected),350);return;
+        }
+        PhoneAgentService.AppSearch session=PhoneAgentService.beginAppSearch(plan,window,epoch);
+        if(session==null){done("Search session unavailable");return;}
+        searchStep(plan,session,ticket,epoch);
+    }
+    private void searchStep(VoiceAppSearch.Plan plan,PhoneAgentService.AppSearch run,long ticket,long epoch){
+        if(ticket!=serial||closed)return;
+        if(epoch!=ArrowIslandSessions.stopEpoch()||!permitted()||!acceptsRoute()){done("Search stopped");return;}
+        PhoneAgentService.AppSearch.State state=run.sample();
+        switch(state){
+            case RESULTS: done("Matching search results visible");return;
+            case TYPED: done("Search text verified · submit in app if needed");return;
+            case STOP: done(plan.getHandler()==null?"No verified edit · check Search":"Search sent · results unverified");return;
+            case WAIT: ui.postDelayed(()->searchStep(plan,run,ticket,epoch),350);return;
+            case OPEN: case TYPE:
+                String action=state==PhoneAgentService.AppSearch.State.OPEN?"Open Search":"Type “"+plan.getInput().getWords()+"”\nApp may search as you type";
+                service.buddyPhase("Review search action",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                routePrompt(plan.getTarget().getApp().getLabel()+"\n"+action+"\nTap to approve",()->{
+                    if(ticket!=serial||closed)return;
+                    if(epoch!=ArrowIslandSessions.stopEpoch()||!run.confirm()){done("Search changed · check the app");return;}
+                    show(WakeFace.Phase.EXECUTING,"Verifying Search…");
+                    ui.postDelayed(()->searchStep(plan,run,ticket,epoch),350);
+                });
+        }
     }
     private void prepareInstalled(String[] parts,long ticket,String tab){
         ui.removeCallbacksAndMessages(null);clearRead();release();

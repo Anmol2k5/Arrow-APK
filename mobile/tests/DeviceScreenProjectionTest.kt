@@ -20,6 +20,19 @@ fun main(){
     var checks=0
     fun expect(x:Boolean){check(x);checks++}
     val a=checkNotNull(mapper.snapshot(p,extra,true));val b=checkNotNull(mapper.snapshot(p,extra,true))
+    val spoken=checkNotNull(VoiceAppSearch.parse("Open Atlas then type Blue Lake in Search box"))
+    val proposed=checkNotNull(spoken.request("owner",a,true))
+    expect(proposed.type==DeviceActionType.TYPE_TEXT && proposed.arguments["text"]=="Blue Lake" &&
+        proposed.targetElementId==a.elements.last().id && proposed.expected?.textEquals=="Blue Lake")
+    val opener=checkNotNull(mapper.snapshot(page(button)))
+    expect(spoken.request("owner",opener,true)?.type==DeviceActionType.TAP)
+    expect(spoken.request("owner",opener,false)==null)
+    expect(spoken.request("owner",a.copy(multiWindow=true),true)==null)
+    expect(spoken.request("owner",a.copy(protected=true),true)==null)
+    expect(spoken.request("owner",a.copy(elements=a.elements+listOf(a.elements.last().copy(id="second"))),true)==null)
+    expect(spoken.request("owner",a.copy(elements=listOf(a.elements.last().copy(role="other_field"))),true)==null)
+    expect(spoken.request("owner",a.copy(elements=listOf(a.elements.last().copy(sensitive=true))),true)==null)
+    expect(spoken.request("owner",a.copy(elements=listOf(a.elements.last().copy(actions=emptySet()))),true)==null)
     expect(a.id!=b.id && a.elements.none{x->b.elements.any{it.id==x.id}})
     expect(a.fingerprint==b.fingerprint)
     expect(a.elements.size==4 && a.widthPx==960 && a.heightPx==1600)

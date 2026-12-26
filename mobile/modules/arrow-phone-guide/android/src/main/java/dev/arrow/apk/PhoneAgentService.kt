@@ -2316,6 +2316,74 @@ class PhoneAgentService : AccessibilityService() {
         }
     }
 
+    /** Ephemeral Buddy search. Reuses the native policy and never sends a global key. */
+    internal class AppSearch(private val owner:PhoneAgentService,private val plan:VoiceAppSearch.Plan,
+        private val window:Int,private val stop:Long,private val epoch:Long) {
+        private val pkg=plan.target.app.packageName
+        private val engine=DeviceEngine(owner)
+        private val start=owner.now()
+        private var review:DeviceEngine.Review?=null
+        private var poll:DeviceActionVerifier.Poll?=null
+        private var revision=owner.launchWindowRevision
+        private var opened=false
+        private var previous:DeviceObservation?=null
+        private var attempts=0
+        private var ended=false
+        enum class State { OPEN, TYPE, WAIT, TYPED, RESULTS, STOP }
+        private fun active()=!ended && live===owner && owner.plan==null && owner.readEpoch==epoch &&
+            owner.now()-start in 0L until 40_000L && stop==ArrowIslandSessions.stopEpoch() && owner.allowed()
+        private fun current()=active() && DeviceVoiceLaunch.installedGuide(owner,plan.target)!=null &&
+            AgentScreen.focused(owner,pkg)?.windowId==window && AgentScreen.windowContext(owner,pkg)?.multiWindow==false
+        private fun matches(frame:DeviceObservation)=frame.packageName==pkg && frame.windowId==window &&
+            !frame.protected && !frame.multiWindow && current()
+        private fun stage(frame:DeviceObservation):State {
+            val req=plan.input.request(engine.session() ?: return State.STOP,frame,!opened) ?: return State.STOP
+            if(req.type==DeviceActionType.TYPE_TEXT && !empty(frame,req))return State.STOP
+            if(!matches(frame))return State.STOP
+            revision=owner.launchWindowRevision
+            review=engine.stage(req) ?: return State.STOP
+            return if(req.type==DeviceActionType.TYPE_TEXT)State.TYPE else State.OPEN
+        }
+        private fun empty(frame:DeviceObservation,req:DeviceActionRequest)=DeviceScreenObservation.matchesCurrentSearchText(
+            owner,pkg,frame,req.targetElementId ?: "", "",::active)
+        fun confirm():Boolean=runCatching {
+            val item=review ?: return false
+            review=null
+            if(!current() || revision!=owner.launchWindowRevision)return false
+            val started=owner.now()
+            val dispatched=engine.nativeReviewAccepted(item){ active() && revision==owner.launchWindowRevision }
+            if(!dispatched.executed || dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED)return false
+            if(item.request.type==DeviceActionType.TAP)opened=true else poll=engine.poll(item,started)
+            attempts=0;previous=null
+            true
+        }.getOrDefault(false)
+        private fun advance():State {
+            if(!current() || review!=null || ++attempts>9)return State.STOP
+            if(engine.session()==null && !engine.startFromNativeUser(pkg,::active))return State.STOP
+            val frame=engine.observe()?.takeIf(::matches) ?: return State.STOP
+            val verifier=poll
+            if(verifier!=null){
+                val proof=verifier.sample(frame,owner.now()) ?: return State.WAIT
+                return if(proof.verified && "approved_field_value_matches" in proof.evidence &&
+                    "confirmed_on_second_sample" in proof.evidence)State.TYPED else State.STOP
+            }
+            val results=plan.handler!=null
+            if(!results && !opened)return stage(frame)
+            val match=if(results)DeviceScreenObservation.matchesSearchHandoff(owner,plan,frame,::active)
+                else plan.input.request(engine.session() ?: return State.STOP,frame,false)!=null
+            val last=previous
+            previous=if(match)frame else null
+            if(!match || last==null || last.id==frame.id || last.fingerprint!=frame.fingerprint ||
+                last.bounds!=frame.bounds || last.rotation!=frame.rotation || frame.createdAtMs-last.createdAtMs<250L)return State.WAIT
+            return if(results)State.RESULTS else stage(frame)
+        }
+        fun sample():State {
+            val state=runCatching{advance()}.getOrDefault(State.STOP)
+            if(state in setOf(State.STOP,State.RESULTS,State.TYPED)){ended=true;engine.stop()}
+            return state
+        }
+    }
+
     /** A single-purpose session. Only a visible Buddy review can consume the staged action. */
     internal class LaunchedTab(private val owner:PhoneAgentService,private val target:DeviceVoiceLaunch.Target,
         private val window:Int,private val words:String,private val scope:DeviceVoiceLaunch.GuideScope,
@@ -2870,6 +2938,23 @@ class PhoneAgentService : AccessibilityService() {
                 !service.locatorReady())return false
             service.guard { service.showLocator(question) }
             return true
+        }
+        @JvmStatic fun searchForeground():String?=runCatching {
+            val owner=live ?: return null
+            if(Build.VERSION.SDK_INT<33 || Looper.myLooper()!=Looper.getMainLooper() || !owner.allowed() || owner.plan!=null)return null
+            val root=owner.getRootInActiveWindow(0) ?: return null
+            val pkg=root.packageName?.toString() ?: return null
+            pkg.takeIf{DeviceActionPolicy.allowedPackage(it) && AgentScreen.focused(owner,it)?.windowId==root.windowId}
+        }.getOrNull()
+        @JvmStatic fun searchWindow(pkg:String):Int=runCatching {
+            val owner=live ?: return -1
+            if(searchForeground()!=pkg || AgentScreen.windowContext(owner,pkg)?.multiWindow!=false)return -1
+            AgentScreen.focused(owner,pkg)?.windowId ?: -1
+        }.getOrDefault(-1)
+        @JvmStatic @JvmName("beginAppSearch") internal fun beginAppSearch(plan:VoiceAppSearch.Plan,window:Int,stop:Long):AppSearch? {
+            val owner=live ?: return null
+            if(window<0 || stop!=ArrowIslandSessions.stopEpoch() || searchWindow(plan.target.app.packageName)!=window)return null
+            return AppSearch(owner,plan,window,stop,++owner.readEpoch)
         }
         @JvmStatic @JvmName("reviewLaunchedTab")
         internal fun reviewLaunchedTab(target:DeviceVoiceLaunch.Target,window:Int,words:String,stop:Long):LaunchedTab?=runCatching {
