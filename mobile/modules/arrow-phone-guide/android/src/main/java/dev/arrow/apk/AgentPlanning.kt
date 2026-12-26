@@ -70,9 +70,11 @@ internal open class PlanningHttp {
 internal object PhonePlanning {
     /** No credentials or routing data. A fresh registration gets a fresh identity even if the
      * account and display model happen to have the same name. Never serialize to JS or disk. */
-    class NavigationSelection internal constructor(val model:String,val recipient:String="OpenAI")
+    class NavigationSelection internal constructor(val model:String,val recipient:String="OpenAI",val recovery:String?=null) {
+        val reviewModels get()=model + (recovery?.let { " + one recovery step on $it, possibly higher cost" } ?: "")
+    }
     private class Access(grant:P.Session?,val model:String,api:AgentApi?=null) {
-        val selection=NavigationSelection(model,api?.recipient ?: "OpenAI")
+        val selection=NavigationSelection(model,api?.recipient ?: "OpenAI",api?.recovery?.model)
         @Volatile var api:AgentApi?=api
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
@@ -134,7 +136,7 @@ internal object PhonePlanning {
         else -> AgentBrain.ProviderIssue.INVALID_REPLY
     }
     private class ChoiceModel(private val account: Access,private val milestones:Boolean=false,
-        private val draft:VoiceSearchDraft?=null) : AgentBrain.Model {
+        private val draft:VoiceSearchDraft?=null) : AgentBrain.AdaptiveModel {
         private val budget=ChoiceBudget(if(draft==null)3 else 1)
         private val epoch=ArrowIslandSessions.stopEpoch()
         private val call:PlanningHttp=object:PlanningHttp(){
@@ -142,18 +144,20 @@ internal object PhonePlanning {
         }
         override fun active() = !call.closed && account.valid()
         override fun cancel() = call.cancel()
-        override fun choose(prompt: String): String {
+        override fun choose(prompt: String) = chooseStep(prompt,false)
+        override fun chooseStep(prompt:String,recover:Boolean):String {
             synchronized(account) {
                 check(account.valid() && !call.closed && account.pending.add(call))
             }
             try {
                 budget.claim()
+                val primary=account.api
+                val api=if(recover && draft==null && !milestones)primary?.recovery ?: primary else primary
                 val body = if(draft!=null){
                     check(prompt==draft.words && draft.claimSend())
                     P.searchDraft(account.model,prompt)
-                }else P.planning(account.model, prompt, milestones)
+                }else P.planning(api?.model ?: account.model, prompt, milestones)
                 val answer = try {
-                    val api=account.api
                     if(api!=null)call.infer(api,body)
                     else call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
                 } catch (e:Exception) {

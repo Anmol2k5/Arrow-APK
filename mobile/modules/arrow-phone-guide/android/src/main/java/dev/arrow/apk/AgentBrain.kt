@@ -170,6 +170,46 @@ internal class AgentBrain(
         fun cancel()
     }
 
+    interface AdaptiveModel : Model {
+        fun chooseStep(prompt:String,recover:Boolean):String
+    }
+
+    private class TurnJournal {
+        private data class Layout(val app:String,val choices:List<Pair<Tool,String>>)
+        private data class Attempt(val layout:Layout,val tool:Tool,val label:String)
+        private val layouts=mutableListOf<Layout>()
+        private val stalled=mutableSetOf<Attempt>()
+        private val refreshed=mutableSetOf<Attempt>()
+        private var lastFailed=false
+        private var recovered=false
+        private var returned=false
+
+        fun observe(frame:Frame,options:List<Option>){
+            val screen=Layout(frame.app,options.map{it.tool to normalize(it)}
+                .sortedWith(compareBy({it.first},{it.second})))
+            returned=layouts.size >= 2 && layouts.last() != screen && screen in layouts.dropLast(1)
+            layouts.add(screen)
+        }
+
+        private fun normalize(option:Option)=option.description.trim().lowercase().replace(Regex("\\s+")," ")
+        private fun attempt(option:Option)=Attempt(layouts.last(),option.tool,normalize(option))
+        fun available(option:Option)=attempt(option) !in stalled
+
+        fun record(option:Option,outcome:Outcome){
+            lastFailed=outcome in setOf(Outcome.STALE_OBSERVATION,Outcome.TARGET_NOT_FOUND,Outcome.NO_CHANGE)
+            if(lastFailed){
+                val step=attempt(option)
+                if(outcome==Outcome.NO_CHANGE || !refreshed.add(step))stalled.add(step)
+            }
+        }
+
+        fun claimRecovery():Boolean {
+            if(recovered || !(lastFailed || returned))return false
+            recovered=true
+            return true
+        }
+    }
+
     private val session = UUID.randomUUID().toString()
     private val observations = mutableSetOf<String>()
     @Volatile var lastTool:ToolProgress?=null;private set
@@ -271,6 +311,7 @@ internal class AgentBrain(
         var failures = 0
         var onlyPreDispatch = true
         val refreshed = mutableSetOf<Triple<String,Tool,String>>()
+        val journal=if(run.contract.kind==GoalKind.DESTINATION)TurnJournal() else null
         var proof: Pair<Receipt,String>? = null
         fun expired() = !run.gate.live(now())
         fun complete(evidence: String): Result = synchronized(this) {
@@ -307,8 +348,9 @@ internal class AgentBrain(
             // Keep original indices so repeating a failed choice cannot select its neighbour.
             fun signature(option: Option) = Triple(frame.fingerprint, option.tool,
                 option.description.trim().lowercase().replace(Regex("\\s+"), " "))
+            journal?.observe(frame,offered)
             val counts = offered.groupingBy(::signature).eachCount()
-            val options = offered.indices.filter { counts[signature(offered[it])] == 1 && signature(offered[it]) !in seen }
+            val options = offered.indices.filter { counts[signature(offered[it])] == 1 && signature(offered[it]) !in seen && journal?.available(offered[it])!=false }
             if (onlyPreDispatch && frame.destinationObserved) {
                 if (!device.alreadyAtGoal(goal, frame.id) || expired()) return Result.UNVERIFIED
                 return complete("Already at requested destination")
@@ -365,11 +407,14 @@ internal class AgentBrain(
                     awaitingModel=true
                 }
                 val modelStart=now()
-                val answer = try { model.choose(prompt) }
-                    finally {
-                        synchronized(this) { awaitingModel=false }
-                        update(run){it.providerMs+=(now()-modelStart).coerceAtLeast(0)}
-                    }
+                val answer = try {
+                    if(model is AdaptiveModel && journal!=null)
+                        model.chooseStep(prompt,journal.claimRecovery())
+                    else model.choose(prompt)
+                } finally {
+                    synchronized(this) { awaitingModel=false }
+                    update(run){it.providerMs+=(now()-modelStart).coerceAtLeast(0)}
+                }
                 if (stopped || !model.active()) return Result.CANCELLED
                 if (expired()) return Result.LIMIT
                 if(planner==null)parse(answer, offered.size) ?: throw ProviderException(ProviderIssue.INVALID_REPLY)
@@ -433,6 +478,7 @@ internal class AgentBrain(
             // allowed; an uncertain execution must never get a second chance.
             val rejectedBeforeInput = receipt.outcome == Outcome.STALE_OBSERVATION ||
                 receipt.outcome == Outcome.TARGET_NOT_FOUND
+            journal?.record(option,receipt.outcome)
             if (rejectedBeforeInput && refreshed.add(signature(option)))
                 seen.remove(signature(option))
             if (!rejectedBeforeInput)

@@ -47,7 +47,7 @@ internal object ApiSetup {
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,b.copyOfRange(0,12)))
         val data=JSONObject(String(cipher.doFinal(b,12,b.size-12),Charsets.UTF_8))
-        return AgentApi(data.getString("provider"),data.getString("model"),data.getString("key"),data.getString("origin"))
+        return AgentApi(data.getString("provider"),data.getString("model"),data.getString("key"),data.getString("origin"),data.optString("recovery",""))
     }
     fun show(a:Activity,finished:()->Unit):AlertDialog {
         check(a.hasWindowFocus() && !a.isFinishing && !a.isDestroyed)
@@ -86,7 +86,7 @@ internal object ApiSetup {
             val active=PhonePlanning.apiSelection()
             val saved=if(file(a).exists())runCatching{load(a)}.getOrNull() else null
             status.text=when {
-                active!=null -> "Active for phone navigation · ${active.recipient} / ${active.model}"
+                active!=null -> "Active for phone navigation · ${active.recipient} / ${active.reviewModels}"
                 PhonePlanning.selection()!=null -> "Turn off ChatGPT navigation before enabling an API key."
                 else -> "No API key active. Each AI goal requires your review. Provider charges may apply."
             }
@@ -118,7 +118,7 @@ internal object ApiSetup {
             }
             if(file(a).exists()){
                 if(saved!=null && PhonePlanning.selection()==null)
-                    button("Use saved ${saved.recipient} / ${saved.model}"){PhonePlanning.activate(saved);dialog.dismiss()}
+                    button("Use saved ${saved.recipient} / ${saved.model}${saved.recovery?.let{" + ${it.model}"}.orEmpty()}"){PhonePlanning.activate(saved);dialog.dismiss()}
                 button("Forget saved key and disable"){
                     closeProbe();PhonePlanning.disableApi()
                     store().deleteEntry(alias)
@@ -134,6 +134,8 @@ internal object ApiSetup {
                 status.text=AgentApi.endpoints[vendor] ?: "Use a trusted HTTPS origin with its own dedicated key. Arrow appends /v1/chat/completions."
                 val origin=if(vendor==AgentApi.CUSTOM)field("https://your-server.example") else null
                 val model=field("Model ID")
+                val recovery=field("Optional stronger model ID")
+                note("After a failed step or a return to an earlier screen, one planning request can use this model on the same provider. It may cost more.")
                 val secret=field("API key").apply{
                     inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 }
@@ -144,9 +146,9 @@ internal object ApiSetup {
                     val host=origin?.text?.toString()?.trim().orEmpty()
                     val name=model.text.toString().trim()
                     val token=secret.text.toString().trim()
-                    val api=AgentApi(vendor,name,token,host)
+                    val api=AgentApi(vendor,name,token,host,recovery.text.toString().trim())
                     if(remember.isChecked)save(a,JSONObject().put("provider",vendor).put("model",name)
-                        .put("origin",host).put("key",token))
+                        .put("recovery",api.recovery?.model.orEmpty()).put("origin",host).put("key",token))
                     secret.text.clear()
                     PhonePlanning.activate(api)
                     dialog.dismiss()

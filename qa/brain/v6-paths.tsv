@@ -1,5 +1,5 @@
 # Phone API credentials must flow through the same reviewed choice model and guarded HTTP request.
-api-model-inference	PhonePlanning$ChoiceModel	choose	PlanningHttp	infer	1
+api-model-inference	PhonePlanning$ChoiceModel	chooseStep	PlanningHttp	infer	1
 api-body	PlanningHttp	infer	AgentApi	body	1
 api-send	PlanningHttp	infer	PlanningHttp	send	1
 api-header	PlanningHttp	send	AgentApi	authorize	1
@@ -23,3 +23,10 @@ search-app-editor	PhoneAgentService$AppSearch	stage	VoiceAppSearch	request	1
 search-app-dispatch	PhoneAgentService$AppSearch	confirm	DeviceEngine	nativeReviewAccepted	1
 search-app-proof	PhoneAgentService$AppSearch	advance	DeviceActionVerifier$Poll	sample	1
 search-app-result	PhoneAgentService$AppSearch	advance	DeviceScreenObservation	matchesSearchHandoff	1
+api-default-route	PhonePlanning$ChoiceModel	choose	PhonePlanning$ChoiceModel	chooseStep	1
+api-recovery-route	AgentBrain	runTurn	AgentBrain$AdaptiveModel	chooseStep	1
+api-recovery-signal	AgentBrain	runTurn	AgentBrain$TurnJournal	claimRecovery	1
+api-recovery-budget	PhonePlanning$ChoiceModel	chooseStep	PhonePlanning$ChoiceBudget	claim	1
+api-recovery-selection	PhonePlanning$ChoiceModel	chooseStep	AgentApi	getRecovery	1
+navigation-journal	AgentBrain	runTurn	AgentBrain$TurnJournal	record	1
+navigation-menu-recall	PhoneAgentService	startNavigation	DeviceBrain	recallOnce	1

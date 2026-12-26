@@ -270,6 +270,24 @@ internal class DeviceBrain(
     data class RouteChoice(val owner:String,val pkg:String,val goal:String,val window:Int,
         val rotation:Int,val bounds:DeviceBounds,val fingerprint:String,val alternatives:List<String>)
     @Volatile var alternatives:RouteChoice?=null;private set
+    class MenuMemory {
+        private var saved:Pair<RouteChoice,String>?=null
+        private var at=0L
+        @Synchronized fun clear(){saved=null}
+        @Synchronized fun remember(adapter:DeviceBrain,now:Long){
+            saved=adapter.preference?.takeIf { adapter.proofWindow==it.first.window &&
+                adapter.manualMenuVerified && !adapter.cancelled && adapter.lastVerified!=null }
+            at=now
+        }
+        @Synchronized fun take(choice:RouteChoice,now:Long):String? {
+            val hint=saved ?: return null
+            saved=null
+            return hint.second.takeIf { now-at in 0L until 60_000L && hint.first==choice }
+        }
+    }
+    private var manualMenuVerified=false
+    private var recall:((RouteChoice)->String?)?=null
+    fun recallOnce(read:(RouteChoice)->String?){check(owner==null);recall=read}
     private var preference:Pair<RouteChoice,String>?=null
     fun prefer(choice:RouteChoice,label:String):Boolean {
         if(choice.owner!=engineSession || choice.pkg!=pkg || choice.goal!=destination ||
@@ -421,7 +439,9 @@ internal class DeviceBrain(
         alternatives=chooser
         val chosen=preference?.takeIf { inputs==0 }
         if(chosen!=null && chooser!=chosen.first)return null // changed since the user's choice, don't substitute
-        val manual=chosen?.let { selected-> menuOptions.singleOrNull{it.label==selected.second} }
+        val remembered=if(chosen==null && chooser!=null)recall?.invoke(chooser) else null
+        recall=null
+        val manual=menuOptions.singleOrNull{it.label==(chosen?.second ?: remembered)}
         val localReveal = manual ?: if (navigators.size == 1) available.singleOrNull { it.type == DeviceActionType.TAP &&
             it.element.id == navigators.single().id && it.label in setOf("Menu","Browse","More options") } else null
         return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,available.map {
@@ -504,6 +524,7 @@ internal class DeviceBrain(
         if(choice.type!=DeviceActionType.TAP)scrolled=true
         pendingRoute=enteredRoute
         routeFrame=if(enteredRoute!=null){discoveredRoute=true;result.navigationBranchFrame} else null
+        if(inputs==1 && preference?.second==choice.label)manualMenuVerified=true
         lastVerified = request
         return AgentBrain.Receipt(request,AgentBrain.Outcome.VERIFIED,required.first,required.first)
     }

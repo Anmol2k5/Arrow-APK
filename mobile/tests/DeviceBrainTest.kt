@@ -302,6 +302,28 @@ fun main() {
     check(route().second==null && menus.offers==0) // overlapping menus cannot be offered
     menus.mode="separate-menu"
     check(route(approved).first==AgentBrain.Result.COMPLETE && menus.offers==2 && menus.dispatches==2)
+    val menuMemory=DeviceBrain.MenuMemory()
+    fun replay(manual:Boolean,elapsed:Long=1L):AgentBrain.Result {
+        val scene=Scenario().apply{mode="separate-menu"}
+        val adapter=DeviceBrain(scene.session,scene.pkg,"Videos",{scene.session to scene.scan()},scene::review)
+        if(manual)check(adapter.prefer(approved.first,approved.second))
+        else adapter.recallOnce { menuMemory.take(it,1000L+elapsed) }
+        val result=AgentBrain.onDevice(adapter){scene.now}.turn(adapter.goal)
+        if(manual && result==AgentBrain.Result.COMPLETE)menuMemory.remember(adapter,1000L)
+        check(scene.offers==if(result==AgentBrain.Result.COMPLETE)2 else 0)
+        return result
+    }
+    check(replay(true)==AgentBrain.Result.COMPLETE)
+    check(replay(false)==AgentBrain.Result.COMPLETE)
+    check(replay(false)==AgentBrain.Result.CLARIFY)
+    check(replay(true)==AgentBrain.Result.COMPLETE)
+    check(replay(false,60_000L)==AgentBrain.Result.CLARIFY)
+    for(other in listOf(choice.copy(owner="new"),choice.copy(window=99),choice.copy(pkg="other"),
+        choice.copy(fingerprint="changed"),choice.copy(goal="Albums"))){
+        check(replay(true)==AgentBrain.Result.COMPLETE)
+        check(menuMemory.take(other,1010)==null)
+        check(replay(false)==AgentBrain.Result.CLARIFY)
+    }
     val noEvidence=Scenario().apply { mode="boolean-only" }
     check(noEvidence.run(local=true)==AgentBrain.Result.UNVERIFIED && noEvidence.dispatches==1)
 

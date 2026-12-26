@@ -42,6 +42,24 @@ private class ExampleDevice:B.Device{
     override fun goalMet(goal:String,latest:B.Receipt,observation:String)=sent==1 && reads>=2
     override fun cancel(session:String){}
 }
+private class RoutedDevice(val labels:List<String>,val results:List<B.Outcome>):B.Device{
+    var actions=0
+    override fun contract(goal:String)=B.Contract.DESTINATION
+    override fun observe(session:String,goal:String):B.Frame {
+        val choices=labels.getOrNull(actions)?.split("|")?.mapIndexed{i,label->
+            B.Option("private-$actions-$i",B.Tool.TAP,label)
+        }.orEmpty()
+        return B.Frame("private-$actions","Gallery","rotating-$actions",choices)
+    }
+    override fun execute(request:B.Request):B.Receipt {
+        check(request.key=="private-$actions-0")
+        return B.Receipt(request,results[actions++])
+    }
+    override fun goalMet(goal:String,latest:B.Receipt,observation:String)=
+        actions==labels.size && latest.outcome==B.Outcome.VERIFIED
+    override fun cancel(session:String){}
+}
+
 fun main(){
     val wires=mutableListOf<Wire>()
     var status=200
@@ -83,6 +101,36 @@ fun main(){
         PhonePlanning.activate(config)
         check(!pending.active() && PhonePlanning.brain(device,registration)==null)
     }
+    val dual=AgentApi("OpenAI","fast",token,recoveryModel="strong")
+    for(invalid in listOf("fast","a b","https://evil.example",token))
+        check(runCatching{AgentApi("OpenAI","fast",token,recoveryModel=invalid)}.isFailure)
+    fun route(config:AgentApi,labels:List<String>,results:List<B.Outcome>,expected:B.Result,models:List<String>){
+        val start=wires.size
+        val device=RoutedDevice(labels,results)
+        val brain=checkNotNull(PhonePlanning.brain(device,PhonePlanning.activate(config)))
+        check(brain.turn("Open Photos")==expected)
+        val calls=wires.drop(start)
+        check(calls.all{it.url.toString()==config.endpoint && "private-" !in it.sent.toString("UTF-8")})
+        check(calls.map{JSONObject(it.sent.toString("UTF-8")).getString("model")}==models)
+        check(device.actions==results.size)
+    }
+    val stale=B.Outcome.STALE_OBSERVATION
+    val missing=B.Outcome.TARGET_NOT_FOUND
+    val ok=B.Outcome.VERIFIED
+    route(dual,listOf("Menu","Menu","Browse"),listOf(stale,missing,ok),B.Result.COMPLETE,listOf("fast","strong","fast"))
+    route(dual,listOf("Menu","Browse","Menu"),listOf(ok,ok,ok),B.Result.COMPLETE,listOf("fast","fast","strong"))
+    route(dual,listOf("Menu","Menu","Menu"),listOf(stale,missing),B.Result.LIMIT,listOf("fast","strong"))
+    route(dual,listOf("Menu|Browse","Browse|Menu"),listOf(B.Outcome.NO_CHANGE,ok),B.Result.COMPLETE,listOf("fast","strong"))
+    route(dual,listOf("Menu","Menu"),listOf(B.Outcome.NO_CHANGE),B.Result.LIMIT,listOf("fast"))
+    route(dual,listOf("Menu","Browse"),listOf(B.Outcome.EXECUTED_UNVERIFIED),B.Result.UNVERIFIED,listOf("fast"))
+    route(AgentApi("OpenAI","fast",token),listOf("Menu","Menu"),listOf(stale,ok),B.Result.COMPLETE,listOf("fast","fast"))
+    val revoked=RoutedDevice(listOf("Menu","Browse"),listOf(stale))
+    val first=wires.size
+    beforeReply={if(wires.size==first+2)PhonePlanning.disableApi()}
+    val pendingRecovery=checkNotNull(PhonePlanning.brain(revoked,PhonePlanning.activate(dual)))
+    check(pendingRecovery.turn("Open Photos")!=B.Result.COMPLETE)
+    check(revoked.actions==1 && wires.size==first+2 && !pendingRecovery.active())
+    beforeReply={}
     val entry=api("https://api.example")
     for(bad in listOf("""{"choices":[]}""","""{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"{}"}}]}""",
         """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{}","tool_calls":[]}}]}""",
@@ -106,5 +154,5 @@ fun main(){
     check(runCatching{probe.choose("Open Photos")}.isFailure && wires.size==before)
     check(B.parse(checkNotNull(PhonePlanning.apiProbe(active)).choose("Open Photos"),1)==1)
     PhonePlanning.disableApi()
-    println("Seven API planning routes verified with simulated HTTPS, no login, no fallback, malformed responses and revocation.")
+    println("Seven API planning routes verified with simulated HTTPS, no login, opt-in same-provider recovery, malformed responses and revocation.")
 }

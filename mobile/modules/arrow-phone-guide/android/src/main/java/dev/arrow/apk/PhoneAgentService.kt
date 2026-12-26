@@ -23,6 +23,7 @@ class PhoneAgentService : AccessibilityService() {
     // notify Buddy (usually with null); this queue never schedules device input
     // and always rechecks Stop, live owner and final review generation first.
     private val terminalReplies = Handler(Looper.getMainLooper())
+    private val menuMemory=DeviceBrain.MenuMemory()
     private val destinations=DeviceBrain.Destinations()
     private val destinationMemory=BuddyTaskContext.DestinationMemory()
     // Identity only: never registered with or passed to a network provider.
@@ -275,7 +276,7 @@ class PhoneAgentService : AccessibilityService() {
         clearProofRead()
         forgetOwned();stopScrollSearch()
         discardDemonstration()
-        destinations.clear()
+        destinations.clear();menuMemory.clear()
         stopNavigation()
         deviceEngine.stop();engineProof=null
         cancelDeviceOffer("Session stopped. Earlier actions are not undone.")
@@ -381,7 +382,7 @@ class PhoneAgentService : AccessibilityService() {
             run.cancelReview()
             forgetOwned();stopScrollSearch()
             discardDemonstration()
-            destinations.clear()
+            destinations.clear();menuMemory.clear()
             stopNavigation()
             cancelDeviceOffer("Paused before further action")
             deviceEngine.invalidateObservation()
@@ -1629,7 +1630,7 @@ class PhoneAgentService : AccessibilityService() {
         val review=DeviceBrain.ReplacementReview(old,next,pkg,session,selection,w,windowRevision,now())
         if(!brain.cancelWhileChoosing())return false // a model response can race the main-thread click
         stopNavigation()
-        destinations.clear()
+        destinations.clear();menuMemory.clear()
         deviceEngine.invalidateObservation()
         previewNavigation(next,review)
         return true
@@ -1667,7 +1668,7 @@ class PhoneAgentService : AccessibilityService() {
         val shown = now()
         val notice=replacement?.let { "Stopped ${it.old} before its first device action. Replacement: ${it.next} in ${it.pkg}. " }.orEmpty()
         val id = page(if(local)"Find $destination on this phone? Arrow can suggest one visible menu and the requested control. Nothing is shared. Review each tap."
-            else notice+"Find $destination with ${selection.recipient} (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with ${selection.recipient}. Approve each tap or scroll. Up to one list scroll.")
+            else notice+"Find $destination with ${selection.recipient} (${selection.reviewModels})? Up to 3 requests share this goal, public navigation labels and step outcomes with ${selection.recipient}. Approve each tap or scroll. Up to one list scroll.")
         option("Allow this goal"){
             if(now()-shown !in 0L until 12_000L || deviceEngine.session()!=initialSession ||
                 windowRevision!=epoch || discoveryWindow()!=initialWindow) discover("Consent expired or screen changed. ")
@@ -1783,6 +1784,12 @@ class PhoneAgentService : AccessibilityService() {
         if(via!=null && (selection!==offlineSelection || route!=null || !adapter.prefer(via.first,via.second))){
             exchange.close();discover("Menu choice expired. ");return
         }
+        if(selection===offlineSelection && via==null && route==null && nomination==null && conditional==null &&
+            destinationMemory.accepts(memoryWriter)){
+            adapter.recallOnce { choice ->
+                if(destinationMemory.accepts(memoryWriter))menuMemory.take(choice,now()) else null
+            }
+        }
         brain = if(selection===offlineSelection) AgentBrain.onDevice(adapter) else PhonePlanning.brain(adapter,selection) ?: run {
             exchange.close();discover("Model or account changed. Review a new goal. ");return
         }
@@ -1822,7 +1829,8 @@ class PhoneAgentService : AccessibilityService() {
             if (plan!=null && !paused) guard {
                 if(menus!=null){
                     val shown=now()
-                    val id=page("More than one public menu is available. Which route should Arrow check for $destination? Your choice does not tap it.")
+                    val hint=if(destinationMemory.enabled())" After verification, reuse this choice once within a minute. Taps still need approval." else ""
+                    val id=page("Which menu should Arrow check for $destination?"+hint)
                     menus.alternatives.forEach { label -> option("Try via $label"){
                         if(now()-shown in 0L until 12_000L && canNavigate() && deviceEngine.session()==session &&
                             discoveryWindow()==menus.window && windowRevision==menuEpoch)
@@ -1880,10 +1888,16 @@ class PhoneAgentService : AccessibilityService() {
                     else -> BuddyTaskContext.TaskLedger.Outcome.FAILED
                 }
                 recordMemory(memoryOutcome)
+                val stalledBeforeInput=result==AgentBrain.Result.LIMIT && route==null && conditional==null &&
+                    nomination==null && brain.progress()?.nativeDispatches==0 && !inFlight &&
+                    brain.lastTool?.status in setOf(AgentBrain.Outcome.STALE_OBSERVATION,AgentBrain.Outcome.TARGET_NOT_FOUND) &&
+                    discoveryWindow()==navigationWindow
                 finish(when (result) {
                     AgentBrain.Result.COMPLETE -> if (current() && (selection===offlineSelection || PhonePlanning.selection()===selection)) {
                         if(destinationMemory.accepts(memoryWriter))destinations.verified(session,selection,destination,now(),adapter.verifiedWindow(),pkg,
                             if(selection===offlineSelection)nomination ?: route?.structuralScope else null)
+                        if(via!=null && destinationMemory.accepts(memoryWriter) && !inFlight &&
+                            adapter.verifiedWindow()==navigationWindow)menuMemory.remember(adapter,now())
                         if(authored!=null)"The requested local tab is selected." else "$destination verified."
                     }
                         else "Goal ended or access changed. Check the current screen."
@@ -1891,7 +1905,7 @@ class PhoneAgentService : AccessibilityService() {
                     AgentBrain.Result.CLARIFY -> "No clear route. Choose a control."
                     AgentBrain.Result.LIMIT -> "Navigation limit reached."
                     else -> if(authored!=null)"Could not verify the requested local tab. Check the app." else "Could not verify $destination. Check the app."
-                },result==AgentBrain.Result.CLARIFY && current() && authored==null,
+                },(result==AgentBrain.Result.CLARIFY || stalledBeforeInput) && current() && authored==null,
                     memoryOutcome==BuddyTaskContext.TaskLedger.Outcome.VERIFIED && adapter.verifiedWindow()==navigationWindow)
             }
         }
@@ -2594,14 +2608,14 @@ class PhoneAgentService : AccessibilityService() {
         @JvmStatic fun setBuddyNavigationHistory(enabled:Boolean){
             val service=live ?: return
             if(Looper.myLooper()!=Looper.getMainLooper())return
-            if(!enabled)service.destinations.clear()
+            if(!enabled){service.destinations.clear();service.menuMemory.clear()}
             service.destinationMemory.enable(enabled)
         }
         @JvmStatic fun forgetBuddyNavigationHistory(){
             val service=live ?: return
             if(Looper.myLooper()!=Looper.getMainLooper())return
             service.destinationMemory.forget()
-            service.destinations.clear()
+            service.destinations.clear();service.menuMemory.clear()
         }
         @JvmStatic fun proposeNavigation(phrase: String,localVoice:Boolean): Boolean {
             val service = live ?: return false

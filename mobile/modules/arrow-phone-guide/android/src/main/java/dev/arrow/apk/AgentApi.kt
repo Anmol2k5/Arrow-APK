@@ -9,7 +9,7 @@ import org.json.JSONObject
 
 /** Phone inference only. Neither OAuth tokens nor a destination supplied by a model
  * can enter this adapter. A key belongs to one immutable endpoint for its lifetime. */
-internal class AgentApi(val vendor:String,val model:String,private val secret:String,origin:String="") {
+internal class AgentApi(val vendor:String,val model:String,private val secret:String,origin:String="",recoveryModel:String="") {
     companion object {
         val endpoints=mapOf(
             "OpenAI" to "https://api.openai.com/v1/chat/completions",
@@ -36,6 +36,10 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
         require(model.matches(Regex("[A-Za-z0-9][A-Za-z0-9_./:-]{0,109}")) &&
             !model.contains("..") && !model.contains("//") && !model.contains(secret) &&
             !model.startsWith("sk-") && !model.startsWith("AIza"))
+    }
+    val recovery:AgentApi? = recoveryModel.takeIf { it.isNotEmpty() }?.let {
+        require(it != model)
+        AgentApi(vendor,it,secret,origin)
     }
     fun authorize(http:HttpsURLConnection) {
         require(http.url.toExternalForm()==endpoint && !http.instanceFollowRedirects)

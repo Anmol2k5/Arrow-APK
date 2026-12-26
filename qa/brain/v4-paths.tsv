@@ -31,7 +31,7 @@ route-review-live-source	LearnedRoutes	settings	LearnedRouteRevision	of	2
 route-review-live-mutation	LearnedRoutes	change	LearnedRouteRevision	reviewed	1
 voice-quoted-goal-send-approval	WakeBuddy	@lambda:offerSearchDraft	PhoneAgentService	authorizeVoiceSearchDraft	1
 voice-quoted-goal-model	WakeBuddy	@lambda:offerSearchDraft	PhonePlanning	searchDraftModel	1
-voice-quoted-goal-one-egress	PhonePlanning$ChoiceModel	choose	VoiceSearchDraft	claimSend	1
+voice-quoted-goal-one-egress	PhonePlanning$ChoiceModel	chooseStep	VoiceSearchDraft	claimSend	1
 voice-quoted-goal-review	WakeBuddy	@lambda:offerSearchDraft	PhoneAgentService	reviewVoiceSearchDraft	1
 native-quoted-goal-bound-answer	PhoneAgentService$Companion	reviewVoiceSearchDraft	VoiceSearchDraft	result	1
 native-quoted-goal-next-review	PhoneAgentService$Companion	reviewVoiceSearchDraft	PhoneAgentService	previewSearchDraft	2
