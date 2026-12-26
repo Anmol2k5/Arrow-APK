@@ -87,7 +87,8 @@ internal class AgentBrain(
             // Basic Device implementations retain the closed action set. The named production
             // adapters below use considerably smaller bounds matched to actual accepted effects.
             val GENERAL=Contract(GoalKind.GENERAL_REVIEW,Budget(9,10,10,3,2,4,2,90_000))
-            val DESTINATION=Contract(GoalKind.DESTINATION,Budget(3,5,3,2,2,3,1,90_000))
+            // One additional proposal for a pre-input rejection. DeviceBrain still caps actual inputs at three.
+            val DESTINATION=Contract(GoalKind.DESTINATION,Budget(4,5,3,2,2,3,1,90_000))
             val NOMINATE=Contract(GoalKind.NOMINATE,Budget(1,2,1,0,0,1,0,20_000))
         }
     }
@@ -430,9 +431,11 @@ internal class AgentBrain(
             // The adapter reports STALE/TARGET_NOT_FOUND only when input was definitely
             // NOT dispatched. At most one fresh decision on the same semantic signature is
             // allowed; an uncertain execution must never get a second chance.
-            if (receipt.outcome == Outcome.STALE_OBSERVATION && refreshed.add(signature(option)))
+            val rejectedBeforeInput = receipt.outcome == Outcome.STALE_OBSERVATION ||
+                receipt.outcome == Outcome.TARGET_NOT_FOUND
+            if (rejectedBeforeInput && refreshed.add(signature(option)))
                 seen.remove(signature(option))
-            if (receipt.outcome !in setOf(Outcome.STALE_OBSERVATION, Outcome.TARGET_NOT_FOUND))
+            if (!rejectedBeforeInput)
                 onlyPreDispatch = false
             when (receipt.outcome) {
                 Outcome.VERIFIED -> {

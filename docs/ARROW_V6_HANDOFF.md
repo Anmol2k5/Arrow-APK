@@ -28,3 +28,24 @@ Run both CI test scripts with a report directory. AgentApiTest uses a process-lo
 On a device verify Android Keystore persistence, key deletion, rotation, Stop during network activity, expiry, revoked keys, and consent on every provider switch. Test live API access only with explicit authorization. Validate model compatibility individually. No real key should appear in logs, test files, backups or exports.
 
 Remaining V6 work includes per-provider usage and spending controls, model discovery, local inference for the planner, multimodal routes, continuous voice, cross-app plan recovery and physical acceptance. The original V23 selected-app and action review boundaries still apply.
+
+## Selected-app recovery
+
+A stale screen or missing control rejected before dispatch can lead to one
+fresh decision for the same screen, tool and caption. Every proposal needs
+a new observation, action ID and review. The destination adapter allows four
+proposals, at most three inputs, five planning observations and one scroll
+proposal. A rejection does not count as entering a menu. An uncertain
+dispatch ends the turn. A confirmed action still needs independent evidence.
+
+For a manual check in a non-sensitive test app, start navigation to a public
+destination behind two menus. Change the layout before the first approval.
+Check that an obsolete review cannot tap anything, then approve only fresh
+proposals. Repeat with Stop during recovery and confirm no subsequent input.
+Try “Show me Photos instead of Gallery” and verify that only Photos can be
+the destination. A preference cannot make an unknown destination eligible.
+
+The local synthetic navigation comparison moved from 46 to 48 verified
+goals out of 54 after adding preference phrasing. The six unresolved goals
+use unfamiliar names. This corpus informed the changes and is regression
+evidence only. The separate multilingual cohort stayed at 36/36.

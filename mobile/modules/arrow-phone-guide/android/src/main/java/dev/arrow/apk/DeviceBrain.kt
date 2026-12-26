@@ -129,9 +129,18 @@ internal class DeviceBrain(
             val token=(relative.matchEntire(words) ?: relativeHindi.matchEntire(words))?.groupValues?.get(1)
             return positions[token]?.takeUnless(spatial::contains)
         }
+        // A contrast can exclude a known public caption, never grant a new destination.
+        // Keep the complete phrase anchored so a second instruction cannot be discarded.
+        private val preferenceRequest=Regex("""(?:i prefer|i want|i(?:'d|’d| would) like|show me|open|go to|switch to) (?:the )?([\p{L}\p{M} ]{1,32}?)(?: tab| section| page| area)? (?:instead of|over|rather than) (?:the )?([\p{L}\p{M} ]{1,32}?)(?: tab| section| page| area)?""")
         private fun commandDestination(words:String):String? {
             // Resolve a complete request, never a keyword somewhere in a longer instruction.
             val w=words.removePrefix("could you ").removePrefix("can you ").removeSuffix(" please")
+            preferenceRequest.matchEntire(w)?.let { match ->
+                val (wanted,excluded)=match.destructured
+                val target=publicName(wanted) ?: return null
+                val other=publicName(excluded)
+                return target.takeIf { other!=target && (other!=null || DeviceScreenProjection.isPublicCaption(excluded)) }
+            }
             indirect.matchEntire(w)?.let { return publicName(it.groupValues[1]) }
             indirectHindi.matchEntire(w)?.let { return publicName(it.groupValues[1]) }
             // Whole public noun-phrase equality; never harvest a matching word out of an
@@ -272,8 +281,9 @@ internal class DeviceBrain(
     private var owner: String? = null
     private var last: DeviceObservation? = null
     private var lastVerified: AgentBrain.Request? = null
-    private var attempts = 0
-    private var couldHaveDispatched = false
+    // Count only possible inputs. AgentBrain independently budgets rejected proposals.
+    private var inputs = 0
+    private val couldHaveDispatched get() = inputs > 0
     private var scrolled = false
     private var sourceWindow:Int?=null
     // Only a verified new native route may pin the next review. This is never an
@@ -370,7 +380,7 @@ internal class DeviceBrain(
             controls.count { other -> meaning(other.label) == meaning(it.label) } == 1
         }.map { Candidate(it,DeviceActionType.TAP,AgentBrain.Tool.TAP,meaning(it.label)) }
         // Never scroll away from a visible or ambiguous goal. Reserve one decision for its selection.
-        if (direct || scrolled || attempts>=2) return taps
+        if (direct || scrolled || inputs>=2) return taps
         val list=controls.singleOrNull { it.scrollable } ?: return taps
         if (list.editable || list.checked!=null || list.clickable || list.role!="list" ||
             list.className=="android.widget.HorizontalScrollView") return taps
@@ -389,7 +399,7 @@ internal class DeviceBrain(
         if (goal != this.goal || owner?.let { it != session } == true) return null
         owner = session
         val page = current() ?: return null
-        if (attempts >= 3 && !reached(page)) return null
+        if (inputs >= 3 && !reached(page)) return null
         last = page
         val available = candidates(page)
         val exact = available.singleOrNull()?.takeIf { it.type == DeviceActionType.TAP && it.label == destination }
@@ -401,13 +411,13 @@ internal class DeviceBrain(
         val menuOptions=available.filter{it.tool==AgentBrain.Tool.TAP && it.label in setOf("Menu","Browse","More options")}
         // Duplicate synonyms or additional plausible controls are not a safe chooser.
         val labels=menuOptions.map { it.label }
-        val chooser=if(exact==null && !reached(page) && attempts==0 && labels.size in 2..3 &&
+        val chooser=if(exact==null && !reached(page) && inputs==0 && labels.size in 2..3 &&
             labels.distinct().size==labels.size && navigators.size==menuOptions.size &&
             menuOptions.indices.none { i->(i+1 until menuOptions.size).any { j->
                 menuOptions[i].element.bounds.overlaps(menuOptions[j].element.bounds) } })
             RouteChoice(engineSession,pkg,destination,page.windowId,page.rotation,page.bounds,page.fingerprint,labels.sorted()) else null
         alternatives=chooser
-        val chosen=preference?.takeIf { attempts==0 }
+        val chosen=preference?.takeIf { inputs==0 }
         if(chosen!=null && chooser!=chosen.first)return null // changed since the user's choice, don't substitute
         val manual=chosen?.let { selected-> menuOptions.singleOrNull{it.label==selected.second} }
         val localReveal = manual ?: if (navigators.size == 1) available.singleOrNull { it.type == DeviceActionType.TAP &&
@@ -416,7 +426,7 @@ internal class DeviceBrain(
             val effects=when {
                 it.type!=DeviceActionType.TAP -> setOf(AgentBrain.Postcondition.CONTENT_MOVED)
                 it.label==destination -> setOf(if(destination=="Search")AgentBrain.Postcondition.SEARCH_OPENED else AgentBrain.Postcondition.TAB_SELECTED)
-                !discoveredRoute && attempts==0 && destination in goals && it.label in setOf("Menu","Browse","More options") ->
+                !discoveredRoute && inputs==0 && destination in goals && it.label in setOf("Menu","Browse","More options") ->
                     setOf(AgentBrain.Postcondition.CONTROL_REVEALED,AgentBrain.Postcondition.ROUTE_REVEALED)
                 else -> setOf(AgentBrain.Postcondition.CONTROL_REVEALED)
             }
@@ -429,14 +439,13 @@ internal class DeviceBrain(
         val old = last ?: return receipt(AgentBrain.Outcome.BLOCKED)
         last = null
         lastVerified = null
-        if (cancelled || request.session != owner || request.observation != old.id || attempts >= 3)
+        if (cancelled || request.session != owner || request.observation != old.id || inputs >= 3)
             return receipt(AgentBrain.Outcome.BLOCKED)
         val choice = candidates(old).singleOrNull { it.key == request.key } ?: return receipt(AgentBrain.Outcome.BLOCKED)
         val selected = choice.element
         // Inference can outlive the native review TTL. Bind to a fresh equivalent control or replan.
         val fresh = current() ?: return receipt(AgentBrain.Outcome.BLOCKED)
         val button = candidates(fresh).singleOrNull { it.type == choice.type && it.element.label == selected.label }?.element
-        attempts++ // reserve this decision only after both candidate lists used the same budget
         if (button == null || old.windowId != fresh.windowId || old.fingerprint != fresh.fingerprint ||
             old.rotation != fresh.rotation || old.bounds != fresh.bounds || button.bounds != selected.bounds ||
             button.resourceId != selected.resourceId || button.role != selected.role)
@@ -444,7 +453,7 @@ internal class DeviceBrain(
         val expected = when {
             choice.type!=DeviceActionType.TAP -> DeviceExpected(screenChanged=true)
             meaning(button.label) != destination -> DeviceExpected(revealedNavigationGoal=destination,
-                allowRouteDiscovery=!discoveredRoute && attempts==1 && destination in goals &&
+                allowRouteDiscovery=!discoveredRoute && inputs==0 && destination in goals &&
                     meaning(button.label) in setOf("Menu","Browse","More options"))
             destination == "Search" -> DeviceExpected(keyboardVisible=true)
             else -> DeviceExpected(selectedElement=button.label)
@@ -466,7 +475,7 @@ internal class DeviceBrain(
             DeviceStatus.UNSUPPORTED -> AgentBrain.Outcome.BLOCKED
             else -> AgentBrain.Outcome.FAILED
         })
-        couldHaveDispatched = true
+        inputs++
         val afterId = result.afterObservationId
         if (result.beforeObservationId != fresh.id || !result.executed || !result.verified ||
             result.status != DeviceStatus.VERIFIED || afterId.isNullOrBlank() || !liveReads.add(afterId))

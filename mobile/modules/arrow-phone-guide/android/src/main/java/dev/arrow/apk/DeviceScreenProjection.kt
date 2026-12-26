@@ -29,6 +29,7 @@ internal object DeviceScreenProjection {
         val words=s.replace(camelBoundary,"$1_$2").lowercase(Locale.ROOT).split('_')
         return s.takeIf { words.size in 1..5 && words.all(idParts::contains) }.orEmpty()
     }
+    fun isPublicCaption(words:String) = words in labels
     private fun label(s:String?):String? = s?.trim()?.lowercase(Locale.ROOT)?.let(labels::get)
     private fun P.Box.bounds() = DeviceBounds(left,top,right,bottom)
     data class Extra(val focused:Boolean=false,val longClickable:Boolean=false,val longAction:Boolean=false,
