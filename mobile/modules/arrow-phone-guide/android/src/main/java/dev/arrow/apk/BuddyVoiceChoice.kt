@@ -20,6 +20,26 @@ internal class VoiceChoiceCohort private constructor(
         // An enrolled word is not an action target. Current tab structure, eligibility,
         // unique name, exact owner/window, human review and independent proof remain mandatory.
         fun structuralName(label:String)=layout.controls.any { it.label==label&&it.structural }
+        /** Position is meaningful only within a complete, single public tab strip.
+         * Never skip an ineligible or ambiguous member or infer order from tree indices. */
+        fun relative(position:String,page:DeviceObservation):String? {
+            if(!matches(layout.session,page))return null
+            val tabs=layout.controls.filter{it.structural}
+            if(tabs.size<2 || tabs.size!=page.elements.count{it.publicTabMember} ||
+                tabs.count{it.selected}!=1 || tabs.any{it.label=="Search"})return null
+            val row=tabs.maxOf{it.bounds.top}<tabs.minOf{it.bounds.bottom}
+            val ordered=if(row)tabs.sortedBy{it.bounds.left} else tabs.sortedBy{it.bounds.top}
+            val index=when(position){
+                "first" -> 0
+                "second" -> 1
+                "third" -> 2
+                "fourth" -> 3
+                "last" -> ordered.lastIndex
+                "next" -> ordered.indexOfFirst{it.selected}+1
+                else -> return null
+            }
+            return ordered.getOrNull(index)?.label
+        }
         fun resolveTabOrder(words:List<String>):List<String>? {
             if(words.size !in 2..4)return null
             val resolved=words.map{word->layout.controls.singleOrNull{it.structural &&
@@ -228,5 +248,27 @@ internal class BuddyVoiceChoice(private val cohort:VoiceChoiceCohort,
             !unsupportedPlan.containsMatchIn(goal)
         @JvmStatic fun eligible(goal: String) = goal.isNotBlank() && AgentScreenPolicy.permittedLabel(goal)&&
             !unresolved.containsMatchIn(goal)
+    }
+}
+
+/** A voice turn can continue only from its own verified native goal, once.
+ * Review cards change generation during a goal. The final card must stay unchanged
+ * through the follow-up delay. Called only on the main thread. */
+internal class LiveNavigation(private val start:VoiceChoiceCohort.Scope,private val began:Long) {
+    private var ended=false
+    private var result:VoiceChoiceCohort.Scope?=null
+    fun sameOwner(scope:VoiceChoiceCohort.Scope?,now:Long)=scope!=null && now-began in 0L until 90_000L &&
+        scope==start.copy(generation=scope.generation)
+    fun finish(verified:Boolean,scope:VoiceChoiceCohort.Scope?,now:Long):Boolean {
+        if(ended)return false
+        ended=true
+        if(!verified || !sameOwner(scope,now))return false
+        result=scope
+        return true
+    }
+    fun consume(scope:VoiceChoiceCohort.Scope?,now:Long):Boolean {
+        val expected=result ?: return false
+        result=null
+        return expected==scope && sameOwner(scope,now)
     }
 }

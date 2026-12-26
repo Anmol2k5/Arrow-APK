@@ -156,6 +156,7 @@ fun main() {
         "नहीं वीडियो खोलो"))check(!BuddyVoiceChoice.eligible(text))
     testScopedMilestones()
     testStructuralDestination()
+    testLiveNavigation()
     testObservedSearchDraft()
     println("Buddy voice: fresh local cohort, no private payload, one model nomination, one-use native review/dispatch/proof, changed screen/stop/expiry and unavailable choices passed")
 }
@@ -357,4 +358,63 @@ private fun testObservedSearchDraft(){
     check(proof.sample(after(250),250)==AgentActionProof.Result.WAIT)
     check(proof.sample(after(550),550)==AgentActionProof.Result.VERIFIED)
     println("V4: goal-authored native Search draft, untouched casing, unknown package, misleading/filled/private/stale controls refused and two matching field observations; no submission")
+}
+
+private fun testLiveNavigation(){
+    val p=PublicTabs("org.example.reader",listOf("Books","Overview","Details"),true)
+    fun resolve(words:String):Pair<VoiceChoiceCohort.Binding,String>{
+        val screen=p.screen()
+        val group=checkNotNull(VoiceChoiceCohort.Binding.create(p.session,p.pkg,screen))
+        return group to checkNotNull(group.relative(checkNotNull(DeviceBrain.relativeTab(words)),screen))
+    }
+    val memory=DeviceBrain.Destinations()
+    val grant=Any()
+    for((utterance,expected) in listOf("next tab" to "Overview","switch to the next tab" to "Details",
+            "open the first tab" to "Books")){
+        val live=LiveNavigation(p.scope,p.clock)
+        val (binding,goal)=resolve(utterance)
+        check(goal==expected)
+        check(p.run(binding,goal)==AgentBrain.Result.COMPLETE)
+        memory.verified(p.session,grant,goal,p.clock,p.window,p.pkg,binding)
+        val final=p.scope.copy(generation=13)
+        check(live.finish(true,final,p.clock))
+        check(live.consume(final,p.clock+1300))
+        check(!live.consume(final,p.clock+1301))
+    }
+    check(p.taps==3)
+    check(memory.localReference("previous tab",p.session,Any(),p.clock,p.window)==null)
+    check(memory.localReference("previous tab",p.session,grant,p.clock,p.window)=="Details")
+    // The model list follows the public vocabulary. Resolve positions in screen order.
+    val reordered=PublicTabs(names=listOf("Videos","Albums","Music"),structural=true)
+    val frame=reordered.screen()
+    val strip=checkNotNull(VoiceChoiceCohort.Binding.create(reordered.session,reordered.pkg,frame))
+    check(strip.relative("first",frame)=="Videos" && strip.relative("next",frame)=="Albums")
+    val unsafe=PublicTabs(names=listOf("Albums","Settings","Music"),structural=true)
+    val restricted=unsafe.screen()
+    check(VoiceChoiceCohort.Binding.create(unsafe.session,unsafe.pkg,restricted)?.relative("next",restricted)==null)
+    val (frozen,_)=resolve("second tab")
+    p.selected="Details"
+    check(frozen.relative("second",p.screen())==null)
+    val (last,_)=resolve("last tab")
+    check(last.relative("next",p.screen())==null && last.relative("fourth",p.screen())==null)
+    p.structural=false
+    check(last.relative("first",p.screen())==null)
+    val s=p.scope
+    for(other in listOf(null,s.copy(session="other"),s.copy(pkg="other"),s.copy(window=9),
+            s.copy(epoch=4),s.copy(stop=12))){
+        val live=LiveNavigation(s,10)
+        check(!live.finish(true,other,20) && !live.finish(true,s,21))
+        val late=LiveNavigation(s,10)
+        check(late.finish(true,s,20) && !late.consume(other,30) && !late.consume(s,31))
+    }
+    check(!LiveNavigation(s,10).finish(false,s,12))
+    check(!LiveNavigation(s,10).finish(true,s,90010))
+    check(!LiveNavigation(s,10).finish(true,s,9))
+    val changed=LiveNavigation(s,10)
+    check(changed.finish(true,s,20) && !changed.consume(s.copy(generation=33),25))
+    for(words in listOf("not the next tab","open the next tab then delete","next tab if possible","second tab\u202e"))
+        check(DeviceBrain.relativeTab(words)==null)
+    check(DeviceBrain.spoken("Can we view the albums section here?")=="Albums")
+    check(DeviceBrain.spoken("क्या आप मुझे संगीत दिखा सकते हैं?")=="Music")
+    check(DeviceBrain.spoken("I want to see photos and send them")==null)
 }

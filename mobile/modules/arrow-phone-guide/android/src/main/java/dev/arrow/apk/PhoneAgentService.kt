@@ -48,6 +48,12 @@ class PhoneAgentService : AccessibilityService() {
         islandLease?.reviews(c)
         if(c!=null)tallyView?.text=c.summary()+retryNote(shownRetry) else tallyView=null
     }
+    private var voiceFinish:((Boolean)->Unit)?=null
+    private fun settleVoice(verified:Boolean){
+        val callback=voiceFinish
+        voiceFinish=null
+        callback?.invoke(verified)
+    }
     private fun stopNavigation(preserve:NavigationJourney?=null) {
         // Closing an in-flight run is not proof of failure, rollback, or completion.
         // If there is already a terminal receipt the writer rejects this fallback.
@@ -61,6 +67,7 @@ class PhoneAgentService : AccessibilityService() {
         navigationExchange?.close()
         navigationExchange = null
         old?.cancel()
+        if(preserve==null)settleVoice(false)
     }
     private val deviceEngine by lazy { DeviceEngine(this) }
     private var engineProof:DeviceEngine.Review?=null
@@ -389,6 +396,8 @@ class PhoneAgentService : AccessibilityService() {
     }
     private fun page(note:String,phase:ArrowIslandSessions.Phase=ArrowIslandSessions.Phase.WAITING_CONFIRMATION,
                      activeReceipt:Boolean=false):Int {
+        // A cancelled, expired or replaced preview cannot attach to another goal.
+        if(navigation==null)settleVoice(false)
         val run=checkNotNull(plan)
         journeyReview=null
         updateTaskPhase(when {
@@ -1747,7 +1756,7 @@ class PhoneAgentService : AccessibilityService() {
             memory?.finish(status,state.actionsVerified,state.nativeDispatches,completed,route?.total ?: 1,now(),ArrowIslandSessions.stopEpoch())
         }
         if(memory!=null)settleLocalTaskMemory={recordMemory(BuddyTaskContext.TaskLedger.Outcome.ENDED)}
-        fun finish(message: String, suggestLocator:Boolean=false) {
+        fun finish(message: String, suggestLocator:Boolean=false, verified:Boolean=false) {
             if (navigation !== brain) return
             val menus=adapter.alternatives?.takeIf { suggestLocator && current() && selection===offlineSelection &&
                 via==null && route==null && brain.untouched() && discoveryWindow()==it.window }
@@ -1757,7 +1766,10 @@ class PhoneAgentService : AccessibilityService() {
             val calls=brain.progress()?.providerCalls ?: 0
             val stats=reviewCounts?.summary().orEmpty()+" · $calls model requests"+retryNote(brain.lastRetry)+
                 brain.lastTool?.evidence?.summary?.let {" · Last evidence: $it"}.orEmpty()
+            val completed=voiceFinish
+            voiceFinish=null
             stopNavigation()
+            completed?.invoke(!inFlight && verified)
             if (inFlight) { end("Navigation ended during verification");return }
             cancelDeviceOffer("Navigation ended")
             if (plan!=null && !paused) guard {
@@ -1802,7 +1814,7 @@ class PhoneAgentService : AccessibilityService() {
                     destinations.verified(session,selection,destination,now(),adapter.verifiedWindow(),pkg,
                         if(selection===offlineSelection)nomination ?: route?.structuralScope else null)
                     if(route.status==NavigationJourney.Status.COMPLETE){
-                        recordMemory(BuddyTaskContext.TaskLedger.Outcome.VERIFIED);finish("Workflow verified.");return@post
+                        recordMemory(BuddyTaskContext.TaskLedger.Outcome.VERIFIED);finish("Workflow verified.",verified=true);return@post
                     }
                     recordMemory(BuddyTaskContext.TaskLedger.Outcome.PARTIAL)
                     // The old exchange, waiters and approval handles end before issuing a new leg.
@@ -1832,7 +1844,8 @@ class PhoneAgentService : AccessibilityService() {
                     AgentBrain.Result.CLARIFY -> "No clear route. Choose a control."
                     AgentBrain.Result.LIMIT -> "Navigation limit reached."
                     else -> "Could not verify $destination. Check the app."
-                },result==AgentBrain.Result.CLARIFY && current())
+                },result==AgentBrain.Result.CLARIFY && current(),
+                    memoryOutcome==BuddyTaskContext.TaskLedger.Outcome.VERIFIED && adapter.verifiedWindow()==navigationWindow)
             }
         }
     }
@@ -2168,6 +2181,47 @@ class PhoneAgentService : AccessibilityService() {
         return true
     }
 
+    /** Local speech in an already visible user-selected Assist session. Resolve
+     * a goal only. Every input still passes through offerDeviceAction and native review. */
+    private fun beginLiveGoal(phrase:String,scope:VoiceChoiceCohort.Scope,
+        reply:java.util.function.Consumer<java.util.function.BooleanSupplier?>):Runnable? {
+        if(!BuddyVoiceChoice.planEligible(phrase))return null
+        val position=DeviceBrain.relativeTab(phrase)
+        val direct=DeviceBrain.spoken(phrase)
+        val named=DeviceBrain.observedTabWords(phrase)
+        val remembered=if(direct==null && position==null)
+            destinations.localReference(phrase,scope.session,offlineSelection,now(),scope.window) else null
+        val requested=direct ?: remembered ?: named
+        if(requested==null && position==null)return null
+        var binding:VoiceChoiceCohort.Binding?=null
+        val destination=if(requested in DeviceBrain.goals && position==null)checkNotNull(requested) else {
+            val sample=voiceChoiceSample()?.takeIf{it.first==scope} ?: return null
+            val group=VoiceChoiceCohort.Binding.create(scope.session,scope.pkg,sample.second) ?: return null
+            binding=group
+            if(position!=null)group.relative(position,sample.second) ?: return null
+            else group.labels.singleOrNull{it.equals(requested,true)&&group.structuralName(it)} ?: return null
+        }
+        if(voiceChoiceScope()!=scope || voiceFinish!=null)return null
+        startNavigation(destination,offlineSelection,nomination=binding)
+        if(navigation==null)return null
+        return watchLiveGoal(scope,reply)
+    }
+
+    private fun watchLiveGoal(scope:VoiceChoiceCohort.Scope,reply:java.util.function.Consumer<java.util.function.BooleanSupplier?>):Runnable {
+        val turn=LiveNavigation(scope,now())
+        val listener:(Boolean)->Unit={verified ->
+            // Let the terminal review card settle before capturing its generation.
+            main.post {
+                val ok=verified && turn.finish(true,voiceChoiceScope(),now())
+                reply.accept(if(ok)java.util.function.BooleanSupplier{turn.consume(voiceChoiceScope(),now())} else null)
+            }
+        }
+        voiceFinish=listener
+        return Runnable {
+            if(voiceFinish===listener)end("Buddy cancelled navigation")
+        }
+    }
+
     companion object {
         private var live:PhoneAgentService?=null
         private var report=""
@@ -2285,6 +2339,23 @@ class PhoneAgentService : AccessibilityService() {
             if(Looper.myLooper()!=Looper.getMainLooper())return false
             val draft=ObservedSearchDraft.authored(raw) ?: return false
             return live?.previewSearchDraft(draft)==true
+        }
+        @JvmStatic @JvmName("liveNavigation")
+        internal fun liveNavigation(phrase:String,cohort:VoiceChoiceCohort?,proposed:List<String>?,
+            reply:java.util.function.Consumer<java.util.function.BooleanSupplier?>):Runnable? {
+            if(Looper.myLooper()!=Looper.getMainLooper())return null
+            val service=live ?: return null
+            if(service.voiceFinish!=null || service.journey!=null || service.journeyReview!=null)return null
+            val scope=service.voiceChoiceScope() ?: return null
+            val reviewed=if(cohort!=null){
+                val goals=proposed ?: return null
+                if(goals.size==1)service.previewVoiceChoice(cohort,goals.single())
+                else service.previewVoiceMilestones(cohort,goals)
+            } else {
+                val goals=NavigationJourney.spoken(phrase) ?: return service.beginLiveGoal(phrase,scope,reply)
+                service.previewJourney(goals)
+            }
+            return if(reviewed)service.watchLiveGoal(scope,reply) else null
         }
         @JvmStatic fun proposeNavigation(phrase: String,localVoice:Boolean): Boolean {
             val service = live ?: return false

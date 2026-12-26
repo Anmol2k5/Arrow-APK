@@ -58,6 +58,9 @@ internal class DeviceBrain(
             if(permitted.none { it===grant }){ clear();return null }
             return resolve(phrase,owner,grant,now,window)?.let { it to grant }
         }
+        // Probing a local route must not revoke a different reviewed provider's reference.
+        fun localReference(phrase:String,owner:String,grant:Any,now:Long,window:Int):String? =
+            if(selection===grant)resolve(phrase,owner,grant,now,window) else null
         fun resolve(phrase:String,owner:String,grant:Any,now:Long,window:Int=-1):String? {
             checkScope(owner,grant,now,window)
             val words=voiceWords(phrase) ?: return null
@@ -96,8 +99,18 @@ internal class DeviceBrain(
                 .replace(Regex(" +")," ").removePrefix("hey arrow, ").removePrefix("please ").removePrefix("कृपया ")
         }
         private fun publicName(words:String):String?=keywords.entries.singleOrNull { (_,names)-> words in names }?.key
+        private val indirect=Regex("""(?:(?:could|can|may) (?:we|i) |i(?:'d|’d| would) like to |i want to |let's |let us )?(?:look at|view|see|visit|navigate to|switch over to|bring up|head to|go into|take me to|show me|open|switch to|go to) (?:the )?([\p{L}\p{M} ]{1,32}?)(?: tab| section| area| page)?(?: here| in this app| on this screen)?""")
+        private val indirectHindi=Regex("""(?:क्या )?(?:आप )?(?:मुझे )?([\p{L}\p{M} ]{1,32}?)(?: वाला हिस्सा| टैब| सेक्शन)? (?:दिखा सकते हो|दिखा सकते हैं|खोल सकते हो|खोल सकते हैं|दिखाइए|खोलिए)""")
+        fun relativeTab(raw:String):String? {
+            val words=voiceWords(raw) ?: return null
+            return relative.matchEntire(words)?.groupValues?.get(1)
+        }
+        private val relative=Regex("""(?:(?:go to|select|open|switch to) (?:the )?)?(first|second|third|fourth|last|next) tab(?: please)?""")
         private fun commandDestination(words:String):String? {
+            // Resolve a complete request, never a keyword somewhere in a longer instruction.
             val w=words.removePrefix("could you ").removePrefix("can you ").removeSuffix(" please")
+            indirect.matchEntire(w)?.let { return publicName(it.groupValues[1]) }
+            indirectHindi.matchEntire(w)?.let { return publicName(it.groupValues[1]) }
             // Whole public noun-phrase equality; never harvest a matching word out of an
             // unrelated, negative, conditional or compound request.
             val prefix=listOf("take me to ","switch to ","go to ","show me ","open ","find ")

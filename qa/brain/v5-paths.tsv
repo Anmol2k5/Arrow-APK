@@ -1,0 +1,11 @@
+# Compiled wiring only. These do not assert OS callback delivery or actual microphone use.
+v5-local-turn	@BuddyRecognition	onResults	WakeBuddy	beginLiveNavigation	2
+v5-model-turn	WakeBuddy	@lambda:offerVoiceNavigation	WakeBuddy	beginLiveNavigation	1
+v5-assist-bridge	WakeBuddy	beginLiveNavigation	PhoneAgentService	liveNavigation	1
+v5-ground-relative	PhoneAgentService	beginLiveGoal	VoiceChoiceCohort$Binding	relative	1
+v5-local-start	PhoneAgentService	beginLiveGoal	PhoneAgentService	startNavigation	2
+v5-watch-result	PhoneAgentService	@ktlambda:watchLiveGoal	LiveNavigation	finish	1
+v5-one-use	PhoneAgentService	@ktlambda:watchLiveGoal	LiveNavigation	consume	1
+v5-voice-return	WakeBuddy	@lambda:beginLiveNavigation	WakeBuddy	continueAfterTurn	1
+v5-voice-rearm	WakeBuddy	@lambda:continueAfterTurn	WakeBuddy	recognize	1
+v5-native-stop	PhoneAgentService	stopNavigation	PhoneAgentService	settleVoice	1

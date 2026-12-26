@@ -108,7 +108,11 @@ final class WakeBuddy implements AutoCloseable {
     private PhoneAgentService.DirectionsSource directionsPlace;
     private final Runnable expireDirectionsPlace=()->directionsPlace=null;
     private void forgetDirectionsPlace(){expiry.removeCallbacks(expireDirectionsPlace);directionsPlace=null;}
+    private Runnable cancelLiveNavigation;
     private void resetGoal(){
+        Runnable cancel=cancelLiveNavigation;
+        cancelLiveNavigation=null;
+        if(cancel!=null)cancel.run();
         if(publicDetailGoal!=null){publicDetailGoal.stop();publicDetailGoal=null;}
         if(channelGoal!=null){channelGoal.stop();channelGoal=null;}
         openAfterSearch=false;
@@ -1411,6 +1415,8 @@ final class WakeBuddy implements AutoCloseable {
                         ui.removeCallbacksAndMessages(null);release();lookupApp(ticket,guideLaunch,null,true);return;
                     }
                     if(!topic && BuddyRoute.compound(wordsHeard)){
+                        if(provider==null&&!privateMemory&&followUp&&service.canContinueListening()&&
+                                beginLiveNavigation(phrase,ticket,null,null))return;
                         if(provider==null&&!privateMemory&&PhoneAgentService.proposeLocalJourney(phrase)){done("Review workflow on Phone Agent");return;}
                         BuddyRoute route=BuddyRoute.spoken(wordsHeard);
                         if(route==null && provider==null && !privateMemory && BuddyVoiceChoice.planEligible(phrase))
@@ -1427,6 +1433,8 @@ final class WakeBuddy implements AutoCloseable {
                         else done("A local search draft needs a visible selected-app Assist session and non-sensitive words");
                         return;
                     }
+                    if(!topic && followUp && provider==null && !privateMemory && service.canContinueListening()
+                            && beginLiveNavigation(phrase,ticket,null,null))return;
                     if(!topic&&PhoneAgentService.proposeNavigation(phrase,provider==null&&!privateMemory)){
                         done("Review on Phone Agent");return;
                     }
@@ -1654,6 +1662,8 @@ final class WakeBuddy implements AutoCloseable {
                         // Independently re-observe the original candidate cohort before
                         // handing off one local review. Never recast the nomination as
                         // a general spoken command on whatever app happens to be open.
+                        if(multipleGoals&&followUp&&service.canContinueListening()&&
+                                beginLiveNavigation(phrase,ticket,cohort,milestones))return;
                         if(label!=null&&PhoneAgentService.reviewVoiceChoice(cohort,label))done("Review "+label+" in Phone Agent");
                         else if(label==null && multipleGoals && PhoneAgentService.reviewVoiceMilestones(cohort,milestones))
                             done("Review "+milestones.size()+" destinations in Phone Agent");
@@ -1863,10 +1873,37 @@ final class WakeBuddy implements AutoCloseable {
             }else continueAfterTurn(command,"YouTube results found");
         }else ui.postDelayed(()->checkSearch(command,ticket,proof,origin,expectedSearch),450);
     }
+    private boolean beginLiveNavigation(String phrase,long ticket,VoiceChoiceCohort cohort,
+                                        java.util.List<String> milestones){
+        long stop=ArrowIslandSessions.stopEpoch();
+        Runnable cancel=PhoneAgentService.liveNavigation(phrase,cohort,milestones,proof->{
+            if(ticket!=serial||closed||resume==null||cancelLiveNavigation==null)return;
+            cancelLiveNavigation=null;
+            if(proof==null||stop!=ArrowIslandSessions.stopEpoch()||!permitted()||!followUp||privateMemory){
+                done("Navigation ended · Check the app");return;
+            }
+            continueAfterTurn(null,"Navigation verified",proof);
+        });
+        if(cancel==null)return false;
+        cancelLiveNavigation=cancel;
+        clearRead();
+        ui.removeCallbacksAndMessages(null);
+        release();
+        recentApp.clear();conversation.forgetDestination();
+        if(!session.update(session.id,voiceTurn,BuddySession.State.EXECUTING)){done("Task ended");return true;}
+        show(WakeFace.Phase.THINKING,"Check Phone Agent · Tap Buddy to cancel");
+        ui.postDelayed(()->{
+            if(!closed && ticket==serial && cancelLiveNavigation==cancel)done("Navigation timed out");
+        },90_000);
+        return true;
+    }
     private void continueAfterTurn(WakeCommand command,String result){
+        continueAfterTurn(command,result,null);
+    }
+    private void continueAfterTurn(WakeCommand command,String result,java.util.function.BooleanSupplier proof){
         appTrail.abandon();returning=null;
         if(privateMemory){forgetHistory();forgetTask();recentApp.clear();conversation.forgetDestination();command=null;}
-        boolean verified=result.endsWith(" is open")||result.equals("YouTube results found")||result.equals("Spotify results found")||result.equals("Maps results found")||result.equals("Google Maps results found")||result.equals("Plan verified");
+        boolean verified=proof!=null||result.endsWith(" is open")||result.equals("YouTube results found")||result.equals("Spotify results found")||result.equals("Maps results found")||result.equals("Google Maps results found")||result.equals("Plan verified");
         if(!session.update(session.id,voiceTurn,BuddySession.State.SUCCESS)){done("Task ended");return;}
         if(command!=null&&!followUp&&!WakeService.handsFreeEnabled()&&!mediaPlaying()
                 && command.target!=WakeCommand.Target.CAMERA && (verified||result.contains("sent")))
@@ -1876,7 +1913,10 @@ final class WakeBuddy implements AutoCloseable {
         }
         show(verified?WakeFace.Phase.SUCCESS:WakeFace.Phase.RESULT,result+"\nListening again soon · Cancel");
         long sent=SystemClock.elapsedRealtime();
+        long owner=serial;
         ui.postDelayed(()->{
+            if(owner!=serial||closed||resume==null)return;
+            if(proof!=null&&(privateMemory||!proof.getAsBoolean())){done("Screen changed · Tap to speak");return;}
             if(!followUp||!service.canContinueListening()||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
                     SystemClock.elapsedRealtime()-sent>3500){done(result);return;}
             if(mediaPlaying()){
