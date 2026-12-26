@@ -50,9 +50,10 @@ internal class LocalTabWords private constructor(val label:String,val session:St
     companion object {
         private val format=Regex("""[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,3}""")
         private val withheld=Regex("""(?i)(?:^| )(?:account|accounts|profile|settings|security|privacy|history|passwords|permissions|inbox|contacts|chats?|bank|wallet|messages|gallery|camera|payment|notifications|address|personal|private|files|mail|calls|purchases|orders|करें|बैंक|खाता|सेटिंग्स|संदेश|भुगतान|प्रोफ़ाइल)(?: |$)""")
+        fun eligibleLabel(label:String)=label.length in 2..32 && format.matches(label) &&
+            !withheld.containsMatchIn(label) && AgentScreenPolicy.permittedLabel(label) && DevicePublicNavigation.goal(label)==null
         fun reviewed(label:String,session:String,pkg:String,window:Int,epoch:Long,stop:Long,now:Long):LocalTabWords? {
-            if(label.length !in 2..32 || !format.matches(label) || withheld.containsMatchIn(label) || !AgentScreenPolicy.permittedLabel(label) ||
-                DevicePublicNavigation.goal(label)!=null || session.isBlank() || !AgentScreenPolicy.allowedPackage(pkg) ||
+            if(!eligibleLabel(label) || session.isBlank() || !AgentScreenPolicy.allowedPackage(pkg) ||
                 window<0 || epoch<0 || stop<0 || now<0)return null
             return LocalTabWords(label,session,pkg,window,epoch,stop,now)
         }

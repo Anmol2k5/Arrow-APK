@@ -221,7 +221,10 @@ class PhoneAgentService : AccessibilityService() {
     private data class MemoryWindowReview(val pkg:String,val window:Int,val epoch:Long,val stop:Long,
         val gate:BuddyTaskContext.WindowReviewFence)
     private var memoryReview:MemoryWindowReview?=null
+    private var launchWindowRevision=0L
     override fun onAccessibilityEvent(event:AccessibilityEvent?) {
+        if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.packageName?.toString()!=packageName)launchWindowRevision++
         if(titleFence!=null&&(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event?.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED))titleFence=null
         val review=memoryReview
@@ -2313,6 +2316,74 @@ class PhoneAgentService : AccessibilityService() {
         }
     }
 
+    /** A single-purpose session. Only a visible Buddy review can consume the staged action. */
+    internal class LaunchedTab(private val owner:PhoneAgentService,private val target:DeviceVoiceLaunch.Target,
+        private val window:Int,private val words:String,private val scope:DeviceVoiceLaunch.GuideScope,
+        private val epoch:Long,private val stop:Long) {
+        private val pkg=target.app.packageName
+        private val engine=DeviceEngine(owner)
+        private var authored:LocalTabWords?=null
+        private var staged:DeviceEngine.Review?=null
+        private var poll:DeviceActionVerifier.Poll?=null
+        private var initial:DeviceObservation?=null
+        private var consumed=false
+        private val revision=owner.launchWindowRevision
+        private fun active()=live===owner && owner.plan==null && owner.readEpoch==epoch &&
+            revision==owner.launchWindowRevision && stop==ArrowIslandSessions.stopEpoch() && owner.allowed()
+        private fun current()=active() && scope.matches(owner.now(),DeviceVoiceLaunch.installedGuide(owner,target),
+            buddyForegroundWindow(pkg),AgentScreen.windowContext(owner,pkg),ArrowIslandSessions.stopEpoch())
+        private fun observe():DeviceObservation? {
+            val local=authored
+            return if(local==null)engine.observe() else engine.observeAuthoredTab(local,::active)
+        }
+        fun prepare():Boolean {
+            if(initial!=null || consumed || !current() || !engine.startFromNativeUser(pkg,::active))return false
+            val session=engine.session() ?: return false
+            if(DevicePublicNavigation.goal(words)==null)
+                authored=LocalTabWords.reviewed(words,session,pkg,window,revision,stop,owner.now()) ?: return false
+            val before=observe() ?: return false
+            val tab=LaunchTab.target(before,pkg,window,words) ?: return false
+            if(!current())return false
+            initial=before
+            if(!tab.selected){
+                val request=DeviceActionRequest(sessionId=session,actionId=java.util.UUID.randomUUID().toString(),
+                    observationId=before.id,targetPackage=pkg,type=DeviceActionType.TAP,targetElementId=tab.id,
+                    expected=DeviceExpected(selectedElement=tab.label))
+                staged=engine.stage(request) ?: return false
+            }
+            return true
+        }
+        fun needsTap()=staged!=null
+        fun confirm():Boolean=runCatching {
+            val review=staged ?: return false
+            if(consumed)return false
+            consumed=true
+            if(!current())return false
+            val started=owner.now()
+            val receipt=engine.nativeReviewAccepted(review,::active)
+            if(!receipt.executed || receipt.status!=DeviceStatus.EXECUTED_UNVERIFIED)return false
+            poll=engine.poll(review,started)
+            true
+        }.getOrDefault(false)
+        enum class State { WAIT, VERIFIED, STOP }
+        fun sample():State=runCatching {
+            val before=initial ?: return State.STOP
+            if(!current())return State.STOP
+            val after=observe() ?: return State.STOP
+            if(!current())return State.STOP
+            if(staged==null){
+                initial=null
+                return if(LaunchTab.alreadySelected(before,after,pkg,window,words))State.VERIFIED else State.STOP
+            }
+            val verifier=poll ?: return State.STOP
+            val proof=verifier.sample(after,owner.now()) ?: return State.WAIT
+            initial=null
+            if(proof.verified && proof.status==DeviceStatus.VERIFIED && "selection_changed" in proof.evidence &&
+                "confirmed_on_second_sample" in proof.evidence && LaunchTab.target(after,pkg,window,words)?.selected==true)
+                State.VERIFIED else State.STOP
+        }.getOrDefault(State.STOP)
+    }
+
     companion object {
         private var live:PhoneAgentService?=null
         private var report=""
@@ -2800,6 +2871,15 @@ class PhoneAgentService : AccessibilityService() {
             service.guard { service.showLocator(question) }
             return true
         }
+        @JvmStatic @JvmName("reviewLaunchedTab")
+        internal fun reviewLaunchedTab(target:DeviceVoiceLaunch.Target,window:Int,words:String,stop:Long):LaunchedTab?=runCatching {
+            val owner=live ?: return null
+            if(Looper.myLooper()!=Looper.getMainLooper() || owner.plan!=null || stop!=ArrowIslandSessions.stopEpoch())return null
+            val scope=DeviceVoiceLaunch.GuideScope.open(target,window,AgentScreen.windowContext(owner,target.app.packageName),
+                stop,owner.now()) ?: return null
+            LaunchedTab(owner,target,window,words,scope,++owner.readEpoch,stop).takeIf{it.prepare()}
+        }.getOrNull()
+
         /** Only after a human-approved unique app launch AND a two-sample foreground proof.
          * Returns an inert review: AgentBuddyRead will not read until the user presses a second,
          * explicit short-lived approval. Never carry the read permission into the next app. */

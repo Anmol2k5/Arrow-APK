@@ -157,9 +157,10 @@ internal class DeviceBrain(
         // must expose exactly one eligible public member with this wording after local review.
         private val explicitTab=Regex("""(?:open|select|show me|show|switch to|go to|take me to|navigate to|visit) (?:the )?([\p{L}\p{M} ]{1,32}?) (?:tab|section|page)(?: in this app| here)?""")
         private val explicitTabHi=Regex("""(?:mujhe |मुझे )?([\p{L}\p{M} ]{1,32}?) (?:tab|टैब|section|सेक्शन|पेज) (?:kholo|dikhao|par jao|खोलो|दिखाओ|पर जाओ)""")
-        fun observedTabWords(raw:String):String?{
+        fun observedTabWords(raw:String):String? = if(spoken(raw)==null)explicitTabWords(raw) else null
+        fun explicitTabWords(raw:String):String?{
             val phrase=voiceWords(raw) ?: return null
-            if(!BuddyVoiceChoice.planEligible(phrase) || spoken(phrase)!=null)return null
+            if(!BuddyVoiceChoice.planEligible(phrase))return null
             if(Regex("""(?:^| )(?:and|then|aur|phir|और|फिर|or|या)(?: |$)""").containsMatchIn(phrase))return null
             val command=phrase.removePrefix("could you ").removePrefix("can you ").removeSuffix(" please")
             return (explicitTab.matchEntire(command) ?: explicitTabHi.matchEntire(command))?.groupValues?.get(1)

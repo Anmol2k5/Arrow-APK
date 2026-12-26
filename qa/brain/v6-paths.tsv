@@ -6,3 +6,12 @@ api-header	PlanningHttp	send	AgentApi	authorize	1
 api-current	PlanningHttp	send	PlanningHttp	requestCurrent	1
 api-envelope	AgentApi	answer	ChatGptProtocol	strictObject	1
 api-revoke	PhonePlanning	disableApi	PhonePlanning	invalidate	1
+# A verified foreground launch can lead to one reviewed tab selection.
+launch-tab-parse	@BuddyRecognition	onResults	InstalledSequence	finalTab	2
+launch-tab-foreground	WakeBuddy	verifyInstalled	PhoneAgentService	buddyForegroundWindow	1
+launch-tab-scope	WakeBuddy	verifyInstalled	PhoneAgentService	reviewLaunchedTab	1
+launch-tab-approval	WakeBuddy	@lambda:verifyInstalled	PhoneAgentService$LaunchedTab	confirm	1
+launch-tab-native	PhoneAgentService$LaunchedTab	confirm	DeviceEngine	nativeReviewAccepted	1
+launch-tab-projection	PhoneAgentService$LaunchedTab	prepare	LaunchTab	target	1
+launch-tab-stage	PhoneAgentService$LaunchedTab	prepare	DeviceEngine	stage$default	1
+launch-tab-proof	PhoneAgentService$LaunchedTab	sample	DeviceActionVerifier$Poll	sample	1

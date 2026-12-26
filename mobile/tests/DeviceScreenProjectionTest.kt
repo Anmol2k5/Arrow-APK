@@ -158,6 +158,44 @@ fun main(){
     val post=sem(strip,old,active,at=28)
     fun proved(result:DeviceObservation)=DeviceActionVerifier.verify(req,pre,result,true,18L,30L){false}.verified
     expect(proved(post))
+    val library=sb.copy(labels=listOf("Library"))
+    val libraryPage=sem(strip,sa,library)
+    val pkg=pre.packageName
+    val win=pre.windowId
+    expect(LaunchTab.target(libraryPage,pkg,win,"library")?.selected==false)
+    expect(LaunchTab.target(libraryPage,pkg,win+1,"library")==null)
+    expect(LaunchTab.target(libraryPage,"dev.other",win,"library")==null)
+    expect(LaunchTab.target(libraryPage.copy(keyboardVisible=true),pkg,win,"library")==null)
+    expect(LaunchTab.target(sem(library),pkg,win,"library")==null)
+    expect(LaunchTab.target(libraryPage,pkg,win,"videos")==null)
+    val selectedLibrary=active.copy(labels=listOf("Library"))
+    val receipt=sem(strip,old,selectedLibrary,at=380L)
+    val confirmed=sem(strip,old,selectedLibrary,at=740L)
+    // Spoken final tab -> fresh reviewed node -> one input lease -> two independent observations.
+    val desired=checkNotNull(InstalledSequence.finalTab(arrayOf("launch Reader","select the Library tab")))
+    val launchTarget=checkNotNull(LaunchTab.target(libraryPage,pkg,win,desired))
+    var clock=10L
+    val launchPolicy=DeviceActionPolicy{clock}
+    expect(launchPolicy.startFromNativeUser(owner,pkg))
+    clock=16L
+    val action=req.copy(actionId="tab-1",observationId=libraryPage.id,targetElementId=launchTarget.id,
+        expected=DeviceExpected(selectedElement=launchTarget.label))
+    val ticket=checkNotNull(launchPolicy.stage(action,libraryPage).ticket)
+    clock=32L
+    val freshLibrary=sem(strip,sa,library,at=31L)
+    expect(launchPolicy.approveFromNativeUser(ticket,action,freshLibrary))
+    val lease=checkNotNull(launchPolicy.consume(ticket,action,freshLibrary))
+    expect(launchPolicy.isCurrent(lease))
+    launchPolicy.finish(lease)
+    expect(launchPolicy.consume(ticket,action,freshLibrary)==null)
+    val proof=DeviceActionVerifier.Poll(action,libraryPage,true,clock,{false})
+    expect(proof.sample(receipt,381L)==null)
+    val result=checkNotNull(proof.sample(confirmed,741L))
+    expect(result.verified && "selection_changed" in result.evidence && "confirmed_on_second_sample" in result.evidence)
+    expect(LaunchTab.alreadySelected(receipt,confirmed,pkg,win,"library"))
+    expect(!LaunchTab.alreadySelected(receipt,receipt,pkg,win,"library"))
+    expect(!LaunchTab.alreadySelected(receipt,confirmed.copy(fingerprint="moved"),pkg,win,"library"))
+    expect(!LaunchTab.alreadySelected(libraryPage,confirmed,pkg,win,"library"))
     fun none(vararg ns:P.Node)=sem(*ns).elements.none{it.publicTabMember}
     expect(none(strip,sa,sb.copy(tabSemantic=false)))
     expect(none(strip.copy(stripItemCount=3),sa,sb))
@@ -196,6 +234,10 @@ fun main(){
     val askedBefore=checkNotNull(named(strip,maps,atlas))
     val askedAfter=checkNotNull(named(strip,maps.copy(tap=true,selected=false,itemSelected=false),
         atlas.copy(tap=false,selected=true,itemSelected=true),at=39L,receipt="n-authored-fresh"))
+    expect(LaunchTab.target(askedBefore,pkg,win,asked.label)?.selected==false)
+    expect(LaunchTab.target(askedAfter,pkg,win,asked.label)?.selected==true)
+    expect(LaunchTab.target(askedBefore,pkg,win,"other")==null)
+    expect(LaunchTab.target(askedBefore.copy(localTabShape=null),pkg,win,asked.label)==null)
     expect(askedBefore.localTabShape?.length==64 && askedBefore.localTabShape==askedAfter.localTabShape)
     expect(askedBefore.elements.single{it.actions.isNotEmpty()}.let{it.publicTabMember && it.label==asked.label &&
         it.actions==setOf("TAP") && it.clickable && !it.selected})

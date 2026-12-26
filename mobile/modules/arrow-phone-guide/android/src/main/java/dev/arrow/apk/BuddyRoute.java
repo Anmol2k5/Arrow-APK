@@ -26,6 +26,14 @@ final class BuddyRoute {
             ? previous.target : null;
     }
     static String[] clauses(String text){return WakeCommand.normalize(text).split(THEN,-1);}
+    // A simple conjunction belongs to this grammar only when the second clause
+    // explicitly names a tab. Leave search, media and other compound routes intact.
+    static String[] launchClauses(String text){
+        String[] steps=clauses(text);
+        if(steps.length!=1)return steps;
+        String[] pair=steps[0].split("(?iu) +(?:and|aur|और) +",-1);
+        return pair.length==2 ? pair : steps;
+    }
     static boolean compound(String text){
         return text!=null && text.split(THEN,-1).length>1;
     }

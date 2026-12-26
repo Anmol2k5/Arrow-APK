@@ -77,3 +77,23 @@ recognize an app-owned semantic resource ID on a button or its single inert
 image child. A hint is read-only. Check duplicate icons, conflicting IDs,
 moving layouts, missing labels, Stop during lookup, switching apps during
 verification and an unavailable second launcher on a real device.
+
+### Continue to a tab after launching
+
+With on-device speech and verification enabled, say “Open Reader and select
+the Library tab” or “Atlas kholo phir Trips tab dikhao”. Substitute actual
+launcher and tab names. One to three named app launches can end with one
+tab in the final app. Only a non-system final app eligible for local inspection
+is supported. Android 13 or later is needed for foreground checks.
+
+The first card lists the apps and requests local inspection of the final tab.
+The second card confirms the exact tab action. A tab that is already selected
+requires two consistent samples and no tap. For a new selection, the native
+policy consumes one fresh approval and verifies the selected state twice.
+A changed window, ambiguous name, missing tab, Stop, or stale review ends the
+attempt. This path does not scroll to hidden tabs, submit searches, or tap
+generic buttons. It never sends a screen to a provider.
+
+On-device checks still needed include a slow launch, a duplicate app name,
+replacing the active app between cards, Stop during verification, already
+selected tabs, and both Android TabWidget and Compose tab strips.

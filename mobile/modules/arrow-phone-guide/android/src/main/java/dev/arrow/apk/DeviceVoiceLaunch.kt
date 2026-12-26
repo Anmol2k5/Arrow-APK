@@ -135,11 +135,12 @@ internal object DeviceVoiceLaunch {
 
 /** One locally reviewed sequence of explicit launcher requests. No UI actions or query transfer.
  * A changed installation, stale review, repeated callback or expired run ends the sequence. */
-internal class InstalledSequence private constructor(private val targets:List<DeviceVoiceLaunch.Target>) {
+internal class InstalledSequence private constructor(private val targets:List<DeviceVoiceLaunch.Target>,val tab:String?) {
     private var next=0
     private var awaiting=false
     private var ended=false
-    fun preview()=targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+"\nTap to open in order"
+    fun preview()=targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+
+        (tab?.let{"\nThen inspect “$it” locally. Tap separately to select."} ?: "\nTap to open in order")
     fun size()=targets.size
     fun target(i:Int)=targets[i]
     fun claim(i:Int,current:DeviceVoiceLaunch.Target?):DeviceVoiceLaunch.Review? {
@@ -163,15 +164,53 @@ internal class InstalledSequence private constructor(private val targets:List<De
     }
     companion object {
         @JvmStatic fun accepts(parts:Array<String>)=parts.size in 2..3 && parts.all{
-            DeviceVoiceLaunch.query(it)!=null && BuddyVoiceChoice.planEligible(it)
+            DeviceVoiceLaunch.query(it)!=null && BuddyVoiceChoice.planEligible(it) && DeviceBrain.explicitTabWords(it)==null
         }
-        @JvmStatic fun prepare(targets:List<DeviceVoiceLaunch.Target?>):InstalledSequence? {
+        // Only a final explicitly named tab can follow the launches. Never interpret
+        // a rejected tab as a launcher, a general button or a model instruction.
+        @JvmStatic fun finalTab(parts:Array<String>):String? {
+            if(parts.size !in 2..4 || !parts.dropLast(1).all {
+                    DeviceVoiceLaunch.query(it)!=null && BuddyVoiceChoice.planEligible(it) &&
+                    DeviceBrain.explicitTabWords(it)==null })return null
+            return DeviceBrain.explicitTabWords(parts.last())?.takeIf(::eligibleTab)
+        }
+        private fun eligibleTab(words:String)=DevicePublicNavigation.goal(words)?.let{it!="Search"}
+            ?: LocalTabWords.eligibleLabel(words)
+        @JvmStatic @JvmOverloads fun prepare(targets:List<DeviceVoiceLaunch.Target?>,tab:String?=null):InstalledSequence? {
             val resolved=targets.filterNotNull()
-            if(resolved.size !in 2..3 || resolved.size!=targets.size ||
+            if(resolved.size !in 1..3 || resolved.size!=targets.size ||
+                (tab==null && resolved.size<2) || (tab!=null && !eligibleTab(tab)) ||
                 resolved.distinctBy{it.app.packageName}.size!=resolved.size ||
                 resolved.any{!DeviceActionPolicy.allowedPackage(it.app.packageName) ||
                     !DeviceAppMatch.plain(it.app.label,60) || !AgentScreenPolicy.permittedLabel(it.app.label)})return null
-            return InstalledSequence(resolved)
+            return InstalledSequence(resolved,tab)
         }
+    }
+}
+
+/** Only the explicitly requested tab in this launch window, with no generic button fallback. */
+internal object LaunchTab {
+    fun alreadySelected(before:DeviceObservation,after:DeviceObservation,pkg:String,window:Int,words:String):Boolean {
+        val first=target(before,pkg,window,words) ?: return false
+        val last=target(after,pkg,window,words) ?: return false
+        return first.selected && last.selected && first.label==last.label && first.bounds==last.bounds &&
+            before.id!=after.id && after.createdAtMs-before.createdAtMs in 250L..4000L &&
+            before.fingerprint==after.fingerprint && before.rotation==after.rotation && before.bounds==after.bounds &&
+            before.localTabWords===after.localTabWords && before.localTabShape==after.localTabShape
+    }
+    fun target(page:DeviceObservation,pkg:String,window:Int,words:String):DeviceElement? {
+        if(page.packageName!=pkg || page.windowId!=window || window<0 || page.protected ||
+            page.multiWindow || page.keyboardVisible || page.elements.any{it.sensitive})return null
+        val goal=DevicePublicNavigation.goal(words)
+        if(goal=="Search")return null
+        if(goal==null){
+            val receipt=page.localTabWords ?: return null
+            if(receipt.label!=words || receipt.pkg!=pkg || receipt.window!=window || page.localTabShape.isNullOrBlank())return null
+        }else if(page.localTabWords!=null)return null
+        return page.elements.singleOrNull{ e->
+            if(goal==null)e.label==words else DevicePublicNavigation.goal(e.label)==goal
+        }?.takeIf{e->e.publicTabMember && e.role=="button" && e.enabled && e.visible && e.packageName==pkg &&
+            e.windowId==window && e.source=="accessibility" && !e.editable && e.checked==null &&
+            (e.selected || (e.clickable && "TAP" in e.actions))}
     }
 }

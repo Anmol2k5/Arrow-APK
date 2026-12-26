@@ -1430,13 +1430,19 @@ final class WakeBuddy implements AutoCloseable {
                         if(!acceptsRoute()){done("Enable local app verification before starting Guide");return;}
                         ui.removeCallbacksAndMessages(null);release();lookupApp(ticket,guideLaunch,null,true);return;
                     }
-                    if(!topic && BuddyRoute.compound(wordsHeard)){
+                    String[] launchParts=BuddyRoute.launchClauses(wordsHeard);
+                    String finalTab=topic?null:InstalledSequence.finalTab(launchParts);
+                    if(!topic && (finalTab!=null || BuddyRoute.compound(wordsHeard))){
                         if(provider==null&&!privateMemory&&followUp&&service.canContinueListening()&&
                                 beginLiveNavigation(phrase,ticket,null,null))return;
                         if(provider==null&&!privateMemory&&PhoneAgentService.proposeLocalJourney(phrase)){done("Review workflow on Phone Agent");return;}
+                        if(finalTab!=null){
+                            if(provider!=null||privateMemory){done("Use on-device speech for app and tab navigation");return;}
+                            prepareInstalled(java.util.Arrays.copyOf(launchParts,launchParts.length-1),ticket,finalTab);return;
+                        }
                         BuddyRoute route=BuddyRoute.spoken(wordsHeard);
-                        if(route==null && provider==null && !privateMemory && InstalledSequence.accepts(BuddyRoute.clauses(wordsHeard))){
-                            prepareInstalled(BuddyRoute.clauses(wordsHeard),ticket);return;
+                        if(route==null && provider==null && !privateMemory && InstalledSequence.accepts(launchParts)){
+                            prepareInstalled(launchParts,ticket,null);return;
                         }
                         if(route==null && provider==null && !privateMemory && BuddyVoiceChoice.planEligible(phrase))
                             offerVoiceNavigation(phrase,wordsHeard,ticket);
@@ -1560,7 +1566,7 @@ final class WakeBuddy implements AutoCloseable {
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
     }
-    private void prepareInstalled(String[] parts,long ticket){
+    private void prepareInstalled(String[] parts,long ticket,String tab){
         ui.removeCallbacksAndMessages(null);clearRead();release();
         forgetTask();recentApp.clear();conversation.forgetDestination();appTrail.clear();returning=null;
         if(!acceptsRoute()||!permitted()){done("Enable Phone Agent verification for app sequences");return;}
@@ -1571,12 +1577,15 @@ final class WakeBuddy implements AutoCloseable {
         new Thread(()->{
             java.util.List<DeviceVoiceLaunch.Target> targets=new java.util.ArrayList<>();
             for(String part:parts)targets.add(DeviceVoiceLaunch.resolve(service,part));
-            InstalledSequence plan=InstalledSequence.prepare(targets);
+            InstalledSequence plan=InstalledSequence.prepare(targets,tab);
+            boolean eligible=plan!=null && (tab==null ||
+                DeviceVoiceLaunch.installedIdentity(service,plan.target(plan.size()-1),true)!=null);
             ui.post(()->{
                 if(ticket!=serial||closed)return;
                 ui.removeCallbacks(timeout);
                 if(!sequenceActive(epoch,start)||SystemClock.elapsedRealtime()-start>=5000){done("Plan expired");return;}
                 if(plan==null){done("Name distinct installed apps with unique names");return;}
+                if(!eligible){done("Tab selection unavailable for this app");return;}
                 service.buddyPhase("Review apps",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
                 routePrompt(plan.preview(),()->launchInstalled(parts,plan,0,ticket,epoch,SystemClock.elapsedRealtime(),-1));
             });
@@ -1625,8 +1634,30 @@ final class WakeBuddy implements AutoCloseable {
         }
         if(!plan.verified(i,DeviceVoiceLaunch.installedIdentity(service,target,false),window,
                 PhoneAgentService.buddyForegroundWindow(pkg))||!sequenceActive(epoch,start)){done("App changed · stopped");return;}
-        if(i+1==plan.size())done("Verified "+plan.size()+" app launches");
-        else launchInstalled(parts,plan,i+1,ticket,epoch,start,window);
+        if(i+1<plan.size()){launchInstalled(parts,plan,i+1,ticket,epoch,start,window);return;}
+        if(plan.getTab()==null){done("Verified "+plan.size()+" app launches");return;}
+        PhoneAgentService.LaunchedTab tab=PhoneAgentService.reviewLaunchedTab(target,window,plan.getTab(),epoch);
+        if(tab==null){done("App opened · no unique safe tab visible");return;}
+        if(!tab.needsTap()){
+            ui.postDelayed(()->verifyTab(tab,ticket,epoch),350);return;
+        }
+        service.buddyPhase("Review tab",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt(target.getApp().getLabel()+" · "+target.getApp().getPackageName()+
+            "\nTap to select “"+plan.getTab()+"”",()->{
+            if(ticket!=serial||closed)return;
+            if(epoch!=ArrowIslandSessions.stopEpoch()||!tab.confirm()){done("Tab could not be confirmed");return;}
+            show(WakeFace.Phase.EXECUTING,"Checking tab…");
+            ui.postDelayed(()->verifyTab(tab,ticket,epoch),350);
+        });
+    }
+    private void verifyTab(PhoneAgentService.LaunchedTab tab,long ticket,long epoch){
+        if(ticket!=serial||closed)return;
+        if(epoch!=ArrowIslandSessions.stopEpoch()||!permitted()||!acceptsRoute()){done("Verification stopped");return;}
+        switch(tab.sample()){
+            case WAIT: ui.postDelayed(()->verifyTab(tab,ticket,epoch),350);break;
+            case VERIFIED: done("Requested tab is selected");break;
+            case STOP: done("Tab selection unverified · check the app");break;
+        }
     }
     private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review){ lookupApp(ticket,phrase,review,false); }
     private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review,boolean guide){
