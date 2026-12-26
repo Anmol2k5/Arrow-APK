@@ -13,7 +13,7 @@ case "$profile" in
   *) printf 'Unsupported APK profile: %s\n' "$profile" >&2; exit 1 ;;
 esac
 gate=apk-input
-trap 'rc=$?; printf "APK package gate failed [%s] (exit %d); see reports in %s\n" "$gate" "$rc" "$report" >&2' ERR
+trap 'rc=$?; printf "::error::APK package gate failed [%s] (exit %d); see reports in %s\n" "$gate" "$rc" "$report" >&2' ERR
 test -s "$apk"
 gate=apk-signature
 "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$report/apk-signature.log"
@@ -43,7 +43,18 @@ inspector_path="$(python3 scripts/ci/apk-inspector-resource.py "$tools/aapt2" "$
 printf '%s\n' "$inspector_path" | tee "$report/inspector-service-path.txt"
 "$tools/aapt2" dump xmltree --file "$inspector_path" "$apk" > "$report/inspector-service-xml.txt"
 gate=apk-content
-python3 scripts/ci/verify-arrow-apk.py "$apk" "$report/apk-manifest.xml" "$report/inspector-service-xml.txt" "$profile" | tee "$report/apk-content.log"
+# Only emit source locations to annotations, never raw APK data or provider errors.
+exec 3>&2
+python3 scripts/ci/verify-arrow-apk.py "$apk" "$report/apk-manifest.xml" "$report/inspector-service-xml.txt" "$profile" 2> >(python3 -c '
+import re, sys
+for line in sys.stdin:
+    match = re.search(r"File .*/([a-zA-Z0-9_-]+[.]py)., line ([0-9]+)",line)
+    if match:
+        print("::error::APK verifier location %s line %s" % match.groups(), file=sys.stderr)
+    elif line.startswith(("Unexpected APK profile:", "Unexpected ELF in ")) :
+        print("::error::"+re.sub("[^a-zA-Z0-9_./ :,-]", "", line[:200]), file=sys.stderr)
+    sys.stderr.write(line)
+' >&3) | tee "$report/apk-content.log"
 gate=apk-artifact
 install -m 0644 "$apk" "$artifact/$output"
 cp "$report"/{apk-signature,signer-compatibility,apk-content}.log "$artifact/"
