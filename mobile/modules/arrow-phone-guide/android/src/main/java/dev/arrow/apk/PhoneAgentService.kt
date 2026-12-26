@@ -2953,6 +2953,96 @@ class PhoneAgentService : AccessibilityService() {
             service.guard { service.showLocator(question) }
             return true
         }
+        internal interface RuntimeUi {
+            fun current():Boolean
+            fun ask(prompt:String,accept:Runnable)
+            fun status(message:String)
+            fun end(message:String)
+        }
+        internal class RuntimeOffer(private val owner:PhoneAgentService,val goal:AgentRuntime.Goal,
+            private val pkg:String,private val window:Int,private val version:Long,private val stop:Long,
+            private val selection:PhonePlanning.NavigationSelection?,private val revision:Long) {
+            private val created=owner.now()
+            private val serial=++owner.readEpoch
+            fun matches(expected:String,id:Int)=expected==pkg && id==window
+            private var used=false
+            val preview="$pkg · ${goal.summary}\nAuto-scroll & select named tabs" +
+                (selection?.let{"\nShare goals + public routes with ${it.recipient} (${it.reviewModels}) · ≤3 calls"} ?: " · local")
+            fun begin(ui:RuntimeUi):AgentRuntime? {
+                if(used || owner.now()-created !in 0L until 12_000L)return null
+                used=true
+                val handler=Handler(Looper.getMainLooper())
+                var disposed=false
+                val port=object:AgentRuntime.Port {
+                    override fun now()=owner.now()
+                    override fun active()=runCatching {
+                        !disposed && live===owner && ui.current() && owner.plan==null && owner.readEpoch==serial &&
+                            owner.launchWindowRevision==revision && ArrowIslandSessions.stopEpoch()==stop &&
+                            owner.now()-created in 0L until 87_000L && buddyForegroundWindow(pkg)==window &&
+                            owner.packageManager.getPackageInfo(pkg,0).lastUpdateTime==version &&
+                            (selection==null || PhonePlanning.selection()===selection)
+                    }.getOrDefault(false)
+                    override fun read()=runCatching {
+                        if(!active())null else AgentScreen.scan(owner,pkg,strictResourceOwner=true)?.takeIf{
+                            it.window==window && active()
+                        }
+                    }.getOrNull()
+                    override fun later(ms:Long,run:()->Unit){ handler.postDelayed({run()},ms) }
+                    override fun review(label:String,accept:()->Unit){ui.ask("Tap “$label”?",Runnable {accept()})}
+                    override fun share(labels:List<String>,accept:()->Unit){
+                        val recipient=selection?.recipient ?: return
+                        ui.ask("Send these labels once to $recipient?\n"+labels.joinToString(" · "),Runnable {accept()})
+                    }
+                    override fun locate(page:Policy.Page,label:String,reply:(Boolean)->Unit){
+                        if(Build.VERSION.SDK_INT<34 || !active())return reply(false)
+                        ui.ask("Locate “$label” using one local screenshot? No upload or tap.",Runnable {
+                            val fresh=read()
+                            if(fresh==null || fresh.changeSince(page)!=Policy.Change.STABLE)return@Runnable reply(false)
+                            val image=DeviceScreenObservation.fromPage(fresh) ?: return@Runnable reply(false)
+                            val request=DeviceVisualRequest(java.util.UUID.randomUUID().toString(),image.id,pkg)
+                            DeviceVisualContext.readApproved(owner,request,image,label,::active){result->
+                                val hit=result.candidates.singleOrNull()
+                                if(hit==null || !active() || result.status!=DeviceStatus.VERIFIED ||
+                                    result.observationId!=image.id || hit.packageName!=pkg || hit.windowId!=window ||
+                                    hit.source!="local_visual_guide" || hit.enabled || hit.actions.isNotEmpty() ||
+                                    read()?.changeSince(fresh)!=Policy.Change.STABLE)return@readApproved reply(false)
+                                val b=hit.bounds
+                                val position=AgentGuidePosition.describe(Policy.Box(b.left,b.top,b.right,b.bottom),fresh.frame)
+                                ui.status("Possible $label · $position. Tap it yourself to continue.")
+                                reply(true)
+                            }
+                        })
+                    }
+                    override fun perform(page:Policy.Page,index:Int,step:AgentStep)=runCatching {
+                        active() && AgentScreen.perform({AgentScreen.focused(owner,pkg)},page,index,step,
+                            {AgentScreen.windowContext(owner,pkg)},true,::active)
+                    }.getOrDefault(false)
+                    override fun plan(work:()->Int,reply:(Int)->Unit){
+                        kotlin.concurrent.thread(name="Arrow runtime",isDaemon=true){
+                            val result=work()
+                            handler.post{reply(result)}
+                        }
+                    }
+                    override fun clear(){disposed=true;handler.removeCallbacksAndMessages(null)}
+                    override fun finish(message:String){ui.end(message)}
+                }
+                if(!port.active())return null
+                val model=if(selection==null)null else PhonePlanning.runtimeModel(selection) ?: return null
+                return AgentRuntime(goal,port,model)
+            }
+        }
+        @JvmStatic @JvmName("runtimeOffer")
+        internal fun runtimeOffer(goal:AgentRuntime.Goal):RuntimeOffer?=runCatching {
+            val owner=live ?: return null
+            val pkg=searchForeground() ?: return null
+            val window=buddyForegroundWindow(pkg)
+            val info=owner.packageManager.getPackageInfo(pkg,0)
+            val app=info.applicationInfo ?: return null
+            if(window<0 || pkg==owner.packageName || !DeviceActionPolicy.allowedPackage(pkg) ||
+                app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0)return null
+            val selected=if(goal.ai)PhonePlanning.selection() ?: return null else null
+            RuntimeOffer(owner,goal,pkg,window,info.lastUpdateTime,ArrowIslandSessions.stopEpoch(),selected,owner.launchWindowRevision)
+        }.getOrNull()
         @JvmStatic fun searchForeground():String?=runCatching {
             val owner=live ?: return null
             if(Build.VERSION.SDK_INT<33 || Looper.myLooper()!=Looper.getMainLooper() || !owner.allowed() || owner.plan!=null)return null

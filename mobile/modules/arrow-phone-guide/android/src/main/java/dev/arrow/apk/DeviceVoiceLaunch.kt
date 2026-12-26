@@ -133,18 +133,28 @@ internal object DeviceVoiceLaunch {
     }.getOrNull()
 }
 
-/** One locally reviewed sequence of explicit launcher requests. No UI actions or query transfer.
+/** Locally reviewed launches. A navigation leg needs its own verified runtime result.
  * A changed installation, stale review, repeated callback or expired run ends the sequence. */
-internal class InstalledSequence private constructor(private val targets:List<DeviceVoiceLaunch.Target>,val tab:String?) {
+internal class InstalledSequence private constructor(private val targets:List<DeviceVoiceLaunch.Target>,val tab:String?,private val goals:List<AgentRuntime.Goal> = emptyList()) {
     private var next=0
     private var awaiting=false
     private var ended=false
-    fun preview()=targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+
+    private var pendingGoal:AgentRuntime.Goal?=null
+    fun goal(i:Int)=goals.getOrNull(i)
+    fun settle(i:Int,run:AgentRuntime):Boolean {
+        val step=pendingGoal ?: return false
+        if(next!=i+1 || goals.getOrNull(i)!==step || !run.completed(step))return false
+        pendingGoal=null
+        return true
+    }
+    fun preview()=if(goals.isNotEmpty())targets.indices.joinToString("\n"){
+        targets[it].app.packageName+" → "+goals[it].summary
+    }+"\nOpen in order · review each app" else targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+
         (tab?.let{"\nThen inspect “$it” locally. Tap separately to select."} ?: "\nTap to open in order")
     fun size()=targets.size
     fun target(i:Int)=targets[i]
     fun claim(i:Int,current:DeviceVoiceLaunch.Target?):DeviceVoiceLaunch.Review? {
-        if(ended || awaiting || i!=next || i !in targets.indices || current!=targets[i]){
+        if(ended || pendingGoal!=null || awaiting || i!=next || i !in targets.indices || current!=targets[i]){
             ended=true
             return null
         }
@@ -158,11 +168,30 @@ internal class InstalledSequence private constructor(private val targets:List<De
             return false
         }
         awaiting=false
+        pendingGoal=goal(i)
         next++
         ended=next==targets.size
         return true
     }
     companion object {
+        class Route(val launches:Array<String>,val goals:List<AgentRuntime.Goal>)
+        @JvmStatic fun route(parts:Array<String>):Route? {
+            if(parts.size !in 2..9 || finalTab(parts)!=null)return null
+            val launches=mutableListOf<String>()
+            val goals=mutableListOf<AgentRuntime.Goal>()
+            var i=0
+            while(i<parts.size){
+                val launch=parts[i++]
+                if(DeviceVoiceLaunch.query(launch)==null || !BuddyVoiceChoice.planEligible(launch) ||
+                    DeviceBrain.explicitTabWords(launch)!=null || launches.size==3)return null
+                val start=i
+                while(i<parts.size && AgentRuntime.Goal.parse(parts[i])!=null)i++
+                if(i==start)return null
+                goals+=AgentRuntime.Goal.parse(parts.slice(start until i).joinToString(" then ")) ?: return null
+                launches+=launch
+            }
+            return Route(launches.toTypedArray(),goals.toList())
+        }
         @JvmStatic fun accepts(parts:Array<String>)=parts.size in 2..3 && parts.all{
             DeviceVoiceLaunch.query(it)!=null && BuddyVoiceChoice.planEligible(it) && DeviceBrain.explicitTabWords(it)==null
         }
@@ -177,13 +206,20 @@ internal class InstalledSequence private constructor(private val targets:List<De
         private fun eligibleTab(words:String)=DevicePublicNavigation.goal(words)?.let{it!="Search"}
             ?: LocalTabWords.eligibleLabel(words)
         @JvmStatic @JvmOverloads fun prepare(targets:List<DeviceVoiceLaunch.Target?>,tab:String?=null):InstalledSequence? {
+            return build(targets,tab,emptyList())
+        }
+        @JvmStatic fun prepareRoute(targets:List<DeviceVoiceLaunch.Target?>,route:Route):InstalledSequence? {
+            if(targets.size!=route.goals.size)return null
+            return build(targets,null,route.goals)
+        }
+        private fun build(targets:List<DeviceVoiceLaunch.Target?>,tab:String?,goals:List<AgentRuntime.Goal>):InstalledSequence? {
             val resolved=targets.filterNotNull()
             if(resolved.size !in 1..3 || resolved.size!=targets.size ||
-                (tab==null && resolved.size<2) || (tab!=null && !eligibleTab(tab)) ||
+                (tab==null && goals.isEmpty() && resolved.size<2) || (tab!=null && !eligibleTab(tab)) ||
                 resolved.distinctBy{it.app.packageName}.size!=resolved.size ||
                 resolved.any{!DeviceActionPolicy.allowedPackage(it.app.packageName) ||
                     !DeviceAppMatch.plain(it.app.label,60) || !AgentScreenPolicy.permittedLabel(it.app.label)})return null
-            return InstalledSequence(resolved,tab)
+            return InstalledSequence(resolved,tab,goals.toList())
         }
     }
 }

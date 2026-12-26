@@ -396,10 +396,12 @@ final class WakeBuddy implements AutoCloseable {
         }catch(RuntimeException ignored){}
         WakeMic.releaseExternal(this);
     }
+    private AgentRuntime runtime;
     private AgentBrain pendingVoice;
     private AgentBrain.Model pendingDraft;
     private VoiceSearchDraft draftTicket;
     private void clearRead(){
+        if(runtime!=null){runtime.cancel();runtime=null;}
         if(pendingVoice!=null){pendingVoice.cancel();pendingVoice=null;}
         if(pendingDraft!=null){pendingDraft.cancel();pendingDraft=null;}
         if(draftTicket!=null){draftTicket.cancel();draftTicket=null;}
@@ -1415,6 +1417,14 @@ final class WakeBuddy implements AutoCloseable {
                     String phrase=WakeCommand.normalize(wordsHeard);
                     String savedScene=direct!=null&&direct.skill==BuddySkillRouter.Skill.SAVED_SCENE?direct.input:null;
                     if(savedScene!=null){forgetTask();recentApp.clear();openScene(savedScene,ticket);return;}
+                    if(!topic&&provider==null&&!privateMemory&&acceptsRoute()){
+                        AgentRuntime.Goal goal=AgentRuntime.Goal.parse(phrase);
+                        if(goal!=null){
+                            var offer=PhoneAgentService.runtimeOffer(goal);
+                            if(offer!=null){startRuntime(offer,ticket);return;}
+                            if(goal.getAi()){done("Check the current app and AI navigation connection");return;}
+                        }
+                    }
                     WakeCommand inferred=recentApp.takeSearch(wordsHeard,SystemClock.elapsedRealtime());
                     if(!topic&&routeTask(phrase,ticket))return;
                     forgetTask();
@@ -1436,6 +1446,10 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     String[] launchParts=BuddyRoute.launchClauses(wordsHeard);
                     String finalTab=topic?null:InstalledSequence.finalTab(launchParts);
+                    if(!topic&&provider==null&&!privateMemory&&finalTab==null){
+                        var journey=InstalledSequence.route(launchParts);
+                        if(journey!=null){prepareInstalled(journey.getLaunches(),ticket,null,journey);return;}
+                    }
                     if(!topic && (finalTab!=null || BuddyRoute.compound(wordsHeard))){
                         if(provider==null&&!privateMemory&&followUp&&service.canContinueListening()&&
                                 beginLiveNavigation(phrase,ticket,null,null))return;
@@ -1571,6 +1585,36 @@ final class WakeBuddy implements AutoCloseable {
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
     }
+    private void startRuntime(PhoneAgentService.Companion.RuntimeOffer offer,long ticket){
+        startRuntime(offer,ticket,null);
+    }
+    private void startRuntime(PhoneAgentService.Companion.RuntimeOffer offer,long ticket,Runnable verified){
+        ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();
+        service.buddyPhase("Review navigation",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt(offer.getPreview(),()->{
+            if(ticket!=serial||closed)return;
+            runtime=offer.begin(new PhoneAgentService.Companion.RuntimeUi(){
+                public boolean current(){return ticket==serial&&!closed&&permitted()&&acceptsRoute()&&service.checkHeadsets();}
+                public void status(String message){show(WakeFace.Phase.EXECUTING,message);}
+                public void ask(String prompt,Runnable accept){
+                    service.buddyPhase("Review control",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                    routePrompt(prompt,()->{
+                        show(WakeFace.Phase.EXECUTING,"Checking result…");
+                        accept.run();
+                    });
+                }
+                public void end(String message){
+                    if(ticket!=serial||closed)return;
+                    if(verified!=null&&runtime!=null&&runtime.completed(offer.getGoal()))verified.run();
+                    else done(message);
+                }
+            });
+            if(runtime==null){done("Screen changed · ask again");return;}
+            service.buddyPhase("Navigating",ArrowIslandSessions.Phase.EXECUTING);
+            show(WakeFace.Phase.EXECUTING,"Navigating…");
+            runtime.start();
+        });
+    }
     private void searchApp(VoiceAppSearch input,long ticket){
         ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();conversation.forgetDestination();
         if(!acceptsRoute()||!permitted()){done("Enable Phone Agent verification for app searches");return;}
@@ -1651,6 +1695,9 @@ final class WakeBuddy implements AutoCloseable {
         }
     }
     private void prepareInstalled(String[] parts,long ticket,String tab){
+        prepareInstalled(parts,ticket,tab,null);
+    }
+    private void prepareInstalled(String[] parts,long ticket,String tab,InstalledSequence.Companion.Route route){
         ui.removeCallbacksAndMessages(null);clearRead();release();
         forgetTask();recentApp.clear();conversation.forgetDestination();appTrail.clear();returning=null;
         if(!acceptsRoute()||!permitted()){done("Enable Phone Agent verification for app sequences");return;}
@@ -1661,8 +1708,8 @@ final class WakeBuddy implements AutoCloseable {
         new Thread(()->{
             java.util.List<DeviceVoiceLaunch.Target> targets=new java.util.ArrayList<>();
             for(String part:parts)targets.add(DeviceVoiceLaunch.resolve(service,part));
-            InstalledSequence plan=InstalledSequence.prepare(targets,tab);
-            boolean eligible=plan!=null && (tab==null ||
+            InstalledSequence plan=route==null?InstalledSequence.prepare(targets,tab):InstalledSequence.prepareRoute(targets,route);
+            boolean eligible=plan!=null && (route==null || targets.stream().allMatch(t->DeviceVoiceLaunch.installedIdentity(service,t,true)!=null)) && (tab==null ||
                 DeviceVoiceLaunch.installedIdentity(service,plan.target(plan.size()-1),true)!=null);
             ui.post(()->{
                 if(ticket!=serial||closed)return;
@@ -1718,6 +1765,20 @@ final class WakeBuddy implements AutoCloseable {
         }
         if(!plan.verified(i,DeviceVoiceLaunch.installedIdentity(service,target,false),window,
                 PhoneAgentService.buddyForegroundWindow(pkg))||!sequenceActive(epoch,start)){done("App changed · stopped");return;}
+        if(plan.goal(i)!=null){
+            var offer=PhoneAgentService.runtimeOffer(plan.goal(i));
+            if(offer==null||!offer.matches(pkg,window)){done("App or planner unavailable");return;}
+            startRuntime(offer,ticket,()->{
+                if(epoch!=ArrowIslandSessions.stopEpoch()||!permitted()||!acceptsRoute()||
+                    DeviceVoiceLaunch.installedIdentity(service,target,true)==null||
+                    PhoneAgentService.buddyForegroundWindow(pkg)!=window||!plan.settle(i,runtime)){
+                    done("App changed · workflow stopped");return;
+                }
+                if(i+1==plan.size()){done("Verified all "+plan.size()+" navigation goals");return;}
+                launchInstalled(parts,plan,i+1,ticket,epoch,SystemClock.elapsedRealtime(),window);
+            });
+            return;
+        }
         if(i+1<plan.size()){launchInstalled(parts,plan,i+1,ticket,epoch,start,window);return;}
         if(plan.getTab()==null){done("Verified "+plan.size()+" app launches");return;}
         PhoneAgentService.LaunchedTab tab=PhoneAgentService.reviewLaunchedTab(target,window,plan.getTab(),epoch);

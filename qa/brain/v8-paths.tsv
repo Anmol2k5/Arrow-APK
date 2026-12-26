@@ -1,0 +1,13 @@
+runtime-voice	@BuddyRecognition	onResults	AgentRuntime$Goal	parse	2
+runtime-journey	@BuddyRecognition	onResults	InstalledSequence	route	2
+runtime-offer	@BuddyRecognition	onResults	PhoneAgentService	runtimeOffer	2
+runtime-review	WakeBuddy	startRuntime	WakeBuddy	routePrompt	2
+runtime-start	WakeBuddy	@lambda:startRuntime	AgentRuntime	start	1
+runtime-stop	WakeBuddy	clearRead	AgentRuntime	cancel	1
+runtime-model	PhoneAgentService$Companion$RuntimeOffer	begin	PhonePlanning	runtimeModel	1
+runtime-control	PhoneAgentService$Companion$RuntimeOffer$begin$port$1	perform	AgentScreen	perform	1
+runtime-visual	PhoneAgentService$Companion$RuntimeOffer$begin$port$1	@ktlambda:locate	DeviceVisualContext	readApproved	1
+runtime-provider	AgentRuntime	@ktlambda:plan	AgentBrain$AdaptiveModel	chooseStep	1
+runtime-resample	AgentRuntime	@ktlambda:verify	AgentScreenPolicy	verified	1
+runtime-settle	WakeBuddy	@lambda:verifyInstalled	InstalledSequence	settle	1
+runtime-proof	InstalledSequence	settle	AgentRuntime	completed	1

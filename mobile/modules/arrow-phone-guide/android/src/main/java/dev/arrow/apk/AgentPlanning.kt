@@ -195,6 +195,9 @@ internal object PhonePlanning {
         return ChoiceModel(account,draft=ticket)
     }
 
+    @Synchronized fun runtimeModel(selection:NavigationSelection):AgentBrain.AdaptiveModel? =
+        access?.takeIf { it.valid() && it.selection===selection }?.let { ChoiceModel(it) }
+
     @Synchronized fun navigation(): NavigationPlanner? {
         val current = access?.takeIf { it.valid() } ?: return null
         return object : NavigationPlanner {
