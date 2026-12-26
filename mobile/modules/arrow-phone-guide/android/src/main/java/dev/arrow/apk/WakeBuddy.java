@@ -1418,11 +1418,16 @@ final class WakeBuddy implements AutoCloseable {
                     String savedScene=direct!=null&&direct.skill==BuddySkillRouter.Skill.SAVED_SCENE?direct.input:null;
                     if(savedScene!=null){forgetTask();recentApp.clear();openScene(savedScene,ticket);return;}
                     if(!topic&&provider==null&&!privateMemory&&acceptsRoute()){
+                        String[] clauses=BuddyRoute.launchClauses(phrase);
+                        if(java.util.Arrays.stream(clauses).anyMatch(AgentRuntime.Goal::resultRequest)){
+                            var chain=InstalledSequence.route(clauses);
+                            if(chain!=null){prepareInstalled(chain.getLaunches(),ticket,null,chain);return;}
+                        }
                         AgentRuntime.Goal goal=AgentRuntime.Goal.parse(phrase);
                         if(goal!=null&&(goal.getSearch()==null||goal.getLabels().size()>1)){
                             var offer=PhoneAgentService.runtimeOffer(goal);
                             if(offer!=null){startRuntime(offer,ticket);return;}
-                            if(goal.getAi()){done("Check the current app and AI navigation connection");return;}
+                            if(goal.getAi()||goal.getResultIndex()>=0){done("Check the current app and navigation access");return;}
                         }
                     }
                     WakeCommand inferred=recentApp.takeSearch(wordsHeard,SystemClock.elapsedRealtime());

@@ -256,7 +256,8 @@ internal object AgentScreen {
     fun perform(source:()->Info?,before:Policy.Page,index:Int,step:AgentStep,
                 context:()->Policy.WindowContext?={Policy.WindowContext()},strictResourceOwner:Boolean=false,stillValid:()->Boolean):Boolean {
         var accepted=false
-        scan(source,before.pkg,context,strictResourceOwner=strictResourceOwner){fresh,refs->
+        scan(source,before.pkg,context,strictResourceOwner=strictResourceOwner){raw,refs->
+            val fresh=before.iconCaption?.let{ Policy.navigationIcon(raw,it) } ?: raw
             if(Policy.authorized(before,fresh,index,step.verb,step.text) &&
                 fresh.resolveLabel(step.verb,step.label)==index && stillValid()){
                 val target=fresh.targets[index]

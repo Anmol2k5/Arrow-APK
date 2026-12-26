@@ -19,3 +19,12 @@ runtime-search-submit	PhoneAgentService$AppSearch	advance	VoiceAppSearch	submitB
 runtime-inline-result	PhoneAgentService$AppSearch	advance	DeviceScreenObservation	inlineResult	1
 runtime-search-guard	PhoneAgentService$AppSearch	confirm	PhoneAgentService$AppSearch	unchanged	1
 runtime-search-ime	PhoneAgentService$AppSearch	advance	DeviceOwnedSearch	submitProposal	1
+runtime-result	AgentRuntime	observe	AgentRuntime	resultChoice	1
+runtime-result-row	AgentRuntime	resultChoice	AgentSearchResultCheck$Companion	handoffRow	1
+runtime-detail	AgentRuntime	@ktlambda:verify	AgentRuntime	detail	1
+runtime-recover	AgentRuntime	@ktlambda:verify	AgentRuntime	retry	1
+runtime-recall	AgentRuntime	observe	AgentRuntime$Hints	take	1
+runtime-learn	AgentRuntime	advance	AgentRuntime$Hints	save	1
+runtime-provider-auto	PhoneAgentService$Companion	runtimeOffer	PhonePlanning	selection	1
+runtime-native-icon	AgentRuntime	read	AgentScreenPolicy	navigationIcon	1
+runtime-icon-recheck	AgentScreen	@ktlambda:perform	AgentScreenPolicy	navigationIcon	1

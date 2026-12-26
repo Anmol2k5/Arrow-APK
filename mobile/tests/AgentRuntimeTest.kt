@@ -8,10 +8,13 @@ private val frame=P.Box(0,0,900,1200)
 private fun button(label:String,y:Int=0)=P.Node("r/$y","android.widget.Button","item",P.Box(0,y,400,y+80),listOf(label),tap=true)
 private fun heading(label:String)=button(label).copy(tap=false,heading=true,role="android.widget.TextView")
 private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveModel {
+    var memory:Runtime.Hints?=null
+    override fun hints()=memory
     var time=10L
     var window=33
     var live=true
     var result=""
+    val recoveries=mutableListOf<Boolean>()
     var choice=1
     var onReview:()->Unit={}
     var onModel:()->Unit={}
@@ -53,6 +56,7 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     override fun plan(work:()->Int,reply:(Int)->Unit){reply(work())}
     override fun choose(prompt:String)=error("unexpected")
     override fun chooseStep(prompt:String,recover:Boolean):String{
+        recoveries+=recover
         prompts+=prompt
         onModel()
         return """{"choice":$choice}"""
@@ -66,9 +70,9 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     }
     override fun clear(){events.clear()}
     override fun finish(message:String){check(result=="");result=message}
-    fun run(words:String):Boolean {
+    fun run(words:String,connected:Boolean=false):Boolean {
         val goal=checkNotNull(Runtime.Goal.parse(words)){words}
-        Runtime(goal,this,if(goal.ai)this else null).start()
+        Runtime(goal,this,if(goal.ai || connected && !goal.localOnly)this else null).start()
         while(events.isNotEmpty()){
             val (at,step)=events.remove()
             time=at
@@ -116,7 +120,93 @@ private fun searchCases(){
         check(input.submitButton("s",bad)==null)
     println("V8 search drafts, verified results, submission scope, mixed navigation, duplicate callbacks and Stop passed.")
 }
+private fun continuationCases(){
+    val field=P.Node("r/0","android.widget.EditText","search_input",P.Box(0,0,400,80),
+        listOf("Search"),edit=true,value="Blue Lake",appOwnedId=true)
+    val list=P.Node("r/1","androidx.recyclerview.widget.RecyclerView","search_results",P.Box(0,100,400,700),
+        listOf("Search results"),collection=P.CollectionAxis.VERTICAL,appOwnedId=true)
+    val item=button("Blue Lake",120).copy(path="r/1/0",row=0,column=0,visibleText="Blue Lake")
+    val results=listOf(field,list,item)
+    val title=heading("Blue Lake").copy(visibleText="Blue Lake")
+    val chain="search Blue Lake then open the matching result then select Photos"
+    val port=World(results)
+    port.states.addAll(listOf(S.TYPE,S.SUBMIT,S.RESULTS))
+    port.outcome={ step -> port.nodes=if(step.label=="Blue Lake")listOf(title,button("Photos",110)) else listOf(heading("Photos")) }
+    check(port.run(chain) && port.edits==2 && port.editorClosed && port.taps==listOf("Blue Lake","Photos")){port.result+port.taps}
+    val follow=World(results)
+    follow.outcome={follow.nodes=listOf(title)}
+    check(follow.run("open matching result") && follow.reviews==listOf("Blue Lake"))
+    for(bad in listOf(results+item.copy(path="r/1/1",row=1),results.dropLast(1)+item.copy(visibleText="Blue Lake Park"),
+        listOf(field.copy(value="Other"),list,item),listOf(field,list.copy(id="suggestions"),item),
+        listOf(field,list,item.copy(path="r/2")),listOf(field.copy(appOwnedId=false),list,item))){
+        val denied=World(bad)
+        check(!denied.run("open matching result") && denied.taps.isEmpty())
+    }
+    val changed=World(results)
+    changed.onReview={changed.nodes=listOf(field.copy(value="Other"),list,item)}
+    check(!changed.run("open matching result") && changed.taps.isEmpty())
+    val wrong=World(results)
+    wrong.outcome={wrong.nodes=listOf(title.copy(visibleText="Blue Lake Park"))}
+    check(!wrong.run("open matching result") && wrong.taps.size==1)
+    val noProof=World(results)
+    noProof.states.addAll(listOf(S.TYPE,S.TYPED))
+    check(!noProof.run(chain) && noProof.taps.isEmpty())
+    check(Runtime.Goal.parse("type Blue Lake in search box then open matching result")==null)
+    check(Runtime.Goal.parse("use AI to open matching result")==null)
+    val route=checkNotNull(InstalledSequence.route(arrayOf("open Atlas","search Blue Lake","open matching result","open Lantern","select Orbit")))
+    check(route.goals.first().resultIndex==1 && route.goals.first().localOnly)
+    val normal=World(listOf(button("Collections"),button("Favorites",100)))
+    normal.outcome={step->normal.nodes=if(step.label=="Collections")listOf(button("Stone")) else listOf(heading("Stone"))}
+    check(normal.run("go to Stone",true) && normal.prompts.size==1)
+    val recover=World(listOf(button("Collections"),button("Favorites",100)))
+    recover.outcome={step->when(step.label){
+        "Favorites"->recover.nodes=listOf(button("Stone"))
+        "Stone"->recover.nodes=listOf(heading("Stone"))
+    }}
+    check(recover.run("go to Stone",true) && recover.taps==listOf("Collections","Favorites","Stone") &&
+        recover.recoveries==listOf(false,true)){recover.result+recover.taps+recover.recoveries}
+    val unavailable=World(listOf(button("Menu")))
+    unavailable.onModel={if(unavailable.prompts.size==1)throw AgentBrain.ProviderException(AgentBrain.ProviderIssue.NETWORK)}
+    unavailable.outcome={step->unavailable.nodes=if(step.label=="Menu")listOf(button("Stone")) else listOf(heading("Stone"))}
+    check(unavailable.run("go to Stone",true) && unavailable.recoveries==listOf(false,true))
+    val hints=Runtime.Hints()
+    fun navigation()=World(listOf(button("Menu"),button("Explore",110))).apply{
+        memory=hints
+        outcome={step->nodes=if(step.label=="Menu")listOf(button("Photos")) else listOf(heading("Photos"))}
+    }
+    val learn=navigation()
+    check(learn.run("go to Photos",true) && learn.prompts.size==1)
+    val reuse=navigation().apply{time=5000}
+    check(reuse.run("go to Photos",true) && reuse.prompts.isEmpty() && reuse.reviews.first()=="Menu")
+    val expired=navigation().apply{time=75000}
+    check(expired.run("go to Photos",true) && expired.prompts.size==1)
+    val changedWindow=navigation().apply{time=80000;window++}
+    check(changedWindow.run("go to Photos",true) && changedWindow.prompts.size==1)
+    val meaning=World(listOf(button("Menu")))
+    meaning.outcome={step->meaning.nodes=if(step.label=="Menu")listOf(button("Collections")) else listOf(heading("Collections"))}
+    check(meaning.run("I want to see my saved exhibits",true) && meaning.taps==listOf("Menu","Collections") &&
+        meaning.prompts.size==2 && meaning.reviews==meaning.taps && meaning.result=="Verified · Collections"){meaning.result+meaning.taps}
+    val redirected=World(listOf(button("Collections")))
+    redirected.onReview={
+        redirected.onReview={}
+        redirected.nodes=listOf(button("Favorites"))
+    }
+    redirected.outcome={redirected.nodes=listOf(heading("Favorites"))}
+    check(redirected.run("help me find saved exhibits",true) && redirected.taps==listOf("Favorites"))
+    check(redirected.prompts.size==2 && "Collections" !in redirected.prompts.last() &&
+        "saved exhibits" in redirected.prompts.last() && redirected.disclosures.size==2)
+    val offline=World(listOf(button("Menu")))
+    check(!offline.run("help me find saved exhibits") && offline.taps.isEmpty())
+    check(Runtime.Goal.parse("help me find passwords")==null)
+    check(Runtime.Goal.parse("show me where to find Photos and delete them")==null)
+    check(Runtime.Goal.parse("mujhe Observing logs par jao")?.labels==listOf("Observing logs"))
+    check(Runtime.Goal.parse("मुझे प्रदर्शनी पर जाओ")?.labels==listOf("प्रदर्शनी"))
+    val abstain=World(listOf(button("Menu"))).apply{choice=0}
+    check(!abstain.run("go to Stone",true) && abstain.prompts.size==1 && abstain.taps.isEmpty())
+    println("V9 automatic planner, alternate routes, result continuation, app sequence and stale query checks passed.")
+}
 fun main(){
+    continuationCases()
     searchCases()
     for(s in listOf("tap Delete","tap Buy","tap Pay","tap A then call Bob","tap OTP","select if ready","tap Next and send","tap A\nB","go to open https://example.com"))
         check(Runtime.Goal.parse(s)==null){s}
@@ -181,6 +271,20 @@ fun main(){
     val visual=World(listOf(icon))
     visual.onLocate={visual.nodes=listOf(heading("Orbit"))}
     check(visual.run("select Orbit") && visual.captures==1 && visual.taps.isEmpty())
+    val owned=icon.copy(role="android.widget.ImageButton",id="nav_orbit",appOwnedId=true)
+    val match=World(listOf(owned))
+    match.outcome={ match.nodes=listOf(heading("Orbit")) }
+    check(match.run("go to Orbit") && match.taps==listOf("Orbit") && match.reviews.single().contains("inferred"))
+    val before=P.navigationIcon(P.Page("org.example.reader",4,frame,listOf(owned),10),"Orbit")
+    val original=P.Page("org.example.reader",4,frame,listOf(owned),15)
+    check(P.authorized(before,P.navigationIcon(original,"Orbit"),0,"tap",""))
+    check(!P.authorized(before,P.Page("org.example.reader",4,frame,listOf(owned.copy(labels=listOf("Orbit"))),15),0,"tap",""))
+    for(n in listOf(owned.copy(id="nav_orbit_pay"),owned.copy(appOwnedId=false),owned.copy(unsafe=true),
+        owned.copy(checked=true),owned.copy(description="Send"),owned.copy(row=0),owned.copy(foreignResource=true))){
+        check(!World(listOf(n)).run("go to Orbit"))
+    }
+    val duplicateIcons=World(listOf(owned,owned.copy(path="r/2",id="orbit_tab")))
+    check(!duplicateIcons.run("go to Orbit") && duplicateIcons.taps.isEmpty())
     val unsupported=World(listOf(icon))
     check(!unsupported.run("select Orbit") && unsupported.captures==1 && unsupported.taps.isEmpty())
     val wrong=World(listOf(button("Menu"))).apply{choice=7}

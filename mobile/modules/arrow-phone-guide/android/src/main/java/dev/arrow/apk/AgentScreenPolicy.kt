@@ -19,7 +19,7 @@ internal object AgentScreenPolicy {
 
     private val invalid = Regex("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]")
     private val secret = Regex(
-        """(?<![\p{L}\p{N}])(?:pass(?:word|code|key)|otp|pin|cvv|cvc|ssn|biometric|captcha|card number|one time (?:password|code)|verification code|security code|recovery phrase|private key|api key|two factor|log ?in|sign ?in|checkout|confirm payment|payment method)(?![\p{L}\p{N}])|पासवर्ड|ओटीपी|पिन कोड|भुगतान"""
+        """(?<![\p{L}\p{N}])(?:pass(?:word|code|key)s?|otps?|pin|cvv|cvc|ssn|biometric|captcha|card number|one time (?:password|code)|verification code|security code|recovery phrase|private key|api key|two factor|log ?in|sign ?in|checkout|confirm payment|payment method)(?![\p{L}\p{N}])|पासवर्ड|ओटीपी|पिन कोड|भुगतान"""
     )
     private val restrictedAction = Regex(
         """(?<![\p{L}\p{N}])(?:ok|yes|allow|deny|grant|enable|disable|authorize|accept|agree|verify|send|reply|submit|share|post|publish|upload|comment|forward|call|dial|message|follow|subscribe|unsubscribe|join|record|capture|delete|erase|remove|clear|reset|block|report|purchase|buy|pay|book|order|cart|transfer|withdraw|confirm|approve|install|uninstall|download|unlock|save|sign|logout|continue|proceed|connect|pair|invite|permission|permissions|start trial)(?![\p{L}\p{N}])|भेज|खरीद|अनुमति|पुष्टि|हटाएं|मिटा|कॉल|स्वीकार|शेयर|भुगतान"""
@@ -180,7 +180,7 @@ internal object AgentScreenPolicy {
         fun finish()=if(!refused && root!=null)WebOutline(buttons,headings,scrolls) else null
     }
     class Page(val pkg: String, val window: Int, val frame: Box, nodes: List<Node>, val time: Long,
-               val context:WindowContext=WindowContext(),val webOutline:WebOutline?=null) {
+               val context:WindowContext=WindowContext(),val webOutline:WebOutline?=null,val iconCaption:String?=null) {
         // The source list and Android-derived label buffers belong to the scan.
         // Action review must never accidentally observe their later mutation.
         val nodes:List<Node> = java.util.Collections.unmodifiableList(nodes.map { node ->
@@ -747,11 +747,33 @@ internal object AgentScreenPolicy {
         return unknown()
     }
 
+    /** Project only the user's exact navigation destination onto a single app-owned
+     * navigation control. Rebuild this projection from native metadata at dispatch. */
+    fun navigationIcon(page:Page,wanted:String):Page {
+        if(page.iconCaption!=null || !allowedPackage(page.pkg) || page.context.multiWindow ||
+            page.context.keyboardVisible || page.dialogVisible || page.loading || page.webOutline!=null ||
+            !permittedLabel(wanted) || !wanted.matches(Regex("[A-Za-z][A-Za-z0-9]*(?:[ -][A-Za-z0-9]+){0,4}")) ||
+            page.nodes.any{it.edit || it.foreignResource || it.kind==Role.WEB_CONTENT ||
+                it.labels.any{label->normalized(label)==normalized(wanted)}})return page
+        val key=wanted.lowercase(Locale.ROOT).replace(' ','_').replace('-','_')
+        val ids=setOf("nav_$key","navigation_$key","tab_$key","${key}_tab","bottom_nav_$key")
+        val node=page.nodes.singleOrNull{it.id in ids} ?: return page
+        if(!node.appOwnedId || !node.tap || !node.enabled || node.unsafe || node.kind!=Role.BUTTON ||
+            node.checked!=null || node.clippedAtWindow || !page.readable(node) || node.labels.isNotEmpty() ||
+            node.visibleText!=null || node.description!=null || node.guideOnlyName!=null || node.row!=null ||
+            node.role.substringAfterLast('.') !in setOf("Button","ImageButton","Tab","View") ||
+            page.nodes.any{it.path.startsWith(node.path+"/") || it!==node && it.box.overlaps(node.box) &&
+                (it.tap || it.checked!=null || it.edit || it.labels.isNotEmpty())})return page
+        return Page(page.pkg,page.window,page.frame,page.nodes.map{
+            if(it===node)it.copy(labels=listOf(wanted)) else it
+        },page.time,page.context,iconCaption=wanted)
+    }
+
     fun authorized(before: Page, current: Page, index: Int, verb: String, text: String): Boolean {
         val target = before.targets.getOrNull(index) ?: return false
         return verb in target.verbs && (if (verb=="type") permittedQuery(text) else text.isEmpty()) &&
             allowedPackage(before.pkg) && !before.context.multiWindow && current.pkg==before.pkg && before.window==current.window &&
-            current.frame==before.frame && current.context==before.context && current.nodes==before.nodes &&
+            current.frame==before.frame && current.context==before.context && current.iconCaption==before.iconCaption && current.nodes==before.nodes &&
             current.time >= before.time && current.time - before.time < 30_000
     }
 

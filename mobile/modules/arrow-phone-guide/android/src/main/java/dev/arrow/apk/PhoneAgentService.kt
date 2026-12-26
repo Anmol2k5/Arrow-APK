@@ -25,6 +25,7 @@ class PhoneAgentService : AccessibilityService() {
     // and always rechecks Stop, live owner and final review generation first.
     private val terminalReplies = Handler(Looper.getMainLooper())
     private val menuMemory=DeviceBrain.MenuMemory()
+    private val runtimeHints=AgentRuntime.Hints()
     private val destinations=DeviceBrain.Destinations()
     private val destinationMemory=BuddyTaskContext.DestinationMemory()
     // Identity only: never registered with or passed to a network provider.
@@ -277,7 +278,7 @@ class PhoneAgentService : AccessibilityService() {
         clearProofRead()
         forgetOwned();stopScrollSearch()
         discardDemonstration()
-        destinations.clear();menuMemory.clear()
+        destinations.clear();menuMemory.clear();runtimeHints.clear()
         stopNavigation()
         deviceEngine.stop();engineProof=null
         cancelDeviceOffer("Session stopped. Earlier actions are not undone.")
@@ -383,7 +384,7 @@ class PhoneAgentService : AccessibilityService() {
             run.cancelReview()
             forgetOwned();stopScrollSearch()
             discardDemonstration()
-            destinations.clear();menuMemory.clear()
+            destinations.clear();menuMemory.clear();runtimeHints.clear()
             stopNavigation()
             cancelDeviceOffer("Paused before further action")
             deviceEngine.invalidateObservation()
@@ -1631,7 +1632,7 @@ class PhoneAgentService : AccessibilityService() {
         val review=DeviceBrain.ReplacementReview(old,next,pkg,session,selection,w,windowRevision,now())
         if(!brain.cancelWhileChoosing())return false // a model response can race the main-thread click
         stopNavigation()
-        destinations.clear();menuMemory.clear()
+        destinations.clear();menuMemory.clear();runtimeHints.clear()
         deviceEngine.invalidateObservation()
         previewNavigation(next,review)
         return true
@@ -2663,14 +2664,14 @@ class PhoneAgentService : AccessibilityService() {
         @JvmStatic fun setBuddyNavigationHistory(enabled:Boolean){
             val service=live ?: return
             if(Looper.myLooper()!=Looper.getMainLooper())return
-            if(!enabled){service.destinations.clear();service.menuMemory.clear()}
+            if(!enabled){service.destinations.clear();service.menuMemory.clear();service.runtimeHints.clear()}
             service.destinationMemory.enable(enabled)
         }
         @JvmStatic fun forgetBuddyNavigationHistory(){
             val service=live ?: return
             if(Looper.myLooper()!=Looper.getMainLooper())return
             service.destinationMemory.forget()
-            service.destinations.clear();service.menuMemory.clear()
+            service.destinations.clear();service.menuMemory.clear();service.runtimeHints.clear()
         }
         @JvmStatic fun proposeNavigation(phrase: String,localVoice:Boolean): Boolean {
             val service = live ?: return false
@@ -3021,7 +3022,7 @@ class PhoneAgentService : AccessibilityService() {
             private val serial=++owner.readEpoch
             fun matches(expected:String,id:Int)=expected==pkg && id==window
             private var used=false
-            val preview="$pkg · ${goal.summary}" + (if(goal.search!=null && goal.labels.size==1)"\nInspect Search · review typing" else "\nAuto-scroll & select named tabs") +
+            val preview="$pkg · ${goal.summary}" + (if(goal.startsWithSearch)"\nInspect Search · review typing & actions" else "\nAuto-scroll & select named tabs") +
                 (selection?.let{"\nShare goals + public routes with ${it.recipient} (${it.reviewModels}) · ≤3 calls"} ?: " · local")
             fun begin(ui:RuntimeUi):AgentRuntime? {
                 if(used || owner.now()-created !in 0L until 12_000L)return null
@@ -3029,13 +3030,20 @@ class PhoneAgentService : AccessibilityService() {
                 val handler=Handler(Looper.getMainLooper())
                 var disposed=false
                 var editing=false
+                var screenRevision=revision
+                val permit=owner.destinationMemory.writer()
                 val port=object:AgentRuntime.Port {
+                    override fun hints()=if(owner.destinationMemory.accepts(permit))owner.runtimeHints else null
+                    override fun endEditing(){
+                        screenRevision=owner.launchWindowRevision
+                        editing=false
+                    }
                     override fun now()=owner.now()
                     override fun active()=runCatching {
                         !disposed && live===owner && ui.current() && owner.plan==null && owner.readEpoch==serial &&
-                            (editing || owner.launchWindowRevision==revision) && ArrowIslandSessions.stopEpoch()==stop &&
+                            (editing || owner.launchWindowRevision==screenRevision) && ArrowIslandSessions.stopEpoch()==stop &&
                             owner.now()-created in 0L until 87_000L &&
-                            (if(editing || goal.search!=null && goal.labels.size==1)searchWindow(pkg) else buddyForegroundWindow(pkg))==window &&
+                            (if(editing || goal.startsWithSearch)searchWindow(pkg) else buddyForegroundWindow(pkg))==window &&
                             owner.packageManager.getPackageInfo(pkg,0).lastUpdateTime==version &&
                             (selection==null || PhonePlanning.selection()===selection)
                     }.getOrDefault(false)
@@ -3098,12 +3106,13 @@ class PhoneAgentService : AccessibilityService() {
         internal fun runtimeOffer(goal:AgentRuntime.Goal):RuntimeOffer?=runCatching {
             val owner=live ?: return null
             val pkg=searchForeground() ?: return null
-            val window=if(goal.search!=null && goal.labels.size==1)searchWindow(pkg) else buddyForegroundWindow(pkg)
+            val window=if(goal.startsWithSearch)searchWindow(pkg) else buddyForegroundWindow(pkg)
             val info=owner.packageManager.getPackageInfo(pkg,0)
             val app=info.applicationInfo ?: return null
             if(window<0 || pkg==owner.packageName || !DeviceActionPolicy.allowedPackage(pkg) ||
                 app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0)return null
-            val selected=if(goal.ai)PhonePlanning.selection() ?: return null else null
+            val selected=if(goal.localOnly)null else PhonePlanning.selection()
+            if(goal.ai && selected==null)return null
             RuntimeOffer(owner,goal,pkg,window,info.lastUpdateTime,ArrowIslandSessions.stopEpoch(),selected,owner.launchWindowRevision)
         }.getOrNull()
         @JvmStatic fun searchForeground():String?=runCatching {
