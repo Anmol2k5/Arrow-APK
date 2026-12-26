@@ -9,7 +9,7 @@ Module._load=function(name,...args){
   if(name==='react-native')return {ActivityIndicator:'Spinner',Pressable:'Button',StyleSheet:{create:s=>s},Text:'Text',View:'View'};
   return load.call(this,name,...args);
 };
-const {ActivityIsland,useIslandActivity,stopCurrentIslandActivity}=require(root+'/mobile/src/ActivityIsland.tsx');
+const {ActivityIsland,useIslandActivity,useAssistantStopParticipant,attachNativeAssistantStop,stopCurrentIslandActivity,requestAssistantEmergencyStop}=require(root+'/mobile/src/ActivityIsland.tsx');
 let stops=0,finishes=0;
 function Screen({phase,level,active}){
   useIslandActivity(phase,['listening','processing','waiting','replying','speaking'].includes(phase)?()=>stops++:undefined,level,()=>finishes++);
@@ -58,5 +58,17 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
   assert.match(text(ui.root),/Listening/); // removing one owner restores the other live one
   await R.act(async()=>ui.unmount());
   stopCurrentIslandActivity(); assert.equal(stopped.length,2); // teardown invalidates callbacks
+  let pending=0,native=0;
+  function HiddenReview(){useAssistantStopParticipant(true,()=>pending++);return null;}
+  await R.act(async()=>{ui=R.create(React.createElement(React.Fragment,null,React.createElement(HiddenReview),React.createElement(ActivityIsland,{active:true},'Header')));});
+  assert.equal(text(ui.root),'Header'); // pending review does not paint a fake activity
+  const detach=attachNativeAssistantStop(async()=>{native++;return true;});
+  await R.act(async()=>{await requestAssistantEmergencyStop();});
+  assert.equal(pending,1);assert.equal(native,1);
+  await R.act(async()=>stopCurrentIslandActivity()); // native event is not sent back
+  assert.equal(pending,2);assert.equal(native,1);
+  await R.act(async()=>ui.unmount());detach();
+  stopCurrentIslandActivity();assert.equal(pending,2);
+  assert.equal(await requestAssistantEmergencyStop(),false,'no native sink is not an Android Stop receipt');
   console.log('PASS Arrow Island real levels, expand, Finish, Stop, stale controls, completion/error, hidden state, concurrent owners and emergency Stop.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

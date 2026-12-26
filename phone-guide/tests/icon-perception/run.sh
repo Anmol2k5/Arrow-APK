@@ -44,6 +44,11 @@ if command -v javac >/dev/null; then javac=(javac);fi
 java -ea -cp "$work/classes" dev.arrow.phone.Guards
 java -Djava.awt.headless=true -ea -cp "$work/classes" dev.arrow.phone.Corpus "$work"/images/*.png
 
+if [[ "${ARROW_ICON_MUTED_CORPUS:-1}" != 0 ]];then
+ echo "Independent muted controls: offset square/rectangular hit areas, light/dark at 18/24/42 pixels:"
+ java -Djava.awt.headless=true -Dicon.mutedCorpus=true -ea -cp "$work/classes" dev.arrow.phone.Corpus "$work"/images/*.png
+fi
+
 if [[ -n "${ARROW_ICON_ANDROID_PLATFORM:-}" ]];then
  mkdir -p "$work/sdk-vectors" "$work/sdk-images"
  python3 phone-guide/tests/icon-perception/android-fixtures.py "$ARROW_ICON_ANDROID_PLATFORM" "$work/sdk-vectors"
@@ -52,6 +57,9 @@ if [[ -n "${ARROW_ICON_ANDROID_PLATFORM:-}" ]];then
  done
  echo "Independent Android SDK platform vector evaluation:"
  java -Djava.awt.headless=true -Dicon.expectedPositive=16 -ea -cp "$work/classes" dev.arrow.phone.Corpus "$work"/sdk-images/*.png
+ if [[ "${ARROW_ICON_MUTED_CORPUS:-1}" != 0 ]];then
+  java -Djava.awt.headless=true -Dicon.expectedPositive=16 -Dicon.mutedCorpus=true -ea -cp "$work/classes" dev.arrow.phone.Corpus "$work"/sdk-images/*.png
+ fi
 fi
 
 if [[ -n "${ARROW_ICON_PACKAGE:-}" ]];then

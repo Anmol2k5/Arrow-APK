@@ -13,6 +13,17 @@ public final class UniversalOrbit {
         moving=smooth;
         if(!moving){x=tx;y=ty;z=tz;span=ts;}
     }
+    /** Numbers only: never a screen, source recipe, account, or asset handle. */
+    double[] bookmark(){ return new double[]{x,y,z,radius,span,yaw,pitch}; }
+    boolean restore(double[] v){
+        if(v==null||v.length!=7)return false;
+        for(double c:v)if(!Double.isFinite(c))return false;
+        if(Math.abs(v[0])>1e7||Math.abs(v[1])>1e7||Math.abs(v[2])>1e7||
+            v[3]<.0005||v[3]>1e6||v[4]<v[3]*.025||v[4]>v[3]*50||
+            Math.abs(v[5])>Math.PI||Math.abs(v[6])>1.52)return false;
+        x=tx=v[0];y=ty=v[1];z=tz=v[2];radius=v[3];span=ts=v[4];yaw=v[5];pitch=v[6];
+        moving=false;return true;
+    }
     void orbit(double dx,double dy){yaw=Math.IEEEremainder(yaw-dx*.008,2*Math.PI);pitch=Math.max(-1.52,Math.min(1.52,pitch+dy*.008));}
     void pan(double dx,double dy,int w,int h){
         moving=false; double gain=2*span/Math.max(1,Math.min(w,h));
@@ -20,6 +31,29 @@ public final class UniversalOrbit {
         z+=gain*(dx*Math.sin(yaw)-dy*Math.cos(yaw)*Math.sin(pitch));
     }
     void zoom(double factor){if(Double.isFinite(factor)&&factor>0){moving=false;span=Math.max(radius*.025,Math.min(radius*50,span/factor));}}
+    /** Apply one bounded camera-only request relative to the last *visible*
+     * pose. Never treat user strings as coordinates, commands or expressions. */
+    boolean moveFromPresented(double[] visible,String action){
+        if(action==null)return false;
+        switch(action){
+            case "left":case "right":case "up":case "down":case "in":case "out":case "front":case "side":case "above":break;
+            default:return false;
+        }
+        if(!restore(visible))return false;
+        switch(action){
+            case "left":yaw=Math.IEEEremainder(yaw-Math.PI/8,2*Math.PI);break;
+            case "right":yaw=Math.IEEEremainder(yaw+Math.PI/8,2*Math.PI);break;
+            case "up":pitch=Math.min(1.52,pitch+Math.PI/12);break;
+            case "down":pitch=Math.max(-1.52,pitch-Math.PI/12);break;
+            case "in":zoom(1.3);break;
+            case "out":zoom(1/1.3);break;
+            case "front":yaw=0;pitch=0;break;
+            case "side":yaw=Math.PI/2;pitch=0;break;
+            case "above":yaw=0;pitch=1.52;break; // avoid the look-at singularity
+            default:throw new AssertionError("invalid camera operation");
+        }
+        return true;
+    }
     boolean advance(double dt){
         if(!moving)return false;double a=1-Math.exp(-15*Math.min(.1,Math.max(.001,dt)));
         x+=(tx-x)*a;y+=(ty-y)*a;z+=(tz-z)*a;span+=(ts-span)*a;

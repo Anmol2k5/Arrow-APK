@@ -118,6 +118,29 @@ final class WakeCommand {
         }
         return null;
     }
+    /** A missing search argument binds to a destination explicitly named by the user.
+     * This receipt contains no query/screen value, is one-use including rejection,
+     * and can only live in the recognizer callback chain for this bounded turn. */
+    static final class TopicPrompt {
+        final Target app; private final long offered; private boolean used;
+        private TopicPrompt(Target app,long now){this.app=app;offered=now;}
+        boolean fresh(long now){return !used&&offered>=0&&now>=offered&&now-offered<35_000;}
+        WakeCommand answer(String raw,long now){
+            boolean accept=fresh(now);used=true;
+            String text=normalize(raw);
+            if(!accept||text.isEmpty()||cancelled(text)||WakeConversation.stop(text)||
+               WakeConversation.pauseInput(text)||resolve(text,null,false)!=null||
+               incompleteSearch(text,now)!=null||isSearchPhrase(text))return null;
+            return search(app,text);
+        }
+    }
+    static TopicPrompt incompleteSearch(String raw,long now){
+        if(now<0)return null;
+        String value=normalize(raw).replaceFirst("(?iu)^(?:now|ab|अब) +","");
+        for(SearchGrammar grammar:SEARCHES)if(grammar.needs.matcher(value).matches())
+            return new TopicPrompt(grammar.target,now);
+        return null;
+    }
     static boolean needsTopic(String text){
         // The existing visible topic prompt explicitly says YouTube; never silently bind a different app.
         return SEARCHES[0].needs.matcher(normalize(text)).matches();

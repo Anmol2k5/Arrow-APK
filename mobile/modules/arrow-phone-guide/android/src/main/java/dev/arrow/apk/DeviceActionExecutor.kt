@@ -20,9 +20,9 @@ internal object DeviceActionExecutor {
         DeviceActionType.PAUSE_MEDIA)
 
     /** A native target can reject before dispatch, or offer exactly one reviewed Android call. */
-    internal data class NativeOperation(val refusal: DeviceStatus? = null, val send: (() -> Boolean)? = null)
+    internal data class NativeOperation(val refusal: DeviceStatus? = null, val obscured:Boolean=false, val send: (() -> Boolean)? = null)
     internal fun checked(request: DeviceActionRequest, before: DeviceObservation, now: () -> Long,
-                         stillValid: () -> Boolean,
+                         stillValid: () -> Boolean, ownedSearch:Boolean=false,
                          resolve: (DeviceElement, (NativeOperation) -> Boolean) -> Boolean): DeviceActionResult {
         val start = now()
         fun result(status: DeviceStatus, reason: String, executed: Boolean = false) =
@@ -39,11 +39,14 @@ internal object DeviceActionExecutor {
             return result(DeviceStatus.BLOCKED, "Screen is outside reviewed scope.")
         if (request.observationId == null || request.observationId != before.id || stale())
             return result(DeviceStatus.STALE_OBSERVATION, "Review the current screen again.")
-        if (request.type !in semantic)
+        val edit=DeviceOwnedSearch.edited(request.type) && ownedSearch
+        val submit=request.type==DeviceActionType.SUBMIT_SEARCH && ownedSearch
+        if (!edit && !submit && request.type !in semantic)
             return result(DeviceStatus.UNSUPPORTED, "No reviewed semantic operation for this action.")
-        if ((request.type == DeviceActionType.TYPE_TEXT && (request.arguments.keys != setOf("text") ||
+        if ((edit || submit) && !DeviceOwnedSearch.validArguments(request))return result(DeviceStatus.BLOCKED,"Invalid owned search operation")
+        if (!edit && !submit && ((request.type == DeviceActionType.TYPE_TEXT && (request.arguments.keys != setOf("text") ||
                 request.arguments["text"]?.let(AgentScreenPolicy::permittedQuery) != true)) ||
-            (request.type != DeviceActionType.TYPE_TEXT && request.arguments.isNotEmpty()))
+            (request.type != DeviceActionType.TYPE_TEXT && request.arguments.isNotEmpty())))
             return result(DeviceStatus.BLOCKED, "Unexpected or private action arguments.")
         val element = before.elements.singleOrNull { it.id == request.targetElementId }
             ?: return result(DeviceStatus.TARGET_NOT_FOUND, "No unique reviewed target.")
@@ -56,8 +59,10 @@ internal object DeviceActionExecutor {
         val tapLike = request.type in setOf(DeviceActionType.TAP, DeviceActionType.PLAY_MEDIA, DeviceActionType.PAUSE_MEDIA)
         if ((request.type.name !in element.actions && !(tapLike && "TAP" in element.actions)) ||
             (tapLike && (!element.clickable || element.role != "button" || element.editable || element.checked != null)) ||
-            (request.type == DeviceActionType.TYPE_TEXT && (!element.editable || element.role != "search_field")) ||
-            (!tapLike && request.type != DeviceActionType.TYPE_TEXT && !element.scrollable))
+            ((request.type == DeviceActionType.TYPE_TEXT || edit) && (!element.editable || element.role != "search_field")) ||
+            (edit && (!DeviceOwnedSearch.eligibleId(before.packageName,element.resourceId) || before.elements.count{it.editable}!=1)) ||
+            (submit && !DeviceOwnedSearch.canSubmit(before,element)) ||
+            (!tapLike && !edit && !submit && request.type != DeviceActionType.TYPE_TEXT && !element.scrollable))
             return result(DeviceStatus.UNSUPPORTED, "Control does not advertise the required native action.")
         val label = element.label.lowercase(Locale.ROOT)
         if (tapLike && (label.isBlank() || !AgentScreenPolicy.permittedLabel(element.label) ||
@@ -75,6 +80,7 @@ internal object DeviceActionExecutor {
                     !stillValid() -> result(DeviceStatus.CANCELLED, "Review cancelled before dispatch.")
                     timedOut() -> result(DeviceStatus.TIMEOUT, "Action deadline expired before dispatch.")
                     stale() -> result(DeviceStatus.STALE_OBSERVATION, "Screen review expired before dispatch.")
+                    op.obscured -> result(DeviceStatus.BLOCKED, "Another window overlaps the reviewed control. No input was sent. Use the app manually, or uncover the control and review it again.")
                     op.refusal != null || op.send == null -> result(op.refusal ?: DeviceStatus.BLOCKED, "Target no longer supports that reviewed action.")
                     else -> {
                         // Never retry a negative/exceptional native acknowledgement: it is not evidence of no effect.
@@ -114,12 +120,14 @@ internal object DeviceActionExecutor {
         fun outcome(status:DeviceStatus,reason:String,executed:Boolean=false)=DeviceActionResult(
             request.sessionId,request.actionId,status,executed=executed,beforeObservationId=before.id,reason=reason)
         if(!stillValid())return outcome(DeviceStatus.CANCELLED,"Native review is no longer active")
-        if(request.schemaVersion!=DEVICE_ENGINE_VERSION || request.type !in setOf(DeviceActionType.BACK,DeviceActionType.DISMISS_KEYBOARD) ||
+        if(request.schemaVersion!=DEVICE_ENGINE_VERSION || request.sessionId.isBlank() || request.actionId.isBlank() ||
+            before.id.isBlank() || before.fingerprint.isBlank() || !before.bounds.valid || before.windowId<0 ||
+            request.type !in setOf(DeviceActionType.BACK,DeviceActionType.DISMISS_KEYBOARD) ||
             request.targetElementId!=null || request.arguments.isNotEmpty() || request.observationId!=before.id ||
             request.targetPackage!=before.packageName || request.timeoutMs !in 1L..30_000L ||
             !AgentScreenPolicy.allowedPackage(before.packageName) || before.protected || before.multiWindow)
             return outcome(DeviceStatus.BLOCKED,"Not a scoped Back request")
-        if(fresh==null || fresh.id==before.id || fresh.packageName!=before.packageName || fresh.windowId!=before.windowId ||
+        if(fresh==null || fresh.id.isBlank() || fresh.id==before.id || fresh.packageName!=before.packageName || fresh.windowId!=before.windowId ||
             fresh.fingerprint!=before.fingerprint || fresh.bounds!=before.bounds || fresh.rotation!=before.rotation ||
             fresh.protected || fresh.multiWindow || now-before.createdAtMs !in 0L until MAX_REVIEW_AGE_MS ||
             now-fresh.createdAtMs !in 0L..750L || fresh.createdAtMs<before.createdAtMs)
@@ -133,7 +141,15 @@ internal object DeviceActionExecutor {
         }catch(_:RuntimeException){outcome(DeviceStatus.FAILED,"Back outcome unknown; do not retry")}
     }
 
-    fun execute(service: AccessibilityService, request: DeviceActionRequest, before: DeviceObservation,
+    internal fun currentBackWindow(type:DeviceActionType,before:DeviceObservation,window:Int?,
+                                   context:AgentScreenPolicy.WindowContext?):Boolean =
+        type in setOf(DeviceActionType.BACK,DeviceActionType.DISMISS_KEYBOARD) && context!=null &&
+        !context.multiWindow && window==before.windowId && context.rotation==before.rotation &&
+        context.screenWidth==before.widthPx && context.screenHeight==before.heightPx &&
+        context.keyboardVisible==before.keyboardVisible &&
+        (type!=DeviceActionType.DISMISS_KEYBOARD || context.keyboardVisible)
+
+    fun execute(service: AccessibilityService, request: DeviceActionRequest, before: DeviceObservation,ownedSearch:Boolean=false,
                 stillValid: () -> Boolean): DeviceActionResult {
         if (Build.VERSION.SDK_INT < 33)
             return DeviceActionResult(request.sessionId, request.actionId, DeviceStatus.UNSUPPORTED,
@@ -142,21 +158,28 @@ internal object DeviceActionExecutor {
         if(type==DeviceActionType.BACK || type==DeviceActionType.DISMISS_KEYBOARD){
             val fresh=DeviceScreenObservation.observe(service,request.targetPackage,stillValid,detailed=before.id.startsWith("n-"))
             return checkedBack(request,before,fresh,SystemClock.elapsedRealtime(),stillValid){
+                // The IME can disappear while the tree is being re-resolved. Back in
+                // that case may navigate away instead of hiding the keyboard. Recheck
+                // display/window/IME metadata immediately before the single dispatch.
+                val context=AgentScreen.windowContext(service,request.targetPackage)
                 val root=AgentScreen.focused(service,request.targetPackage)
-                if(root?.windowId!=before.windowId || !stillValid())false
+                if(!currentBackWindow(type,before,root?.windowId,context) || !stillValid())false
                 else service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
             }
         }
         // Snapshot arguments to avoid a mutable map replacing reviewed text during dispatch.
         val frozen = request.copy(arguments = request.arguments.toMap())
-        return checked(frozen, before, SystemClock::elapsedRealtime, stillValid) { element, complete ->
+        return checked(frozen, before, SystemClock::elapsedRealtime, stillValid,ownedSearch) { element, complete ->
             val nativeType = if (type == DeviceActionType.PLAY_MEDIA || type == DeviceActionType.PAUSE_MEDIA) DeviceActionType.TAP else type
-            DeviceScreenObservation.withFreshTarget(service, frozen.targetPackage, before, element.id, nativeType, stillValid) { n ->
+            DeviceScreenObservation.withFreshTarget(service, frozen.targetPackage, before, element.id, nativeType, stillValid,
+                onObscured={complete(NativeOperation(refusal=DeviceStatus.BLOCKED,obscured=true));Unit}) { n ->
                 complete(operation(n, frozen, before.windowId))
             }
         }
     }
 
+    internal fun exactWords(value:CharSequence?,expected:String)=value!=null && expected.isNotEmpty() &&
+        value.length==expected.length && expected.indices.all{value[it]==expected[it]}
     private fun operation(n: Info, r: DeviceActionRequest, window: Int): NativeOperation {
         if (n.windowId != window || n.packageName?.toString() != r.targetPackage || !n.isEnabled || !n.isVisibleToUser ||
             n.isPassword || (Build.VERSION.SDK_INT >= 34 && n.isAccessibilityDataSensitive))
@@ -166,7 +189,7 @@ internal object DeviceActionExecutor {
                 if (!n.isClickable || n.isCheckable || n.isEditable) return NativeOperation(DeviceStatus.BLOCKED)
                 Info.ACTION_CLICK
             }
-            DeviceActionType.TYPE_TEXT -> {
+            DeviceActionType.TYPE_TEXT,DeviceActionType.REPLACE_TEXT,DeviceActionType.CLEAR_TEXT -> {
                 val fieldType = n.inputType
                 val kind = fieldType and InputType.TYPE_MASK_CLASS
                 val variant = fieldType and InputType.TYPE_MASK_VARIATION
@@ -177,8 +200,23 @@ internal object DeviceActionExecutor {
                     !(fieldType == InputType.TYPE_NULL || kind == InputType.TYPE_CLASS_TEXT &&
                         variant in setOf(InputType.TYPE_TEXT_VARIATION_NORMAL, InputType.TYPE_TEXT_VARIATION_FILTER)))
                     return NativeOperation(DeviceStatus.BLOCKED)
-                if (!n.isShowingHintText && !n.text.isNullOrEmpty()) return NativeOperation(DeviceStatus.BLOCKED)
+                if (DeviceOwnedSearch.edited(r.type)){
+                    val previous=r.arguments["previous"] ?: return NativeOperation(DeviceStatus.BLOCKED)
+                    if(n.viewIdResourceName!="${r.targetPackage}:id/$id" || !DeviceOwnedSearch.eligibleId(r.targetPackage,id) ||
+                        n.isShowingHintText || !exactWords(n.text,previous))return NativeOperation(DeviceStatus.STALE_OBSERVATION)
+                }else if (!n.isShowingHintText && !n.text.isNullOrEmpty()) return NativeOperation(DeviceStatus.BLOCKED)
                 Info.ACTION_SET_TEXT
+            }
+            DeviceActionType.SUBMIT_SEARCH -> {
+                val previous=r.arguments["previous"] ?: return NativeOperation(DeviceStatus.BLOCKED)
+                val fieldId=n.viewIdResourceName.orEmpty().substringAfterLast('/')
+                // No global Enter, custom keyboard, arbitrary form action or multiline.
+                // Re-read the exact owned value and Android's focused field action.
+                if(!n.isEditable || !n.isFocused || !DeviceScreenObservation.singleLineSearchInput(n.inputType) ||
+                    n.viewIdResourceName!="${r.targetPackage}:id/$fieldId" || !DeviceOwnedSearch.eligibleId(r.targetPackage,fieldId) ||
+                    !DeviceOwnedSearch.validArguments(r) || n.isShowingHintText || !exactWords(n.text,previous))
+                    return NativeOperation(DeviceStatus.STALE_OBSERVATION)
+                Info.AccessibilityAction.ACTION_IME_ENTER.id
             }
             DeviceActionType.SCROLL_FORWARD -> Info.ACTION_SCROLL_FORWARD
             DeviceActionType.SCROLL_BACKWARD -> Info.ACTION_SCROLL_BACKWARD
@@ -188,7 +226,16 @@ internal object DeviceActionExecutor {
         }
         if (n.actionList.none { it.id == id }) return NativeOperation(DeviceStatus.UNSUPPORTED)
         return NativeOperation(send = {
-            if (r.type == DeviceActionType.TYPE_TEXT) n.performAction(id, Bundle().apply {
+            if(r.type==DeviceActionType.SUBMIT_SEARCH){
+                if(!n.isFocused || !DeviceScreenObservation.singleLineSearchInput(n.inputType) ||
+                    n.isShowingHintText || !exactWords(n.text,r.arguments["previous"].orEmpty()))false
+                else n.performAction(id)
+            } else if (DeviceOwnedSearch.edited(r.type)) {
+                // A person may change the field between the tree read and the click. Never clear
+                // arbitrary prefilled text and never issue a generic enter/submit.
+                if(n.isShowingHintText || !exactWords(n.text,r.arguments["previous"].orEmpty()))false
+                else n.performAction(id,Bundle().apply{putCharSequence(Info.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,r.arguments["text"].orEmpty())})
+            } else if (r.type == DeviceActionType.TYPE_TEXT) n.performAction(id, Bundle().apply {
                 putCharSequence(Info.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, r.arguments.getValue("text"))
             }) else n.performAction(id)
         })

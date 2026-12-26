@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device, feature/arrow-universal-3d, feature/arrow-3d-production, feature/arrow-3d-complete]
 permissions:
   contents: read
 concurrency:
@@ -61,6 +61,7 @@ jobs:
           (cd mobile && npm ci --no-audit --no-fund)
           bash scripts/ci/setup-arrow-android.sh
       - name: Build standalone x86_64 release for emulator
+        id: assemble
         working-directory: mobile
         run: |
           ./node_modules/.bin/expo prebuild --platform android --no-install
@@ -80,13 +81,19 @@ jobs:
           echo '-keep class dev.arrow.apk.UniversalVoiceCheck { public static void open(android.app.Activity); }' >> android/app/proguard-rules.pro
           # Synthetic pixel probe must never be compiled into the production ARM64 builds.
           cp ../qa/emulator-target/UniversalRenderCheck.java modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/
+          cp ../qa/emulator-target/UniversalShareCheck.kt modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/
+          echo '-keep class dev.arrow.apk.drawing.UniversalShareCheck { public static void run(android.content.Context); }' >> android/app/proguard-rules.pro
+          cp ../qa/emulator-target/UniversalRenderProbeScene.java modules/arrow-drawing-board/android/src/main/java/dev/arrow/apk/drawing/
+          echo '-keep class dev.arrow.apk.drawing.UniversalRenderProbeScene { *; }' >> android/app/proguard-rules.pro
           echo '-keep class dev.arrow.apk.drawing.UniversalRenderCheck { public static android.os.Bundle run(android.app.Instrumentation,android.app.Activity); public static java.lang.String showcasePng(android.app.Instrumentation,android.app.Activity); }' >> android/app/proguard-rules.pro
           cd android
-          ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \
+          bash "$GITHUB_WORKSPACE/scripts/ci/run-gradle-release.sh" "$RUNNER_TEMP/arrow-emu-report/gradle.log" ./gradlew --init-script "$GITHUB_WORKSPACE/scripts/ci/foojay-portal.init.gradle" --no-daemon --console=plain --max-workers=2 -Dorg.gradle.parallel=false \
             -Dorg.gradle.jvmargs=-Xmx4g -PreactNativeArchitectures=x86_64 -ParrowEnableLocalOcr=true \
-            -ParrowBundleDevanagari=true -ParrowEnableSettingsInspector=true :app:assembleRelease \
-            2>&1 | tee "$RUNNER_TEMP/arrow-emu-report/gradle.log"
+            -ParrowBundleDevanagari=true -ParrowEnableSettingsInspector=true :app:assembleRelease
           grep -F ':app:createBundleReleaseJsAndAssets' "$RUNNER_TEMP/arrow-emu-report/gradle.log"
+      - name: Annotate first Gradle failure without exposing raw log text
+        if: failure() && steps.assemble.outcome == 'failure'
+        run: python3 scripts/ci/gradle-diagnostic.py "$RUNNER_TEMP/arrow-emu-report/gradle.log" "$RUNNER_TEMP/arrow-emu-report/gradle-diagnostic.json"
       - name: Build separate fixture and instrumentation, then verify emulator artifact
         run: bash scripts/ci/package-arrow-emulator.sh "$RUNNER_TEMP/arrow-emu-artifacts" "$RUNNER_TEMP/arrow-emu-report"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

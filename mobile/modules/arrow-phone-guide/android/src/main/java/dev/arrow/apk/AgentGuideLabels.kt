@@ -58,3 +58,26 @@ internal fun parseMark(text: String, markLabel: (String) -> String?): GuideMark?
     }
     return null
 }
+
+/** Android input-type bit values, kept platform-independent for deterministic tests.
+ * Only ordinary text/no type/filter fields can be examined as public search. Metadata
+ * refusal precedes even reading accessibility hint/description/text. */
+internal object WindowInput {
+    fun privateVariation(type:Int):Boolean {
+        if(type==0)return false
+        val cls=type and 0x0f
+        val variation=type and 0x0ff0
+        return cls!=1 || variation !in setOf(0,0x00b0) // TYPE_CLASS_TEXT: NORMAL or FILTER
+    }
+    private val sensitiveId=Regex(
+        "password|passcode|passphrase|credential|otp|(?:^|_)pin(?:_|$)|phone_?number|mobile_?number|"+
+        "e_?mail|user_?name|message_?body|security_?answer|postal_?address|recovery_?phrase|account_?number|"+
+        "verifi(?:cation|er)_?code|card_?number|credit_?card|cvv|cvc|first_?name|last_?name",
+        RegexOption.IGNORE_CASE)
+    private val camel=Regex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+    private val additional=Regex("(?:^|_)(?:pin|totp|passphrase|cardholder|payment|one_time_code|two_factor|debit_card|passport|ssn|cc_csc|cc_number)(?:_|$)")
+    fun privateIdentifier(raw:String):Boolean {
+        if(sensitiveId.containsMatchIn(raw))return true
+        return raw.length>120 || additional.containsMatchIn(raw.replace(camel,"_").lowercase(java.util.Locale.ROOT))
+    }
+}

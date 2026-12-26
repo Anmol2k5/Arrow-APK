@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareAgentGoal,parseAgentGoal,draftAgentGoal} from '../src/phoneAgentGoal.ts';
+import {prepareAgentGoal,parseAgentGoal,parseAgentGoalOutcome,draftAgentGoal} from '../src/phoneAgentGoal.ts';
 import {reviewAgentPlan,agentLaunch} from '../src/phoneAgentPlan.ts';
 const form={goal:'Search for electric cars then scroll down and tap Results.',endpoint:'https://relay.example/v1/chat',token:'r'+'2a'.repeat(16),provider:'gemini'};
 const type={verb:'type',label:'Search',text:'electric cars'};
@@ -48,4 +48,13 @@ test('cancellation before and after transport rejects all late recommendations',
  await assert.rejects(draftAgentGoal(req,ac.signal,async()=>{called=true;return payload(type);}));
  assert.equal(called,false);
  const late=new AbortController();await assert.rejects(draftAgentGoal(req,late.signal,async()=>{late.abort();return payload(type);}));
+});
+
+test('untrusted provider duplicate keys are never resolved by last-write-wins',()=>{
+ assert.equal(parseAgentGoalOutcome('{"version":1,"clarify":"unsupported"}','scroll down').kind,'clarify');
+ for(const raw of ['{"version":0,"version":1,"clarify":"unsupported"}',
+  '{"version":1,"steps":[{"verb":"tap","verb":"forward","label":"","text":""}]}',
+  String.raw`{"version":1,"steps":[{"verb":"tap","v\u0065rb":"forward","label":"","text":""}]}`]) {
+    assert.throws(()=>parseAgentGoalOutcome(raw,'scroll down'));
+ }
 });

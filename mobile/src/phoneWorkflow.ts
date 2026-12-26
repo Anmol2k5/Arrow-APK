@@ -1,3 +1,4 @@
+import {parseProviderJSON} from './providerJSON.ts';
 // A phone workflow is inert data. Provider output cannot name a package, supply
 // a URI or intent, launch a component, or grant the next step permission.
 import { assistantChatEndpoint, ASSISTANT_PROVIDERS, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
@@ -108,7 +109,7 @@ export async function requestPhoneWorkflow(review: WorkflowRequest, signal: Abor
   if (typeof response !== 'string' || response.length > 10_000 || response.includes(review.token) || credInText.test(response)) throw bad();
   const trimmed = response.trim(), fenced = /^```json\s*\n([\s\S]*)\n```$/iu.exec(trimmed);
   let raw: unknown;
-  try { raw = JSON.parse(fenced?.[1] ?? trimmed); } catch { throw bad(); }
+  try { raw = parseProviderJSON(fenced?.[1] ?? trimmed,{chars:10000,depth:8,fields:256}); } catch { throw bad(); }
   return parsePhoneWorkflow(raw);
 }
 

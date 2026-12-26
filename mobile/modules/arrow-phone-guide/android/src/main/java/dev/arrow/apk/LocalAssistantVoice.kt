@@ -16,6 +16,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.view.ViewTreeObserver
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -29,6 +30,10 @@ class LocalAssistantVoice : Module() {
 
   private class VoiceWork(val promise: Promise, val activity: Activity, val id: Int) {
     var listening = false
+    var ready = false
+    var focusFence: VoiceFocusFence? = null
+    var focusObserver: ViewTreeObserver? = null
+    var focusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
     var ending = false
     var lastPreviewAt = 0L
     var lastLevelAt = 0L
@@ -38,6 +43,7 @@ class LocalAssistantVoice : Module() {
     var island: ArrowIslandSessions.Lease? = null
     var audioClaim = false
     var sceneTurn = false
+    var privateNote = false
   }
 
   override fun definition() = ModuleDefinition {
@@ -63,6 +69,18 @@ class LocalAssistantVoice : Module() {
     AsyncFunction("stopSceneRequest") { id: Int ->
       val work = active
       if (work != null && work.sceneTurn && work.id == id) cancelActive()
+    }.runOnQueue(Queues.MAIN)
+
+    // A private organizer note never takes the mic from another Arrow surface,
+    // starts a network recognizer, or publishes partial note text on the event bus.
+    AsyncFunction("dictateOrganizerNote") { locale: String, id: Int, promise: Promise ->
+      if (id !in 2_110_000_001..2_111_000_000 || active != null || !noteWakeIdle()) {
+        promise.reject("VOICE_BUSY", "Stop other Arrow voice sessions first.", null)
+      } else startDictation(locale, id, promise, silenceMs = 1600, privateNote = true)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopOrganizerNote") { id: Int ->
+      val work = active
+      if (work != null && work.privateNote && work.id == id) cancelActive()
     }.runOnQueue(Queues.MAIN)
 
     // Recognizer services may ignore silence hints; voice UIs must still offer Stop.
@@ -135,13 +153,29 @@ class LocalAssistantVoice : Module() {
   private fun inForeground(activity: Activity): Boolean =
     appContext.currentActivity === activity && !activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()
 
-  private fun begin(promise: Promise, activity: Activity, id: Int, timeoutMs: Long): VoiceWork {
+  private fun begin(promise: Promise, activity: Activity, id: Int, timeoutMs: Long): VoiceWork? {
     cancelActive()
-    return VoiceWork(promise, activity, id).also { work ->
-      active = work
+    val work = VoiceWork(promise, activity, id)
+    active = work
+    try {
+      // Do not let a temporary dialog/shade blur be forgotten merely because
+      // focus has returned by the time Android delivers a recognition result.
+      val observer = activity.window.decorView.viewTreeObserver
+      check(observer.isAlive && inForeground(activity))
+      val fence = VoiceFocusFence { fail(work, "VOICE_CANCELED", "Local voice stopped when Arrow lost focus.") }
+      val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused -> fence.changed(focused) }
+      work.focusFence = fence
+      work.focusObserver = observer
+      work.focusListener = listener
+      observer.addOnWindowFocusChangeListener(listener)
+      check(inForeground(activity))
       work.timeout = Runnable {
         fail(work, "VOICE_TIMEOUT", "Local voice timed out. You can try again or use text.")
       }.also { main.postDelayed(it, timeoutMs) }
+      return work
+    } catch (_: RuntimeException) {
+      fail(work, "VOICE_CANCELED", "Open Arrow again to use local voice.")
+      return null
     }
   }
 
@@ -150,6 +184,15 @@ class LocalAssistantVoice : Module() {
     active = null
     work.timeout?.let(main::removeCallbacks)
     work.timeout = null
+    work.focusFence?.close()
+    work.focusFence = null
+    val observer = work.focusObserver
+    val listener = work.focusListener
+    work.focusObserver = null
+    work.focusListener = null
+    if (observer != null && observer.isAlive && listener != null) {
+      runCatching { observer.removeOnWindowFocusChangeListener(listener) }
+    }
     work.recognizer?.let {
       runCatching { it.cancel() }
       runCatching { it.destroy() }
@@ -186,7 +229,7 @@ class LocalAssistantVoice : Module() {
 
   private fun emitProgress(work: VoiceWork, phase: String, preview: String? = null, level: Double? = null) {
     if (active !== work || !inForeground(work.activity)) return
-    sendEvent("onVoiceProgress", bundleOfProgress(work.id, phase, preview, level))
+    sendEvent("onVoiceProgress", bundleOfProgress(work.id, phase, if (work.privateNote) null else preview, level))
   }
 
   private fun bundleOfProgress(id: Int, phase: String, preview: String?, level: Double?) = Bundle().apply {
@@ -218,24 +261,40 @@ class LocalAssistantVoice : Module() {
     }
   }
 
-  private fun startDictation(tag: String, id: Int, promise: Promise, silenceMs: Int? = null, sceneTurn: Boolean = false) {
+  // A stopped wake service may retain its paused/error diagnostic until the next
+  // explicit start; these terminal labels are not microphone ownership.
+  private fun noteWakeIdle(): Boolean =
+    WakeService.state() in setOf("off", "paused", "error") && !WakeService.buddyActive()
+
+  private fun noteAudioAvailable(activity: Activity): Boolean = runCatching {
+    noteWakeIdle() && !WakeService.muted(activity) &&
+      activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+      activity.getSystemService(android.media.AudioManager::class.java)?.mode == android.media.AudioManager.MODE_NORMAL
+  }.getOrDefault(false)
+
+  private fun startDictation(tag: String, id: Int, promise: Promise, silenceMs: Int? = null, sceneTurn: Boolean = false, privateNote: Boolean = false) {
     val activity = initialCheck(tag, promise) ?: return
     if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       promise.reject("VOICE_MIC_PERMISSION", "Allow microphone access for dictation, or type your message.", null)
+      return
+    }
+    if (privateNote && !noteAudioAvailable(activity)) {
+      promise.reject("VOICE_BUSY", "Microphone unavailable. Type the note or try again after your call.", null)
       return
     }
     if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)) {
       promise.reject("VOICE_NO_ENGINE", "This phone does not offer on-device dictation. Type your message instead.", null)
       return
     }
-    val work = begin(promise, activity, id, 22_000L)
+    val work = begin(promise, activity, id, 22_000L) ?: return
     work.sceneTurn = sceneTurn
+    work.privateNote = privateNote
     if (!claimAudio(work, ArrowIslandSessions.Phase.LISTENING)) return
     val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !privateNote)
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
       silenceMs?.let { putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, it.toLong()) }
     }
@@ -244,7 +303,9 @@ class LocalAssistantVoice : Module() {
       work.recognizer = recognizer
       recognizer.setRecognitionListener(object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
-          if (!work.ending) emitProgress(work, "listening")
+          if (active !== work || !inForeground(activity) || !work.listening || work.ending) return
+          work.ready = true
+          emitProgress(work, "listening")
         }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {
@@ -260,7 +321,7 @@ class LocalAssistantVoice : Module() {
           emitProgress(work, "processing")
         }
         override fun onPartialResults(partialResults: Bundle?) {
-          if (work.ending) return
+          if (work.privateNote || work.ending) return
           val now = android.os.SystemClock.elapsedRealtime()
           if (now - work.lastPreviewAt < 140) return
           work.lastPreviewAt = now
@@ -278,6 +339,11 @@ class LocalAssistantVoice : Module() {
           }
         }
         override fun onResults(results: Bundle?) {
+          if (active !== work) return
+          if (work.privateNote && (!work.listening || !work.ready || !noteAudioAvailable(activity))) {
+            fail(work, "VOICE_UNAVAILABLE", "Microphone did not become ready. No note added.")
+            return
+          }
           val transcript = transcript(results)
           if (transcript.isEmpty()) fail(work, "VOICE_NO_MATCH", "No clear speech was heard. Try again or type.")
           else succeed(work, transcript)
@@ -288,6 +354,10 @@ class LocalAssistantVoice : Module() {
           if (active !== work) return
           if (!inForeground(activity)) {
             fail(work, "VOICE_CANCELED", "Local voice stopped when Arrow left the foreground.")
+            return
+          }
+          if (work.privateNote && !noteAudioAvailable(activity)) {
+            fail(work, "VOICE_BUSY", "Microphone unavailable. No note added.")
             return
           }
           val installed = recognitionSupport.installedOnDeviceLanguages.any {
@@ -322,7 +392,7 @@ class LocalAssistantVoice : Module() {
 
   private fun listVoices(tag: String, id: Int, promise: Promise) {
     val activity = initialCheck(tag, promise) ?: return
-    val work = begin(promise, activity, id, 8_000L)
+    val work = begin(promise, activity, id, 8_000L) ?: return
     withEngine(work) { engine -> succeed(work, offlineVoices(engine, tag).map { it.name }) }
   }
 
@@ -356,7 +426,7 @@ class LocalAssistantVoice : Module() {
       promise.reject("VOICE_TEXT", "Choose valid text and a supported offline speech rate.", null)
       return
     }
-    val work = begin(promise, activity, id, 90_000L)
+    val work = begin(promise, activity, id, 90_000L) ?: return
     if (!claimAudio(work, ArrowIslandSessions.Phase.SPEAKING)) return
     withEngine(work) { engine ->
       val voices = offlineVoices(engine, tag)

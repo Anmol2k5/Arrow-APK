@@ -1,0 +1,6 @@
+# Source-hardened native provider checks. No method-name/string scan or device execution claim.
+provider-account-requires-model-scope	ChatGptPlanModule	login	ChatGptProtocol$Session	requireModelScope	1
+provider-account-change-revokes-skill	ChatGptPlanModule	setSession	SkillMatchGrant	invalidate	1
+provider-account-change-revokes-scene	ChatGptPlanModule	setSession	UniversalSceneGrant	invalidate	1
+provider-scene-creates-bound-grant	ChatGptPlanModule	grantScene	UniversalSceneGrant	grant	1
+provider-scene-rechecks-live-grant	ChatGptPlanModule	currentSceneGrant	UniversalSceneGrant	resolve	1

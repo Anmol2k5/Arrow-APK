@@ -100,8 +100,13 @@ object DeviceLauncherCheck {
             target != null
         }, "CONFIRMATION_SURFACE")
         requireStep(target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true, "CONFIRMATION_CLICK")
+        // Separate a rejected/expired review from an accepted intent that never reached the fixture.
+        // Report only enum values, never the activity title, destination or user data.
+        requireStep(waitUntil(2500) { receipt.get() != null }, "HANDOFF_RECEIPT")
+        val result = checkNotNull(receipt.get())
+        requireStep(result.status == DeviceStatus.EXECUTED_UNVERIFIED && result.executed,
+            "HANDOFF_" + result.status.name)
         requireStep(waitUntil(6000) { foreground(ui, fixture) }, "LAUNCHED_PACKAGE")
-        requireStep(waitUntil(2500) { receipt.get()?.status == DeviceStatus.EXECUTED_UNVERIFIED }, "HANDOFF_RECEIPT")
         requireStep(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "BACK_DISPATCH")
         requireStep(waitUntil(5000) { foreground(ui, pkg) }, "BACK_FOREGROUND")
         inst.waitForIdleSync()

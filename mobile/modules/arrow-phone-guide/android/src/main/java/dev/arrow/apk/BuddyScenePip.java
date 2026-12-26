@@ -8,7 +8,7 @@ import android.os.*;
 /** App-private bridge between Expo's drawing library and visible, explicitly enabled Buddy.
  * Never starts a service, reads a title, uses accessibility overlay APIs, or injects a touch. */
 public final class BuddyScenePip {
-    public interface Presenter { void launch(Context fromTap,long token); void close(); }
+    public interface Presenter { void launch(Context fromTap,long token); void close(); default boolean interactive(){return false;} }
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final BuddyPipTicket lease=new BuddyPipTicket();
     private static Presenter presenter;
@@ -17,15 +17,17 @@ public final class BuddyScenePip {
     private static boolean permitted(Context c){
         PowerManager power=c==null?null:c.getSystemService(PowerManager.class);
         return c!=null && power!=null && Build.VERSION.SDK_INT>=34 && Looper.myLooper()==Looper.getMainLooper()
-            && c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
             && !WakeService.locked(c)&&ArrowShortcutOverlayService.allowed(c)&&WakeService.videoTopicsEnabled()
             && PhoneAgentService.buddyConnected()&&power.isInteractive();
     }
     public static boolean available(Activity a){
+        return availableInteractive(a) && a.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+    public static boolean availableInteractive(Activity a){
         return a!=null&&!a.isFinishing()&&!a.isDestroyed()&&a.hasWindowFocus()&&permitted(a)&&PhoneAgentService.canCheckYouTube();
     }
     public static boolean stage(Activity a, Presenter p) {
-        if(!available(a)||p==null)return false;
+        if(p==null || !(p.interactive()?availableInteractive(a):available(a)))return false;
         clear();lease.stage(now());presenter=p;
         ArrowIslandSessions.addStopListener(stop);
         main.postDelayed(stop,45000);
@@ -51,6 +53,11 @@ public final class BuddyScenePip {
         if(node==null)return false;
         int ourWindow=node.getWindowId();node.recycle();
         return ourWindow>=0 && lease.target(token,now(),PhoneAgentService.buddyPipWatchWindow(ourWindow));
+    }
+    /** The staged compact window has no right to switch foreground apps or survive a changed form. */
+    public static boolean validInteractive(Context c,long token){
+        return presenter!=null && presenter.interactive() && permitted(c) && lease.current(token,now())
+            && PhoneAgentService.canCheckYouTube() && lease.target(token,now(),PhoneAgentService.buddyPipWatchWindow(-1));
     }
     public static boolean expand(Activity a,long token){
         return permitted(a)&&!a.isInPictureInPictureMode()&&a.hasWindowFocus()&&lease.expand(token,now());

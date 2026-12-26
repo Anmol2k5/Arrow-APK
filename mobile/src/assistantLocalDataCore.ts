@@ -1,3 +1,4 @@
+import {editOrganizer,organizerDay,validateOrganizer,type Organizer,type OrganizerMutation} from './organizerCore.ts';
 export const ASSISTANT_LOCAL_DATA_KEY = 'arrow.assistant.local-data.v1';
 export const MAX_LOCAL_ACTIVITY = 12;
 export const LOCAL_ACTIVITY_RETENTION_MINUTES = 7 * 24 * 60;
@@ -25,15 +26,17 @@ export const memorySlotLabels: Record<MemorySlot, string> = {
   preferred_language: 'Preferred language', preferred_voice: 'Preferred voice',
   learning_level: 'Learning level', approved_routine: 'Routine note', saved_shortcut: 'Shortcut note',
 };
-export type LocalPreferencePatch = { language?: Language | null; responseStyle?: ResponseStyle | null };
+export type MusicApp = 'youtube' | 'spotify';
+export type LocalPreferencePatch = { language?: Language | null; responseStyle?: ResponseStyle | null; musicApp?: MusicApp | null };
 export type LocalActivityEntry = { kind: LocalActivityKind; status: LocalActivityStatus; minute: number };
 export type AssistantLocalState = {
   privacyMode: boolean;
   memoryEnabled: boolean;
   activityEnabled: boolean;
-  preferences: { language: Language | null; responseStyle: ResponseStyle | null };
+  preferences: { language: Language | null; responseStyle: ResponseStyle | null; musicApp?:MusicApp };
   activity: LocalActivityEntry[];
   memoryCards?: MemoryCards;
+  organizer?: Organizer;
 };
 
 /** Exact text to review before using the OS share sheet; all values are allowlisted. */
@@ -57,7 +60,8 @@ export type AssistantLocalMutation =
   | { kind: 'memory_card'; slot: MemorySlot; expected: string | null; value: string | null }
   | { kind:'restore_empty_cards'; cards:MemoryCards }
   | { kind: 'clear_activity' }
-  | { kind: 'delete_activity'; index: number; expected: LocalActivityEntry };
+  | { kind: 'delete_activity'; index: number; expected: LocalActivityEntry }
+  | OrganizerMutation;
 
 export type AssistantLocalStore = {
   read(): Promise<string | null>;
@@ -112,11 +116,13 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
     const fields = ['version', 'privacyMode', 'memoryEnabled', 'activityEnabled', 'preferences', 'activity'];
     const legacy = input?.version === 1 && hasShape(input, fields);
     const current = input?.version === VERSION && (hasShape(input, fields) || hasShape(input, [...fields, 'memoryCards']));
-    if (!(legacy || current) || typeof input.privacyMode !== 'boolean'
+    const withOrganizer=input?.version===3&&(hasShape(input,[...fields,'organizer'])||hasShape(input,[...fields,'memoryCards','organizer']));
+    if (!(legacy || current || withOrganizer) || typeof input.privacyMode !== 'boolean'
       || typeof input.memoryEnabled !== 'boolean' || typeof input.activityEnabled !== 'boolean'
-      || !hasShape(input.preferences, ['language', 'responseStyle'])
+      || !(hasShape(input.preferences, ['language', 'responseStyle']) || (input.version !== 1 && hasShape(input.preferences,['language','responseStyle','musicApp'])))
       || !Array.isArray(input.activity) || input.activity.length > MAX_LOCAL_ACTIVITY) throw invalidStore();
-    const { language, responseStyle } = input.preferences;
+    const { language, responseStyle, musicApp } = input.preferences;
+    if ('musicApp' in input.preferences && (!input.memoryEnabled || (musicApp!=='spotify' && musicApp!=='youtube'))) throw invalidStore();
     if (language !== null && !belongs(assistantLanguages, language)) throw invalidStore();
     if (responseStyle !== null && !belongs(assistantResponseStyles, responseStyle)) throw invalidStore();
     if (input.privacyMode && (input.memoryEnabled || input.activityEnabled)) throw invalidStore();
@@ -131,6 +137,8 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
         cards[key] = value as string;
       }
     }
+    const organizer=withOrganizer?validateOrganizer(input.organizer,cleanMemoryText):undefined;
+    if(organizer&&(input.privacyMode||!input.memoryEnabled))throw invalidStore();
     const entries = input.activity.map((entry: LocalActivityEntry): LocalActivityEntry => {
       if (!hasShape(entry, ['kind', 'status', 'minute']) || !belongs(assistantLocalActivityKinds, entry.kind)
         || !belongs(assistantLocalActivityStatuses, entry.status) || !Number.isSafeInteger(entry.minute) || entry.minute < 0) {
@@ -140,8 +148,9 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
     });
     return {
       privacyMode: input.privacyMode, memoryEnabled: input.memoryEnabled, activityEnabled: input.activityEnabled,
-      preferences: { language, responseStyle }, activity: recent(entries, minute),
+      preferences: { language, responseStyle, ...(musicApp?{musicApp}:{}) }, activity: recent(entries, minute),
       ...(Object.keys(cards).length ? { memoryCards: cards } : {}),
+      ...(organizer?{organizer}:{}),
     };
   } catch {
     // Never surface device errors, parsed text, or arbitrary backend strings.
@@ -152,10 +161,13 @@ function readState(raw: string | null, minute: number): AssistantLocalState {
 function updatePreferences(state: AssistantLocalState, patch: LocalPreferencePatch): AssistantLocalState {
   if (state.privacyMode || !state.memoryEnabled) throw lockedMode();
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)
-    || Object.keys(patch).some((key) => key !== 'language' && key !== 'responseStyle')) {
+    || Object.keys(patch).some((key) => key !== 'language' && key !== 'responseStyle' && key !== 'musicApp')) {
     throw new AssistantLocalDataError('Choose a supported preference.');
   }
   const { language, responseStyle } = patch;
+  if (Object.hasOwn(patch,'musicApp') && patch.musicApp!==null && patch.musicApp!=='spotify' && patch.musicApp!=='youtube')
+    throw new AssistantLocalDataError('Choose a supported music application.');
+  const musicApp = Object.hasOwn(patch,'musicApp') ? patch.musicApp : state.preferences.musicApp;
   if (Object.hasOwn(patch, 'language') && language !== null && !belongs(assistantLanguages, language)) {
     throw new AssistantLocalDataError('Choose a supported language.');
   }
@@ -166,11 +178,12 @@ function updatePreferences(state: AssistantLocalState, patch: LocalPreferencePat
     ...state, preferences: {
       language: language === undefined ? state.preferences.language : language,
       responseStyle: responseStyle === undefined ? state.preferences.responseStyle : responseStyle,
+      ...(musicApp?{musicApp}:{}),
     },
   };
 }
 
-function updateState(state: AssistantLocalState, operation: AssistantLocalMutation): AssistantLocalState {
+function updateState(state: AssistantLocalState, operation: AssistantLocalMutation, day:string): AssistantLocalState {
   if ('enabled' in operation && typeof operation.enabled !== 'boolean') {
     throw new AssistantLocalDataError('Choose a supported privacy setting.');
   }
@@ -180,8 +193,15 @@ function updateState(state: AssistantLocalState, operation: AssistantLocalMutati
     case 'memory': {
       if (operation.enabled && state.privacyMode) throw lockedMode();
       if (operation.enabled) return {...state, memoryEnabled: true};
-      const { memoryCards: _discard, ...remainder } = state;
+      const { memoryCards: _discard, organizer: _organizer, ...remainder } = state;
       return { ...remainder, memoryEnabled: false, preferences: emptyPreferences() };
+    }
+    case 'organizer': case 'organizer_add': case 'organizer_update': case 'organizer_done': case 'organizer_remove': {
+      if(state.privacyMode||!state.memoryEnabled)throw lockedMode();
+      try{const organizer=editOrganizer(state.organizer,operation,cleanMemoryText,day);
+        if(organizer)return {...state,organizer};
+        const {organizer:_discard,...rest}=state;return rest;
+      }catch(e){throw new AssistantLocalDataError(e instanceof Error?e.message:'Organizer update unavailable.');}
     }
     case 'memory_card': {
       if (state.privacyMode || !state.memoryEnabled) throw lockedMode();
@@ -249,7 +269,7 @@ export function createAssistantLocalData(store: AssistantLocalStore, now: () => 
     try { return readState(await store.read(), at); } catch { throw invalidStore(); }
   }
   async function persist(state: AssistantLocalState) {
-    const encoded = JSON.stringify({ version: VERSION, ...state });
+    const encoded = JSON.stringify({ version: state.organizer?3:VERSION, ...state });
     try {
       if (encoded.length > MAX_STORAGE_CHARS) throw new Error();
       await store.write(encoded);
@@ -264,7 +284,7 @@ export function createAssistantLocalData(store: AssistantLocalStore, now: () => 
     mutate: (operation: AssistantLocalMutation) => enqueue(async () => {
       // Turning Privacy mode on is also a fail-closed recovery path.
       if (operation.kind === 'privacy' && operation.enabled === true) return persist(defaultAssistantLocalState());
-      return persist(updateState(await stored(minute()), operation));
+      return persist(updateState(await stored(minute()), operation, operation.kind==='organizer_done'?organizerDay(new Date(now())):'' ));
     }),
     erase: () => enqueue(async () => {
       try { await store.erase(); } catch { throw new AssistantLocalDataError('Could not erase local privacy data. Try again.'); }

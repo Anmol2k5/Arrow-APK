@@ -1,3 +1,4 @@
+import {parseProviderJSON} from './providerJSON.ts';
 // This boundary converts a reviewed user's intent into an EDITABLE draft. It
 // cannot grant phone access, specify an app, inspect a screen or send an action.
 import { agentStep, AGENT_STEPS, type AgentStep } from './phoneAgentPlan.ts';
@@ -53,7 +54,7 @@ export function parseAgentGoalOutcome(raw:string,goal:string):AgentGoalOutcome{
   if(conditional.test(goal))return clarifyGoal('ambiguous_sequence');
   const text=raw.trim().replace(/^\x60\x60\x60json\s*\n([\s\S]*)\n\x60\x60\x60$/iu,'$1');
   let doc:unknown;
-  try { doc=JSON.parse(text); } catch {throw invalid();}
+  try { doc=parseProviderJSON(text,{chars:3500,depth:3,fields:24}); } catch {throw invalid();}
   if(exact(doc,['version','clarify']) && doc.version===1 && typeof doc.clarify==='string' &&
       (CLARIFICATIONS as readonly string[]).includes(doc.clarify)) return clarifyGoal(doc.clarify as AgentClarification);
   if(!exact(doc,['version','steps']) || doc.version!==1 || !Array.isArray(doc.steps) ||
@@ -82,7 +83,7 @@ export function parseAgentGoal(raw:string,goal:string):readonly AgentStep[]{
 }
 export async function requestAgentGoalOutcome(request:GoalRequest,signal:AbortSignal,transport:typeof streamAssistantChat=streamAssistantChat){
   if(signal.aborted) throw new Error('Draft stopped.');
-  const reply=await transport({endpoint:request.endpoint,token:request.token,provider:request.provider,signal,
+  const reply=await transport({endpoint:request.endpoint,token:request.token,provider:request.provider,signal,timeoutMs:18_000,
     messages:[{role:'user',content:request.prompt}]});
   if(signal.aborted)throw new Error('Draft stopped.');
   if(typeof reply!=='string'||reply.includes(request.token))throw invalid();

@@ -23,9 +23,23 @@ json_path=com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-j
 bash scripts/ci/fetch-locked-test-tool.sh dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79 "$work/android-json.jar" \
   "https://maven-central.storage-download.googleapis.com/maven2/$json_path" "https://repo.maven.apache.org/maven2/$json_path"
 native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
-"$k" -jvm-target 17 -cp "$work/android-json.jar:$android" -include-runtime -d "$work/device-tests.jar" \
-  "$native"/{AgentPlan,AgentScreenPolicy,AgentScreen,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentRoute,AgentRouteClient,AgentBrain,AgentPlanning,ChatGptProtocol,DeviceEngineTypes,DeviceScreenProjection,DeviceScreenObservation,DeviceActionExecutor,DeviceActionPolicy,DeviceActionVerifier,DeviceAppTools,DeviceVoiceLaunch,DeviceIntentReview,DeviceVisualGuard}.kt \
-  mobile/tests/{DeviceScreenProjectionTest,DeviceActionExecutorContractTest,DeviceAppToolsTest,DeviceActionVerifierTest,DeviceEngineSafetyTest,DeviceEngineSafetyIntegratedTest,DeviceVisualGuardTest,PhonePlanningConsentTest}.kt
-for t in DeviceScreenProjectionTest DeviceActionExecutorContractTest DeviceAppToolsTest DeviceActionVerifierTest DeviceEngineSafetyTest DeviceEngineSafetyIntegratedTest DeviceVisualGuardTest PhonePlanningConsentTest; do
-  java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android" "dev.arrow.apk.${t}Kt"
+# Compile the real in-process Stop epoch source (no Android stubs or fake owner).
+javac -source 17 -target 17 -d "$work/java" "$native/ArrowIslandSessions.java"
+"$k" -jvm-target 17 -cp "$work/android-json.jar:$android:$work/java" -include-runtime -d "$work/device-tests.jar" \
+  "$native"/{AgentPlan,AgentActionProof,AgentMapsRoute,AgentScreenPolicy,AgentScreen,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentRoute,AgentRouteClient,AgentBrain,DeviceBrain,BuddyVoiceChoice,NavigationJourney,AgentPlanning,ChatGptProtocol,DeviceEngineTypes,DeviceScreenProjection,DeviceScreenObservation,DeviceActionExecutor,DeviceScrollSearch,DeviceActionPolicy,DeviceActionVerifier,DeviceAppTools,DeviceVoiceLaunch,DeviceIntentReview,NativePickerReturn,DeviceVisualGuard}.kt \
+  mobile/tests/{DeviceScreenProjectionTest,DeviceActionExecutorContractTest,DeviceScrollSearchTest,DeviceOwnedSearchTest,AgentMapsRouteTest,DeviceAppToolsTest,NativePickerReturnTest,DeviceActionVerifierTest,DeviceEngineSafetyTest,DeviceEngineSafetyIntegratedTest,DeviceVisualGuardTest,PhonePlanningConsentTest}.kt \
+  qa/brain-v4/{HeldOutNavigation,HeldOutProposals}.kt
+for t in DeviceScreenProjectionTest DeviceActionExecutorContractTest DeviceScrollSearchTest DeviceOwnedSearchTest AgentMapsRouteTest DeviceAppToolsTest NativePickerReturnTest DeviceActionVerifierTest DeviceEngineSafetyTest DeviceEngineSafetyIntegratedTest DeviceVisualGuardTest PhonePlanningConsentTest; do
+  java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" "dev.arrow.apk.${t}Kt"
 done 2>&1 | tee "$report/device-engine-native.log"
+
+# CPU/JVM synthetic screens, not real app, speech or live inference execution.
+java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" \
+  dev.arrow.apk.HeldOutNavigationKt >"$report/v4-heldout.tsv"
+python3 qa/brain-v4/summarize.py "$report/v4-heldout.tsv" | tee "$report/v4-heldout-summary.json"
+java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" \
+  dev.arrow.apk.HeldOutProposalsKt | tee "$report/v4-heldout-proposals.log"
+
+# Exercise fixture truth model separately; this is not an agent result or an on-device test.
+javac --release 17 -d "$work/java" qa/brain-v4/fixture/{Board,BoardTest}.java
+java -ea -cp "$work/java" dev.arrow.qa.holdout.BoardTest | tee "$report/v4-fixture-board.log"

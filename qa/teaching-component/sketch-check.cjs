@@ -212,6 +212,23 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
   await tap('Stop sketch replay');
   await tap('Undo sketch edit');assert.equal(packet().length,1,'one undo removes all three marks');
   await tap('Redo sketch edit');assert.equal(packet().length,4);
+  // User-visible reviewed local composition and contextual third wheel. Existing
+  // marks stay intact; actual production renderer receives separate vector paths.
+  const originalCount=packet().length;
+  await tap('Edit sketch by voice');
+  await input('Sketch edit command','draw a car on the center');await tap('Review sketch edit');
+  assert.equal(packet().length,originalCount);assert.equal(packet(1).length,originalCount+10);
+  await tap('Apply reviewed sketch edit');assert.ok(packet().some(m=>m.id==='car1-body'));
+  await tap('Stop sketch replay');await tap('Edit sketch by voice');
+  await input('Sketch edit command','make it red');await tap('Review sketch edit');await tap('Apply reviewed sketch edit');
+  assert.equal(packet().find(m=>m.id==='car1-body').color,'#B42352');
+  const priorWheel=packet().find(m=>m.id==='car1-wheel-1').paths[0][0][0];
+  await input('Sketch edit command','move it left');await tap('Review sketch edit');await tap('Apply reviewed sketch edit');
+  assert.ok(packet().find(m=>m.id==='car1-wheel-1').paths[0][0][0]<priorWheel);
+
+  await input('Sketch edit command','add another wheel');await tap('Review sketch edit');await tap('Apply reviewed sketch edit');
+  assert.ok(packet().some(m=>m.id==='car1-wheel-3'));assert.equal(packet().length,originalCount+12);
+  await tap('Stop sketch replay');await tap('Undo sketch edit');assert.ok(!packet().some(m=>m.id==='car1-wheel-3'));
   assert.equal(fixtureSends.length,2,'no local voice command was uploaded');
   await Renderer.act(async()=>{ui.unmount();});
   console.log('PASS: sketch drawing, reviewed provider request/abort, animated generation, confirmed replacement, offline Hindi dictation, edit preview, stale target rejection, undo and focus cancellation (mocked Android + relay).');

@@ -2,9 +2,10 @@ import {useEffect,useRef,useState} from 'react';
 import {AppState,Platform,Pressable,StyleSheet,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {BuddyPortrait} from './BuddyPortrait';
+import {hydrateBuddyMusic} from './buddyPreferredMusic';
 import {useArrowTheme} from './arrowTheme';
 
-type Status={supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
+type Status={accessHint?:string;backgroundRestricted?:boolean;supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
 type Bridge={setBuddyVideoTopics?(enabled:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
@@ -13,18 +14,39 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
   const [info,setInfo]=useState<Status>(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [help,setHelp]=useState(false),[options,setOptions]=useState(false),[handsFree,setHandsFree]=useState(false);
   const [verify,setVerify]=useState(false),[nextTurn,setNextTurn]=useState(false);
-  const epoch=useRef(0),lock=useRef(false);
+  const epoch=useRef(0),lock=useRef(false),visible=useRef(false);
+  const schedule=useRef<((hot:boolean)=>void)|null>(null);
   async function refresh(){
-    if(!bridge?.buddyStatus||AppState.currentState!=='active')return;
+    if(!visible.current||!bridge?.buddyStatus||AppState.currentState!=='active')return;
     const ticket=++epoch.current;
-    try{const state=await bridge.buddyStatus();if(ticket===epoch.current)setInfo(state);}
-    catch{if(ticket===epoch.current)setError('Could not check Buddy. Try again.');}
+    const current=()=>ticket===epoch.current&&visible.current&&AppState.currentState==='active';
+    try{
+      const state=await bridge.buddyStatus();
+      if(current()){
+        setInfo(state);
+        // An explicit Start/Stop updates the schedule too. Do not enumerate
+        // Android speech providers every second while the mic/session is off.
+        schedule.current?.(state.running||state.state!=='off');
+      }
+    }catch{
+      if(current()){
+        setError('Could not check Buddy. Try again.');
+        schedule.current?.(false);
+      }
+    }
   }
   useEffect(()=>{
     if(!active)return;
+    visible.current=true;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    schedule.current=hot=>{
+      if(timer!==undefined)clearTimeout(timer);
+      timer=setTimeout(()=>void refresh(),hot?1800:9000);
+    };
+    // Poll serially only after the previous status request has completed. A
+    // slow Android provider enumeration must not starve the visible UI.
     void refresh();
-    const id=setInterval(()=>void refresh(),1800);
-    return ()=>{epoch.current++;clearInterval(id);};
+    return ()=>{visible.current=false;epoch.current++;schedule.current=null;clearTimeout(timer);};
   },[active]);
   useEffect(()=>{if(active&&optionsRequest)setOptions(true);},[active,optionsRequest]);
   const supported=info?.supported, running=info?.running;
@@ -50,10 +72,13 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       else {
         // Older builds start the microphone immediately; do not silently offer
         // their behavior as the new private tap-only mode.
+        // Storage hydration may be slow: it may populate a revocable preference, never
+        // start/restart a service after a later Stop. Submit the actual Start immediately.
+        void hydrateBuddyMusic(()=>visible.current&&AppState.currentState==='active');
         const result=bridge.startBuddySession
           ? await bridge.startBuddySession(!!info.canVerify&&verify,nextTurn,handsFree)
           : await bridge.startBuddy(!!info.canVerify&&verify,nextTurn);
-        if(result==='blocked')setError('Check microphone access and turn off Bluetooth-only mode in voice settings.');
+        if(result==='blocked')setError('Close Camera or other recorders. Allow microphone and notifications in Android Settings → Apps → Arrow, check Bluetooth-only mode, then reopen Arrow and tap Start.');
         else if(result==='setup'||result==='started'){setVerify(false);setNextTurn(false);setHandsFree(false);setOptions(false);}
         else setError('Buddy did not start. Check microphone access.');
       }
@@ -72,8 +97,16 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
     }catch{setError('Could not open Android speech setup.');}
     finally{lock.current=false;setBusy(false);}
   }
-  const title=info?.state==='command'?info.message||'Working…':info?.state==='ready'?'Ready to talk':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running&&info.handsFree?'Listening for Hey Arrow':running?'Buddy is on':other?'Wake word is on':supported?'Arrow Buddy':'How can I help?';
-  const caption=error||(info?.state==='error'?'Microphone unavailable. Check access and try again.':
+  const title=info?.state==='command'?info.message||'Working…':info?.state==='mic_idle'?'Microphone paused':info?.state==='ready'?'Ready to talk':info?.state==='interrupted'?'Mic paused':starting?'Starting…':running&&info.handsFree?'Listening for Hey Arrow':running?'Buddy is on':other?'Wake word is on':supported?'Arrow Buddy':'How can I help?';
+  // Display only static interruption classes, never general recognizer output on this screen.
+  const holdReason=info?.message?.startsWith('Headset changed')?'The headset changed.':
+    info?.message?.startsWith('Media playing')?'Media is playing.':
+    info?.message?.startsWith('Call audio')?'A call has the audio route.':
+    info?.message?.startsWith('Mic busy')?'Another recorder may have the microphone.':
+    info?.message==='Audio route unavailable'?'Android could not verify the audio route.':'';
+  const caption=info?.accessHint||error||(info?.state==='error'?'Reopen Arrow, close competing recorders and tap Start. Keep Arrow visible until Buddy appears.':
+    info?.state==='mic_idle'?((holdReason?holdReason+' ':'')+'Arrow is not listening. Tap Buddy for one turn. To turn automatic listening back on when ready, hold Buddy and tap Resume.'):
+    info?.state==='interrupted'?'Close Camera or other recorders. If the microphone stays paused, restart Buddy from Arrow.':
     info?.state==='ready'?'Tap the floating face to speak. The microphone is off while Buddy waits.':
     info?.state==='command'?'Tap the face to cancel. Stop ends the session.':
     running?(info.handsFree?'Say “Hey Arrow” or tap the face. Drag Buddy to move it.':info.message||'Tap the face to talk.'):
@@ -92,6 +125,8 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         {running||other?'Stop':!supported?'Open voice controls':info.speech?'Start':'Set up speech'}
       </Text>
     </Pressable>
+    {options&&supported&&!!info?.backgroundRestricted&&
+      <Text style={[s.hint,{color:c.muted}]}>Android restricts background activity. Check Arrow → App info → Battery usage if Buddy stops when switching apps.</Text>}
     {options&&running&&bridge?.setBuddyVideoTopics&&(info.screenReady||info.videoTopics)&&
       <Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.videoTopics}} disabled={busy}
         onPress={()=>void toggleFollowUp(true)} style={s.link}>
@@ -131,7 +166,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Keep talking · On':'Keep talking · Off'}</Text>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>{info.followUp?'Turn off':'Turn on for this session'}</Text>
     </Pressable>}
-    {options&&supported&&<Text style={[s.hint,{color:c.muted}]}>Tap the floating face to talk. Hold it for voice controls. Stop ends this session.</Text>}
+    {options&&supported&&<Text style={[s.hint,{color:c.muted}]}>Tap the floating face to talk. Hold it for Pause or Resume. Stop ends this session.</Text>}
     {!!supported&&<>
       <Pressable accessibilityRole="button" accessibilityState={{expanded:help}} style={s.link} onPress={()=>setHelp(!help)}>
         <Text style={{color:c.accent,fontWeight:'600'}}>Screen help</Text>

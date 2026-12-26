@@ -49,6 +49,14 @@ fun main() {
     clock.addAndGet(10_000)
     check(!waiting!!());reply!!("late");check(result(visible)==null)
 
+    val replaced=AtomicBoolean(true)
+    val oldGrant=work { gate.await(5_000,replaced::get){_,answer->reply=answer} }
+    dequeue().run();replaced.set(false);reply!!("valid only for earlier grant")
+    check(result(oldGrant)==null)
+    val wrongThread=work { gate.await(5_000,{true}){_,answer->reply=answer} }
+    dequeue().run()
+    Thread{reply!!("wrong callback owner")}.apply { start();join() }
+    check(result(wrongThread)==null)
     val removed = work { gate.await(20_000,{true}) { _,_->error("session ended") } }
     val stale = dequeue()
     gate.close(); check(result(removed)==null); stale.run()

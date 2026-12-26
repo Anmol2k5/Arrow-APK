@@ -16,6 +16,19 @@ internal object DeviceActionVerifier {
     private fun stopped(f: () -> Boolean) = try { f() } catch (_: Exception) { true }
     private fun cutoff(request: DeviceActionRequest) = request.timeoutMs.coerceIn(1L, MAX_TIMEOUT)
 
+    /** Recovery only for a uniquely identified, focused native search field. Never
+     * ask Android to dismiss an unowned keyboard, dialog, web view, or private editor. */
+    fun recoverableKeyboard(o:DeviceObservation):Boolean {
+        if (!o.keyboardVisible || !DeviceActionPolicy.allowedPackage(o.packageName) || o.protected || o.multiWindow ||
+            o.elements.any{it.sensitive || it.packageName!=o.packageName || it.windowId!=o.windowId ||
+                it.role in setOf("dialog","web_content","other_field")})return false
+        val field=o.elements.filter{it.editable}.singleOrNull() ?: return false
+        return field.role=="search_field" && field.focused && field.enabled && field.source=="accessibility" &&
+            field.visible && field.bounds.valid && o.bounds.valid &&
+            field.bounds.left>=o.bounds.left && field.bounds.top>=o.bounds.top &&
+            field.bounds.right<=o.bounds.right && field.bounds.bottom<=o.bounds.bottom && field.resourceId.isNotBlank() &&
+            AgentScreenPolicy.searchField(listOf(field.resourceId,field.label,field.hint))
+    }
     fun verify(request: DeviceActionRequest, before: DeviceObservation, after: DeviceObservation?, dispatched: Boolean,
                startedAtMs: Long, nowMs: Long, cancelled: () -> Boolean) =
         verify(request, before, after, dispatched, startedAtMs, nowMs, null, cancelled)
@@ -24,7 +37,18 @@ internal object DeviceActionVerifier {
      * compare its accessibility label or placeholder to the user's words, and never export its value. */
     fun verify(request: DeviceActionRequest, before: DeviceObservation, after: DeviceObservation?, dispatched: Boolean,
                startedAtMs: Long, nowMs: Long, matchesText: ((DeviceObservation, String, String) -> Boolean)?,
-               cancelled: () -> Boolean): DeviceActionResult {
+               cancelled: () -> Boolean): DeviceActionResult =
+        verify(request,before,after,dispatched,startedAtMs,nowMs,matchesText,null,cancelled)
+
+    fun verify(request: DeviceActionRequest, before: DeviceObservation, after: DeviceObservation?, dispatched: Boolean,
+               startedAtMs: Long, nowMs: Long, matchesText: ((DeviceObservation, String, String) -> Boolean)?,
+               matchesResults: ((DeviceObservation,String)->Boolean)?, cancelled: () -> Boolean): DeviceActionResult =
+        verifyObserved(request,before,after,dispatched,startedAtMs,nowMs,matchesText,matchesResults,null,cancelled)
+
+    private data class ScrollSignal(val first:Int,val last:Int,val seenAtMs:Long)
+    private fun verifyObserved(request: DeviceActionRequest, before: DeviceObservation, after: DeviceObservation?, dispatched: Boolean,
+               startedAtMs: Long, nowMs: Long, matchesText: ((DeviceObservation, String, String) -> Boolean)?,
+               matchesResults: ((DeviceObservation,String)->Boolean)?, signal:ScrollSignal?, cancelled: () -> Boolean): DeviceActionResult {
         val read = request.type in readOnly
         val executed = dispatched && !read
         val elapsed = if (startedAtMs >= 0 && nowMs >= startedAtMs) nowMs - startedAtMs else 0L
@@ -66,6 +90,20 @@ internal object DeviceActionVerifier {
         fun named(list: List<DeviceElement>, value: String) = list.filter { matches(it,value) }
         val oldTarget = request.targetElementId?.let { id -> old.singleOrNull { it.id == id } }
         val isTargetAction = request.type in textActions || request.type in scrollActions || request.type in clickActions || request.type == DeviceActionType.SUBMIT_SEARCH
+        // A different window, display size or rotation may contain the same public label.
+        // A newly visible "Results" in that replacement context is not proof of the old tap.
+        // OPEN_APP and read-only waits retain their separate explicitly scoped semantics.
+        // The same Android window can grow upward from the IME-resized bottom edge
+        // when Enter is accepted. Keep package/window/display/rotation and other
+        // frame edges fixed; no proof from a different display or arbitrary resize.
+        val imeGrowth=sameWindow && before.keyboardVisible &&
+            !after.keyboardVisible && before.rotation==after.rotation && before.widthPx>0 && before.heightPx>0 &&
+            before.widthPx==after.widthPx && before.heightPx==after.heightPx &&
+            before.bounds.left==after.bounds.left && before.bounds.top==after.bounds.top &&
+            before.bounds.right==after.bounds.right && after.bounds.bottom in before.bounds.bottom..before.heightPx
+        val submitFrame=request.type==DeviceActionType.SUBMIT_SEARCH && imeGrowth
+        if (isTargetAction && (!sameWindow || (!sameFrame && !submitFrame)))
+            return unproved("Original target window or display geometry changed; review the current screen")
         if (isTargetAction && oldTarget == null) return result(DeviceStatus.TARGET_NOT_FOUND,"No unique safe target in source observation")
         val aligned = oldTarget?.let { original -> if (!sameWindow || !sameFrame) emptyList() else fresh.filter { sameControl(original,it) } }
             ?: emptyList()
@@ -83,8 +121,41 @@ internal object DeviceActionVerifier {
                 DeviceStatus.NO_CHANGE else if (executed) DeviceStatus.EXECUTED_UNVERIFIED else DeviceStatus.NO_CHANGE
             return result(status, reason, *e.toTypedArray(), alternatives=choices)
         }
+        if(request.type==DeviceActionType.SUBMIT_SEARCH){
+            val previous=request.arguments["previous"] ?: return unproved("No exact owned search query")
+            val source=oldTarget ?: return unproved("No reviewed search control")
+            val target=fresh.filter{it.editable}.singleOrNull()
+            if(!DeviceOwnedSearch.validArguments(request) || !DeviceOwnedSearch.canSubmit(before,source) ||
+                !before.keyboardVisible || after.keyboardVisible || !sameWindow || (!sameFrame && !submitFrame) ||
+                !screenChanged || target==null || !target.enabled || !sameControl(source,target) ||
+                !uniqueAnchor(source,old,fresh) || matchesResults==null)
+                return unproved("The resulting search screen was not independently verified")
+            val match=try { matchesResults(after,previous) } catch(_:Exception){false}
+            if(!match)return unproved("No visible result list matching the approved query was observed")
+            if(stopped(cancelled))return result(DeviceStatus.CANCELLED,"Session stopped; prior input is not undone")
+            return result(DeviceStatus.VERIFIED,"Visible result list matched the approved search. No result was opened.",
+                "keyboard_hidden","approved_query_and_visible_indexed_result")
+        }
         val wait = request.type == DeviceActionType.WAIT_ELEMENT || request.type == DeviceActionType.WAIT_SCREEN
         var goalChange = false
+        expected.revealedNavigationGoal?.let { destination ->
+            // Local reviewed Menu/Browse → public tab/search transition only. The UI language
+            // may differ from the spoken goal. Do not treat arbitrary strings, lookalike text,
+            // a second window, a passive label, or the unchanged presence of a goal as proof.
+            if(request.type!=DeviceActionType.TAP || !sameWindow || !sameFrame ||
+                destination !in DevicePublicNavigation.words || request.arguments.isNotEmpty() ||
+                expected!=DeviceExpected(revealedNavigationGoal=destination) || oldTarget==null ||
+                !oldTarget.clickable || !oldTarget.enabled || oldTarget.editable || oldTarget.scrollable ||
+                oldTarget.checked!=null || "TAP" !in oldTarget.actions ||
+                DevicePublicNavigation.meaning(oldTarget.label) !in DevicePublicNavigation.intermediate ||
+                old.count{DevicePublicNavigation.meaning(it.label)==DevicePublicNavigation.meaning(oldTarget.label)}!=1)
+                return fail("Unsupported public navigation postcondition")
+            val matches=fresh.filter { DevicePublicNavigation.goal(it.label)==destination }
+            if(old.any { DevicePublicNavigation.goal(it.label)==destination } ||
+                matches.singleOrNull()?.let{DevicePublicNavigation.eligible(it,destination)}!=true)
+                return fail("No unique newly revealed navigation control")
+            e += "unique_public_navigation_control_appeared"; goalChange=true
+        }
         expected.elementLabel?.let { s ->
             if (named(fresh,s).size != 1) return fail("Expected visible element is absent or ambiguous")
             e += "expected_element_visible"; if (named(old,s).isEmpty()) { goalChange = true; e += "expected_element_appeared" }
@@ -96,6 +167,16 @@ internal object DeviceActionVerifier {
         expected.selectedElement?.let { s ->
             val node = named(fresh,s).singleOrNull()
             if (node == null || !(node.selected || node.checked == true)) return fail("Expected selected state not observed")
+            if(oldTarget?.publicTabMember==true){
+                // TabWidget siblings can legitimately share the same resource ID.
+                // Their independently projected unique public captions identify the
+                // chosen member; a loose button with that caption never substitutes.
+                if(!node.publicTabMember || !node.selected || node.checked!=null ||
+                    named(old,s).singleOrNull()?.id!=oldTarget.id ||
+                    oldTarget.label!=node.label || oldTarget.description!=node.description ||
+                    !sameControl(oldTarget,node) || oldTarget.bounds!=node.bounds)
+                    return fail("Reviewed native tab no longer has its observed role")
+            }
             e += "expected_element_selected"
             if (named(old,s).singleOrNull()?.let { !it.selected && it.checked != true && sameControl(it,node) } == true) { goalChange = true; e += "selection_changed" }
         }
@@ -128,9 +209,32 @@ internal object DeviceActionVerifier {
                 if (!match) return fail("Input value not confirmed by fresh local read")
                 "approved_field_value_matches"
             }
-            request.type in scrollActions -> if (target != null && target.scrollable && oldTarget!!.scrollable && uniqueAnchor(oldTarget,old,fresh) &&
-                scrollMoved(request.type,oldTarget,target,old,fresh)) "scoped_content_moved_in_requested_direction" else return fail("No directional movement of anchored content")
-            request.type == DeviceActionType.DISMISS_KEYBOARD -> if (sameWindow && before.keyboardVisible && !after.keyboardVisible) "keyboard_hidden" else return fail("Keyboard dismissal not observed")
+            request.type in scrollActions -> {
+                if(target==null || !target.scrollable || oldTarget?.scrollable!=true || !uniqueAnchor(oldTarget,old,fresh))
+                    return fail("No unique scrolling container")
+                if(!scrollMoved(request.type,oldTarget,target,old,fresh)){
+                    if(signal==null || signal.seenAtMs !in startedAtMs..after.createdAtMs ||
+                        !indexedViewportMoved(request.type,oldTarget,target,old,fresh,signal))
+                        return fail("No directional movement of anchored content")
+                    // This proves a viewport transition, not the title, identity,
+                    // chronology or arrival of any particular list item.
+                    e+="scoped_android_scroll_event";e+="visible_native_collection_range_shifted"
+                }
+                "scoped_content_moved_in_requested_direction"
+            }
+            request.type == DeviceActionType.DISMISS_KEYBOARD -> {
+                if (!sameWindow || before.rotation!=after.rotation || !before.keyboardVisible || after.keyboardVisible)
+                    return fail("Keyboard dismissal not observed")
+                if(request.expected?.keyboardVisible==false){
+                    // A Back dispatch may instead navigate the app. The recovery receipt
+                    // needs the same unique native Search control after IME disappearance.
+                    val origin=old.singleOrNull{it.editable}
+                    if((!sameFrame && !imeGrowth) || !recoverableKeyboard(before) || origin==null ||
+                        fresh.singleOrNull{it.editable}?.let { it.enabled && it.bounds==origin.bounds && sameControl(origin,it) }!=true)
+                        return fail("Keyboard hidden but the original search screen was not verified")
+                }
+                "keyboard_hidden"
+            }
             request.type in mediaActions -> {
                 val source = oldTarget ?: return unproved("No unique media target in source observation")
                 val play = request.type == DeviceActionType.PLAY_MEDIA
@@ -153,7 +257,7 @@ internal object DeviceActionVerifier {
                     (oldTarget.checked != null && target.checked != null && oldTarget.checked != target.checked))
                 if (toggle) "target_state_changed" else if (goalChange) "requested_ui_postcondition_observed" else return fail("Dispatch or generic screen change is not effect-specific proof")
             }
-            request.type in setOf(DeviceActionType.BACK,DeviceActionType.SUBMIT_SEARCH) && goalChange -> "requested_ui_postcondition_observed"
+            request.type == DeviceActionType.BACK && goalChange -> "requested_ui_postcondition_observed"
             else -> return unproved("No independent outcome witness for this operation")
         }
         if (stopped(cancelled)) return result(DeviceStatus.CANCELLED,"Session stopped; prior input is not undone")
@@ -184,31 +288,211 @@ internal object DeviceActionVerifier {
         }
         return out
     }
+    private data class Anchor(val role:String,val klass:String,val id:String,val label:String,val description:String)
+    private data class Witness(val node:DeviceElement,val row:DeviceElement)
+    private fun witnesses(root:DeviceElement,nodes:List<DeviceElement>):Map<Anchor,List<Witness>> {
+            val by=nodes.associateBy{it.id}
+            return nodes.asSequence().filter { !it.editable && !it.scrollable &&
+                (it.label.isNotBlank() || it.description.isNotBlank()) }.mapNotNull { n ->
+                var row=n
+                val visited=mutableSetOf(row.id)
+                while(row.parentId!=root.id) {
+                    val up=by[row.parentId] ?: return@mapNotNull null
+                    if(!visited.add(up.id) || up.editable || up.scrollable || up.role=="list" ||
+                        row.id !in up.childIds || !up.bounds.overlaps(row.bounds))return@mapNotNull null
+                    row=up
+                }
+                Anchor(n.role,n.className,n.resourceId,n.label,n.description) to Witness(n,row)
+            }.groupBy({it.first},{it.second})
+        }
+    /** Whether the same movement verifier has two independently identifiable visible rows to track.
+     * A public label can live below a recycled clickable wrapper; never equate duplicate labels
+     * or count two labels in the same row as two witnesses. No coordinates are dispatched. */
+    fun canTrackVerticalRows(o:DeviceObservation,root:DeviceElement):Boolean {
+        val rows=witnesses(root,descendants(root,safe(o))).values.mapNotNull{it.singleOrNull()}.filter{w->
+            w.node.visible && w.node.enabled && w.row.visible && w.row.enabled &&
+            w.node.bounds.valid && w.row.bounds.valid && w.node.bounds.overlaps(w.row.bounds) &&
+            w.row.bounds.left>=root.bounds.left && w.row.bounds.right<=root.bounds.right &&
+            w.row.bounds.top>=root.bounds.top && w.row.bounds.bottom<=root.bounds.bottom
+        }.map{it.row}.distinctBy{it.id}
+        return rows.any{a->rows.any{b->a.id!=b.id && a.bounds.bottom<=b.bounds.top}} ||
+            (o.elements.count{it.scrollable}==1 && indexedRows(root,safe(o))!=null)
+    }
+    /** Anonymous list rows need no text-derived identifiers. For the *ordinal*
+     * fallback, require explicit native vertical collection metadata, a bounded
+     * sequence of complete direct item frames, a unique ordinal per row and
+     * monotonically ordered, non-overlapping frame geometry. A collection index
+     * by itself never identifies a person, a result or an actionable control. */
+    private fun indexedRows(list:DeviceElement,nodes:List<DeviceElement>):Map<Int,DeviceElement>?{
+        if(!list.verticalCollection || !list.scrollable || list.editable || !list.visible || !list.enabled ||
+            list.childIds.size !in 3..64 || list.childIds.distinct().size!=list.childIds.size)return null
+        val by=nodes.associateBy{it.id}
+        val rows=mutableListOf<Pair<Int,DeviceElement>>()
+        for(id in list.childIds){
+            val row=by[id] ?: return null
+            val b=row.bounds;val v=list.bounds
+            if(row.parentId!=list.id || row.scrollable || row.editable || row.sensitive || !row.enabled ||
+                b.left<v.left || b.right>v.right || !b.valid)return null
+            // Partial edge rows are not witnesses. Ignore only a frame actually
+            // straddling the top/bottom of this viewport, never an unknown middle row.
+            if(b.top<v.top || b.bottom>v.bottom)continue
+            val ordinal=row.singleColumnRow?.takeIf{it in 0..9999} ?: return null
+            rows+=ordinal to row
+        }
+        if(rows.size<3)return null
+        rows.sortBy {it.second.bounds.top}
+        if(rows.zipWithNext().any{(a,b)->b.first!=a.first+1 ||
+                a.second.bounds.bottom>b.second.bounds.top})return null
+        return rows.toMap()
+    }
+    private fun indexedViewportMoved(type:DeviceActionType,a:DeviceElement,b:DeviceElement,
+                                     old:List<DeviceElement>,fresh:List<DeviceElement>,signal:ScrollSignal):Boolean{
+        val direction=when(type){DeviceActionType.SCROLL_FORWARD->1;DeviceActionType.SCROLL_BACKWARD->-1;else->return false}
+        if(a.bounds!=b.bounds || a.role!=b.role || a.resourceId.isBlank() || a.resourceId!=b.resourceId ||
+            a.className.isBlank() || a.className!=b.className)return false
+        val from=indexedRows(a,old) ?: return false
+        val to=indexedRows(b,fresh) ?: return false
+        // Both ends of the complete visible range must independently progress
+        // in the requested direction; resizing/reordering or adapter replacement
+        // alone is not enough. Then corroborate two shared frames translating.
+        if((to.keys.first()-from.keys.first())*direction<=0 ||
+            (to.keys.last()-from.keys.last())*direction<=0)return false
+        // An adapter refresh alone cannot prove scrolling. A range-bearing
+        // Android scroll event for the sole reviewed collection must cover the
+        // same ordered rows; allow only a partially visible row at each edge.
+        if(old.count{it.scrollable}!=1 || fresh.count{it.scrollable}!=1 ||
+            to.keys.first()-signal.first !in 0..1 || signal.last-to.keys.last() !in 0..1)return false
+        val overlap=from.keys.intersect(to.keys)
+        if(overlap.size<2)return false
+        val displacements=overlap.map {index->
+            val x=from.getValue(index);val y=to.getValue(index)
+            if(x.role!=y.role || x.className.isBlank() || x.className!=y.className ||
+                x.resourceId!=y.resourceId || x.label!=y.label || x.description!=y.description ||
+                x.clickable!=y.clickable || x.checked!=y.checked || x.selected!=y.selected ||
+                x.bounds.left!=y.bounds.left || x.bounds.right!=y.bounds.right)return false
+            val dy=x.bounds.top.toLong()-y.bounds.top
+            if(dy*direction<3 || x.bounds.bottom.toLong()-y.bounds.bottom!=dy)return false
+            dy
+        }
+        return displacements.max()-displacements.min()<=2L
+    }
     private fun scrollMoved(t: DeviceActionType, a: DeviceElement, b: DeviceElement, old: List<DeviceElement>, fresh: List<DeviceElement>): Boolean {
         if (a.bounds != b.bounds) return false
         val left = descendants(a,old); val right = descendants(b,fresh)
         // Two independent, uniquely distinguishable rows must move together. A refreshed adapter
         // binding the same resource name to a different row does not count as the same content.
-        val moves = left.filter { it.parentId==a.id && !it.editable && !it.scrollable && (it.label.isNotBlank() || it.description.isNotBlank()) }.mapNotNull { x ->
-            fun anchor(y: DeviceElement) = sameControl(x,y) && x.label == y.label && x.description == y.description
-            if (left.count(::anchor) != 1) return@mapNotNull null
-            val y = right.singleOrNull(::anchor)?.takeIf { it.parentId == b.id } ?: return@mapNotNull null
-            val dx = y.bounds.left.toLong()-x.bounds.left; val dy = y.bounds.top.toLong()-x.bounds.top
-            val axis = when(t) {
+        // Real RecyclerView/Compose rows often have an unlabelled clickable wrapper
+        // around the labelled title. Row IDs are recycled. Bind via independently
+        // unique semantic labels and require the row and its witness to translate
+        // together, not just an animated child inside a stationary list item.
+        val oldRows=witnesses(a,left); val newRows=witnesses(b,right)
+        fun travel(x:DeviceBounds,y:DeviceBounds):Pair<Long,Long>? {
+            val dx=y.left.toLong()-x.left;val dy=y.top.toLong()-x.top
+            if(y.right.toLong()-x.right!=dx || y.bottom.toLong()-x.bottom!=dy)return null
+            return dx to dy
+        }
+        data class Move(val from:String,val to:String,val axis:Long)
+        val moves=oldRows.mapNotNull { (anchor,group)->
+            val x=group.singleOrNull() ?: return@mapNotNull null
+            val y=newRows[anchor]?.singleOrNull() ?: return@mapNotNull null
+            if(x.row.role!=y.row.role || x.row.className!=y.row.className || x.row.resourceId!=y.row.resourceId ||
+                x.row.label!=y.row.label || x.row.description!=y.row.description)return@mapNotNull null
+            val delta=travel(x.node.bounds,y.node.bounds) ?: return@mapNotNull null
+            if(travel(x.row.bounds,y.row.bounds)!=delta)return@mapNotNull null
+            val (dx,dy)=delta
+            val axis=when(t){
                 DeviceActionType.SCROLL_FORWARD -> -dy; DeviceActionType.SCROLL_BACKWARD -> dy
                 DeviceActionType.SCROLL_LEFT -> dx; DeviceActionType.SCROLL_RIGHT -> -dx; else -> 0L
-            }; val off = if (t in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD)) dx else dy
-            if (axis < 3 || kotlin.math.abs(off) > 2 || x.bounds.right.toLong()-x.bounds.left != y.bounds.right.toLong()-y.bounds.left ||
-                x.bounds.bottom.toLong()-x.bounds.top != y.bounds.bottom.toLong()-y.bounds.top) null else axis
+            };val off=if(t in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD))dx else dy
+            if(axis<3 || kotlin.math.abs(off)>2)null else Move(x.row.id,y.row.id,axis)
         }
-        return moves.any { aMove -> moves.count { kotlin.math.abs(it-aMove) <= 2 } >= 2 }
+        return moves.any { x->moves.any { y->x.from!=y.from && x.to!=y.to && kotlin.math.abs(x.axis-y.axis)<=2 } }
+    }
+
+    /** One matching content-change hint can advance the *first* independent sample.
+     * Metadata only: the event is never proof and never carries a proposal. Android
+     * eventTime and Handler scheduling are uptime-based (not elapsedRealtime).
+     * The original 400 ms fallback persists on silence, stale events or other apps.
+     * Further samples keep their normal separation/verification budget. */
+    class FirstSampleHint(private val pkg:String,private val window:Int,private val startUptime:Long) {
+        private var open=true
+        fun stop(){open=false}
+        fun earlierDelay(source:String?,sourceWindow:Int,eventUptime:Long,currentUptime:Long):Long? {
+            if(!open || window<0 || source!=pkg || sourceWindow!=window || startUptime<0 ||
+                eventUptime !in startUptime..currentUptime || currentUptime-startUptime !in 0L..320L ||
+                currentUptime-eventUptime>160)return null
+            open=false
+            return maxOf(48L,96L-(currentUptime-startUptime))
+        }
+    }
+
+    /** Latch any observed departure from the exact reviewed window. A window can
+     * disappear and come back with an identical frame between proof samples; the
+     * later matching frame must not revive that review. Retains no view or title. */
+    class ReviewWindow(private val pkg:String,private val id:Int,private val openedUptime:Long){
+        private var live=id>=0 && openedUptime>=0
+        fun foreground(current:Int?):Boolean{
+            if(current!=id)live=false
+            return live
+        }
+        fun stateEvent(source:String?,changedWindow:Int,eventUptime:Long,uptime:Long):Boolean{
+            // Scoped application activity/popup changes only. Android's IME and
+            // Arrow's own nonfocusable overlay are not evidence of an app-window move.
+            if(source==pkg && changedWindow>=0 && changedWindow!=id && eventUptime in openedUptime..uptime)live=false
+            return live
+        }
+        companion object {
+            fun forAction(r:DeviceActionRequest,before:DeviceObservation,uptime:Long):ReviewWindow?{
+                if(r.targetElementId==null && r.type!=DeviceActionType.DISMISS_KEYBOARD)return null
+                return ReviewWindow(before.packageName,before.windowId,uptime)
+            }
+        }
+    }
+
+    fun scrollSignalTarget(request:DeviceActionRequest,before:DeviceObservation):DeviceElement?=
+        before.elements.filter{it.scrollable}.singleOrNull()?.takeIf{target->
+            target.id==request.targetElementId && target.verticalCollection && target.className.isNotBlank() &&
+                request.type in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD) &&
+                indexedRows(target,safe(before))!=null
+        }
+
+    /** Package filtering is owned by the service. Track ambiguous Android setter failures
+     * as dirty and try removal again on release. Never retain an event or an input operation. */
+    class ScrollEventScope(private val configure:(Boolean)->Boolean){
+        private var dirty=false
+        fun begin(eligible:Boolean):Boolean{
+            if(!eligible || dirty)return false
+            dirty=true
+            val ok=runCatching{configure(true)}.getOrDefault(false)
+            if(!ok)close()
+            return ok
+        }
+        fun close(){
+            if(dirty && runCatching{configure(false)}.getOrDefault(false))dirty=false
+        }
     }
 
     /** Call from an existing event/handler schedule. No sleeping, action callback or retry of input.
      * At most 8 samples; two independently sampled matching semantic states for a stable receipt. */
     class Poll(private val request: DeviceActionRequest, private val before: DeviceObservation, private val dispatched: Boolean,
                private val startedAtMs: Long, private val cancelled: () -> Boolean,
+               private val matchesResults: ((DeviceObservation,String)->Boolean)? = null,
                private val matchesText: ((DeviceObservation,String,String)->Boolean)? = null) {
+        private var scrollSignal:ScrollSignal?=null
+        private val scrollSource=scrollSignalTarget(request,before)
+        /** Only the active post-dispatch poll can retain this metadata. No event
+         * node, text, titles, selected values or raw screen content are read. */
+        fun acceptsScrollSignals()=scrollSource!=null && dispatched && closed==null && !stopped(cancelled)
+        fun scrollEvent(pkg:String?,window:Int,klass:String?,first:Int,last:Int,count:Int,deltaY:Int,
+                        eventUptime:Long,startUptime:Long,uptime:Long,nowMs:Long){
+            val target=scrollSource ?: return
+            if(!acceptsScrollSignals() || pkg!=before.packageName || window!=before.windowId ||
+                klass!=target.className || startUptime<0 || eventUptime !in startUptime..uptime ||
+                uptime-eventUptime>400 || nowMs-startedAtMs !in 0L until cutoff(request))return
+            val forward=request.type==DeviceActionType.SCROLL_FORWARD
+            scrollSignal=if(first in 0..9999 && last in first..9999 && count>last &&
+                ((forward && deltaY>0) || (!forward && deltaY<0)))ScrollSignal(first,last,nowMs) else null
+        }
         private var samples = 0
         private var lastTime = startedAtMs
         private var lastObserved = startedAtMs
@@ -217,10 +501,18 @@ internal object DeviceActionVerifier {
         private var candidate: Stable? = null
         private var priorFacts: List<String> = emptyList()
         private var closed: DeviceActionResult? = null
-        private fun close(r:DeviceActionResult):DeviceActionResult { candidate=null;priorFacts=emptyList();closed=r;return r }
+        private fun close(r:DeviceActionResult):DeviceActionResult { candidate=null;priorFacts=emptyList();scrollSignal=null;closed=r;return r }
         fun sample(after: DeviceObservation?, nowMs: Long): DeviceActionResult? {
-            closed?.let { return it }
-            val r = verify(request,before,after,dispatched,startedAtMs,nowMs,matchesText,cancelled)
+            closed?.let { terminal->
+                // A historical verified receipt may remain in the task's completed
+                // history. Never give it back as a *current* executable result to
+                // a queued callback after cancellation, even if scope is restored.
+                if(terminal.status!=DeviceStatus.CANCELLED && stopped(cancelled))return close(terminal.copy(
+                    status=DeviceStatus.CANCELLED,verified=false,evidence=emptyList(),alternatives=emptyList(),
+                    reason="Session stopped; earlier input is not undone"))
+                return terminal
+            }
+            val r = verifyObserved(request,before,after,dispatched,startedAtMs,nowMs,matchesText,matchesResults,scrollSignal,cancelled)
             if (r.status !in setOf(DeviceStatus.VERIFIED,DeviceStatus.NO_CHANGE,DeviceStatus.EXECUTED_UNVERIFIED)) return close(r)
             if (nowMs < lastTime || (after != null && (after.createdAtMs <= lastObserved || after.id == lastId)))
                 return close(r.copy(status=DeviceStatus.STALE_OBSERVATION,verified=false,evidence=emptyList(),reason="Out-of-order or repeated observation"))

@@ -32,7 +32,22 @@ public final class IslandSessionTest {
         task.lease=register(Source.TASK,Phase.PLANNING,task,false);
         check(!setPaused(old,true) && snapshot().phase==Phase.PLANNING && snapshot().active==2);
         check(!setPaused(snapshot(),true));
-        task.lease.close();check(snapshot().phase==Phase.WAKE_ENABLED);
+        ReviewCounts empty=new ReviewCounts(), proposed=empty.proposed(), allowed=proposed.approved();
+        task.lease.reviews(proposed);
+        check(snapshot().reviews.proposed==1 && snapshot().reviews.approved==0 &&
+            snapshot().reviews.dispatched==0 && snapshot().reviews.verified==0);
+        task.lease.reviews(allowed);check(snapshot().reviews.dispatched==0);
+        ReviewCounts sent=allowed.dispatched();
+        task.lease.reviews(sent);check(snapshot().reviews.verified==0 && snapshot().reviews.dispatched==1);
+        task.lease.reviews(sent.verified());check(snapshot().reviews.summary().equals("1 proposed · 1 approved · 1 dispatched · 1 verified"));
+        for(Runnable invalid:List.<Runnable>of(()->empty.verified(),()->proposed.dispatched(),()->empty.approved(),
+                ()->empty.proposed().proposed().proposed().proposed())){
+            try {invalid.run(); throw new AssertionError("Counter accepted an impossible state");}
+            catch(IllegalArgumentException expected){}
+        }
+        wake.lease.reviews(proposed);  // wrong source cannot publish phone action progress
+        task.lease.close();check(snapshot().phase==Phase.WAKE_ENABLED && snapshot().reviews==null);
+        task.lease.reviews(sent);check(snapshot().reviews==null);
         task.lease.update(Phase.EXECUTING);check(snapshot().phase==Phase.WAKE_ENABLED);
         task.lease=register(Source.TASK,Phase.EXECUTING,task,false);
         stopAll();stopAll();check(snapshot().active==0);

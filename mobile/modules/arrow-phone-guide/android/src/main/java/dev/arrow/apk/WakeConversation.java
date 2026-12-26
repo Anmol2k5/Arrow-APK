@@ -41,8 +41,7 @@ final class WakeConversation {
     void clear() {
         started = -1;
         turns = 0;
-        last = null;
-        earlier = "";
+        forgetDestination();
     }
 
     boolean active(long now) {
@@ -50,6 +49,13 @@ final class WakeConversation {
     }
 
     boolean following() { return turns != 0; }
+
+    // An installed app outside the built-in routes has no implicit search destination.
+    // Keep the turn budget and original deadline, but never reuse the previous app's query.
+    void forgetDestination() {
+        last = null;
+        earlier = "";
+    }
 
     boolean advance(WakeCommand sent, long now) {
         if (!active(now) || (sent != null && sent.target == WakeCommand.Target.CAMERA)
@@ -72,7 +78,16 @@ final class WakeConversation {
     }
 
     static boolean stop(String raw) {
-        return normalize(raw).matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+        // Strip one optional assistant address only at the start of the emergency grammar.
+        // This must not reinterpret song titles, search text or a playback/mic pause.
+        String words=normalize(raw).replaceFirst("^(?:(?:hey|हे) )?(?:arrow|ऐरो|एरो)[, ]+","");
+        return words.matches("(?:please )?(?:stop|stop listening|stop arrow|arrow stop|एरो स्टॉप|एरो रुको|end conversation|stop buddy|stop this task|cancel this task|stop this workflow|(?:ye|yeh|is) (?:kaam|task) (?:rok do|band karo)|(?:ये|यह|इस) (?:काम|टास्क) (?:रोक दो|बंद करो)|cancel|cancel task|cancel karo|कैंसल करो|कैंसल|रद्द करो|रद्द|stop karo|रोक दो|ruk ja|ruk jao|ruk jaa|रुक जा|रुक जाओ|bas karo|band karo|बस करो|बंद करो|स्टॉप|रुको)");
+    }
+
+    // A final whole-utterance microphone pause is deliberately not a global Stop
+    // or playback pause. No spoken command can rearm automatic listening.
+    static boolean pauseInput(String raw) {
+        return normalize(raw).matches("(?:please )?(?:pause listening|pause the microphone|pause microphone|pause the mic|pause mic|mic pause karo|mic ko pause karo|sunna pause karo|माइक पॉज़ करो|माइक पॉज करो|माइक को पॉज़ करो|सुनना रोक दो)");
     }
 
     String answer(String raw) {
@@ -86,6 +101,16 @@ final class WakeConversation {
         return null;
     }
 
+    // A dispatched command is history of a request, not proof of app or media state.
+    // Never echo its words over a different window/package or a private session.
+    static final String REDACTED_DISPATCH="A recent command was requested. Its words are not available here.";
+    String dispatchOwner(long now){return active(now)&&last!=null?last.target.pkg:null;}
+    String answerForBuddy(String raw,boolean userWordsAllowed){
+        String answer=answer(raw);
+        return !userWordsAllowed && answer!=null && answer.startsWith("You asked for ")
+            ? REDACTED_DISPATCH : answer;
+    }
+
     private static final Pattern FILTER = Pattern.compile(
         "(?:(?:ab|now|अब|aur|और) )?(?:in )?(hindi|english|हिंदी|हिन्दी|इंग्लिश|today|yesterday|aaj|kal|आज|कल)"+
         "(?: (?:wale|wala|ones|वाले|वाला|mein|me|में|ke|के))?(?: (?:dikhao|दिखाओ))?");
@@ -94,7 +119,7 @@ final class WakeConversation {
 
     WakeCommand resolve(String raw, boolean topic) {
         String text = normalize(raw);
-        if (text.isEmpty() || stop(raw) || WakeCommand.cancelled(text)) return null;
+        if (text.isEmpty() || stop(raw) || pauseInput(raw) || WakeCommand.cancelled(text)) return null;
         if (topic) return WakeCommand.resolve(raw,null,true);
         Matcher filter = FILTER.matcher(text);
         boolean repeat = text.matches("repeat search|same search|phir se|फिर से");

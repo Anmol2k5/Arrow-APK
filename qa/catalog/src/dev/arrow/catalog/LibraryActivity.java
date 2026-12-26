@@ -11,9 +11,70 @@ import android.widget.*;
 public final class LibraryActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (getIntent().getBooleanExtra("detail_fixture", false)) {
+            publicList(getIntent().getBooleanExtra("duplicate_results", false));return;
+        }
+        if (getIntent().getBooleanExtra("vision_fixture", false)) { visionFixture(); return; }
         if (getIntent().getBooleanExtra("brain_fixture", false) &&
                 (state == null || !state.getBoolean("catalog_open"))) brainMenu(false);
         else openLobby(false);
+    }
+    // Disposable QA surface. All text and role metadata are synthetic. Nothing
+    // records, shares or sends input to a third-party application.
+    private void visionFixture() {
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        ProgressBar loading=new ProgressBar(this);
+        loading.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        loading.setStateDescription("Loading results");
+        root.addView(loading,96,96);
+        TextView tab=new TextView(this) {
+            @Override public CharSequence getAccessibilityClassName(){return "android.app.ActionBar$Tab";}
+        };
+        tab.setText("Videos");tab.setSelected(true);tab.setTextSize(22);
+        tab.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        root.addView(tab,-1,-2);
+        ScrollView pane=new ScrollView(this);
+        LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
+        for(int i=1;i<=22;i++){TextView row=new TextView(this);row.setText("Fixture item");rows.addView(row,-1,180);}
+        pane.addView(rows);root.addView(pane,new LinearLayout.LayoutParams(-1,0,1f));
+        setContentView(root);
+    }
+    // Virtual accessibility metadata as exposed by a custom-rendered product UI. All
+    // Views, dispatches and transitions are real. This package is NOT Spotify or Maps.
+    private void semantic(android.view.View v,String id,boolean isList,int row) {
+        v.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        v.setAccessibilityDelegate(new android.view.View.AccessibilityDelegate(){
+            @Override public void onInitializeAccessibilityNodeInfo(android.view.View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host,info);
+                info.setViewIdResourceName(getPackageName()+":id/"+id);
+                if(isList)info.setCollectionInfo(android.view.accessibility.AccessibilityNodeInfo.CollectionInfo.obtain(2,1,false));
+                if(row>=0)info.setCollectionItemInfo(android.view.accessibility.AccessibilityNodeInfo.CollectionItemInfo.obtain(row,1,0,1,false));
+            }
+        });
+    }
+    private void publicList(boolean duplicate) {
+        getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        root.setFocusableInTouchMode(true);
+        EditText query=new EditText(this);query.setSingleLine();query.setHint("Search");query.setText("Example Venue");
+        semantic(query,"search_query",false,-1);root.addView(query,-1,-2);
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
+        list.setContentDescription("Search results");semantic(list,"results",true,-1);
+        root.addView(list,-1,-2);
+        for(int i=0;i<2;i++){
+            final String name=(i==0 || duplicate)?"Example Venue":"Other Venue";
+            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);
+            semantic(row,"place_result",false,i);list.addView(row,-1,-2);
+            Button open=button(name,()->publicDetail(name));semantic(open,"result_title",false,-1);row.addView(open,-1,-2);
+            TextView kind=new TextView(this);kind.setText("Place");semantic(kind,"result_kind",false,-1);row.addView(kind,-1,-2);
+        }
+        setContentView(root);root.requestFocus();
+    }
+    private void publicDetail(String name) {
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
+        TextView title=new TextView(this);title.setText(name);semantic(title,"place_title",false,-1);root.addView(title,-1,-2);
+        TextView detail=new TextView(this);detail.setText("Public exhibit overview");semantic(detail,"place_overview",false,-1);root.addView(detail,-1,-2);
+        setContentView(root);
     }
     private Button button(String text, Runnable onClick) {
         Button b = new Button(this);

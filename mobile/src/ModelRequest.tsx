@@ -63,7 +63,7 @@ export function ModelRequest({session,initial,active,close,accept,source}:{
   }
   useEffect(()=>()=>{if(flight.current)void plan?.stop().catch(()=>{});flight.current=null;},[]);
   const fg=useSketchForeground(active,revoke);
-  useIslandActivity(busy==='Building…'||busy==='Checking…'?'drawing':null,cancel);
+  useIslandActivity(busy==='Building…'||busy==='Checking…'?'drawing':null,cancel,undefined,undefined,active);
   async function start(request?:Request){
     if(!plan||!fg.owns()||flight.current)return;
     if(request&&(request!==approved.current||request.model!==session.model))return;

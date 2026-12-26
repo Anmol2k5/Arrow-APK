@@ -23,10 +23,11 @@ import org.json.JSONObject
 /** Independent no-backup scene shelf. Never store credentials, screenshot data, or audio. */
 class UniversalShelfModule : Module() {
   private lateinit var picker: AppContextActivityResultLauncher<String, Uri?>
-  private val lock=Any()
-  private fun foreground(): Activity {
+  private companion object { val lock=Any() }
+  private val pickerBusy=java.util.concurrent.atomic.AtomicBoolean(false)
+  private fun foreground(requireWindowFocus:Boolean=true): Activity {
     val a=checkNotNull(appContext.currentActivity)
-    check(a.hasWindowFocus() && !a.isFinishing && !a.isDestroyed &&
+    check((!requireWindowFocus||a.hasWindowFocus()) && !a.isFinishing && !a.isDestroyed &&
       a.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false)
     return a
   }
@@ -59,34 +60,47 @@ class UniversalShelfModule : Module() {
     Name("ArrowUniversalShelf")
     RegisterActivityContracts { picker=registerForActivityResult(UniversalSceneDocumentContract()) }
     AsyncFunction("load") Coroutine { ->
-      val a=withContext(Dispatchers.Main.immediate){foreground()}
+      // Reading our own no-backup file is safe during initial window attachment/IME transitions.
+      // User-initiated saves and picker launches below still require focus.
+      val a=withContext(Dispatchers.Main.immediate){foreground(false)}
       withContext(Dispatchers.IO){
         synchronized(lock){
           val f=file(a)
           if(!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists()) null
-          else f.openRead().use{readBounded(it,2_000_000)}
+          else {
+            // Android restores interrupted legacy AtomicFile writes before our checked writer takes over.
+            f.openRead().use { }; SceneShelfFile.read(f.baseFile)
+          }
         }
       }
+    }
+    AsyncFunction("loadRecovery") Coroutine { ->
+      val a=withContext(Dispatchers.Main.immediate){foreground(false)}
+      withContext(Dispatchers.IO){synchronized(lock){SceneShelfFile.read(SceneShelfFile.recovery(file(a).baseFile))}}
     }
     AsyncFunction("save") Coroutine { json: String ->
       val a=withContext(Dispatchers.Main.immediate){foreground()}
       withContext(Dispatchers.IO){
         val bytes=json.toByteArray(Charsets.UTF_8)
-        require(bytes.size in 2..2_000_000 && JSONObject(json).optInt("version")==1)
+        val body=JSONObject(json)
+        require(bytes.size in 2..SceneShelfFile.MAX_BYTES && body.optInt("version") in 2..3 && body.getJSONArray("projects").length()<=12 && body.has("draft"))
         synchronized(lock){
-          val f=file(a); val out=f.startWrite()
-          try { out.write(bytes); f.finishWrite(out) } catch(e: Exception){f.failWrite(out);throw e}
+          val f=file(a);if(File(f.baseFile.path+".bak").exists()) f.openRead().close()
+          SceneShelfFile.save(f.baseFile,bytes)
         }
       }
     }
     AsyncFunction("importScene") Coroutine { ->
       val a=withContext(Dispatchers.Main.immediate){foreground()}
+      check(pickerBusy.compareAndSet(false,true))
+      try {
       val uri=withContext(Dispatchers.Main.immediate){picker.launch("json")}
       if(uri==null) null
       else withContext(Dispatchers.IO) {
         check(appContext.currentActivity===a && !a.isFinishing && !a.isDestroyed)
         imported(a,uri)
       }
+      } finally {pickerBusy.set(false)}
     }
   }
 }

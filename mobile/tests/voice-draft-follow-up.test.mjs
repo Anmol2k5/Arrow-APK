@@ -43,3 +43,12 @@ test('status UI accepts fixed phases and bounded step counts only',()=>{
   assert.deepEqual(assistantTaskStatus({phase:'confirming',label:'client password text',currentStep:1,totalSteps:2}),
     {phase:'Waiting for review',progress:'Step 1 of 2'});
 });
+
+test('phone status shows only bounded real review counts, never dispatch as success or raw labels',()=>{
+  const progress=(proposed,approved,dispatched,verified)=>assistantTaskStatus({phase:'verifying',
+    navigationReviews:{proposed,approved,dispatched,verified,untrusted:'private data'}})?.progress;
+  assert.equal(progress(2,1,1,0),'2 proposed · 1 approved · 1 dispatched · 0 verified');
+  assert.equal(progress(2,2,1,1),'2 proposed · 2 approved · 1 dispatched · 1 verified');
+  for(const v of [[1,1,0,1],[4,0,0,0],[1,2,0,0],[1,1,Infinity,0],[1,1,1,-1],['2',1,1,0]])
+    assert.equal(progress(...v),'');
+});

@@ -1,6 +1,7 @@
 package dev.arrow.apk
 
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import dev.arrow.apk.ChatGptProtocol as P
 import java.io.InputStream
@@ -19,6 +20,9 @@ internal open class PlanningHttp {
 
     fun <T> request(endpoint:String,body:String?=null,session:P.Session?=null,read:(InputStream)->T):T{
         check(!closed)
+        // Metadata/catalog access does not grant inference. Recheck before even
+        // opening the HTTPS connection (also protects non-Buddy native callers).
+        if(endpoint==P.resource+"/responses")PhonePlanning.invocationIssue(session)?.let{throw P.HttpFailure(it)}
         val http=URL(endpoint).openConnection() as HttpsURLConnection
         connection=http
         try{
@@ -60,13 +64,18 @@ internal object PhonePlanning {
         val selection = NavigationSelection(model)
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
-        fun valid() = (grant?.expires ?: 0L) > System.currentTimeMillis()/1000 + 30
+        fun valid() = invocationIssue(grant)==null
+    }
+    internal fun invocationIssue(grant:P.Session?,nowSeconds:Long=System.currentTimeMillis()/1000):Int?=when{
+        grant==null || grant.expires-nowSeconds<=30L -> 401
+        !grant.canInvoke -> 403
+        else->null
     }
     private var access: Access? = null
 
     @Synchronized fun register(grant: P.Session, model: String) {
         revoke(access?.grant)
-        access = Access(grant, model)
+        access = if(invocationIssue(grant)==null) Access(grant,model) else null
     }
 
     @Synchronized fun revoke(grant: P.Session?) {
@@ -80,7 +89,25 @@ internal object PhonePlanning {
         }
     }
 
-    private class ChoiceModel(private val account: Access) : AgentBrain.Model {
+    /** Claims a request before attempting transport, including a failed connection; never automatically refunds or retries. */
+    internal class ChoiceBudget(private val limit:Int=3) {
+        init {require(limit in 1..3)}
+        private var used=0
+        @Synchronized fun claim(){if(used>=limit)throw AgentBrain.ProviderException(AgentBrain.ProviderIssue.BUDGET);used++}
+    }
+
+    internal fun issue(error:Exception):AgentBrain.ProviderIssue=when(P.failureCode(error,false)){
+        "PLAN_LOGIN" -> AgentBrain.ProviderIssue.SIGN_IN
+        "PLAN_DENIED" -> AgentBrain.ProviderIssue.DENIED
+        "PLAN_LIMIT" -> AgentBrain.ProviderIssue.RATE_LIMIT
+        "PLAN_SERVICE" -> AgentBrain.ProviderIssue.TEMPORARY
+        "PLAN_TIMEOUT" -> AgentBrain.ProviderIssue.TIMEOUT
+        "PLAN_NETWORK" -> AgentBrain.ProviderIssue.NETWORK
+        else -> AgentBrain.ProviderIssue.INVALID_REPLY
+    }
+    private class ChoiceModel(private val account: Access,private val milestones:Boolean=false,
+        private val draft:VoiceSearchDraft?=null) : AgentBrain.Model {
+        private val budget=ChoiceBudget(if(draft==null)3 else 1)
         private val call = PlanningHttp()
         override fun active() = !call.closed && account.valid()
         override fun cancel() = call.cancel()
@@ -89,8 +116,17 @@ internal object PhonePlanning {
                 check(account.valid() && !call.closed && account.pending.add(call))
             }
             try {
-                val body = P.planning(account.model, prompt)
-                val answer = call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
+                budget.claim()
+                val body = if(draft!=null){
+                    check(prompt==draft.words && draft.claimSend())
+                    P.searchDraft(account.model,prompt)
+                }else P.planning(account.model, prompt, milestones)
+                val answer = try {
+                    call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
+                } catch (e:Exception) {
+                    // Never surface or retain remote error bodies, payloads or credentials.
+                    throw AgentBrain.ProviderException(issue(e))
+                }
                 check(account.valid() && !call.closed)
                 return answer
             } finally {
@@ -105,7 +141,15 @@ internal object PhonePlanning {
     // Caller must obtain separate consent for sharing goals and redacted options.
     @Synchronized fun brain(device: AgentBrain.Device, approvedSelection: NavigationSelection): AgentBrain? {
         val current = access?.takeIf { it.valid() && it.selection === approvedSelection } ?: return null
-        return AgentBrain(device, ChoiceModel(current))
+        val model=ChoiceModel(current,device is BuddyVoiceChoice && device.acceptsMilestones)
+        // For voice nomination, the reviewed live cohort owns a one-send lease. Other
+        // selected-app planner sessions retain their own native action/provider bounds.
+        return AgentBrain(device,(device as? BuddyVoiceChoice)?.scopedModel(model) ?: model)
+    }
+
+    @Synchronized fun searchDraftModel(ticket:VoiceSearchDraft,approvedSelection:NavigationSelection):AgentBrain.Model? {
+        val account=access?.takeIf{it.valid()&&it.selection===approvedSelection} ?: return null
+        return ChoiceModel(account,draft=ticket)
     }
 
     @Synchronized fun navigation(): NavigationPlanner? {
@@ -113,28 +157,53 @@ internal object PhonePlanning {
         return object : NavigationPlanner {
             private val main = Handler(Looper.getMainLooper())
             private var pending: ChoiceModel? = null
-            private var budget = 6
-            override val remaining get() = if (current.valid()) budget else 0
+            private val ledger=NavigationRequestLedger()
+            private var expiry:Runnable?=null
+            override var lastIssue:NavigationProviderIssue?=null
+                private set
+            override val remaining get() = if (current.valid()) ledger.remaining else 0
             override val endpoint = P.resource
             override val provider = "ChatGPT · " + current.model
             override val previewEveryRequest = true
 
             override fun cancel() {
+                ledger.cancel();expiry?.let{main.removeCallbacks(it)};expiry=null
                 pending?.cancel()
                 pending = null
             }
 
             override fun ask(route: AgentRoute, done: (AgentPlanner.Proposal?) -> Unit) {
-                if (remaining <= 0 || pending != null) { done(null); return }
-                budget--
+                if (!current.valid()) {lastIssue=NavigationProviderIssue.CONFIG;done(null);return}
+                if(pending!=null){done(null);return}
+                val lease=ledger.begin(route.prompt,SystemClock.elapsedRealtime())
+                if(lease==null){lastIssue=NavigationProviderIssue.BUDGET;done(null);return}
+                lastIssue=null
                 val request = ChoiceModel(current)
                 pending = request
+                val deadline=Runnable{if(pending===request){cancel();lastIssue=NavigationProviderIssue.TIMEOUT;done(null)}}
+                expiry=deadline;main.postDelayed(deadline,10000L)
                 thread(name="Arrow navigation", isDaemon=true) {
-                    val choice = runCatching { route.resolve(request.choose(route.prompt)) }.getOrNull()
+                    val choice = runCatching { route.providerChoice(request.choose(route.prompt)) }
                     main.post {
                         if (pending === request) {
-                            pending = null
-                            done(choice.takeIf { current.valid() })
+                            pending = null;main.removeCallbacks(deadline);expiry=null
+                            val inTime=ledger.finish(lease,SystemClock.elapsedRealtime())
+                            lastIssue=when{
+                                !inTime->NavigationProviderIssue.TIMEOUT
+                                !current.valid()->NavigationProviderIssue.CONFIG
+                                choice.isFailure->when((choice.exceptionOrNull() as? AgentBrain.ProviderException)?.issue){
+                                    AgentBrain.ProviderIssue.RATE_LIMIT->NavigationProviderIssue.LIMITED
+                                    AgentBrain.ProviderIssue.TIMEOUT->NavigationProviderIssue.TIMEOUT
+                                    AgentBrain.ProviderIssue.NETWORK->NavigationProviderIssue.NETWORK
+                                    AgentBrain.ProviderIssue.SIGN_IN->NavigationProviderIssue.CONFIG
+                                    AgentBrain.ProviderIssue.DENIED->NavigationProviderIssue.DENIED
+                                    AgentBrain.ProviderIssue.TEMPORARY->NavigationProviderIssue.TEMPORARY
+                                    AgentBrain.ProviderIssue.BUDGET->NavigationProviderIssue.BUDGET
+                                    else->NavigationProviderIssue.INVALID
+                                }
+                                else->null
+                            }
+                            done(choice.getOrNull().takeIf {lastIssue==null})
                         }
                     }
                 }

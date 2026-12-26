@@ -7,6 +7,7 @@ import { useArrowTheme } from './arrowTheme';
 type Recipient = { id: string; label: string; packageName: string };
 type Preview = Omit<Recipient, 'id'> & { token: string; text: string };
 type Native = {
+  reviewPickedContactHandoff?(mode:'whatsapp', text: string): Promise<string>;
   pickTextShareApp(): Promise<unknown>;
   previewTextShare(id: string, text: string): Promise<unknown>;
   confirmVoiceLaunch(token: string): Promise<boolean>;
@@ -69,6 +70,21 @@ export function ReviewedTextShare({ active, whatsapp, onClose }: {
     const timer = setTimeout(() => { if (current.current === review) { invalidate(); setNote('Review expired. Preview again.'); } }, 12_000);
     return () => clearTimeout(timer);
   }, [review]);
+  // Native owns the actual contact URI, number, final review, Stop and the only dispatch.
+  // This branch cannot fall back to opening a browser or the general share chooser.
+  async function chooseContact() {
+    if (!usable() || !whatsapp || !native?.reviewPickedContactHandoff || pending.current || selecting.current || !safe(text,480)) return;
+    invalidate(); setApp(null); setNote(''); pending.current=true; setBusy(true);
+    const version=revision.current;
+    try {
+      const result=await native.reviewPickedContactHandoff('whatsapp',text);
+      if(usable() && revision.current===version) setNote(
+        result==='EXECUTED_UNVERIFIED'?'Android accepted the chat request. Arrow did not press Send or verify delivery.':
+        result==='CANCELLED'?'Contact handoff cancelled. Nothing was sent by Arrow.':
+        'No WhatsApp handoff confirmed. This needs an international number and a verified WhatsApp app link.');
+    } catch { if(usable() && revision.current===version)setNote('Contact handoff unavailable.'); }
+    finally { pending.current=false; if(front.current)setBusy(false); }
+  }
   async function pick() {
     if (!usable() || !native || pending.current || selecting.current) return;
     invalidate(); setNote(''); setApp(null); selecting.current = true; setBusy(true);
@@ -136,6 +152,10 @@ export function ReviewedTextShare({ active, whatsapp, onClose }: {
         style={[styles.input, { borderColor: colors.border, color: colors.text }]}
         maxLength={480} onChangeText={v => { invalidate(); setText(v); }}
         placeholder="Text to hand to the chosen app" placeholderTextColor={colors.muted} />
+      {whatsapp && native.reviewPickedContactHandoff && <>
+        <Text style={{ color: colors.muted }}>Or use Android’s contact picker to choose {whatsapp.contact}. Review the exact name, international number and edited text before opening WhatsApp. No message is sent by Arrow.</Text>
+        {btn('Choose a contact for WhatsApp draft', () => void chooseContact(), busy || !safe(text,480))}
+      </>}
       {btn('Review text handoff', () => void prepare(), busy || !app || !safe(text, 480))}
       {review && <>
         <Text style={[styles.heading, { color: colors.text }]}>Give this exact text to {review.label}?</Text>

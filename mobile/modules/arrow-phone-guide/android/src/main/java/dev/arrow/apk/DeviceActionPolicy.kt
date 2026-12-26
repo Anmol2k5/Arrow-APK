@@ -96,7 +96,8 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
         }
         if(a==DeviceActionType.WAIT_ELEMENT)return true
         if(a.name !in e.actions)return false
-        if(a in searchActions)return e.editable && AgentScreenPolicy.searchField(flags(e))
+        if(a in searchActions)return e.editable && AgentScreenPolicy.searchField(flags(e)) &&
+            (a!=DeviceActionType.SUBMIT_SEARCH || (p.ime && e.focused && DeviceOwnedSearch.eligibleId(p.pkg,e.resourceId)))
         if(isScroll)return e.scrollable
         if(flags(e).none{it.isNotBlank()})return false
         return if(a==DeviceActionType.LONG_PRESS) e.longClickable else e.clickable
@@ -108,18 +109,30 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
         if(protected(o))return deny("Restricted screen")
         if(t-o.createdAtMs !in 0L..OBS_MS || o.createdAtMs<started || (initial && o.id!=r.observationId))
             return deny("A current observation is required",DeviceStatus.STALE_OBSERVATION)
+        // Back is only a reviewed keyboard-recovery tool when a fresh native
+        // Search owns the visible IME. Model/voice mention of a keyboard alone
+        // cannot turn this into a global Back on an unrelated editor.
+        if(r.type==DeviceActionType.DISMISS_KEYBOARD && (r.expected!=DeviceExpected(keyboardVisible=false) ||
+            !DeviceActionVerifier.recoverableKeyboard(o)))return deny("No reviewed focused Search keyboard")
         if(r.type !in targeted && r.type !in navigation)return deny("Use a separate native handoff or act manually",manual=true)
         if(r.type in targeted && r.targetElementId.isNullOrBlank() || r.type !in targeted && r.targetElementId!=null)return deny("Invalid target")
-        if(r.type in textActions){
+        if(DeviceOwnedSearch.requiresGrant(r.type)){
+            if(!DeviceOwnedSearch.validArguments(r))return deny("Previously verified search and exact operation required")
+            if(initial && r.type==DeviceActionType.SUBMIT_SEARCH &&
+                o.elements.singleOrNull{it.id==r.targetElementId}?.let{DeviceOwnedSearch.canSubmit(o,it)}!=true)
+                return deny("No focused native owned search with IME Enter")
+        } else if(r.type in textActions){
             if(r.arguments.keys!=setOf("text") || !AgentScreenPolicy.permittedQuery(r.arguments["text"].orEmpty()))return deny("Non-sensitive reviewed search text required")
         } else if(r.arguments.isNotEmpty())return deny("Unexpected arguments")
         return null
     }
-    @Synchronized fun stage(request:DeviceActionRequest,observation:DeviceObservation):Decision {
+    @Synchronized fun stage(request:DeviceActionRequest,observation:DeviceObservation,edit:DeviceOwnedSearch?=null,editEpoch:Long=-1):Decision {
         val t=now()?:return deny("No active native session",DeviceStatus.CANCELLED)
         // Only one card is valid; even a failed new draft invalidates the previous card.
         pending=null
         if(active!=null || request.actionId in dispatched || dispatched.size>=MAX_ACTIONS)return deny("Action already consumed or budget reached")
+        if(DeviceOwnedSearch.requiresGrant(request.type) && edit?.matches(request,editEpoch,observation.windowId,t)!=true)
+            return deny("No current, verified user-owned search available")
         reason(request,observation,t,true)?.let{return it}
         val p=page(observation)?:return deny("Invalid observation")
         val i=observation.elements.indexOfFirst{it.id==request.targetElementId}
@@ -128,6 +141,13 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
         pending=Pending(ticket,request.copy(arguments=request.arguments.toMap()),p,i,observation.createdAtMs,
             minOf(started+SESSION_MS,observation.createdAtMs+REVIEW_MS))
         return Decision(DeviceStatus.CONFIRMATION_REQUIRED,"Review this exact action",ticket,DeviceRisk.REQUIRES_CONFIRMATION)
+    }
+    /** Cancel the displayed draft by identity. Drop reviewed, user-supplied arguments immediately;
+     * never revoke an unrelated replacement review, or pretend an OS operation was undone. */
+    @Synchronized fun abandon(owner:String,action:String):Boolean {
+        val p=pending ?: return false
+        if(p.req.sessionId!=owner || p.req.actionId!=action)return false
+        pending=null;return true
     }
     private fun matches(p:Pending,ticket:String,request:DeviceActionRequest,fresh:DeviceObservation,t:Long):Boolean {
         if(p.ticket!=ticket || t>=p.until || p.req!=request || fresh.id==p.req.observationId ||

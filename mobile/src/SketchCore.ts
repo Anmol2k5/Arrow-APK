@@ -1,9 +1,11 @@
+import {parseProviderJSON} from './providerJSON.ts';
 // A sketch provider proposes inert marks only. Edit commands are local, bounded,
 // and operate on a uniquely identified mark; spoken text is never provider input.
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
 import { BOARD_H, BOARD_W, drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 
 import { makeMark, sketchScene, translateMark } from "./sketchEditor.ts";
+import { addCarSketch, addCarWheel, moveCarSketch } from './sketchObjects.ts';
 import { INK_PROMPT, InkStream, parseInk } from './liveInk.ts';
 
 export type SketchForm = {liveInk?:boolean; prompt:string; relay:string; token:string; provider:AssistantProvider};
@@ -30,7 +32,7 @@ export function prepareSketchRequest(form:SketchForm):SketchReview {
 export function parseGeneratedSketch(raw:unknown):DrawingScene {
   try {
     if(typeof raw!=='string'||raw.length>8000||SECRET.test(raw))throw Error();
-    const source:unknown=JSON.parse(raw);
+    const source:unknown=parseProviderJSON(raw,{chars:8000,depth:12,fields:512});
     const scene=parseDrawingScene(source);
     if(!scene||INVALID_TEXT.test(scene.title)||scene.elements.length>22||drawingDurationMs(scene)>16000)throw Error();
     let points=0;
@@ -262,7 +264,13 @@ export function prepareSketchEdit(scene:DrawingScene,id:string|null,command:stri
     return Object.freeze({scene,id,result,nextId:result.elements.at(-1)!.id,
       summary:'Add '+steps.length+' marks together?'});
   }
-  const added=newConnector(source,command)??newShape(source,command);
+  const phrase=normalize(command), explicitCar=/^move (?:the )?car (left|right|up|down)( more)?$/.exec(phrase);
+  const movement=parseSketchEditCommand(explicitCar?'move '+explicitCar[1]+(explicitCar[2]??''):phrase);
+  if(movement?.kind==='move'){
+    const group=moveCarSketch(source,id,movement,!!explicitCar);
+    if(group)return Object.freeze({scene,id,...group});
+  }
+  const added=addCarWheel(source,id,normalize(command))??addCarSketch(source,normalize(command))??newConnector(source,command)??newShape(source,command);
   if(added)return Object.freeze({scene,id,...added});
   const resolved=resolveEdit(source.elements,id,command);
   if(!resolved)throw Error('Try “make the first arrow red”, “move it left”, “duplicate”, or “इसे बड़ा करो”.');

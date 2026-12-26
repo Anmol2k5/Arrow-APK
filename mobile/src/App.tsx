@@ -19,14 +19,18 @@ import { NanoLocalText } from './NanoLocalText';
 import { ProviderReadiness } from './ProviderReadiness';
 import { ArrowAccountPanel } from './ArrowAccountPanel';
 import { TeachingWhiteboard } from './TeachingWhiteboard';
+import { BuddySkillWorkspace,takeBuddySkillDraft } from './BuddySkillWorkspace';
+import type {SkillDraft} from './buddySkillCore';
 import { SketchStudio } from './SketchStudio';
-import { ActivityIsland } from './ActivityIsland';
+import { ActivityIsland, useAssistantStopParticipant } from './ActivityIsland';
+import {createAssistantHandoffGate} from './assistantHandoffGate';
 import { AssistantControls, subscribeToAssistantStop, usePhoneAgentAvailable } from './AssistantControls';
 import {VoiceCanvas} from './VoiceCanvas';
 import { SystemShortcutOverlay, takeShortcutDestination, takeBuddyScene } from './SystemShortcutOverlay';
 import { BluetoothInspector } from './BluetoothInspector';
 import { AssistantLocalData, recordAssistantLocalActivity } from './AssistantLocalData';
 import { ArrowThemeProvider, themeChoices, useArrowTheme } from './arrowTheme';
+import { hasBuddyOrganizerDraft, discardBuddyOrganizerDraft, subscribeBuddyOrganizerStop } from './buddyOrganizerDraft';
 import { BuddyHome } from './BuddyHome';
 import { HomeWorkspace } from './HomeWorkspace';
 import { launcherDestination, buddyDestination } from './homeWorkspaceCore';
@@ -113,6 +117,7 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
   const ownership = useRef(true);
   const disconnected = useRef(false);
   const interruptedClick = useRef(false);
+  const remoteStopRevision=useRef(0);
   const foregroundLease = useRef(createPcForegroundLease(AppState.currentState === 'active'));
 
   function hasOperation(current: Operation) {
@@ -228,8 +233,9 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
   }, [device, status]);
 
   async function openCamera() {
+    const revision=remoteStopRevision.current;
     const allowed = permission?.granted || (await requestPermission()).granted;
-    if (!ownership.current || AppState.currentState !== 'active') return;
+    if (!ownership.current || revision!==remoteStopRevision.current || AppState.currentState !== 'active') return;
     if (allowed) setScanning(true);
     else setError('Camera access is optional. Paste the pairing link to continue.');
   }
@@ -276,6 +282,13 @@ function Remote({ pairingLink, onPairingLinkUsed }: { pairingLink: string; onPai
     currentOffer.current = undefined;
     setClickOffer(undefined);
   }
+
+  useAssistantStopParticipant(true,()=>{
+    remoteStopRevision.current++;
+    const uncertain=operation.current?.kind==='click';
+    cancel();clearClickOffer();setScanning(false);setIncludeScreen(false);setVoiceActive(false);
+    if(uncertain)setClickMessage('Stopped waiting. Check the PC before retrying; a dispatched click is not undone.');
+  });
 
   function disconnect() {
     disconnected.current = true;
@@ -553,7 +566,31 @@ function ArrowHome() {
 
   const [buddyLink,setBuddyLink]=useState<{destination:'settings'|'solar';id:number}>();
   const buddyLinkId=useRef(0);
+  const [buddyOrganizerRequest,setBuddyOrganizerRequest]=useState<number>();
+  const organizerRouteEpoch=useRef(0);
+  function clearOrganizerRequest(){
+    organizerRouteEpoch.current++;
+    setBuddyOrganizerRequest(undefined);
+  }
+  useEffect(()=>subscribeBuddyOrganizerStop(clearOrganizerRequest),[]);
+  useEffect(()=>{
+    if(buddyOrganizerRequest!==undefined && (!onPhone||nav.tab!=='settings'||nav.quick)){
+      clearOrganizerRequest();void discardBuddyOrganizerDraft();
+    }
+  },[buddyOrganizerRequest,onPhone,nav.tab,nav.quick]);
+  const [skillDraft,setSkillDraft]=useState<{id:number;value:SkillDraft}>();
+  const skillEpoch=useRef(0),skillOccupied=useRef(false),skillDocument=useRef(false),skillReading=useRef<string|null>(null);
+  const clearSkill=()=>{skillEpoch.current++;skillReading.current=null;skillOccupied.current=false;skillDocument.current=false;setSkillDraft(undefined);};
+  // Cancel an unread receipt or model review. Do not erase an already opened
+  // editable document just because Stop was pressed or an OS picker took focus.
+  const cancelSkillRequest=()=>{if(!skillDocument.current)clearSkill();else skillEpoch.current++;};
+  useEffect(()=>subscribeBuddyOrganizerStop(cancelSkillRequest),[]);
   const [voiceScene,setVoiceScene]=useState<{id:number;request:string}>();
+  const handoffGate=useRef(createAssistantHandoffGate()).current;
+  useAssistantStopParticipant(true,()=>{
+    handoffGate.invalidate();cancelSkillRequest();clearOrganizerRequest();setShortcut(undefined);
+    // Keep an already opened document, but no queued receipt opens a new one.
+  });
   const [shortcut,setShortcut] = useState<'Draw'|'Explain'|'Control'|'Agent'>();
   const showTools=tools||shortcut==="Control"||shortcut==="Agent";
   const locating = useRef<typeof shortcut>(undefined);
@@ -576,8 +613,9 @@ function ArrowHome() {
   useEffect(() => {
     let live=true;
     async function route(){
+      const epoch=handoffGate.capture();
       const destination=await takeShortcutDestination();
-      if(!live||AppState.currentState!=='active')return;
+      if(!live||!handoffGate.owns(epoch,AppState.currentState==='active'))return;
       if(destination==='Ask')go('chat');
       if(destination==='Control'||destination==='Draw'||destination==='Explain'){
         go(destination==='Control'?'home':'skills');
@@ -593,7 +631,20 @@ function ArrowHome() {
     return ()=>{live=false;subscription.remove();};
   },[]);
 
+  // Back, scope changes and compact tools bypass go(). Revoke pending native
+  // handoffs in this same turn, not after a React rerender.
+  function manualNavigation(event: Parameters<typeof nextNavigation>[1]) {
+    handoffGate.manualNavigation(()=>{
+      cancelSkillRequest();clearOrganizerRequest();setShortcut(undefined);
+      void discardBuddyOrganizerDraft();
+      dispatch(event);
+    });
+  }
+
   function go(tab: PhoneTab) {
+    handoffGate.invalidate();clearSkill();
+    organizerRouteEpoch.current++;
+    if(tab!=='settings'){setBuddyOrganizerRequest(undefined);if(buddyOrganizerRequest!==undefined)void discardBuddyOrganizerDraft();}
     setVoiceScene(undefined);
     setBuddyLink(undefined);
     locating.current=undefined;
@@ -633,11 +684,13 @@ function ArrowHome() {
     const change = AppState.addEventListener('change', (next) => {
       setForeground(next === 'active');
       if (next !== 'active') {
+        handoffGate.invalidate();cancelSkillRequest();clearOrganizerRequest();
         dispatch({ type: 'close-quick' });
         setFocusTasks(false);
       }
     });
     const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => {
+      handoffGate.invalidate();cancelSkillRequest();clearOrganizerRequest();void discardBuddyOrganizerDraft();
       setForeground(false);
       dispatch({ type: 'close-quick' });
       setFocusTasks(false);
@@ -658,12 +711,35 @@ function ArrowHome() {
     let mounted = true;
     const fromLink = (url: string) => {
       if (!mounted) return;
+      const skill=/^arrow:\/\/buddy\/skill\/([a-f0-9]{32})$/.exec(url);
+      if(skill){
+        if(skillOccupied.current||skillReading.current===skill[1])return;
+        skillReading.current=skill[1];const epoch=++skillEpoch.current,route=handoffGate.invalidate();
+        void takeBuddySkillDraft(skill[1]).then(value=>{
+          if(skillReading.current===skill[1])skillReading.current=null;
+          if(!value||!mounted||skillOccupied.current||epoch!==skillEpoch.current||!handoffGate.owns(route,AppState.currentState==='active'))return;
+          go('skills');skillOccupied.current=true;setSkillDraft({id:++buddyLinkId.current,value});
+          const scrollTicket=handoffGate.capture();
+          requestAnimationFrame(()=>{if(handoffGate.owns(scrollTicket,AppState.currentState==='active'))phoneScroll.current?.scrollTo({y:0,animated:false});});
+        });return;
+      }
+      if(url==='arrow://buddy/organizer'){
+        const epoch=++organizerRouteEpoch.current,route=handoffGate.invalidate();
+        void hasBuddyOrganizerDraft().then(valid=>{
+          if(!mounted||!valid||epoch!==organizerRouteEpoch.current||!handoffGate.owns(route,AppState.currentState==='active'))return;
+          go('settings');
+          setBuddyOrganizerRequest(++buddyLinkId.current);
+        });
+        return;
+      }
       if(url==='arrow://buddy/3d'){
+        const epoch=handoffGate.invalidate();
         void takeBuddyScene().then(request=>{
-          if(!mounted||!request)return;
+          if(!mounted||!request||!handoffGate.owns(epoch,AppState.currentState==='active'))return;
           go('skills');
           setVoiceScene({id:++buddyLinkId.current,request});
-          requestAnimationFrame(()=>phoneScroll.current?.scrollTo({y:0,animated:false}));
+          const scrollTicket=handoffGate.capture();
+          requestAnimationFrame(()=>{if(handoffGate.owns(scrollTicket,AppState.currentState==='active'))phoneScroll.current?.scrollTo({y:0,animated:false});});
         });
         return;
       }
@@ -683,7 +759,7 @@ function ArrowHome() {
       if (url.startsWith('arrow://pair?')) {
         Keyboard.dismiss();
         setPairingLink(url);
-        dispatch({ type: 'pairing-link' });
+        manualNavigation({ type: 'pairing-link' });
       }
     };
     const listener = Linking.addEventListener('url', ({ url }) => fromLink(url));
@@ -693,12 +769,12 @@ function ArrowHome() {
 
   useEffect(() => {
     if (keyboardVisible || nextNavigation(nav, { type: 'back' }) === nav) return;
-    const listener = BackHandler.addEventListener('hardwareBackPress', () => { dispatch({ type: 'back' }); return true; });
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => { manualNavigation({ type: 'back' }); return true; });
     return () => listener.remove();
   }, [nav, keyboardVisible]);
 
   const openGuide = () => {
-    dispatch({ type: 'close-quick' });
+    manualNavigation({ type: 'close-quick' });
     void openPhoneGuide().then(
       () => { void recordAssistantLocalActivity('phone_guide', 'opened'); },
       () => { void recordAssistantLocalActivity('phone_guide', 'failed'); Alert.alert('Phone Guide', 'Could not open the Android guide.'); },
@@ -715,7 +791,7 @@ function ArrowHome() {
         <View accessibilityRole="tablist" accessibilityLabel="Device" style={styles.modeBar}>
           {(['phone', 'pc'] as const).map((scope) => (
             <Pressable key={scope} testID={`arrow-scope-${scope}`} accessibilityRole="tab" accessibilityState={{ selected: nav.scope === scope }}
-              onPress={() => { Keyboard.dismiss(); dispatch({ type: 'scope', scope }); }}
+              onPress={() => { Keyboard.dismiss(); manualNavigation({ type: 'scope', scope }); }}
               style={[styles.modeTab, nav.scope === scope && styles.selectedModeTab]}>
               <Text style={styles.modeText}>{scope === 'phone' ? 'This Phone' : 'Connected PC'}</Text>
             </Pressable>
@@ -724,9 +800,9 @@ function ArrowHome() {
       </View>}
       <View style={[styles.safe, !onPhone && styles.hiddenMode]}>
       <FloatingArrowStage visible={canUseFloating} expanded={compactActive} keyboardVisible={keyboardVisible}
-        showGuide={phoneGuideAvailable} onToggle={() => { if (canUseFloating) dispatch({ type: 'toggle-quick' }); }}
-        onMinimize={() => dispatch({ type: 'close-quick' })}
-        onClose={() => { setFloatingEnabled(false); dispatch({ type: 'close-quick' }); }}
+        showGuide={phoneGuideAvailable} onToggle={() => { if (canUseFloating) manualNavigation({ type: 'toggle-quick' }); }}
+        onMinimize={() => manualNavigation({ type: 'close-quick' })}
+        onClose={() => { setFloatingEnabled(false); manualNavigation({ type: 'close-quick' }); }}
         onStop={() => AccessibilityInfo.announceForAccessibility('Stopped. No compact assistant shortcuts are active.')}
         onAsk={() => {if(compactActive)go('chat');}}
         onGuide={() => { if (compactActive) openGuide(); }} onTasks={() => { if (compactActive) openTaskPlan(); }}>
@@ -734,7 +810,7 @@ function ArrowHome() {
         importantForAccessibility={onPhone && !compactActive ? 'auto' : 'no-hide-descendants'}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.safe}>
-        <ScrollView ref={phoneScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
+        <ScrollView ref={phoneScroll} removeClippedSubviews={nav.tab==='skills'?false:undefined} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
           onContentSizeChange={() => {
             if (focusTasks && onPhone && nav.tab === 'chat' && !compactActive) {
               phoneScroll.current?.scrollToEnd({ animated: false });
@@ -759,12 +835,13 @@ function ArrowHome() {
           </View>
           {nav.tab==='skills'&&voiceScene&&<VoiceCanvas key={voiceScene.id} request={voiceScene.request}
             active={activePhoneTab('skills')} close={()=>go('home')}/>}
-          {nav.tab === 'skills' && <View style={voiceScene?styles.hiddenMode:{gap:16}}>
+          {nav.tab==='skills'&&skillDraft&&<BuddySkillWorkspace key={skillDraft.id} active={activePhoneTab('skills')} draft={skillDraft.value} ownsDraft={()=>skillOccupied.current&&skillDraft.id===buddyLinkId.current} onDocument={()=>{skillDocument.current=true;}} close={clearSkill}/>}
+          {nav.tab === 'skills' && <View style={voiceScene||skillDraft?styles.hiddenMode:{gap:16}}>
             <Heading eyebrow="LOCAL TOOLKIT" title="Skills" description="Choose a manual workflow or use a local tool. Nothing runs or sends on your behalf." />
-            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard solarRequest={buddyLink?.destination==='solar'?buddyLink.id:undefined} requested={shortcut==='Explain'} active={!voiceScene&&activePhoneTab('skills')} /></View>
-            <OfflineCalculator active={!voiceScene&&activePhoneTab('skills')} />
-            <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={!voiceScene&&activePhoneTab('skills')} /></View>
-            <NanoLocalText active={!voiceScene&&activePhoneTab('skills')} />
+            <View onLayout={e=>locate('Explain',e.nativeEvent.layout.y)}><TeachingWhiteboard solarRequest={buddyLink?.destination==='solar'?buddyLink.id:undefined} requested={shortcut==='Explain'} active={!voiceScene&&!skillDraft&&activePhoneTab('skills')} /></View>
+            <OfflineCalculator active={!voiceScene&&!skillDraft&&activePhoneTab('skills')} />
+            <View onLayout={e=>locate('Draw',e.nativeEvent.layout.y)}><SketchStudio requested={shortcut==='Draw'} active={!voiceScene&&!skillDraft&&activePhoneTab('skills')} /></View>
+            <NanoLocalText active={!voiceScene&&!skillDraft&&activePhoneTab('skills')} />
             {phoneGuideAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Phone Guide and saved workflows</Text>
               <Text style={styles.body}>Use a selected screenshot for step-by-step guidance, or re-open a saved manual recipe.</Text>
@@ -791,7 +868,7 @@ function ArrowHome() {
                 <Switch accessibilityLabel="Show compact Arrow assistant inside the app" value={floatingEnabled}
                   onValueChange={(enabled) => {
                     setFloatingEnabled(enabled);
-                    if (!enabled) dispatch({ type: 'close-quick' });
+                    if (!enabled) manualNavigation({ type: 'close-quick' });
                   }} />
               </View>
             </View>
@@ -807,7 +884,7 @@ function ArrowHome() {
             </View>
             <AssistantControls active={activePhoneTab('settings')} onPhoneAgent={openPhoneAgent} onVoice={()=>go('chat')} />
             <SystemShortcutOverlay active={activePhoneTab('settings')} />
-            <AssistantLocalData active={activePhoneTab('settings')} section="settings" />
+            <AssistantLocalData active={activePhoneTab('settings')} section="settings" buddyOrganizerRequest={buddyOrganizerRequest} />
             {deviceFixtureAvailable && <View style={styles.panel}>
               <Text accessibilityRole="header" style={styles.label}>Advanced and diagnostics</Text>
               <Button title={advanced ? 'Hide diagnostics' : 'Show diagnostics'} secondary onPress={() => setAdvanced((current) => !current)} />

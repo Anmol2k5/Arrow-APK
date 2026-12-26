@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { createIslandActivityStore, type IslandActivity } from './islandActivityState';
 import type { VoicePhase } from './assistantVoiceState';
+import { requestAssistantEmergencyStop,useAssistantStopParticipant } from './assistantStop';
+export { attachNativeAssistantStop,requestAssistantEmergencyStop,stopCurrentIslandActivity,useAssistantStopParticipant } from './assistantStop';
 
 type Phase = Exclude<VoicePhase,'idle'> | 'waiting' | 'replying' | 'done' | 'failed' | 'stopped' | 'drawing' | 'teaching';
 type Activity = IslandActivity<Phase>;
@@ -21,13 +23,11 @@ const info: Record<Phase,[string,string]> = {
 
 // Only activity metadata goes into the top bar. Never publish transcript or reply text.
 const island = createIslandActivityStore<Phase>();
-/** Emergency Stop targets every live in-app producer, not merely the topmost pill. */
-export function stopCurrentIslandActivity(){ island.stopAll(); }
-
-export function useIslandActivity(phase:Phase|null,stop?:()=>void,level?:number,finish?:()=>void){
+export function useIslandActivity(phase:Phase|null,stop?:()=>void,level?:number,finish?:()=>void,armed=!!phase){
   const controls=useRef({stop,finish});
   controls.current={stop,finish};
   const canStop=!!stop,canFinish=!!finish;
+  useAssistantStopParticipant(armed&&canStop,()=>controls.current.stop?.());
   const owner=useRef({});
   useEffect(()=>{
     if(!phase)return;
@@ -64,7 +64,7 @@ export function ActivityIsland({active,children}:{active:boolean;children:ReactN
         <Text style={s.detail}>{detail}</Text>
         <View style={s.row}>
           {item.finish&&<Pressable accessibilityRole="button" onPress={item.finish} style={s.action}><Text style={s.title}>Finish</Text></Pressable>}
-          <Pressable accessibilityRole="button" style={s.action} onPress={()=>{if(item.stop&&island.snapshot()?.stop===item.stop)stopCurrentIslandActivity();else island.dismiss(item);}}>
+          <Pressable accessibilityRole="button" style={s.action} onPress={()=>{if(item.stop&&island.snapshot()?.stop===item.stop)void requestAssistantEmergencyStop();else island.dismiss(item);}}>
             <Text style={[s.title,{color:item.stop?'#FFACAB':tint}]}>{item.stop?'Stop':'Dismiss'}</Text>
           </Pressable>
         </View>

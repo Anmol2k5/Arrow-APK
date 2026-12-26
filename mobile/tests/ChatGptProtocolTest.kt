@@ -4,6 +4,12 @@ import org.json.JSONObject
 
 fun main() {
     val protocol = ChatGptProtocol
+    val grant=JSONObject().put("token_type","Bearer").put("access_token","fixture-no-credential").put("expires_in",3600)
+    grant.put("scope",protocol.plan)
+    val limited=ChatGptProtocol.Session("fixture-client",grant)
+    check(!limited.canInvoke && protocol.failureCode(runCatching{limited.requireModelScope()}.exceptionOrNull(),false)=="PLAN_DENIED")
+    grant.put("scope",protocol.plan+" resource.invoke")
+    ChatGptProtocol.Session("fixture-client",grant).requireModelScope()
     val verifier = protocol.random()
     val url = protocol.authorize("phone", "http://localhost/auth/callback", null, "state", "nonce", verifier)
     check("code_challenge_method=S256" in url && verifier !in url)

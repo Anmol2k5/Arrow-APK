@@ -24,7 +24,7 @@ public final class AgentMediaActivity extends Activity {
     private final AgentMediaPolicy gate = new AgentMediaPolicy();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable expire = () -> clear("Review expired. Take or choose a new photo.");
+    private final Runnable expire = () -> clear("Review expired. Previously saved or shared copies remain. Take or choose a new photo.");
     private TextView status;
     private ImageView image;
     private Button camera, front, rear, pick, save, share, discard;
@@ -34,11 +34,14 @@ public final class AgentMediaActivity extends Activity {
         if(isDestroyed() || isFinishing())return;
         int code=pending; pending=0; internalCameraPending=false; busy=false;
         if(code!=0){gate.receive(code,SystemClock.elapsedRealtime());finishActivity(code);}
-        clear("Stopped."); finish();
+        clear("Stopped. Previously saved or shared copies remain."); finish();
     };
     private Uri output;
     private byte[] reviewed;
-    private boolean busy, saved;
+    private boolean busy, saved, resumed;
+    private AlertDialog decisionDialog;
+    private AgentMediaPolicy.ReviewedDecision decision;
+
     // The worker can outlive a window transition. An old preview/write must not
     // re-appear on a new screen or start publication after review was cleared.
     private final java.util.concurrent.atomic.AtomicInteger reviewEpoch=new java.util.concurrent.atomic.AtomicInteger();
@@ -123,6 +126,7 @@ public final class AgentMediaActivity extends Activity {
     }
     private void clear(String message){
         reviewEpoch.incrementAndGet();
+        closeDecision();
         main.removeCallbacks(expire);
         AgentMediaProvider.discard(this,output);
         output=null;
@@ -235,20 +239,45 @@ public final class AgentMediaActivity extends Activity {
             return out.toByteArray();
         }finally{bitmap.recycle();}
     }
+    private void closeDecision(){
+        AgentMediaPolicy.ReviewedDecision d=decision;
+        decision=null;
+        if(d!=null)d.cancel();
+        AlertDialog dialog=decisionDialog;
+        decisionDialog=null;
+        if(dialog!=null)dialog.dismiss();
+    }
     private void confirm(boolean sharing){
         byte[] copy=reviewed;
-        if(copy==null || (!sharing && saved))return;
+        long now=SystemClock.elapsedRealtime();
+        if(copy==null || !ready() || !resumed || decisionDialog!=null || (!sharing && saved))return;
+        if(now>=until){clear("Review expired.");return;}
+        final int epoch=reviewEpoch.get();
+        final long stopEpoch=ArrowIslandSessions.stopEpoch();
+        AgentMediaPolicy.ReviewedDecision ticket=new AgentMediaPolicy.ReviewedDecision(epoch,stopEpoch,now,until);
         AlertDialog d=new AlertDialog.Builder(this)
             .setTitle(sharing?"Open the Android share sheet?":"Save this JPEG to Pictures/Arrow?")
             .setMessage(sharing?"The app you choose receives the reviewed image and may send or store it immediately.":"This copy will be visible to gallery apps and may be backed up by your photo service.")
             .setNegativeButton("Cancel",null)
+            .setNeutralButton("Stop Arrow",(dialog,id)->ArrowIslandSessions.stopAll())
             .setPositiveButton(sharing?"Choose recipient":"Save JPEG",(dialog,id)->{
-                if(copy!=reviewed || !unlocked() || isFinishing() || isDestroyed() || busy)return;
-                if(SystemClock.elapsedRealtime()>=until){clear("Review expired.");return;}
-                if(sharing)handoff(copy);else saveCopy(copy);
-            }).show();
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+                AlertDialog active=decisionDialog;
+                boolean focused=active!=null && active==dialog && active.isShowing() &&
+                    active.getWindow()!=null && active.getWindow().getDecorView().hasWindowFocus();
+                boolean valid=ticket.claim(reviewEpoch.get(),ArrowIslandSessions.stopEpoch(),SystemClock.elapsedRealtime(),
+                    focused && decision==ticket && copy==reviewed && resumed && unlocked() &&
+                    !isFinishing() && !isDestroyed() && !busy && (sharing || !saved));
+                if(valid){if(sharing)handoff(copy);else saveCopy(copy,epoch,stopEpoch);}
+            }).create();
+        decision=ticket;decisionDialog=d;
+        d.setOnDismissListener(dialog->{
+            ticket.cancel();
+            if(decisionDialog==dialog){decision=null;decisionDialog=null;}
+        });
         d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        d.show();
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        d.getButton(AlertDialog.BUTTON_NEUTRAL).setFilterTouchesWhenObscured(true);
     }
     private void handoff(byte[] copy){
         Uri uri=null;
@@ -264,14 +293,24 @@ public final class AgentMediaActivity extends Activity {
             update("Could not open the share sheet.");
         }
     }
-    private void saveCopy(byte[] copy){
-        final int epoch=reviewEpoch.get();
-        busy=true; update("Saving…");
+    private void removeUnpublished(ContentResolver resolver,Uri destination){
+        // These rows were created by this reviewed request, never user-owned input.
+        // Called only before publication or when the publish operation was never attempted.
+        if(destination!=null)try{resolver.delete(destination,null,null);}catch(RuntimeException ignored){}
+    }
+    private boolean stillSaving(int epoch,long stopEpoch,byte[] copy){
+        return epoch==reviewEpoch.get() && stopEpoch==ArrowIslandSessions.stopEpoch() &&
+            resumed && hasWindowFocus() && busy && reviewed==copy && unlocked() &&
+            !isDestroyed() && !isFinishing() && SystemClock.elapsedRealtime()<until;
+    }
+    private void saveCopy(byte[] copy,int epoch,long stopEpoch){
+        busy=true; update("Preparing a private pending copy…");
+        AgentMediaPolicy.PublicationDecision publication=new AgentMediaPolicy.PublicationDecision(epoch,stopEpoch,SystemClock.elapsedRealtime(),until);
         worker.execute(()->{
             ContentResolver resolver=getContentResolver();
             Uri destination=null;
             try{
-                if(epoch!=reviewEpoch.get() || !unlocked())throw new IOException();
+                if(epoch!=reviewEpoch.get() || stopEpoch!=ArrowIslandSessions.stopEpoch() || !unlocked())throw new IOException();
                 ContentValues values=new ContentValues();
                 values.put(MediaStore.Images.Media.DISPLAY_NAME,"Arrow-"+System.currentTimeMillis()+".jpg");
                 values.put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
@@ -280,27 +319,83 @@ public final class AgentMediaActivity extends Activity {
                 destination=resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
                 if(destination==null)throw new IOException();
                 try(OutputStream out=resolver.openOutputStream(destination,"w")){out.write(copy);}
-                try(InputStream input=resolver.openInputStream(destination)){
-                    if(!AgentMediaPolicy.matchesCopy(input,copy))throw new IOException();
-                }
-                if(epoch!=reviewEpoch.get() || !unlocked() || Thread.currentThread().isInterrupted())throw new IOException();
-                values.clear();values.put(MediaStore.Images.Media.IS_PENDING,0);
-                if(resolver.update(destination,values,null,null)!=1)throw new IOException();
-                // Do not acknowledge a save based on accepting an insert/update alone.
-                // Inspect the row and read the actual now-published bytes. Never log its URI.
-                try(Cursor row=resolver.query(destination,
-                    new String[]{MediaStore.Images.Media.IS_PENDING,MediaStore.Images.Media.MIME_TYPE},
-                    null,null,null)){
-                    if(row==null || !row.moveToFirst() || row.getInt(0)!=0 ||
-                        !"image/jpeg".equalsIgnoreCase(row.getString(1))) throw new IOException();
-                }
                 if(!AgentMediaPolicy.matchesCopy(resolver.openInputStream(destination),copy))throw new IOException();
-                main.post(()->{if(epoch==reviewEpoch.get()&&!isDestroyed()){busy=false;saved=true;update("Verified and saved in Pictures/Arrow.");}});
+                Uri staged=destination;
+                // The final visibility change and foreground/Stop lifecycle callbacks all
+                // run on Android's main queue. No worker may publish after review is cleared.
+                if(!main.post(()->publishPrepared(resolver,staged,copy,epoch,stopEpoch,publication,true)))throw new IOException();
             }catch(Exception failed){
-                if(destination!=null)try{resolver.delete(destination,null,null);}catch(RuntimeException ignored){}
-                main.post(()->{if(epoch==reviewEpoch.get()&&!isDestroyed()){busy=false;update("Could not verify the saved copy. Check storage and try again.");}});
+                removeUnpublished(resolver,destination);
+                main.post(()->{if(epoch==reviewEpoch.get()&&!isDestroyed()){busy=false;update("No saved copy verified; pending image discarded.");}});
             }
         });
+    }
+    private void publishPrepared(ContentResolver resolver,Uri destination,byte[] copy,int epoch,long stopEpoch,
+        AgentMediaPolicy.PublicationDecision publication,boolean waitForDialogFocus){
+        // First the native positive callback, then a byte-identical staged file,
+        // then fresh foreground authority. No user-facing success before reread.
+        // A small synthetic JPEG may stage faster than Android restores the
+        // Activity's focus after dismissing its confirmation dialog. Wait once
+        // for that transition, but never for a backgrounded or cancelled review.
+        if(waitForDialogFocus && !hasWindowFocus() && resumed && epoch==reviewEpoch.get() &&
+            stopEpoch==ArrowIslandSessions.stopEpoch() && !isDestroyed() && !isFinishing()){
+            if(main.postDelayed(()->publishPrepared(resolver,destination,copy,epoch,stopEpoch,publication,false),300))return;
+        }
+        AgentMediaPolicy.PublicationDecision.Outcome outcome=publication.settle(
+            reviewEpoch.get(),ArrowIslandSessions.stopEpoch(),SystemClock.elapsedRealtime(),stillSaving(epoch,stopEpoch,copy));
+        if(outcome==AgentMediaPolicy.PublicationDecision.Outcome.ALREADY_SETTLED)return;
+        if(outcome==AgentMediaPolicy.PublicationDecision.Outcome.DISCARD_PENDING){
+            removeUnpublished(resolver,destination);
+            if(epoch==reviewEpoch.get()&&!isDestroyed()){
+                busy=false;update("Save cancelled before publication; pending image discarded.");
+            }
+            return;
+        }
+        try{
+            ContentValues values=new ContentValues();
+            values.put(MediaStore.Images.Media.IS_PENDING,0);
+            if(resolver.update(destination,values,null,null)!=1)throw new IOException();
+        }catch(Exception uncertain){
+            // Android may complete an update before reporting an error. Never blindly
+            // retry or delete a possibly published photo. The user can inspect Gallery.
+            busy=false;saved=true;
+            update("Publication outcome uncertain. Check Pictures/Arrow for the copy. Arrow will not retry.");
+            return;
+        }
+        try{
+            worker.execute(()->{
+                boolean verified=false;
+                try(Cursor row=resolver.query(destination,
+                    new String[]{MediaStore.Images.Media.IS_PENDING,MediaStore.Images.Media.MIME_TYPE},null,null,null)){
+                    verified=row!=null && row.moveToFirst() && row.getInt(0)==0 &&
+                        "image/jpeg".equalsIgnoreCase(row.getString(1)) && !row.moveToNext() &&
+                        AgentMediaPolicy.matchesCopy(resolver.openInputStream(destination),copy);
+                }catch(Exception ignored){ /* Publication attempted; never delete or retry blindly. */ }
+                final boolean exact=verified;
+                main.post(()->{
+                    if(epoch!=reviewEpoch.get() || isDestroyed() || isFinishing())return;
+                    busy=false;saved=true;
+                    update(exact?"Verified and saved in Pictures/Arrow.":
+                        "A copy was published but its final readback could not be verified. Check Pictures/Arrow.");
+                });
+            });
+        }catch(java.util.concurrent.RejectedExecutionException stopped){
+            busy=false;saved=true;
+            update("Publication accepted. Readback stopped; check Pictures/Arrow.");
+        }
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        resumed=true;
+    }
+    @Override protected void onPause(){
+        resumed=false;
+        // Pausing during save or share invalidates a review, even if the
+        // Activity returns before onStop. Solicited capture/picker results have
+        // their independent one-use gate and survive the required transition.
+        if(pending==0 && reviewed!=null)clear("Review closed. Previously saved or shared copies remain.");
+        else closeDecision();
+        super.onPause();
     }
     @Override protected void onStop(){
         // Returning a solicited camera/picker result is handled by the separate
@@ -311,6 +406,7 @@ public final class AgentMediaActivity extends Activity {
     @Override protected void onDestroy(){
         ArrowIslandSessions.removeStopListener(emergencyStop);
         reviewEpoch.incrementAndGet();
+        closeDecision();
         main.removeCallbacks(expire);
         worker.shutdownNow();
         AgentMediaProvider.discard(this,output);

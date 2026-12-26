@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.arrow.catalog">
   <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35"/>
   <application android:label="Arrow Library" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <activity android:name=".ScrollStudyActivity" android:exported="true"/>
+    <activity android:name=".TabPracticeActivity" android:exported="true"/>
     <activity android:name=".LibraryActivity" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>

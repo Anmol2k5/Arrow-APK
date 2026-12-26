@@ -14,7 +14,7 @@ final class UniversalSoftware {
         for(int k=0;k<model.nodes.length;k++){
             if(Thread.currentThread().isInterrupted())return;
             UniversalPrepared.Node n=model.nodes[k];if(!n.shown)continue;
-            UniversalGeometry.Mesh mesh=UniversalGeometry.mesh(n.shape,0);
+            UniversalGeometry.Mesh mesh=UniversalGeometry.mesh(n.shape,0,n.turns,n.profile);
             float[] m=clipMatrices[k],v=mesh.positions;
             if(vertices.length<v.length) vertices=new float[v.length];
             for(int i=0;i<v.length;i+=3){

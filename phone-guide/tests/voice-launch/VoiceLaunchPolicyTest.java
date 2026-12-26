@@ -54,10 +54,14 @@ public final class VoiceLaunchPolicyTest {
     assert chat.advance(chat.resolve("Open Maps",false),30);
     assert chat.resolve("Ab Hindi wale",false)==null;
     assert !chat.advance(chat.resolve("Open Camera",false),40);
-    for(String stop:new String[]{"Stop","Hey Arrow, stop listening.","bas karo","बंद करो","रुको"})
+    for(String stop:new String[]{"Stop","Hey Arrow, stop listening.","bas karo","बंद करो","रुको","ye kaam rok do","ये काम रोक दो।","ruk jao","Hey Arrow, stop this workflow."})
       assert WakeConversation.stop(stop);
     assert !WakeConversation.stop("search YouTube for stop motion");
     chat.start(10);
+    for(String hold:new String[]{"Please pause the microphone.","mic pause karo","माइक पॉज़ करो","सुनना रोक दो"})
+      assert WakeConversation.pauseInput(hold)&&!WakeConversation.stop(hold)&&chat.resolve(hold,false)==null;
+    for(String other:new String[]{"don't pause listening","search YouTube for pause listening","pause music","resume listening","ये काम रोक दो और खोलो"})
+      assert !WakeConversation.pauseInput(other)&&!WakeConversation.stop(other);
     chat.clear();
     assert !chat.active(11) && !chat.following();
     assert WakeCommand.needsTopic("Open YouTube and search");
@@ -156,6 +160,27 @@ public final class VoiceLaunchPolicyTest {
     assert !ArrowShortcutOverlayPolicy.valid(10,9,true,true,false);
     assert ArrowShortcutOverlayPolicy.valid(10,9+ArrowShortcutOverlayPolicy.MAX_MS,true,true,false);
     assert !ArrowShortcutOverlayPolicy.valid(10,10+ArrowShortcutOverlayPolicy.MAX_MS,true,true,false);
+    var route = new ArrowShortcutOverlayPolicy.DestinationHandoff();
+    route.offer("Draw",100,8);
+    long old=route.pending(101,8); assert old>=0;
+    // New selection owns the bridge; the old deferred Activity focus waiter
+    // cannot consume or discard it.
+    route.offer("Explain",110,8);
+    long fresh=route.pending(111,8);assert old!=fresh;
+    assert route.take(old,112,8,true)==null;route.discard(old);
+    assert "Explain".equals(route.take(fresh,113,8,true));
+    assert route.take(fresh,114,8,true)==null;
+    route.offer("Ask",200,8);long stopped=route.pending(201,8);
+    assert route.take(stopped,202,9,true)==null; // native epoch before JS Stop notification
+    route.offer("Control",300,9);long unfocused=route.pending(301,9);
+    assert route.take(unfocused,302,9,false)==null;
+    route.offer("Draw",400,9);long expired=route.pending(401,9);
+    assert route.take(expired,10400,9,true)==null;
+    route.offer("Draw",500,9);assert route.pending(499,9)<0;
+    route.offer("arbitrary",600,9);assert route.pending(601,9)<0;
+    route.offer("Ask",700,9);long cleared=route.pending(701,9);route.clear();
+    assert route.take(cleared,702,9,true)==null;
+    System.out.println("PASS one-use overlay destination, focus, Stop epoch, stale/replacement/expiry");
     System.out.println("Native voice-launch policy: PASS (tickets, stale approval, expiry, owner, replacement, Unicode, closed commands, fixed-origin search and signer checks).");
   }
 }

@@ -1,3 +1,4 @@
+import {parseProviderJSON} from './providerJSON.ts';
 /** Explicit one-turn text only; no access to relay configuration, clipboard, app state, or device actions. */
 export class DirectModelError extends Error {}
 export type DirectReview=Readonly<{url:string;model:string;text:string}>;
@@ -106,7 +107,7 @@ async function directJSON<T>(url:string,token:string,signal:AbortSignal,fetchImp
         data.set(next.value,n);n+=next.value.byteLength;
       }
       if(ctrl.signal.aborted)throw new DirectModelError('Stopped.');
-      try{return parse(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data.subarray(0,n))));}catch(e){if(e instanceof DirectModelError)throw e;throw invalidResponse();}
+      try{return parse(parseProviderJSON(new TextDecoder('utf-8',{fatal:true}).decode(data.subarray(0,n)),{chars:limit,depth:32,fields:8192}));}catch(e){if(e instanceof DirectModelError)throw e;throw invalidResponse();}
     }finally{ctrl.signal.removeEventListener('abort',cancelReader);cancelReader();reader.releaseLock();}
   };
   try{return await Promise.race([interrupted,request()]);}

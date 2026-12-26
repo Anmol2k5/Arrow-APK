@@ -43,11 +43,11 @@ internal class AgentPlan(val steps:List<AgentStep>) {
 
   // No labels or typed text leave this class. Reopening a search box is
   // resolved by the planner against the new screen on every run.
-  fun learnedShape():String? = VerifiedRoute.shape(steps)
-  fun consumeVerifiedRoute():String? {
+  fun learnedShape(publicTabs:Boolean=false):String? = VerifiedRoute.shape(steps,publicTabs)
+  fun consumeVerifiedRoute(publicTabs:Boolean=false):String? {
     if (!done || learned || !learningEligible || observedOnlyGoal) return null
     learned=true
-    return learnedShape()
+    return learnedShape(publicTabs)
   }
   fun verifiedShortcutShape(): String? {
     if (!done || !learningEligible || observedOnlyGoal || steps.size !in 1..2 ||
@@ -145,6 +145,103 @@ internal class AgentPlan(val steps:List<AgentStep>) {
     issued=null
     if(verified && advance && current!=null)index++
   }
+}
+
+/** A local Buddy draft is neither a request to run a search nor evidence of results.
+ * Native SearchView structure + one real empty public editor are required, not a
+ * button's label, OCR, a model's proposed coordinates or a known application ID. */
+internal object ObservedSearchDraft {
+    private val english=Regex("""(?:prepare|draft) a search for (.+?) (?:in|on) this app""",RegexOption.IGNORE_CASE)
+    private val hindi=Regex("""(?:is app (?:mein|me)|इस ऐप में) (.+?) (?:search ke liye likho|सर्च के लिए लिखो)""",RegexOption.IGNORE_CASE)
+    @JvmStatic fun matches(raw:String)=(english.matches(raw.trim()) || hindi.matches(raw.trim()))
+    fun authored(raw:String):AgentStep?{
+        if(raw.length !in 1..140 || raw.any{it.isISOControl() || it.category==CharCategory.FORMAT})return null
+        val text=(english.matchEntire(raw.trim()) ?: hindi.matchEntire(raw.trim()))?.groupValues?.get(1) ?: return null
+        if(!AgentScreenPolicy.permittedQuery(text)||!AgentScreenPolicy.permittedLabel(text))return null
+        return runCatching{AgentStep("type","Search",text)}.getOrNull()
+    }
+    private val editors=setOf("android.widget.EditText","android.widget.AutoCompleteTextView",
+        "android.widget.SearchView\$SearchAutoComplete","androidx.appcompat.widget.SearchView\$SearchAutoComplete")
+    fun proposal(step:AgentStep,page:AgentScreenPolicy.Page):AgentPlanner.Proposal?{
+        if(step.verb!="type" || step.label!="Search" || !AgentScreenPolicy.permittedQuery(step.text) ||
+            !AgentScreenPolicy.permittedLabel(step.text) || page.context.multiWindow || page.context.keyboardVisible ||
+            page.nodes.any{it.unsafe || it.foreignResource} || page.scene.role!=AgentScreenPolicy.ScreenRole.SEARCH ||
+            AgentScreenPolicy.Basis.NATIVE_SEARCH_CONTAINER !in page.scene.evidence)return null
+        val node=page.nodes.singleOrNull{it.edit} ?: return null
+        if(node.kind!=AgentScreenPolicy.Role.SEARCH_FIELD || node.role !in editors || node.value!="" ||
+            !node.enabled || node.clippedAtWindow || !page.readable(node))return null
+        val proposal=AgentPlanner.propose(step,page,0)?.takeIf{it.advances && it.step==step} ?: return null
+        val target=page.targets.getOrNull(proposal.index) ?: return null
+        return proposal.takeIf{page.nodes[target.index]===node &&
+            AgentScreenPolicy.authorized(page,page,proposal.index,step.verb,step.text)}
+    }
+}
+
+/** One narrowly scoped, local-ASR inference handoff. The only model-visible
+ * data is the explicitly disclosed user utterance and the existence of an empty
+ * Search editor. A model can quote a contiguous span or abstain, never mint a
+ * destination, text, operation or authority. */
+internal class VoiceSearchDraft private constructor(private val scope:VoiceChoiceCohort.Scope,
+    private val fingerprint:String,val words:String,private val capturedAt:Long,
+    private var lastRevision:Long,private var lastTime:Long) {
+    private enum class State { CAPTURED, AUTHORIZED, REQUESTED, ACCEPTED, CLOSED }
+    private var state=State.CAPTURED
+    private fun sameField(current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):Boolean {
+        if(current.copy(generation=scope.generation)!=scope || page.window!=scope.window || page.pkg!=scope.pkg ||
+            page.revision<=lastRevision || page.time<lastTime || now-page.time !in 0L..750L ||
+            observation(page)!=fingerprint)return false
+        lastRevision=page.revision;lastTime=page.time;return true
+    }
+    @Synchronized fun authorize(current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):Boolean{
+        if(state!=State.CAPTURED||current!=scope||now-capturedAt !in 0L until 15_000L||!sameField(current,page,now))return false
+        state=State.AUTHORIZED;return true
+    }
+    @Synchronized fun claimSend():Boolean{
+        if(state!=State.AUTHORIZED)return false
+        state=State.REQUESTED;return true
+    }
+    @Synchronized fun result(raw:String,current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):AgentStep? {
+        if(state!=State.REQUESTED)return null
+        state=State.CLOSED
+        if(current!=scope || now-capturedAt !in 0L until 40_000L || !sameField(current,page,now))return null
+        val step=extract(words,raw) ?: return null
+        state=State.ACCEPTED;return step
+    }
+    @Synchronized fun ready(current:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,now:Long):Boolean{
+        if(state!=State.ACCEPTED)return false
+        state=State.CLOSED
+        return current.generation!=scope.generation && now-capturedAt in 0L until 52_000L && sameField(current,page,now)
+    }
+    @Synchronized fun cancel(){if(state!=State.ACCEPTED)state=State.CLOSED}
+    companion object {
+        private val response=Regex("""[ \t\r\n]*\{[ \t\r\n]*"query"[ \t\r\n]*:[ \t\r\n]*"([\p{L}\p{M}\p{N} .,+&()'-]{0,80})"[ \t\r\n]*\}[ \t\r\n]*""")
+        private fun word(c:Char)=c.isLetterOrDigit() || c.category in setOf(CharCategory.NON_SPACING_MARK,CharCategory.COMBINING_SPACING_MARK)
+        fun eligible(words:String)=words.length in 1..80 && BuddyVoiceChoice.eligible(words) &&
+            !Regex("""(?i)(?:^|[ ,])(?:and then|actually|instead|rather|correct|except|but|lekin|बल्कि)(?:[ ,]|$)""").containsMatchIn(words)
+        fun extract(words:String,raw:String):AgentStep?{
+            if(!eligible(words)||raw.length>128)return null
+            val query=response.matchEntire(raw)?.groupValues?.get(1)?.takeIf{it.isNotEmpty()} ?: return null
+            if(!AgentScreenPolicy.permittedQuery(query)||!AgentScreenPolicy.permittedLabel(query))return null
+            var index=words.indexOf(query)
+            while(index>=0){
+                val end=index+query.length
+                if((index==0||!word(words[index-1]))&&(end==words.length||!word(words[end])))
+                    return runCatching{AgentStep("type","Search",query)}.getOrNull()
+                index=words.indexOf(query,index+1)
+            }
+            return null
+        }
+        private fun observation(page:AgentScreenPolicy.Page):String? {
+            // Never send or retain raw query fields. Existing strict native
+            // safe empty editor predicate must pass on every fresh observation.
+            if(ObservedSearchDraft.proposal(AgentStep("type","Search","Example"),page)==null)return null
+            return DeviceScreenProjection.snapshot(page)?.fingerprint
+        }
+        fun capture(scope:VoiceChoiceCohort.Scope,page:AgentScreenPolicy.Page,words:String,now:Long):VoiceSearchDraft? {
+            if(!eligible(words)||page.pkg!=scope.pkg||page.window!=scope.window||now-page.time !in 0L..750L)return null
+            return observation(page)?.let{VoiceSearchDraft(scope,it,words,now,page.revision,page.time)}
+        }
+    }
 }
 
 /** A missing goal may need navigation first. Never substitute a different final action. */
@@ -316,33 +413,101 @@ internal object AgentShortcutProof {
 }
 
 
-/** Only parameterless scrolling and one fresh, empty Search slot can be learned. */
+/** A local replay template, not a stored action. Public tab tokens are a separately enabled
+ * capability; no arbitrary observed labels, search words, element IDs or coordinates may enter it. */
 internal object VerifiedRoute {
     private const val lifetime=30L*24*60*60*1000
     private const val capacity=4
-    fun valid(shape:String)=shape.length in 2..6 && shape.all { it in "QFB" } && shape.count{it=='Q'}<=1
-    fun shape(steps:List<AgentStep>):String? {
+    private val tabs=mapOf("Videos" to 'V',"Library" to 'L',"Photos" to 'P',"Albums" to 'A',
+        "Music" to 'M',"Explore" to 'E',"Trending" to 'T',"Downloads" to 'D')
+    fun valid(shape:String,publicTabs:Boolean=false)=shape.length in 2..6 &&
+        shape.all { it in "QFB" || publicTabs && it in tabs.values } && shape.count{it=='Q'}<=1
+    /** Deliberately refuses query, scroll and mixed templates on the voice itinerary path. */
+    fun tabOrder(shape:String):List<String>? {
+        if(!valid(shape,true))return null
+        return shape.map { token -> tabs.entries.singleOrNull { it.value==token }?.key ?: return null }
+    }
+    fun shape(steps:List<AgentStep>,publicTabs:Boolean=false):String? {
         val result=StringBuilder()
         for(step in steps) result.append(when(step.verb){
             "forward" -> 'F'
             "backward" -> 'B'
             "type" -> if(step.label=="Search" && AgentScreenPolicy.permittedQuery(step.text)) 'Q' else return null
+            "tap" -> if(publicTabs && step.text.isEmpty())tabs[step.label] ?: return null else return null
             else -> return null
         })
-        return result.toString().takeIf(::valid)
+        return result.toString().takeIf {valid(it,publicTabs)}
     }
-    data class Entry(val shape:String,val created:Long)
-    fun read(rows:List<String>,now:Long):List<Entry> {
+    // Closed, user-chosen nicknames. Never persist arbitrary input or free text from an app.
+    private val prefixes=mapOf("Morning" to "सुबह","Evening" to "शाम","Daily" to "दैनिक","Quick" to "त्वरित","Weekend" to "सप्ताहांत","Project" to "प्रोजेक्ट","My" to "मेरा")
+    private val names=mapOf("Study" to "पढ़ाई","Music" to "संगीत","Browse" to "ब्राउज़","Research" to "शोध","Search" to "खोज","Review" to "समीक्षा","Routine" to "दिनचर्या","Practice" to "अभ्यास")
+    /** A language-independent key used only for disambiguating a local, reviewed name.
+     * Keep the exact approved spelling for display. No arbitrary personal text or code. */
+    fun nameKey(name:String?):String? {
+        if(name==null||name.length !in 3..28)return null
+        val words=name.split(' ');if(words.size!=2)return null
+        if(words[0] in prefixes.keys && words[1] in names.keys)return name
+        val p=prefixes.entries.singleOrNull{it.value==words[0]}?.key ?: return null
+        val n=names.entries.singleOrNull{it.value==words[1]}?.key ?: return null
+        return "$p $n"
+    }
+    fun validName(name:String)=nameKey(name)!=null
+    data class Entry(val shape:String,val created:Long,val name:String?=null) {
+        fun record()=if(name==null)"$shape:$created" else "$shape:$created:$name"
+    }
+    fun read(rows:List<String>,now:Long,publicTabs:Boolean=false):List<Entry> {
         if(rows.size>capacity)return emptyList()
         return rows.mapNotNull { row ->
-            val shape=row.substringBefore(':')
-            val created=row.substringAfter(':',"").toLongOrNull()
-            if(!valid(shape) || created==null || created<=0 || created>now || now-created>=lifetime)null
-            else Entry(shape,created)
+            val fields=row.split(':')
+            if(fields.size !in 2..3)return@mapNotNull null
+            val shape=fields[0]; val created=fields[1].toLongOrNull()
+            val name=fields.getOrNull(2)
+            if(!valid(shape,publicTabs) || created==null || created<=0 || created>now || now-created>=lifetime ||
+                (name!=null && !validName(name)))null
+            else Entry(shape,created,name)
         }.distinctBy{it.shape}
     }
-    fun remember(routes:List<Entry>,shape:String,now:Long):List<Entry> {
-        require(valid(shape) && now>0)
-        return (listOf(Entry(shape,now))+routes.filter{it.shape!=shape}).take(capacity)
+    fun rename(routes:List<Entry>,shape:String,name:String?):List<Entry>? {
+        if(routes.count{it.shape==shape}!=1 || (name!=null && (!validName(name) ||
+            routes.any { it.shape!=shape && nameKey(it.name)==nameKey(name) }))) return null
+        return routes.map { if(it.shape==shape) it.copy(name=name) else it }
+    }
+    /** Repair a nickname using an independently demonstrated alternative tab route.
+     * Never invents steps/verification time, never discards the original demonstration,
+     * and cannot silently repurpose another named shortcut. */
+    /** One use. The only mutation payload is a rename between already observed routes.
+     * No approval token from this type can execute an Android action. */
+    class RepairReview private constructor(private val stamp:String,initial:List<Entry>,
+            private val from:String,private val to:String,private val epoch:Long,private val at:Long){
+        private val snapshot=initial.toList()
+        private var spent=false
+        fun consume(liveStamp:String,routes:List<Entry>,stop:Long,now:Long):List<Entry>? {
+            if(spent)return null
+            spent=true
+            if(liveStamp!=stamp || snapshot!=routes || epoch!=stop || now<at || now-at>=30_000L)return null
+            return repair(routes,from,to)
+        }
+        companion object {
+            fun prepare(stamp:String,initial:List<Entry>,from:String,to:String,stop:Long,now:Long):RepairReview? {
+                if(stamp.isBlank()||stop<0||now<0||repair(initial,from,to)==null)return null
+                return RepairReview(stamp,initial,from,to,stop,now)
+            }
+        }
+    }
+    fun repair(routes:List<Entry>,from:String,to:String):List<Entry>? {
+        if(from==to || routes.size !in 2..capacity)return null
+        val before=routes.singleOrNull{it.shape==from} ?: return null
+        val after=routes.singleOrNull{it.shape==to} ?: return null
+        val name=before.name ?:return null
+        if(!validName(name)||after.name!=null||routes.count{nameKey(it.name)==nameKey(name)}!=1)return null
+        for(shape in listOf(from,to)){
+            val tabs=tabOrder(shape) ?:return null
+            if(tabs.zipWithNext().any{(a,b)->a==b})return null
+        }
+        return routes.map { if(it===before)it.copy(name=null) else if(it===after)it.copy(name=name) else it }
+    }
+    fun remember(routes:List<Entry>,shape:String,now:Long,publicTabs:Boolean=false):List<Entry> {
+        require(valid(shape,publicTabs) && now>0)
+        return (listOf(Entry(shape,now,routes.singleOrNull{it.shape==shape}?.name))+routes.filter{it.shape!=shape}).take(capacity)
     }
 }

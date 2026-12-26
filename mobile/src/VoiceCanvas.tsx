@@ -21,7 +21,8 @@ export function VoiceCanvas({request,active,close}:{request:string;active:boolea
   if(!opened||reduced===undefined)return null;
   const [mode,id]=request.split('|');
   const universalIds=['airplane','jetEngine','power','attention','solar','fourStroke','heart','motor',...scienceLessonIds];
-  if(universalCanvasAvailable && (mode==='draft'||universalIds.includes(id)))
+  if(mode==='library'&&!universalCanvasAvailable)return <View><Text>Saved 3D projects are unavailable in this build.</Text><Text accessibilityRole="button" onPress={close}>Close</Text></View>;
+  if(universalCanvasAvailable && (mode==='library'||mode==='draft'||universalIds.includes(id)))
     return <UniversalCanvas request={request} active={active} close={close}/>;
   const lesson=lessonFor(id);
   const assembly=lesson?{parts:lesson.parts,hidden:[],spread:false}:localParts('show '+id);

@@ -37,6 +37,14 @@ public final class UniversalAssetGuardSelfTest {
         doc.put("textures",new JSONArray().put(new JSONObject().put("source",0)));
         doc.getJSONArray("materials").getJSONObject(0).getJSONObject("pbrMetallicRoughness").put("baseColorTexture",new JSONObject().put("index",0));return doc.toString();
     }
+    static JSONObject tiled(String src,byte[] base,byte[] image)throws Exception{
+        JSONObject doc=new JSONObject(textured(src,base,image));String ext="KHR_texture_basisu";
+        doc.put("extensionsUsed",new JSONArray().put(ext)).put("extensionsRequired",new JSONArray().put(ext));
+        doc.getJSONArray("images").getJSONObject(0).put("mimeType","image/ktx2");
+        doc.put("samplers",new JSONArray().put(new JSONObject().put("minFilter",9728)));
+        doc.getJSONArray("textures").put(0,new JSONObject().put("sampler",0).put("extensions",new JSONObject().put(ext,new JSONObject().put("source",0))));
+        return doc;
+    }
     public static void main(String[] args)throws Exception{
         String b=UniversalGeometrySelfTest.node("box","box",null,true,0),
             scene=UniversalGeometrySelfTest.scene(b.replace("\"visible\":true","\"visible\":true,\"spin\":[0,90,0]"));
@@ -74,6 +82,20 @@ public final class UniversalAssetGuardSelfTest {
         invalid=raw.clone();ByteBuffer.wrap(invalid).order(ByteOrder.LITTLE_ENDIAN).putShort(at+views.getJSONObject(idxView).getInt("byteOffset"),(short)65535);deny(invalid);
         deny(str("{\"foo\":"+"[".repeat(10000)+"1"+"]".repeat(10000)+"}"));deny(new byte[UniversalAssetGuard.MAX_INPUT+1]);deny(Arrays.copyOf(raw,raw.length-1));deny(new byte[]{(byte)0x80});
         byte[] rgb=png(2,1,2,new byte[]{0,(byte)255,0,0,0,(byte)255,0});
+        byte[] kt=Base64.getMimeDecoder().decode(Files.readAllBytes(Path.of("qa/universal-3d/engineering-palette.ktx2.b64")));
+        JSONObject tile=tiled(src,payload,kt);UniversalAssetGuard.Verified tiles=UniversalAssetGuard.inspect(str(tile.toString()));
+        ok(UniversalAssetGuard.inspect(tiles.glb).triangles==12);
+        String paletteOutput=System.getenv("ARROW_TEST_PALETTE_GLB");if(paletteOutput!=null)Files.write(Path.of(paletteOutput),tiles.glb);
+        // Another solid-color tile palette, not authenticated via a fixed sample digest.
+        byte[] other=kt.clone();other[257]^=1;ok(UniversalAssetGuard.inspect(str(tiled(src,payload,other).toString())).meshes==1);
+        for(int i:new int[]{0,12,20,28,32,36,40,44,48,52,56,60,64,72,80,88,96,116,128,156,167,256,260,271}){
+            byte[] malformed=kt.clone();malformed[i]^=i==260?(byte)0x10:1;deny(str(tiled(src,payload,malformed).toString()));}
+        deny(str(tiled(src,payload,Arrays.copyOf(kt,kt.length-1)).toString()));
+        JSONObject broken=tiled(src,payload,kt);broken.remove("extensionsUsed");deny(str(broken.toString()));
+        broken=tiled(src,payload,kt);broken.getJSONArray("textures").getJSONObject(0).put("source",0);deny(str(broken.toString()));
+        broken=tiled(src,payload,kt);broken.getJSONArray("materials").getJSONObject(0).put("normalTexture",new JSONObject().put("index",0));deny(str(broken.toString()));
+        broken=tiled(src,payload,kt);broken.getJSONArray("samplers").getJSONObject(0).put("minFilter",9987);deny(str(broken.toString()));
+        broken=tiled(src,payload,rgb);deny(str(broken.toString()));
         String tex=textured(src,payload,rgb);ok(UniversalAssetGuard.inspect(str(tex)).triangles==12);
         ok(UniversalAssetGuard.inspect(str(textured(src,payload,png(2,1,3,new byte[]{0,1,0})))).meshes==1);
         deny(str(textured(src,payload,png(2,1,3,new byte[]{0,2,2})))); // invalid palette entries
@@ -90,6 +112,29 @@ public final class UniversalAssetGuardSelfTest {
         byte[] sample=Files.readAllBytes(fixture);
         ok(java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(sample)).equals("e03c667bb6c00f44d3172d5219adb3e406c4428fa5aaf275e8b45e6589795427"));
         UniversalAssetGuard.Verified catalog=UniversalAssetGuard.inspect(sample);ok(catalog.meshes==13&&catalog.triangles==524);
+        byte[] rig=Files.readAllBytes(Path.of("mobile/modules/arrow-drawing-board/android/src/main/assets/catalog/joint-animation.gltf"));
+        ok(java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(rig)).equals("ab50835c678af3c6eb4335ba0a50d462300ee198fe307dbf886e74d6a2501ff9"));
+        UniversalAssetGuard.Verified skin=UniversalAssetGuard.inspect(rig);ok(skin.meshes==1&&skin.triangles==8);
+        ok(UniversalAssetGuard.inspect(skin.glb).triangles==8);
+        String skinSrc=new String(rig,java.nio.charset.StandardCharsets.UTF_8);
+        j=new JSONObject(skinSrc);j.getJSONArray("skins").getJSONObject(0).put("joints",new JSONArray("[1,1]"));deny(str(j.toString()));
+        j=new JSONObject(skinSrc);j.getJSONArray("skins").getJSONObject(0).put("joints",new JSONArray("[1]"));deny(str(j.toString()));
+        j=new JSONObject(skinSrc);j.getJSONArray("skins").getJSONObject(0).put("skeleton",0);deny(str(j.toString()));
+        j=new JSONObject(skinSrc);j.getJSONArray("nodes").getJSONObject(0).remove("skin");deny(str(j.toString()));
+        j=new JSONObject(skinSrc);j.getJSONArray("meshes").getJSONObject(0).getJSONArray("primitives").getJSONObject(0).getJSONObject("attributes").remove("WEIGHTS_0");deny(str(j.toString()));
+        j=new JSONObject(skinSrc);j.getJSONArray("nodes").getJSONObject(2).put("scale",new JSONArray("[100,1,1]"));deny(str(j.toString()));
+        j=new JSONObject(skinSrc);j.getJSONArray("skins").put(j.getJSONArray("skins").getJSONObject(0));deny(str(j.toString()));
+        JSONObject gl=UniversalGeometrySelfTest.json(skin.glb);int dataAt=28+ByteBuffer.wrap(skin.glb).order(ByteOrder.LITTLE_ENDIAN).getInt(12);
+        for(int index:new int[]{2,3,4}){
+            JSONObject ac=gl.getJSONArray("accessors").getJSONObject(index),vv=gl.getJSONArray("bufferViews").getJSONObject(ac.getInt("bufferView"));
+            int off=dataAt+vv.optInt("byteOffset",0)+ac.optInt("byteOffset",0);
+            byte[] mal=skin.glb.clone();ByteBuffer edit=ByteBuffer.wrap(mal).order(ByteOrder.LITTLE_ENDIAN);
+            if(index==2)edit.putShort(off,(short)63); // actual skeleton has only two joints
+            if(index==3)edit.putFloat(off,.1f); // normalized weights must sum to one
+            if(index==4)edit.putFloat(off,0); // singular inverse bind
+            deny(mal);
+        }
+        if(args.length>1)Files.write(Path.of(args[1]),skin.glb);
         if(args.length>0){UniversalAssetGuard.Verified independent=UniversalAssetGuard.inspect(Files.readAllBytes(Path.of(args[0])));
             ok(independent.meshes==1&&independent.triangles==12);}
         System.out.println("PASS "+passed+" GLB/glTF local import, independent structure checks, bounded geometry, blocked references, transform/material/animation validation and corruption cases");

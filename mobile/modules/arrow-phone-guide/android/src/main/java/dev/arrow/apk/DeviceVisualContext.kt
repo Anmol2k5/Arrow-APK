@@ -39,19 +39,29 @@ internal object DeviceVisualContext {
         }
         fun scan():AgentScreenPolicy.Page? {
             if(!permitted())return null
-            val p=try{AgentScreen.scan(service,before.packageName)}catch(_:RuntimeException){null} ?: return null
+            // Use the guide scanner: even before masking, do not read actual search-field
+            // values. Revalidate the full lease at scan boundaries, not per node (the
+            // caller may itself prove freshness by rereading the whole hierarchy).
+            val p=try{AgentScreen.scan({AgentScreen.focused(service,before.packageName)},
+                before.packageName,{AgentScreen.windowContext(service,before.packageName)},guideActive={true})}catch(_:RuntimeException){null} ?: return null
             val f=p.frame; val b=before.bounds
-            if(p.pkg!=before.packageName || p.window!=before.windowId ||
+            if(!permitted() || p.pkg!=before.packageName || p.window!=before.windowId ||
                 f.left!=b.left || f.top!=b.top || f.right!=b.right || f.bottom!=b.bottom ||
                 p.context.rotation!=before.rotation || p.context.screenWidth!=before.widthPx ||
                 p.context.screenHeight!=before.heightPx || p.context.multiWindow || p.context.keyboardVisible ||
-                p.nodes.isEmpty() || p.nodes.any {it.unsafe || (it.edit && it.kind!=AgentScreenPolicy.Role.SEARCH_FIELD)})return null
+                p.dialogVisible || p.loading || p.nodes.isEmpty() || p.nodes.any {it.unsafe ||
+                    it.kind==AgentScreenPolicy.Role.WEB_CONTENT || (it.edit && it.kind!=AgentScreenPolicy.Role.SEARCH_FIELD)})return null
             val fields=p.nodes.filter {it.edit}.map {it.box.let{b->DeviceBounds(b.left,b.top,b.right,b.bottom)}}.sortedBy { it.toString() }
             if(fields!=before.elements.filter { it.editable }.map { it.bounds }.sortedBy {it.toString()})return null
             return p
         }
         val first=scan()
         if(first==null){done(result(DeviceStatus.STALE_OBSERVATION,"Window changed or is private."));return}
+        if(query.equals("Blue button",ignoreCase=true) &&
+            ((request.crop!=null && request.crop!=before.bounds) ||
+            AgentBuddyScreen.colorButtons(first).isEmpty())){
+            done(result(DeviceStatus.BLOCKED,"Full reviewed window with comparable public buttons required. No image read."));return
+        }
         val key=request.sessionId to request.observationId
         spent.entries.removeAll{now-it.value>DeviceVisualGuard.MAX_AGE}
         if(busy || spent.containsKey(key) || spent.size>=32){
@@ -133,10 +143,10 @@ internal object DeviceVisualContext {
                         AgentVisualPerception.locate(image,query,page,::fresh){e->
                             if(!fresh()){finish(result(DeviceStatus.STALE_OBSERVATION,"Screen changed; discarded result."));return@locate}
                             val hit=e.box()
-                            val item=if(hit!=null && e.width()==mapping.width && e.height()==mapping.height)
+                            val item=if(hit!=null && e.supported() && e.width()==mapping.width && e.height()==mapping.height)
                                 DeviceVisualGuard.candidate(before,mapping,DeviceBounds(hit.left(),hit.top(),hit.right(),hit.bottom())) else null
                             if(item==null)finish(result(DeviceStatus.TARGET_NOT_FOUND,"No unique, privacy-checked guide target."))
-                            else finish(result(DeviceStatus.VERIFIED,"One local visual hint; inspect it yourself. No input sent.",listOf(item)))
+                            else finish(result(DeviceStatus.VERIFIED,e.basisNote()+" Inspect it yourself. No input sent.",listOf(item)))
                         }
                         pixels=null
                     }catch(_:RuntimeException){finish(result(DeviceStatus.FAILED,"Visual lookup unavailable."))}

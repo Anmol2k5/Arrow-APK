@@ -40,6 +40,11 @@ fun main(){
     expect(mapper.matches(a,fresh.copy(createdAtMs=9_000),9_035))
     val changed=checkNotNull(mapper.snapshot(page(list,button.copy(box=button.box.copy(top=51)),private,field,time=18),extra,true,a.id))
     expect(!mapper.matches(a,changed,18))
+    // Even if clipping produces the same public bounds, a native card from the
+    // prior fully reported layout is not a fresh observation.
+    val clipped=checkNotNull(mapper.snapshot(page(list,button.copy(clippedAtWindow=true),private,field,time=18),extra,true,a.id))
+    expect(!mapper.matches(a,clipped,18) && clipped.elements==a.elements)
+
     val hiddenChange=checkNotNull(mapper.snapshot(page(list,button,private.copy(labels=listOf("Another surname")),field,time=18),extra,true,a.id))
     expect(hiddenChange.elements==a.elements && !mapper.matches(a,hiddenChange,18))
     expect(!mapper.matches(a,a.copy(windowId=5),16) && !mapper.matches(a,a.copy(packageName="org.other.app"),16))
@@ -78,5 +83,59 @@ fun main(){
     val progress=checkNotNull(mapper.snapshot(page(list.copy(role="android.widget.ProgressBar",id="playback_status",forward=false)),
         mapOf(0 to DeviceScreenProjection.Extra(state="Loading")),true))
     expect(progress.elements.single().let{it.role=="progress" && it.description=="Loading" && it.resourceId=="playback_status"})
+    // Unfamiliar app with public semantics; role proof is derived rather than
+    // supplied by raw ID suffix, text saying "tab", or fixed coordinates.
+    val host=P.Node("r","android.widget.FrameLayout","",box)
+    val widget=P.Node("r/1","android.widget.TabWidget","",P.Box(20,50,925,160))
+    val first=P.Node("r/1/0","android.widget.Button","",P.Box(30,60,220,135),
+        listOf("History"),tap=true,selected=true)
+    val second=P.Node("r/1/1","android.widget.ImageButton","",P.Box(260,58,450,136),
+        listOf("Overview"),tap=true)
+    fun members(vararg elements:P.Node,ctx:P.WindowContext=P.WindowContext())=
+        checkNotNull(mapper.snapshot(page(host,*elements,ctx=ctx))).elements.filter{it.publicTabMember}.map{it.label}.toSet()
+    expect(members(widget,first,second)==setOf("History","Overview"))
+    expect(members(second,first,widget)==setOf("History","Overview"))
+    // RTL visual order does not change group identity.
+    expect(members(widget,first.copy(box=second.box),second.copy(box=first.box))==setOf("History","Overview"))
+    expect(members(widget,first,second.copy(selected=true)).isEmpty())
+    expect(members(widget,first.copy(selected=false),second).isEmpty())
+    expect(members(widget,first,second.copy(labels=listOf("History"))).isEmpty())
+    expect(members(widget,first,second.copy(labels=listOf("Offsite user title"))).isEmpty())
+    expect(members(widget,first,second.copy(foreignResource=true)).isEmpty())
+    expect(members(widget,first,second.copy(path="r/1/77/0")).isEmpty())
+    expect(members(widget,first,second,first.copy(path="r/1/0/0",tap=true)).isEmpty())
+    expect(members(widget,first.copy(clippedAtWindow=true),second).isEmpty())
+    expect(members(widget,first,second.copy(box=first.box)).isEmpty())
+    expect(members(widget,first,second,host.copy(path="r/5",box=first.box)).isEmpty())
+    expect(members(widget.copy(role="org.unfamiliar.TabWidget"),first,second).isEmpty())
+    expect(members(widget,first,second,ctx=P.WindowContext(keyboard=box)).isEmpty())
+    expect(members(widget,first,second,host.copy(path="r/8",unsafe=true)).isEmpty())
+    val tabBefore=checkNotNull(mapper.snapshot(page(host,widget,first,second)))
+    val tabAfter=checkNotNull(mapper.snapshot(page(host,widget,first.copy(selected=false),second.copy(selected=true),time=20L),
+        receipt=tabBefore.id))
+    expect(!mapper.matches(tabBefore,tabAfter,20L) && tabAfter.elements.single{it.label=="Overview"}.publicTabMember)
+    // One semantic owner, one public destination even when only its inert
+    // Android TextView has a label. Repeated words elsewhere remain ambiguous.
+    val island=button.copy(path="r/0",labels=emptyList(),id="",description=null)
+    val caption=P.Node("r/0/0","android.widget.TextView","",island.box,listOf("History"))
+    fun project(vararg ns:P.Node)=checkNotNull(mapper.snapshot(page(host,*ns)))
+    val merged=project(island,caption)
+    expect(merged.elements.count{it.label=="History"}==1 && merged.elements.single{it.label=="History"}.clickable)
+    expect(merged.elements.single{it.role=="text"}.let{it.label.isEmpty() && it.actions.isEmpty()})
+    expect(project(island,caption,caption.copy(path="r/5",box=P.Box(5,900,110,925))).elements.count{it.label=="History"}==2)
+    expect(project(island,caption.copy(box=P.Box(10,10,60,58))).elements.none{it.clickable && it.label=="History"})
+    expect(project(island,caption.copy(foreignResource=true)).elements.none{it.clickable && it.label=="History"})
+    expect(project(island,caption.copy(clippedAtWindow=true)).elements.none{it.clickable && it.label=="History"})
+    expect(project(island,caption.copy(selected=true)).elements.none{it.clickable && it.label=="History"})
+    expect(project(island,caption.copy(path="r/0/9/0")).elements.none{it.clickable && it.label=="History"})
+    expect(project(island,caption,caption.copy(path="r/0/1")).elements.none{it.clickable && it.label=="History"})
+    expect(project(island,caption,host.copy(path="r/3",box=island.box)).elements.none{it.clickable && it.label=="History"})
+    val safeWrap=host.copy(path="r/0/2",box=island.box)
+    expect(project(island,safeWrap,caption.copy(path="r/0/2/1")).elements.single{it.label=="History"}.clickable)
+    expect(project(island,safeWrap.copy(role="app.UnknownWrap"),caption.copy(path="r/0/2/1")).elements.none{it.clickable && it.label=="History"})
+    expect(project(island,caption.copy(labels=listOf("Unreviewed user title"))).elements.none{it.label.isNotEmpty()})
+    val foldedTab=first.copy(labels=emptyList())
+    val tc=caption.copy(path=first.path+"/0",box=first.box)
+    expect(project(widget,foldedTab,tc,second).elements.single{it.label=="History"}.publicTabMember)
     println("DeviceScreenProjection: $checks behavioral checks passed")
 }

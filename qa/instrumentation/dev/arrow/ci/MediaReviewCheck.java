@@ -71,6 +71,24 @@ final class MediaReviewCheck {
             clickDialog(inst,"Cancel");
             awaitText(inst,screen,"Review this 86 × 54 JPEG.",false);
             if(createdSince(resolver,start)!=null)throw new AssertionError("Cancel saved a copy");
+            // Real global native Stop, while a visible synthetic Save review is open.
+            // No fixture-only production action, no camera, no real media.
+            tap(inst,screen,"Save a copy");
+            AccessibilityNodeInfo obsolete=awaitDialogButton(inst,"Save JPEG");
+            Activity beforeStop=screen;
+            clickDialog(inst,"Stop Arrow");
+            inst.waitForIdleSync();
+            if(!beforeStop.isFinishing() && !beforeStop.isDestroyed())throw new AssertionError("Media review stayed active after Stop");
+            // Replaying the now-obsolete accessibility handle never saves a copy.
+            try{obsolete.performAction(AccessibilityNodeInfo.ACTION_CLICK);}catch(IllegalStateException gone){/* closed window */}
+            if(createdSince(resolver,start)!=null)throw new AssertionError("Stale Save after Stop published a copy");
+            screen=null;
+            screen=open(inst,"pick");
+            monitor=inst.addMonitor(filter,new Instrumentation.ActivityResult(Activity.RESULT_OK,new Intent().setData(source)),true);
+            tap(inst,screen,"Choose one photo");
+            awaitText(inst,screen,"Review this 86 × 54 JPEG.",false);
+            if(monitor.getHits()!=1)throw new AssertionError("Fresh picker not requested once");
+            inst.removeMonitor(monitor);monitor=null;
             tap(inst,screen,"Save a copy");
             clickDialog(inst,"Save JPEG");
             awaitText(inst,screen,"Verified and saved in Pictures/Arrow.",true);
@@ -252,6 +270,18 @@ final class MediaReviewCheck {
             View view=lookup(a.getWindow().getDecorView(),label,true);
             if(!(view instanceof Button)||!view.isEnabled()||!view.performClick())throw new AssertionError("Media button: "+label);
         }});
+    }
+    private static AccessibilityNodeInfo awaitDialogButton(Instrumentation i,String text) {
+        long end=SystemClock.elapsedRealtime()+12000;
+        while(SystemClock.elapsedRealtime()<end){
+            AccessibilityNodeInfo root=i.getUiAutomation().getRootInActiveWindow();
+            if(root!=null && PKG.contentEquals(String.valueOf(root.getPackageName()))) {
+                for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText(text))
+                    if(n.isVisibleToUser() && n.isEnabled() && text.equals(String.valueOf(n.getText())))return n;
+            }
+            SystemClock.sleep(120);
+        }
+        throw new AssertionError("Media confirmation unavailable: "+text);
     }
     private static void clickDialog(Instrumentation i,String text) {
         long end=SystemClock.elapsedRealtime()+12000;

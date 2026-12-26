@@ -12,9 +12,16 @@ export function assistantTaskStatus(raw:unknown):{phase:string;progress:string}|
   const v=object(raw);if(!v)return null;
   const label=typeof v.phase==='string'&&Object.prototype.hasOwnProperty.call(phaseLabels,v.phase)?phaseLabels[v.phase as TaskPhase]:'';
   const {currentStep,totalSteps}=v;
-  const progress=typeof currentStep==='number'&&typeof totalSteps==='number'&&Number.isInteger(currentStep)&&
+  let progress=typeof currentStep==='number'&&typeof totalSteps==='number'&&Number.isInteger(currentStep)&&
     Number.isInteger(totalSteps)&&currentStep>0&&currentStep<=totalSteps&&totalSteps<=20
     ?'Step '+currentStep+' of '+totalSteps:'';
+  const reviews=object(v.navigationReviews);
+  if(reviews){
+    const {proposed:p,approved:a,dispatched:d,verified:f}=reviews;
+    if(typeof p==='number'&&typeof a==='number'&&typeof d==='number'&&typeof f==='number'&&
+       [p,a,d,f].every(Number.isInteger)&&p<=3&&a<=p&&d<=a&&f<=d&&f>=0)
+       progress=p+' proposed · '+a+' approved · '+d+' dispatched · '+f+' verified';
+  }
   return label||progress?{phase:label,progress}:null;
 }
 export function assistantPermissions(input:{microphone:unknown;overlay:unknown;agent:unknown}){

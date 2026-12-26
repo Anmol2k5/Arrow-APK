@@ -1,0 +1,21 @@
+{
+  "undo": {
+    "triangles": 26460,
+    "coveredPixels": 2451,
+    "blueDominantPixels": 2451,
+    "changedPixels": 0
+  },
+  "original": {
+    "triangles": 26460,
+    "coveredPixels": 2451,
+    "blueDominantPixels": 2451,
+    "changedPixels": 0
+  },
+  "blue": {
+    "triangles": 26460,
+    "coveredPixels": 2451,
+    "blueDominantPixels": 2451,
+    "changedPixels": 2451
+  },
+  "scope": "Host JVM; production editor\/CPU rasterizer\/GLB. No Android GPU or SAF claim."
+}

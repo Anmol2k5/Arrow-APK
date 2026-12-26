@@ -20,7 +20,7 @@ public final class UniversalGlb {
     private static final Set<String> SHAPES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(UniversalGeometry.SHAPES)));
     static IllegalArgumentException bad(){return new IllegalArgumentException("Invalid or unsupported 3D data");}
     static final class Node {
-        String id,parent,shape,color;boolean visible;double opacity;double[] pos,rot,scale,spin;
+        String id,parent,shape,color,finish;int turns=5;boolean visible;double opacity;double[] pos,rot,scale,spin;double[][] profile;
     }
     /** Throws IllegalArgumentException on invalid data or exceeded memory/draw budgets.
      * quality: 0 low / 1 medium / 2 high. Small-device limits are enforced by UI validation;
@@ -38,7 +38,7 @@ public final class UniversalGlb {
         guardJson(text,MAX_JSON);
         try {
             JSONObject s=new JSONObject(text);
-            only(s,"version","id","title","nodes","steps");
+            only(s,"version","id","title","nodes","steps","groups","lockedIds");
             if(num(s.get("version"),1,1)!=1)throw bad();
             String sceneId=id(s.get("id")),title=label(s.get("title"),100);
             JSONArray inputs=s.getJSONArray("nodes"); int count=inputs.length();
@@ -46,16 +46,36 @@ public final class UniversalGlb {
             Node[] spec=new Node[count];Map<String,Integer> byId=new HashMap<>();
             for(int i=0;i<count;i++){
                 JSONObject j=inputs.getJSONObject(i);
-                only(j,"id","name","parentId","shape","color","position","rotation","scale","visible","opacity","spin");
+                only(j,"id","name","parentId","shape","color","position","rotation","scale","visible","opacity","spin","finish","turns","profile");
                 Node n=new Node();spec[i]=n;n.id=id(j.get("id"));if(byId.put(n.id,i)!=null)throw bad();
                 label(j.get("name"),80);n.parent=j.has("parentId")?id(j.get("parentId")):null;
                 Object shape=j.get("shape"),col=j.get("color");
                 if(!(shape instanceof String)||!SHAPES.contains(shape)||!(col instanceof String)||!COLOR.matcher((String)col).matches())throw bad();
                 n.shape=(String)shape;n.color=((String)col).toUpperCase(Locale.ROOT);
+                n.profile=readProfile(j,n.shape);
                 n.pos=vec(j.getJSONArray("position"),-1000,1000);n.rot=vec(j.getJSONArray("rotation"),-3600,3600);
                 n.scale=vec(j.getJSONArray("scale"),.001,1000);n.spin=j.has("spin")?vec(j.getJSONArray("spin"),-720,720):null;
                 if(!(j.get("visible") instanceof Boolean))throw bad();n.visible=j.getBoolean("visible");
                 n.opacity=num(j.get("opacity"),0,1);
+                if(j.has("turns")){double turns=num(j.get("turns"),1,200);if(!"spring".equals(n.shape)||turns!=Math.rint(turns))throw bad();n.turns=(int)turns;}
+                n.finish=j.has("finish")?j.getString("finish"):"legacy";
+                if(j.has("finish")&&!Arrays.asList("paint","alloy","copper","rubber","glass","matte").contains(n.finish))throw bad();
+            }
+            if(s.has("groups")){
+                JSONArray gs=s.getJSONArray("groups");if(gs.length()>count/2)throw bad();
+                Set<String> groups=new HashSet<>(),members=new HashSet<>();
+                for(int i=0;i<gs.length();i++){
+                    JSONObject g=gs.getJSONObject(i);only(g,"id","name","members");
+                    String gid=id(g.get("id"));if(byId.containsKey(gid)||!groups.add(gid))throw bad();
+                    label(g.get("name"),80);JSONArray ids=g.getJSONArray("members");
+                    if(ids.length()<2||ids.length()>count)throw bad();
+                    for(int j=0;j<ids.length();j++){String k=id(ids.get(j));if(!byId.containsKey(k)||!members.add(k))throw bad();}
+                }
+            }
+            if(s.has("lockedIds")){
+                JSONArray ids=s.getJSONArray("lockedIds");Set<String> used=new HashSet<>();
+                if(ids.length()>count)throw bad();
+                for(int j=0;j<ids.length();j++){String k=id(ids.get(j));if(!byId.containsKey(k)||!used.add(k))throw bad();}
             }
             if(s.has("steps")){
                 JSONArray steps=s.getJSONArray("steps");if(steps.length()>32)throw bad();
@@ -85,18 +105,18 @@ public final class UniversalGlb {
                 Node n=spec[i];
                 if(n.parent==null)roots.put(i);else children[byId.get(n.parent)].put(i);
                 if(!shown[i]||n.opacity==0)continue;
-                UniversalGeometry.Mesh g=UniversalGeometry.mesh(n.shape,quality);
+                UniversalGeometry.Mesh g=UniversalGeometry.mesh(n.shape,quality,n.turns,n.profile);
                 work+=g.indices.length/3;
                 if(work>new long[]{400_000,1_000_000,2_000_000}[quality])throw bad();
-                int[] a=geometry.get(n.shape);
+                String geoKey=n.shape+"/"+n.turns+(n.profile==null?"":Arrays.deepToString(n.profile));int[] a=geometry.get(geoKey);
                 if(a==null){
                     float[] min={Float.POSITIVE_INFINITY,Float.POSITIVE_INFINITY,Float.POSITIVE_INFINITY},max={-min[0],-min[1],-min[2]};
                     for(int k=0;k<g.positions.length;k++){int z=k%3;min[z]=Math.min(min[z],g.positions[k]);max[z]=Math.max(max[z],g.positions[k]);}
                     a=new int[]{out.floats(g.positions,"VEC3",3,34962,min,max),out.floats(g.normals,"VEC3",3,34962,null,null),
                         out.floats(g.uv,"VEC2",2,34962,null,null),out.indices(g.indices)};
-                    geometry.put(n.shape,a);
+                    geometry.put(geoKey,a);
                 }
-                String matKey=n.color+"/"+n.opacity;Integer mat=materialIds.get(matKey);
+                String matKey=n.color+"/"+n.opacity+"/"+n.finish;Integer mat=materialIds.get(matKey);
                 if(mat==null){
                     mat=materials.length();materialIds.put(matKey,mat);JSONArray base=new JSONArray();
                     for(int c=0;c<3;c++){
@@ -104,11 +124,13 @@ public final class UniversalGlb {
                         base.put(srgb<=.04045?srgb/12.92:Math.pow((srgb+.055)/1.055,2.4));
                     }
                     base.put(n.opacity);
-                    JSONObject m=new JSONObject().put("name","Material "+mat).put("pbrMetallicRoughness",new JSONObject()
-                        .put("baseColorFactor",base).put("metallicFactor",.12).put("roughnessFactor",.46)).put("doubleSided",true);
+                    double metallic=switch(n.finish){case "alloy"->.84;case "copper"->.90;case "paint"->.05;case "legacy"->.12;default->0.;};
+                    double rough=switch(n.finish){case "alloy"->.34;case "copper"->.31;case "paint"->.30;case "rubber"->.9;case "glass"->.14;case "matte"->.75;default->.46;};
+                    JSONObject m=new JSONObject().put("name",n.finish+" "+mat).put("pbrMetallicRoughness",new JSONObject()
+                        .put("baseColorFactor",base).put("metallicFactor",metallic).put("roughnessFactor",rough)).put("doubleSided",true);
                     if(n.opacity<1)m.put("alphaMode","BLEND");materials.put(m);
                 }
-                String meshKey=n.shape+"/"+mat;Integer mesh=meshIds.get(meshKey);
+                String meshKey=geoKey+"/"+mat;Integer mesh=meshIds.get(meshKey);
                 if(mesh==null){mesh=meshes.length();meshIds.put(meshKey,mesh);JSONObject attr=new JSONObject()
                     .put("POSITION",a[0]).put("NORMAL",a[1]).put("TEXCOORD_0",a[2]);
                     meshes.put(new JSONObject().put("name",n.shape).put("primitives",new JSONArray().put(new JSONObject()
@@ -181,6 +203,14 @@ public final class UniversalGlb {
         if(!(o instanceof String s)||s.trim().isEmpty()||s.length()>size)throw bad();
         for(int i=0;i<s.length();i++){char c=s.charAt(i);if(c<32||c>=127&&c<=159||c>=0x2028&&c<=0x202e||c>=0x2066&&c<=0x2069)throw bad();}
         return s;
+    }
+    static double[][] readProfile(JSONObject obj,String shape)throws JSONException{
+        boolean turn=shape.equals("lathe");
+        if(!turn&&!shape.equals("extrusion")){if(obj.has("profile"))throw bad();return null;}
+        JSONArray ps=obj.getJSONArray("profile");if(ps.length()<(turn?2:3)||ps.length()>16)throw bad();
+        double[][] p=new double[ps.length()][];
+        for(int i=0;i<p.length;i++){JSONArray a=ps.getJSONArray(i);if(a.length()!=2)throw bad();p[i]=new double[]{num(a.get(0),turn?0:-.5,.5),num(a.get(1),-.5,.5)};}
+        UniversalGeometry.checkProfile(shape,p);return p;
     }
     static double num(Object o,double min,double max){if(!(o instanceof Number))throw bad();double v=((Number)o).doubleValue();
         if(!Double.isFinite(v)||v<min||v>max)throw bad();return v;}

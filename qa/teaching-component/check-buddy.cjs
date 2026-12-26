@@ -11,7 +11,11 @@ rn.Animated={Value:class{setValue(){} interpolate(){return 0;}},View:'AnimatedVi
   loop:()=>({start(){animationStarts++;},stop(){animationStops++;}})};
 let settings=0,starts=0,stops=0,tools=0,setup=0,chats=0,reviews=0;
 let status={supported:true,canVerify:true,speech:true,running:false,state:'off'};
+// Never settling encrypted-read setup cannot stall a legitimate Start or become
+// a second/replacement start after this component receives Stop.
+let attemptedReads=0;
 const guide={
+  beginBuddyMusicPreference:()=>{attemptedReads++;return new Promise(()=>{});},applyBuddyMusicPreference:async()=>false,
   async openBuddySystemSpeechSetup(verify){assert.equal(verify,false);reviews++;return 'setup';},
   async openAgentSettings(){settings++;},
   async setBuddyFollowUp(enabled){status.followUp=enabled;return true;},
@@ -47,7 +51,7 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    await R.act(async()=>reduceListener(true));assert.equal(animationStops,2);
    await press('Screen help');assert.equal(settings,0);await press('Enable Arrow Phone Agent');assert.equal(settings,1);
    await press('Phone tools');assert.equal(tools,1);
-   await press('Start');assert.equal(starts,1);
+   await press('Start');assert.equal(starts,1);assert.equal(attemptedReads,1);
    assert(ui.root.findAllByType('Text').some(t=>t.children.join('').includes('microphone is off while Buddy waits')));
    await press('Voice options');
    const follow=()=>ui.root.findByProps({accessibilityRole:'switch'});
@@ -71,6 +75,37 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    assert.equal(chats,0);assert.equal(setup,0);assert.equal(starts,3);
 
    assert.equal(reviews,1);assert.equal(starts,3,'opening disclosure must not start a session or microphone');
+   await R.act(async()=>ui.unmount());
+   status={supported:true,speech:true,running:true,state:'mic_idle',handsFree:false,followUp:true,message:'Headset changed · microphone paused'};
+   await render();
+   assert(ui.root.findAllByType('Text').some(t=>t.children.join('')==='Microphone paused'));
+   assert(ui.root.findAllByType('Text').some(t=>t.children.join('').includes('The headset changed.')));
+   assert(ui.root.findAllByType('Text').some(t=>t.children.join('').includes('one turn')));
+   await press('Stop');assert.equal(stops,4);
+   await R.act(async()=>ui.unmount());
+   const originalSet=global.setTimeout,originalClear=global.clearTimeout;
+   const timers=new Map();let tid=0,pending=[],scans=0;
+   global.setTimeout=(fn,ms,...args)=>ms===9000||ms===1800?(timers.set(++tid,{fn,ms}),tid):originalSet(fn,ms,...args);
+   global.clearTimeout=id=>{if(!timers.delete(id))originalClear(id);};
+   const originalStatus=guide.buddyStatus;
+   guide.buddyStatus=()=>{scans++;return new Promise(resolve=>pending.push(resolve));};
+   try{
+     await render();assert.equal(scans,1);
+     assert.equal(timers.size,0,'a slow native poll cannot overlap an interval');
+     await R.act(async()=>pending.shift()({supported:true,speech:true,running:false,state:'off'}));
+     assert.deepEqual([...timers.values()].map(x=>x.ms),[9000]);
+     const tick=[...timers.values()][0];timers.clear();
+     await R.act(async()=>tick.fn());assert.equal(scans,2);assert.equal(timers.size,0);
+     // The real App passes active=false on blur/background. Old callbacks
+     // cannot animate the portrait, arm a poll or change the status after that.
+     await R.act(async()=>ui.update(React.createElement(C,{active:false})));
+     await R.act(async()=>pending.shift()({supported:true,speech:true,running:true,state:'command'}));
+     assert.equal(timers.size,0);assert.equal(scans,2);
+     await R.act(async()=>ui.update(React.createElement(C,{active:true})));assert.equal(scans,3);
+     await R.act(async()=>pending.shift()({supported:true,speech:true,running:true,state:'mic_idle'}));
+     assert.deepEqual([...timers.values()].map(x=>x.ms),[1800]);
+     await R.act(async()=>ui.unmount());assert.equal(timers.size,0);ui=null;
+   }finally{guide.buddyStatus=originalStatus;global.setTimeout=originalSet;global.clearTimeout=originalClear;}
    console.log('PASS Buddy Home controls with simulated Android bridge, including unavailable offline speech.');
  }finally{if(ui)await R.act(async()=>ui.unmount());}
 })().catch(e=>{console.error(e);process.exitCode=1;});

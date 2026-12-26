@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { assistantTaskStatus } from './assistantControlStatus';
 import { useArrowTheme } from './arrowTheme';
+import { PhoneDraftRevision } from './PhoneDraftRevision';
 import { PhoneAgentGoalComposer } from './PhoneAgentGoalComposer';
 import { pickedApp, type PickedApp } from './phoneCommandCore';
 import { AGENT_INPUT_LIMIT, AGENT_REVIEW_MS, AGENT_STEPS, agentLaunch, agentStep, describeStep,
@@ -47,6 +48,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,disco
   visible.current=active;
   const latestApp=useRef(app);
   latestApp.current=app;
+  const latestSteps=useRef(steps);latestSteps.current=steps;
   const playbook=!discoveryModel && app ? playbookFor(app.packageName) : null;
   const shortcutKey=playbook&&app ? 'phone.playbook.v1.'+app.packageName : null;
   const storageEpoch=useRef(0);
@@ -211,7 +213,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,disco
     <Text accessibilityRole="header" style={title}>Selected-app discovery</Text>
     <Text style={body}>Model: {discoveryModel}. Choose one app for a local session of up to 3 minutes. This setup never starts Auto mode.</Text>
     {status.running?<>
-      <Text accessibilityLiveRegion="polite" style={body}>{progress?.phase || 'Phone Agent session active'}</Text>
+      <Text accessibilityLiveRegion="polite" style={body}>{[progress?.phase || 'Phone Agent session active',progress?.progress].filter(Boolean).join(' · ')}</Text>
       {lastDiscovery&&<Text style={body}>Last app requested here: {lastDiscovery.label} ({lastDiscovery.packageName})</Text>}
       {button('Stop Phone Agent',()=>void run('stop'),true)}
     </>:!ready?<View style={s.group}>
@@ -258,7 +260,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,disco
           {app&&<>
             {!review&&<View style={s.group}>
               <Text style={title}>Control mode</Text>
-              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app. Tap Start live tutor on a planned step for automatic checks and optional spoken hints. Switching to Assist requires a separate review.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review and approve one action at a time.'}</Text>
+              <Text style={body}>{mode==='guide'?'Guide only: Arrow points out the region; you use the app. Tap Start live tutor on a planned step for automatic checks and optional spoken hints. Switching to Assist requires a separate review.':mode==='automatic'?'Auto can scroll, open Search and enter the exact search words in this app. Other taps need approval. Stop or pause from the panel.':'Assist: review each action. With no draft, choose “Find a control on this phone” in the selected app to find a tab or Search without an account. For multiple tabs, say “Open Albums then Library” or choose a tab sequence.'}</Text>
               <View style={s.row}>
                 {button('Guide only',()=>setMode('guide'),mode==='guide')}
                 {!reviewedStarter&&button('Auto search and scroll',()=>setMode('automatic'),mode==='automatic')}
@@ -286,6 +288,11 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,disco
             </View>:<>
               {!steps.length&&mode==='automatic'&&<Text style={body}>Add a step or draft a goal to enable Auto.</Text>}
               {!steps.length&&mode!=='automatic'&&<Text style={body}>Start with no steps to discover available controls and scroll. Or plan up to {AGENT_STEPS} steps using the exact labels in the app.</Text>}
+              {steps.length>0&&!busy&&!value.trim()&&<PhoneDraftRevision key={'revision:'+app.id} app={app.id} steps={steps} onChange={(old,next)=>{
+                if(!foreground()||locked.current||current.current||latestApp.current!==app||latestSteps.current!==old)return;
+                cancelReview();setMode('guide');setReviewedStarter(true);setSteps(next);
+                setNote('Draft revised. Review again; no phone action was taken.');
+              }}/>}
               {!!playbook&&<View style={s.group}>
                 <Text style={title}>{playbook.name} playbook</Text>
                 <Text style={body}>{playbook.hint}</Text>
@@ -305,12 +312,14 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,disco
                 {!!shortcutFrom(steps)&&button('Save step pattern only',()=>void storeStarter(shortcutFrom(steps)),false,shortcutBusy)}
                 {(!!shortcut||!!verifiedPattern)&&button('Forget saved shortcut',()=>void storeStarter(null),false,shortcutBusy)}
               </View>}
-              {!!playbook&&!busy&&<LearnedRoutes key={app.id} pkg={app.packageName} canDraft={!steps.length&&!value.trim()} onDraft={draft=>{
+              {!!playbook&&!busy&&<LearnedRoutes key={'learned:'+app.id} pkg={app.packageName} canDraft={!steps.length&&!value.trim()} onDraft={draft=>{
                 if(!foreground()||locked.current||current.current||latestApp.current!==app)return;
-                cancelReview();setMode('assist');setReviewedStarter(false);setSteps(draft);setShortcutQuery('');
-                setNote('Review the new words and steps. Choose Auto search and scroll to replay with fresh checks, or approve each action in Assist.');
+                const includesTab=draft.some(step=>step.verb==='tap');
+                cancelReview();setMode('assist');setReviewedStarter(includesTab);setSteps(draft);setShortcutQuery('');
+                setNote(includesTab?'Review each tab in Assist. Its label is resolved again on the current screen.':
+                  'Review the new words and steps. Choose Auto search and scroll to replay with fresh checks, or approve each action in Assist.');
               }}/>}
-              {!steps.length&&!value.trim()&&!busy&&<PhoneAgentGoalComposer key={app.id} onDraft={draft=>{
+              {!steps.length&&!value.trim()&&!busy&&<PhoneAgentGoalComposer key={'goal:'+app.id} onDraft={draft=>{
                 if(foreground()&&!locked.current&&!current.current){setSteps(draft);setNote('Draft only. Review or remove steps before opening the chosen app.');}
               }}/>}
               {steps.length<AGENT_STEPS&&<>

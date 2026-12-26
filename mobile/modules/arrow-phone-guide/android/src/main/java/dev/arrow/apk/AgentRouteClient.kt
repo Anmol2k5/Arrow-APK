@@ -1,6 +1,7 @@
 package dev.arrow.apk
 
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,7 +13,8 @@ internal interface NavigationPlanner {
     val endpoint: String
     val provider: String
     val remaining: Int
-    val previewEveryRequest: Boolean get() = false
+    val previewEveryRequest: Boolean get() = true
+    val lastIssue: NavigationProviderIssue? get()=null
     fun cancel()
     fun ask(route: AgentRoute, done: (AgentPlanner.Proposal?) -> Unit)
 }
@@ -27,18 +29,31 @@ internal class AgentRouteClient(override val endpoint:String, private val token:
     }.toURL()
     private val main=Handler(Looper.getMainLooper())
     @Volatile private var active:HttpsURLConnection?=null
-    override var remaining=6
+    private val ledger=NavigationRequestLedger()
+    override val remaining get()=ledger.remaining
+    override var lastIssue:NavigationProviderIssue?=null
         private set
+    private var expiry:Runnable?=null
     override fun cancel(){
+        ledger.cancel()
+        expiry?.let{main.removeCallbacks(it)};expiry=null
         val old=active ?: return
         active=null
         thread(isDaemon=true){runCatching{old.disconnect()}}
     }
+    private class RemoteStatus(val code:Int):Exception()
     override fun ask(route:AgentRoute,done:(AgentPlanner.Proposal?)->Unit) {
-        check(remaining>0 && active==null)
-        remaining--
-        val c=url.openConnection() as HttpsURLConnection
+        check(Looper.myLooper()==Looper.getMainLooper())
+        if(active!=null){done(null);return}
+        val lease=ledger.begin(route.prompt,SystemClock.elapsedRealtime())
+        if(lease==null){lastIssue=NavigationProviderIssue.BUDGET;done(null);return}
+        lastIssue=null
+        val c=try{url.openConnection() as HttpsURLConnection}catch(e:Exception){
+            ledger.cancel();lastIssue=NavigationProviderIssue.NETWORK;done(null);return
+        }
         active=c
+        val deadline=Runnable{if(active===c){cancel();lastIssue=NavigationProviderIssue.TIMEOUT;done(null)}}
+        expiry=deadline;main.postDelayed(deadline,10000)
         thread(isDaemon=true) {
             val result=runCatching {
                 val message=JSONObject().put("role","user").put("content",route.prompt)
@@ -58,7 +73,9 @@ internal class AgentRouteClient(override val endpoint:String, private val token:
                 }
                 check(active===c)
                 c.outputStream.use { check(active===c); it.write(body) }
-                check(c.responseCode==200 && c.contentType?.substringBefore(';')?.trim()=="application/x-ndjson")
+                val status=c.responseCode
+                if(status!=200)throw RemoteStatus(status)
+                check(c.contentType?.substringBefore(';')?.trim()=="application/x-ndjson")
                 val data=c.inputStream.use { input->
                     val bytes=java.io.ByteArrayOutputStream()
                     val chunk=ByteArray(1024)
@@ -68,25 +85,26 @@ internal class AgentRouteClient(override val endpoint:String, private val token:
                         require(bytes.size()+n<=16384)
                         bytes.write(chunk,0,n)
                     }
-                    bytes.toString("UTF-8")
+                    bytes.toByteArray()
                 }
-                val answer=StringBuilder()
-                var ended=false
-                for(line in data.lineSequence().filter{it.isNotBlank()}){
-                    require(!ended)
-                    val event=JSONObject(line)
-                    when(event.getString("type")){
-                        "delta"->{require(event.length()==2);answer.append(event.get("text") as String)}
-                        "done"->{require(event.length()==1);ended=true}
-                        else->error("Unsupported relay event")
-                    }
-                    require(answer.length<=128)
-                }
-                require(ended)
-                route.resolve(answer.toString())
-            }.getOrNull()
+                route.providerChoice(NavigationRelayReply.decode(data))
+            }
             runCatching{c.disconnect()}
-            main.post{if(active===c){active=null;done(result)}}
+            main.post{if(active===c){
+                main.removeCallbacks(deadline);expiry=null;active=null
+                if(!ledger.finish(lease,SystemClock.elapsedRealtime())){lastIssue=NavigationProviderIssue.TIMEOUT;done(null)}
+                else {
+                    lastIssue=when(val e=result.exceptionOrNull()){
+                        is RemoteStatus -> NavigationProviderIssue.status(e.code)
+                        is NavigationRelayReply.Incomplete -> NavigationProviderIssue.TEMPORARY
+                        is java.net.SocketTimeoutException -> NavigationProviderIssue.TIMEOUT
+                        is java.io.IOException -> NavigationProviderIssue.NETWORK
+                        null -> null
+                        else -> NavigationProviderIssue.INVALID
+                    }
+                    done(result.getOrNull())
+                }
+            }}
         }
     }
 }

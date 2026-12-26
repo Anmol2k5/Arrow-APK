@@ -59,16 +59,18 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         if (islandHandle != null && islandHandle.isSelected()) islandHandle.performClick();
     };
     // Private, in-process handoff only. No links, intent extras or saved state.
-    private static String pending;
-    private static long expires;
-    public static synchronized String takeDestination() {
-        String value = pending;
-        pending = null;
-        return SystemClock.elapsedRealtime() < expires ? value : null;
+    private static final ArrowShortcutOverlayPolicy.DestinationHandoff destinationHandoff =
+        new ArrowShortcutOverlayPolicy.DestinationHandoff();
+    public static long pendingDestinationVersion(long now,long epoch) {
+        return destinationHandoff.pending(now,epoch);
     }
-    private static synchronized void select(String destination) {
-        pending = destination;
-        expires = SystemClock.elapsedRealtime() + 10000L;
+    public static String takeDestinationIf(long version,long now,long epoch,boolean focused) {
+        return destinationHandoff.take(version,now,epoch,focused);
+    }
+    public static void discardDestinationIf(long version){destinationHandoff.discard(version);}
+    public static void revokeDestination(){destinationHandoff.clear();}
+    private static void select(String destination) {
+        destinationHandoff.offer(destination,SystemClock.elapsedRealtime(),ArrowIslandSessions.stopEpoch());
     }
     private boolean registered, active, closing;
     private long started = -1;
@@ -76,7 +78,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         @Override public void run() { if (updateWindow()) main.postDelayed(this, 750); }
     };
     private final BroadcastReceiver stopOnLock = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { finishShortcut(); }
+        @Override public void onReceive(Context c, Intent i) { revokeDestination();finishShortcut(); }
     };
 
     private static ComponentName component(Context c) { return new ComponentName(c, ArrowShortcutOverlayService.class); }
@@ -113,7 +115,9 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent == null || !START.equals(intent.getAction())) {
-            if (intent != null && STOP.equals(intent.getAction()) && active) stopParticipants();
+            if (intent != null && STOP.equals(intent.getAction())) {
+                revokeDestination();if(active)stopParticipants();
+            }
             finishShortcut(); return START_NOT_STICKY;
         }
         if (active || closing) return START_NOT_STICKY;
@@ -143,7 +147,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
     private void registerActivityLifecycleCallbacks() { getApplication().registerActivityLifecycleCallbacks(this); }
 
     private void stopParticipants() {
-        select(null); // Never replay a pending handoff after an explicit Stop.
+        revokeDestination(); // Never replay a pending handoff after an explicit Stop.
         ArrowIslandSessions.stopAll();
         PhoneAgentService.Companion.stop();
     }
@@ -246,11 +250,12 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         String time = ArrowShortcutOverlayPolicy.remaining(started, now);
         ArrowIslandSessions.Snapshot state = ArrowIslandSessions.snapshot();
         String status = state.phase == null ? "Arrow" : state.phase.label;
+        if (state.reviews != null && islandHandle.isSelected()) status += " · " + state.reviews.verified + "/" + state.reviews.proposed + " verified";
         String suffix = islandHandle.isSelected() ? " ▴" : " ▾";
         String strength = state.meter < 0 ? "" : " " + new String[]{"▁","▂","▄","▆","█"}[state.meter];
         String caption = "↗ " + status + strength + "  " + time + suffix;
         if (!caption.contentEquals(islandHandle.getText())) islandHandle.setText(caption);
-        islandHandle.setContentDescription(status + ". " + (islandHandle.isSelected() ?
+        islandHandle.setContentDescription(status + ". " + (state.reviews == null ? "" : state.reviews.summary() + ". ") + (islandHandle.isSelected() ?
             "Collapse Arrow tools." : "Expand Arrow tools.") + " Long press to stop the assistant.");
         shownSession = state;
         if (sessionButton != null) {
@@ -381,7 +386,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
                 select(route);
                 startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             }
-        } catch (RuntimeException ignored) { select(null); }
+        } catch (RuntimeException ignored) { revokeDestination(); }
         finishShortcut();
     }
     private void removeWindow() {
@@ -396,7 +401,7 @@ public final class ArrowShortcutOverlayService extends Service implements Applic
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
-    @Override public void onTaskRemoved(Intent i) { finishShortcut(); super.onTaskRemoved(i); }
+    @Override public void onTaskRemoved(Intent i) { revokeDestination();finishShortcut(); super.onTaskRemoved(i); }
     @Override public void onDestroy() {
         active = running = false;
         main.removeCallbacks(tick); removeWindow(); visible.clear();

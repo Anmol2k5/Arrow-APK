@@ -134,3 +134,38 @@ test('bad data is quarantined; storage errors never expose raw messages, enable 
   await assert.rejects(broken.erase(), (failure) => failure instanceof AssistantLocalDataError && !failure.message.includes('internal device string'));
   assert.equal(await broken.record('device_lab', 'completed'), false);
 });
+
+test('local organizer is separately enabled, validates dates and stale edits, persists daily state, and clears with memory',async()=>{
+ const store=storage();let now=new Date(2026,11,25,12).getTime();const data=createAssistantLocalData(store,()=>now);
+ await assert.rejects(data.mutate({kind:'organizer',operation:'enable'}),AssistantLocalDataError);
+ await openSettings(data);await data.mutate({kind:'memory',enabled:true});
+ await assert.rejects(data.mutate({kind:'organizer_add',entry:{kind:'note',title:'Read docs',due:null}}),/enable/i);
+ await data.mutate({kind:'organizer',operation:'enable'});
+ await assert.rejects(data.mutate({kind:'organizer_add',entry:{kind:'reminder',title:'Bad date',due:'2026-02-30'}}),/valid reminder date/i);
+ await assert.rejects(data.mutate({kind:'organizer_add',entry:{kind:'note',title:'password: sample',due:null}}),/credentials/i);
+ await data.mutate({kind:'organizer_add',entry:{kind:'note',title:'Read docs',due:null}});
+ await data.mutate({kind:'organizer_add',entry:{kind:'reminder',title:'Submit project',due:'2026-12-25'}});
+ const s=await data.mutate({kind:'organizer_add',entry:{kind:'routine',title:'Review checklist',due:null}});
+ const routine=s.organizer.items[2];
+ await data.mutate({kind:'organizer_done',expected:routine,done:true,day:'2026-12-25'});
+ const saved=await createAssistantLocalData(store,()=>now).load();assert.equal(saved.organizer.items[2].doneOn,'2026-12-25');
+ await assert.rejects(data.mutate({kind:'organizer_remove',expected:routine}),/changed/i);
+ now=new Date(2026,11,26,12).getTime();
+ await assert.rejects(data.mutate({kind:'organizer_done',expected:saved.organizer.items[2],done:true,day:'2026-12-25'}),/day changed/i);
+ const {organizerBrief}=await import('../src/organizerCore.ts');const brief=organizerBrief(saved.organizer,'2026-12-26');assert.equal(brief.remaining,1);assert.equal(brief.due[0].title,'Submit project');
+ assert.equal(JSON.parse(store.snapshot()).version,3);
+ const cleared=await data.mutate({kind:'memory',enabled:false});assert.equal(cleared.organizer,undefined);assert.equal(JSON.parse(store.snapshot()).version,2);
+});
+
+test('music app is an optional reviewed enum; privacy, delete, corrupt and legacy preferences fail closed', async()=>{
+ const store=storage(), data=createAssistantLocalData(store,fakeNow);
+ const set=v=>data.mutate({kind:'preferences',patch:{musicApp:v}});
+ await assert.rejects(set('spotify'));await openSettings(data);await data.mutate({kind:'memory',enabled:true});
+ await set('spotify');await data.mutate({kind:'preferences',patch:{language:'hindi'}});
+ assert.equal((await createAssistantLocalData(store,fakeNow).load()).preferences.musicApp,'spotify');
+ await assert.rejects(set('not-a-package'));assert.equal((await data.load()).preferences.musicApp,'spotify');
+ await set('youtube');await set(null);assert.equal((await data.load()).preferences.musicApp,undefined);
+ await set('spotify');await data.mutate({kind:'memory',enabled:false});assert.equal((await data.load()).preferences.musicApp,undefined);
+ await data.mutate({kind:'memory',enabled:true});await set('youtube');await data.mutate({kind:'privacy',enabled:true});
+ assert.equal((await data.load()).preferences.musicApp,undefined);await assert.rejects(set('youtube'));
+});

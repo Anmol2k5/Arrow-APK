@@ -10,7 +10,7 @@ const launches=[],requests=[];const token='r'+'2a'.repeat(16);
 const row={verb:'type',label:'Search',text:'electric cars'};
 let running=false,stopCount=0,clears=0;const grants=[],listeners=new Map();
 const plan={available:async()=>true,login:async()=>['fixture-model','other-model'],navigation:async name=>{grants.push(name);return !!name;},clear:async()=>{clears++;}};
-const guide={agentStatus:async()=>({available:true,connected:true,running,message:running?'Waiting for the selected app.':''}),
+const guide={agentStatus:async()=>({available:true,connected:true,running,...(running?{phase:'verifying',navigationReviews:{proposed:2,approved:2,dispatched:2,verified:1,untrusted:'private fixture label'}}:{}),message:running?'Waiting for the selected app.':''}),
  stopAgent:async()=>{stopCount++;running=false;},
  systemShortcutStatus:async()=>({allowed:true,running:false}),pickLaunchApp:async()=>chosen,
  startAgentMode:async(...args)=>{launches.push(args);return true;}};
@@ -20,7 +20,7 @@ Module._load=function(name,...args){
  if(name==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
  if(name==='expo')return {requireOptionalNativeModule:n=>n==='ArrowChatGptPlan'?plan:guide};
  if(name==='./HandsFree'&&args[0]?.filename.endsWith('ChatGptPlanPanel.tsx'))return {HandsFree:()=>null};
- if(name==='expo-secure-store')return {};
+ if(name==='expo-secure-store')return {getItemAsync:async()=>null};
  if(name==='react-native')return {Platform:{OS:'android',Version:35},AppState:{currentState:'active',addEventListener:(key,f)=>{if(!listeners.has(key))listeners.set(key,new Set());listeners.get(key).add(f);return {remove(){listeners.get(key).delete(f);}}}},
    Pressable:'Button',TextInput:'Input',View:'View',Text:'Text',StyleSheet:{create:s=>s}};
  if(name.includes('assistantTransport')&&name.endsWith('.ts')){
@@ -51,6 +51,18 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    assert.match(text(ui.root),/Draft made on this phone/);
    await press('Use offline draft');assert.match(text(ui.root),/Enter “electric cars” in Search/);
    assert.equal(requests.length,0);assert.equal(launches.length,0);
+   await press('Add scroll forward');await press('Revise these steps');
+   await fill('Change to the draft','Actually search for jazz instead');await press('Preview correction');
+   const staleChange=ui.root.findAllByType('Button').find(x=>text(x)==='Use revised draft').props.onPress;
+   await R.act(async()=>{for(const f of listeners.get('blur')||[])f();});
+   await R.act(async()=>staleChange());
+   assert.match(text(ui.root),/1. Enter “electric cars” in Search/);assert.ok(!text(ui.root).includes('“jazz”'));
+   await R.act(async()=>{for(const f of listeners.get('focus')||[])f();});
+   await press('Revise these steps');await fill('Change to the draft','Nahi jazz search karo');await press('Preview correction');
+   await press('Use revised draft');
+   assert.match(text(ui.root),/1. Enter “jazz” in Search/);assert.match(text(ui.root),/2. Scroll forward/);
+   assert.ok(!text(ui.root).includes('“electric cars”'));assert.equal(requests.length,0);assert.equal(launches.length,0);
+   await press('Remove step 2');
    await press('Remove step 1');
    await press('Draft steps from a goal');
    await fill('Goal, e.g. Search for electric cars, then scroll','Search for electric cars');
@@ -79,6 +91,39 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    assert.equal(launches[2][2],'automatic');
    console.log('PASS Production Phone Agent panel: app picker → exact provider request → editable steps → separate reviewed native launch (simulated provider and native boundary).');
    await R.act(async()=>ui.unmount());
+   // Render the real learned-workflow UI, with a native storage boundary fixture supplying a
+   // verified shape. It is intentionally not evidence of recording a third-party Android screen.
+   const prevPick=guide.pickLaunchApp;const operations=[];
+   let learned={enabled:true,publicTabs:false,routes:[],names:{},revision:"a".repeat(64)};
+   guide.learnedRoutes=async()=>({...learned,routes:[...learned.routes],names:{...learned.names}});
+   guide.changeLearnedRoutes=async(_pkg,op)=>{
+     operations.push(op);
+     if(op==='enableTabs'){learned.publicTabs=true;learned.routes=['LVQ'];learned.revision='b'.repeat(64);}
+     else if(op==='review:'+'b'.repeat(64)+':name:LVQ:Quick Study'){learned.names.LVQ='Quick Study';learned.revision='c'.repeat(64);}
+     else if(op==='forgetTabs')learned={enabled:true,publicTabs:false,routes:[],names:{},revision:'d'.repeat(64)};
+     else return false;return true;
+   };
+   guide.pickLaunchApp=async()=>({...chosen,packageName:'com.google.android.youtube',label:'YouTube'});
+   await R.act(async()=>{ui=R.create(React.createElement(PhoneAgentPanel,{active:true}));});
+   await press('Open Phone Agent');await press('Choose app for agent');
+   await press('Also learn these eight public tab names');await press('Name shortcut 1');
+   await fill('Shortcut nickname','private arbitrary name');
+   assert.equal(ui.root.findAllByType('Button').find(x=>text(x)==='Save nickname').props.disabled,true);
+   await fill('Shortcut nickname','quick study');await press('Save nickname');
+   assert.match(text(ui.root),/Quick Study: Open Library → Open Videos → Search/);
+   await fill('Fresh shortcut search words','planets');await press('Draft shortcut 1');
+   assert.deepEqual(operations,['enableTabs','review:'+'b'.repeat(64)+':name:LVQ:Quick Study']); // no input, launch or automatic execution
+   assert.equal(launches.length,3);assert.equal(requests.length,1);
+   assert.ok(!ui.root.findAllByType('Button').some(x=>text(x)==='Auto search and scroll'));
+   await press('Review agent plan');assert.match(text(ui.root),/Assist: each action needs a separate approval/);
+   await press('Open app and inspect controls');
+   assert.deepEqual(JSON.parse(launches[3][1]),[{verb:'tap',label:'Library',text:''},{verb:'tap',label:'Videos',text:''},{verb:'type',label:'Search',text:'planets'}]);
+   assert.equal(launches[3][2],'assist');
+   await press('Forget public-tab sequences and stop learning tabs');
+   assert.ok(!text(ui.root).includes('Quick Study'));assert.deepEqual(learned.routes,[]);
+   await R.act(async()=>ui.unmount());
+   guide.pickLaunchApp=prevPick;delete guide.learnedRoutes;delete guide.changeLearnedRoutes;
+   console.log('PASS rendered Phone Agent: fresh opt-in → name → review allowlisted public-tab workflow → Assist only → revoke (native store fixture).');
    await R.act(async()=>{ui=R.create(React.createElement(ChatGptPlanPanel,{active:true}));});
    const control=name=>ui.root.findAllByType('Button').find(x=>text(x)===name);
    const emit=async event=>R.act(async()=>{for(const f of listeners.get(event)||[])f();});
@@ -108,7 +153,9 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    guide.startAgentMode=async(...args)=>{launches.push(args);running=true;return true;};
    await R.act(async()=>{launch();launch();});assert.deepEqual(launches.slice(prior),[[chosen.id,'[]','assist']]);
    assert.match(text(ui.root),/Opening the app does not verify a navigation result/);assert.equal(requests.length,1);
-   await press('Stop Phone Agent');assert.equal(stopCount,1);assert.ok(control('Choose app for discovery'));
+   assert.match(text(ui.root),/Checking what changed · 2 proposed · 2 approved · 2 dispatched · 1 verified/);
+   assert.ok(!text(ui.root).includes('private fixture label'));
+   await press('Stop Phone Agent');assert.equal(stopCount,1);assert.ok(!text(ui.root).includes('2 dispatched'));assert.ok(control('Choose app for discovery'));
    await press('Turn off AI navigation');assert.deepEqual(grants,['other-model','']);assert.ok(!control('Choose app for discovery'));
    await press('Close and clear session');assert.equal(clears,1);
    console.log('PASS Settings → model disclosure and opt-in → app-scoped discovery review → single Assist launch → Stop/revoke/clear; blur/cancelled tickets rejected. Native calls and sign-in simulated.');

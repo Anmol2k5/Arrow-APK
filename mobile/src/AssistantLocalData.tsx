@@ -1,19 +1,20 @@
+import { LocalOrganizer } from './LocalOrganizer';
+import { organizerReminderNative, type AlertChange } from './OrganizerReminderAlert';
+import { alertCancellation, matchesAlertRow, validReminderAlert, validTimerReceipt } from './reminderAlertCore';
+import type { OrganizerEntry } from './organizerCore';
+import type {TimerChange} from './OrganizerTimer';
+import { discardBuddyOrganizerDraft } from './buddyOrganizerDraft';
 import { MemoryCards } from './MemoryCards';
+import { repository } from './assistantLocalRepository';
+import { beginMusicChange, hydrateBuddyMusic, changesMusicPreference } from './buddyPreferredMusic';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import {
-  ASSISTANT_LOCAL_DATA_KEY, AssistantLocalDataError, assistantLanguages, assistantResponseStyles,
-  createAssistantLocalData, formatRedactedActivity, assistantLocalActivityStatuses, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
+  AssistantLocalDataError, assistantLanguages, assistantResponseStyles,
+  formatRedactedActivity, assistantLocalActivityStatuses, type AssistantLocalMutation, type AssistantLocalState, type LocalActivityKind,
   type LocalActivityStatus,
 } from './assistantLocalDataCore';
-
-const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const repository = createAssistantLocalData({
-  read: () => SecureStore.getItemAsync(ASSISTANT_LOCAL_DATA_KEY, secureOptions),
-  write: (value) => SecureStore.setItemAsync(ASSISTANT_LOCAL_DATA_KEY, value, secureOptions),
-  erase: () => SecureStore.deleteItemAsync(ASSISTANT_LOCAL_DATA_KEY, secureOptions),
-});
 
 export const recordAssistantLocalActivity = (kind: LocalActivityKind, status: LocalActivityStatus) =>
   repository.record(kind, status);
@@ -56,8 +57,8 @@ function Action({ title, checked, disabled = false, onPress }: {
   </Pressable>;
 }
 
-export function AssistantLocalData({ active, section = 'both', defaultOpen = false }: {
-  active: boolean; section?: 'both' | 'activity' | 'settings'; defaultOpen?: boolean;
+export function AssistantLocalData({ active, section = 'both', defaultOpen = false, buddyOrganizerRequest }: {
+  active: boolean; section?: 'both' | 'activity' | 'settings'; defaultOpen?: boolean; buddyOrganizerRequest?:number;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const [status, setStatus] = useState<LocalActivityStatus | 'all'>('all');
@@ -75,6 +76,12 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
   visible.current = active && open;
 
   function isForeground() { return visible.current && AppState.currentState === 'active'; }
+  const declinedDraft=useRef<number|undefined>(undefined);
+  useEffect(()=>{if(active&&section!=='activity'&&buddyOrganizerRequest!==undefined)setOpen(true);},[active,section,buddyOrganizerRequest]);
+  useEffect(()=>{
+    if(!active||!open||buddyOrganizerRequest===undefined||declinedDraft.current===buddyOrganizerRequest||!state)return;
+    if(state.privacyMode||!state.memoryEnabled){declinedDraft.current=buddyOrganizerRequest;void discardBuddyOrganizerDraft();}
+  },[active,open,buddyOrganizerRequest,state]);
 
   const refresh = useCallback(async () => {
     if (!visible.current || AppState.currentState !== 'active') return;
@@ -129,10 +136,33 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
     setBusy(true);
     setError('');
     setNotice('');
+    let music: ReturnType<typeof beginMusicChange> | undefined;
     try {
       if (!await SecureStore.isAvailableAsync()) throw new AssistantLocalDataError('Encrypted device storage is not available.');
       if (!isForeground() || revision !== epoch.current) return false;
+      if(changesMusicPreference(mutation)){
+        music=beginMusicChange(mutation==='erase'||mutation.kind==='privacy'||mutation.kind==='memory');
+        await music.revoke();
+        if (!isForeground() || revision !== epoch.current) return false;
+      }
+      // Revoke pending alert generations before privacy/item mutation. Never leave a stale alert after an erase.
+      if (organizerReminderNative) {
+        const cancellation=alertCancellation(mutation as Parameters<typeof alertCancellation>[0]);
+        if(cancellation==='all') await organizerReminderNative.cancelAll();
+        else if(cancellation!==null){
+          const before=await repository.load();
+          if(typeof mutation==='object'&&'expected' in mutation&&JSON.stringify(before.organizer?.items.find(e=>e.id===cancellation))!==JSON.stringify(mutation.expected))throw new AssistantLocalDataError('This reminder changed. Reopen it.');
+          if(!await organizerReminderNative.cancel(String(cancellation),null,null))throw new AssistantLocalDataError('Could not cancel the previous alert.');
+        }
+      }
       const next = mutation === 'erase' ? await repository.erase() : await repository.mutate(mutation);
+      if(music){
+        music.end();music=undefined;
+        // The canonical write completed. If the settings panel left, the old
+        // native lease stays revoked; the next explicit Buddy start may read again.
+        if ((next.preferences.musicApp||next.preferences.language||next.preferences.responseStyle) && revision===epoch.current && isForeground())
+          await hydrateBuddyMusic(isForeground);
+      }
       if (revision === epoch.current && isForeground()) {
         setState(next);
         if (success) setNotice(success);
@@ -143,17 +173,43 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
         setError(failure instanceof AssistantLocalDataError ? failure.message : 'Local data could not be changed.');
       }
     } finally {
+      music?.end();
       queueing.current = false;
       setBusy(false);
     }
     return false;
   }
 
+  async function changeAlert(entry:OrganizerEntry,action:AlertChange):Promise<boolean>{
+    if(!organizerReminderNative||!isForeground()||queueing.current||sharePending.current)return false;
+    const generation=++epoch.current;queueing.current=true;setBusy(true);setError('');
+    try{
+      const state=await repository.load();
+      if(!isForeground()||generation!==epoch.current||state.privacyMode||!state.memoryEnabled||!matchesAlertRow(state.organizer?.items.find(e=>e.id===entry.id),entry))return false;
+      if(action.kind==='cancel')return await organizerReminderNative.cancel(String(entry.id),action.token,action.stopEpoch);
+      const {at,zone,repeat}=action.draft;
+      const result=await organizerReminderNative.schedule(String(entry.id),at,zone,repeat,action.token,action.stopEpoch);
+      return validReminderAlert(result,entry.id)&&result.at===at&&result.zone===zone&&result.repeat===repeat&&result.handlePresent===true;
+    }catch{return false;}
+    finally{queueing.current=false;setBusy(false);}
+  }
+
+  async function changeTimer(action:TimerChange):Promise<boolean>{
+    if(!organizerReminderNative||!isForeground()||queueing.current||sharePending.current)return false;
+    const generation=++epoch.current;queueing.current=true;setBusy(true);
+    try{const state=await repository.load();if(!isForeground()||generation!==epoch.current||state.privacyMode||!state.memoryEnabled||!state.organizer)return false;
+      if(action.kind==='cancel')return await organizerReminderNative.cancel('timer',action.token,action.stopEpoch);
+      const result=await organizerReminderNative.scheduleTimer(action.seconds,action.token,action.stopEpoch);
+      return validTimerReceipt(result)&&result.handlePresent&&result.remainingMs<=action.seconds*1000;
+    }catch{return false;}finally{queueing.current=false;setBusy(false);}
+  }
+
   function confirm(title: string, explanation: string, button: string, operation: AssistantLocalMutation | 'erase', success: string) {
     if (!isForeground() || queueing.current) return;
+    const generation=epoch.current;
     Alert.alert(title, explanation, [
       { text: 'Cancel', style: 'cancel' },
-      { text: button, style: 'destructive', onPress: () => { void run(operation, success); } },
+      { text: button, style: operation!=='erase'&&operation.kind==='preferences'&&!!operation.patch.musicApp?'default':'destructive', onPress: () => { if(generation===epoch.current&&isForeground())void run(operation, success); } },
     ]);
   }
 
@@ -198,19 +254,20 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
           ? <Action title="Allow local opt-ins" disabled={busy} onPress={() => { void run({ kind: 'privacy', enabled: false }, 'No storage category has been enabled yet.'); }} />
           : <>
             <Action title="Turn on Privacy mode and clear local data" disabled={busy} onPress={() => confirm(
-              'Turn on Privacy mode?', 'Erase preferences, memory cards and activity and stop collecting them. Chat and pairing are not affected.',
+              'Turn on Privacy mode?', 'Erase preferences, memory cards, local organizer and activity, cancel organizer alerts, and stop collecting data. Chat and pairing are not affected.',
               'Turn on and clear', { kind: 'privacy', enabled: true }, 'Privacy mode is on. Local preferences and activity were cleared.',
             )} />
             {section !== 'activity' && <>
             <Text accessibilityRole="header" style={styles.label}>Preferred language and response style</Text>
-            <Text style={styles.body}>Save only from these fixed choices. Preferences are visible here and are not added to outbound requests.</Text>
+            <Text style={styles.body}>Save only from these fixed choices. Preferences stay on this phone. Buddy uses language and response style for local navigation recaps, not to change the microphone.</Text>
             <Action disabled={busy} title={state.memoryEnabled ? 'Turn off memory and erase preferences and cards' : 'Enable saved preferences'} onPress={() => {
-              if (state.memoryEnabled) confirm('Turn off memory?', 'This erases saved preferences and all your memory cards.', 'Turn off and clear',
+              if (state.memoryEnabled) confirm('Turn off memory?', 'This erases saved preferences, memory cards and the local organizer and cancels its alerts.', 'Turn off and clear',
                 { kind: 'memory', enabled: false }, 'Saved preferences were cleared.');
               else void run({ kind: 'memory', enabled: true });
             }} />
             {state.memoryEnabled && <>
               <MemoryCards state={state} busy={busy} commit={run} />
+              <LocalOrganizer state={state} busy={busy} commit={run} changeAlert={changeAlert} changeTimer={changeTimer} buddyOrganizerRequest={buddyOrganizerRequest} />
               <Text style={styles.body}>Preferred language: {state.preferences.language ? languageNames[state.preferences.language] : 'Not saved'}</Text>
               <View style={styles.row}>
                 {assistantLanguages.map((value) => <Action key={value} title={`Save ${languageNames[value]}`}
@@ -223,6 +280,12 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
                   disabled={busy} checked={state.preferences.responseStyle === value}
                   onPress={() => { void run({ kind: 'preferences', patch: { responseStyle: value } }, 'Response style saved on this device.'); }} />)}
               </View>
+              <Text style={styles.label}>Music search with Buddy</Text>
+              <Text style={styles.body}>Optional. Say “Find a song called …” or “Open my music app”. Buddy shows the exact app for review. No app contents are saved. Removing this choice cancels pending uses.</Text>
+              {(['youtube','spotify'] as const).map(app=><Action key={app} title={'Use '+(app==='youtube'?'YouTube':'Spotify')+' for music requests'} disabled={busy}
+                checked={state.preferences.musicApp===app} onPress={()=>confirm('Remember music application?', 'Save this choice on this phone for reviewed Buddy requests.', 'Save preference',
+                  {kind:'preferences',patch:{musicApp:app}},'Music application saved on this phone.')}/>)}
+              {state.preferences.musicApp&&<Action title="Delete music application preference" disabled={busy} onPress={()=>void run({kind:'preferences',patch:{musicApp:null}},'Music application forgotten.')}/>}
               {state.preferences.language !== null && <Action title="Delete language preference" disabled={busy}
                 onPress={() => { void run({ kind: 'preferences', patch: { language: null } }, 'Language preference deleted.'); }} />}
               {state.preferences.responseStyle !== null && <Action title="Delete response style" disabled={busy}

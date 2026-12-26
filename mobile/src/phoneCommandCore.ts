@@ -134,6 +134,39 @@ export function whatsappDraft(input: unknown): WhatsAppDraft | null {
       || !text || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|\b(?:otp|password|passcode|cvv|pin|bearer)\b|पासवर्ड|ओटीपी|\p{N}{4,}/iu.test(text)) return null;
   return { contact, text };
 }
+
+// A spoken/typed instruction creates an inert draft, never a recipient resolution.
+// The contact name is just a local reminder. Android's own picker chooses the actual number.
+export type ContactHandoff = Readonly<{mode:'dial'|'sms'; text:string; contact:string}>;
+export function contactHandoffDraft(input:unknown):ContactHandoff|null {
+  if(typeof input!=='string'||input.length>PHONE_COMMAND_LIMIT||UNSAFE.test(input))return null;
+  const line=input.trim().normalize('NFC');
+  const dial=/^(?:open (?:the )?dialer for )(.+)$/iu.exec(line) ?? /^(.+?) (?:ka dialer kholo|का डायलर खोलो)$/iu.exec(line);
+  const sms=/^draft (?:an? )?sms to (.+?) saying (.+)$/iu.exec(line) ??
+    /^(.+?) (?:ko|को) (?:sms|एसएमएस) (?:draft karo|ड्राफ्ट करो) (?:ki|कि) (.+)$/iu.exec(line);
+  if(!dial&&!sms)return null;
+  const contact=(dial?.[1]??sms![1]).trim(), text=dial?'':sms![2].trim();
+  if(!/^\p{L}[\p{L}\p{M} '-]{0,47}$/u.test(contact) ||
+    /(?:^| )(?:and|or|then|aur|phir|send|call|और|या|फिर)(?: |$)/iu.test(contact))return null;
+  if(sms && (!text || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|\b(?:otp|password|passcode|cvv|pin|bearer)\b|पासवर्ड|ओटीपी|(?:\p{Nd}[ -]?){4,}|sk-|gh[pousr]_/iu.test(text)))return null;
+  return Object.freeze({mode:dial?'dial':'sms',text,contact});
+}
+
+
+export type PlaceRouteDraft=Readonly<{mode:'route';origin:string;destination:string}>;
+export function placeRouteDraft(input:unknown):PlaceRouteDraft|null {
+  if(typeof input!=='string'||input.length>PHONE_COMMAND_LIMIT||UNSAFE.test(input))return null;
+  const line=input.trim().normalize('NFC');
+  const m=/^(?:show|preview) (?:directions|a route) from (.+?) to (.+)$/iu.exec(line) ??
+    /^(.+?) (?:se|से) (.+?) (?:tak|तक) (?:rasta dikhao|raasta dikhao|रास्ता दिखाओ)$/iu.exec(line);
+  if(!m)return null;
+  const origin=m[1].trim(),destination=m[2].trim();
+  const place=(s:string)=>s.length>=2&&s.length<=70&&/^[\p{L}\p{M}][\p{L}\p{M} ,'&()-]*$/u.test(s)&&
+    !/(?:^| )(?:home|work|here|ghar|yahan|mera ghar|my location|my house|my office|current location|current position|where i am|meri location|to|मेरी लोकेशन|मेरी जगह|घर|यहाँ|यहां)(?: |$)/iu.test(s);
+  return place(origin)&&place(destination)&&origin.toLowerCase()!==destination.toLowerCase()
+    ?Object.freeze({mode:'route',origin,destination}):null;
+}
+
 export function previewToken(raw: unknown): string | null {
   try { const token = value(raw,'token'); return typeof token === 'string' && UUID.test(token) ? token : null; } catch { return null; }
 }

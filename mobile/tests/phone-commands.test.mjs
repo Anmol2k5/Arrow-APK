@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appSearchDraft, EMPTY_REVIEW, PHONE_REVIEW_MS, PHONE_COMMAND_LIMIT, phoneCommand, pickedApp, spokenYouTubeDraft, youtubeSearch, reviewStep, launchReview } from '../src/phoneCommandCore.ts';
+import { placeRouteDraft, contactHandoffDraft, appSearchDraft, EMPTY_REVIEW, PHONE_REVIEW_MS, PHONE_COMMAND_LIMIT, phoneCommand, pickedApp, spokenYouTubeDraft, youtubeSearch, reviewStep, launchReview } from '../src/phoneCommandCore.ts';
 
 const uuid = 'ad64373c-956a-41e8-8348-c2bfb1fd18fa';
 const choice = { id: 'picked:' + uuid, label: 'Audio Notes', packageName: 'dev.example.app' };
@@ -177,4 +177,27 @@ test('rear and front camera instructions route to local review screens only',()=
   for(const phrase of ['back camera kholo','रियर कैमरा खोलो','open the rear camera'])
     assert.deepEqual(phoneIntent(phrase),{kind:'media',entry:'rear-camera'});
   assert.deepEqual(phoneIntent('Front camera se meri photo lo'),{kind:'media',entry:'front-camera'});
+});
+
+test('spoken contact handoffs create inert typed drafts and contact-name reminders only',()=>{
+  assert.deepEqual(contactHandoffDraft('Draft an SMS to Rahul saying I am late'),{mode:'sms',contact:'Rahul',text:'I am late'});
+  assert.deepEqual(contactHandoffDraft('Rahul ko SMS draft karo ki main late hoon'),{mode:'sms',contact:'Rahul',text:'main late hoon'});
+  assert.deepEqual(contactHandoffDraft('रीना को एसएमएस ड्राफ्ट करो कि मैं देर से आऊँगा'),{mode:'sms',contact:'रीना',text:'मैं देर से आऊँगा'});
+  for(const phrase of ['open the dialer for Anmol','Anmol ka dialer kholo'])
+    assert.deepEqual(contactHandoffDraft(phrase),{mode:'dial',contact:'Anmol',text:''});
+  assert.deepEqual(contactHandoffDraft('रवि का डायलर खोलो'),{mode:'dial',contact:'रवि',text:''});
+  for(const bad of [null,'Send Rahul an SMS now','call 911','Open the dialer for Rahul and Rohit','Draft SMS to 12345 saying hi',
+    'Draft SMS to Rahul saying OTP', 'Draft SMS to Rahul saying 1 2 3 4', 'Draft SMS to Rahul saying hello\nworld',
+    'Draft SMS to Rahul saying sk-abcdef','Draft SMS to Rahul saying '+'x'.repeat(200)])
+    assert.equal(contactHandoffDraft(bad),null,JSON.stringify(bad));
+});
+
+test('route preview requires two explicit public place names, supports local languages and never infers origin',()=>{
+  const expected={mode:'route',origin:'India Gate',destination:'Lotus Temple'};
+  for(const phrase of ['Show directions from India Gate to Lotus Temple','India Gate se Lotus Temple tak rasta dikhao'])
+    assert.deepEqual(placeRouteDraft(phrase),expected);
+  assert.deepEqual(placeRouteDraft('इंडिया गेट से कमल मंदिर तक रास्ता दिखाओ'),{mode:'route',origin:'इंडिया गेट',destination:'कमल मंदिर'});
+  for(const phrase of ['Show directions to Lotus Temple','Show directions from current location to Lotus Temple','meri location se India Gate tak rasta dikhao','Show directions from my house to Lotus Temple','घर से कमल मंदिर तक रास्ता दिखाओ',
+    'Show directions from https://example.com to Lotus Temple','Show directions from 1,3 to Lotus Temple','Show directions from Delhi to Delhi',
+    'Show directions from Delhi to Agra to Jaipur','Start navigation from Delhi to Agra'])assert.equal(placeRouteDraft(phrase),null,phrase);
 });

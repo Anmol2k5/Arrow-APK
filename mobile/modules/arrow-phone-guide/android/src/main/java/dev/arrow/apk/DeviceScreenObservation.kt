@@ -26,9 +26,15 @@ internal object DeviceScreenObservation {
         val actions=n.actionList.map { it.id }
         i to DeviceScreenProjection.Extra(n.isFocused,n.isLongClickable,Info.ACTION_LONG_CLICK in actions,
             Info.AccessibilityAction.ACTION_SCROLL_LEFT.id in actions,Info.AccessibilityAction.ACTION_SCROLL_RIGHT.id in actions,
-            Info.AccessibilityAction.ACTION_IME_ENTER.id in actions,n.hintText?.takeIf{it.length in 1..40}?.toString(),
-            n.stateDescription?.takeIf{it.length in 1..12}?.toString())
+            n.isFocused && singleLineSearchInput(n.inputType) && Info.AccessibilityAction.ACTION_IME_ENTER.id in actions,n.hintText?.takeIf{it.length in 1..40}?.toString(),
+            n.stateDescription?.takeIf{it.length in 1..12}?.toString(),
+            n.isEditable && Info.ACTION_SET_TEXT in actions && n.viewIdResourceName?.startsWith("${n.packageName}:id/")==true)
     }.toMap()
+
+    internal fun singleLineSearchInput(type:Int):Boolean =
+        (type and InputType.TYPE_MASK_CLASS)==InputType.TYPE_CLASS_TEXT &&
+        (type and InputType.TYPE_MASK_VARIATION) in setOf(InputType.TYPE_TEXT_VARIATION_NORMAL,InputType.TYPE_TEXT_VARIATION_FILTER) &&
+        (type and (InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE))==0
 
     private fun permittedInput(n:Info):Boolean {
         if(!n.isEditable)return true
@@ -62,20 +68,28 @@ internal object DeviceScreenObservation {
 
     /** Higher windows are checked by geometry only, never by title, package of an unrelated
      * root, or keyboard contents. Do not route through an overlay even when it is ours. */
-    private fun uncovered(service:AccessibilityService,selectedWindow:Int,b:DeviceBounds):Boolean {
+    internal enum class Coverage{CLEAR,OBSCURED,UNKNOWN}
+    internal fun coverage(target:DeviceBounds,occluders:List<DeviceBounds>):Coverage{
+        if(!target.valid || occluders.size>39 || occluders.any{!it.valid})return Coverage.UNKNOWN
+        return if(occluders.any(target::overlaps))Coverage.OBSCURED else Coverage.CLEAR
+    }
+    private fun uncovered(service:AccessibilityService,selectedWindow:Int,b:DeviceBounds,onObscured:(()->Unit)?=null):Boolean {
         val windows=service.windows.takeIf { it.size in 1..40 } ?: return false
         val w=windows.singleOrNull { it.id==selectedWindow && it.displayId==Display.DEFAULT_DISPLAY &&
             it.type==Window.TYPE_APPLICATION && it.isFocused && it.isActive } ?: return false
-        for(other in windows){
-            if(other.displayId!=w.displayId || other.id==w.id || other.layer<w.layer)continue
+        val higher=windows.filter{it.displayId==w.displayId && it.id!=w.id && it.layer>=w.layer}.map{other->
             val box=Rect().also(other::getBoundsInScreen)
-            if(box.isEmpty || b.overlaps(DeviceBounds(box.left,box.top,box.right,box.bottom)))return false
+            DeviceBounds(box.left,box.top,box.right,box.bottom)
         }
-        return true
+        return when(coverage(b,higher)){
+            Coverage.OBSCURED->{onObscured?.invoke();false}
+            Coverage.UNKNOWN->false
+            Coverage.CLEAR->true
+        }
     }
 
     private fun inspect(service:AccessibilityService,selectedPackage:String,before:DeviceObservation,
-                        elementId:String,stillAuthorized:()->Boolean,comparisonOnly:Boolean=false,
+                        elementId:String,stillAuthorized:()->Boolean,comparisonOnly:Boolean=false,onObscured:(()->Unit)?=null,
                         visit:(DeviceElement,Info)->Boolean):Boolean {
         if(selectedPackage!=before.packageName || before.protected || before.multiWindow || !stillAuthorized())return false
         val index=indexForId(before,elementId) ?: return false
@@ -92,7 +106,7 @@ internal object DeviceScreenObservation {
             val n=nodes.getOrNull(index) ?: return@scan
             if(n.packageName?.toString()!=selectedPackage || n.windowId!=before.windowId ||
                 !n.isVisibleToUser || !n.isEnabled || n.isPassword || Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive ||
-                !uncovered(service,before.windowId,elem.bounds))return@scan
+                !uncovered(service,before.windowId,elem.bounds,onObscured))return@scan
             if(!stillAuthorized() || !DeviceScreenProjection.currentRead(page.time,SystemClock.elapsedRealtime()))return@scan
             ok=visit(elem,n)
         }
@@ -102,10 +116,44 @@ internal object DeviceScreenObservation {
     /** Only a native caller rechecking action authorization may enter use(). A semantic handle
      * is valid only in this callback, not after a coroutine, another call, or another screen. */
     fun withFreshTarget(service:AccessibilityService,selectedPackage:String,before:DeviceObservation,
-                        elementId:String,action:DeviceActionType,stillAuthorized:()->Boolean,use:(Info)->Boolean):Boolean =
-        inspect(service,selectedPackage,before,elementId,stillAuthorized){e,n->
+                        elementId:String,action:DeviceActionType,stillAuthorized:()->Boolean,
+                        onObscured:(()->Unit)?=null,use:(Info)->Boolean):Boolean =
+        inspect(service,selectedPackage,before,elementId,stillAuthorized,onObscured=onObscured){e,n->
             action.name in e.actions && stillAuthorized() && use(n)
         }
+
+    /** Only the approved query in a trusted selected app is compared. The redacted
+     * after-observation must still match this distinct fresh scan. No title or input
+     * value is returned or sent; no second operation is dispatched. */
+    fun matchesSubmittedResult(service:AccessibilityService,selectedPackage:String,after:DeviceObservation,
+                               expected:String,stillAuthorized:()->Boolean):Boolean {
+        if(!P.permittedQuery(expected) || after.keyboardVisible || after.packageName!=selectedPackage ||
+            selectedPackage !in AgentSearchResultCheck.supported)return false
+        val field=after.elements.filter{it.editable}.singleOrNull()?.takeIf {
+            it.role=="search_field" && DeviceOwnedSearch.eligibleId(selectedPackage,it.resourceId)
+        } ?: return false
+        val index=indexForId(after,field.id) ?: return false
+        var matched=false
+        scan(service,selectedPackage,stillAuthorized){page,nodes->
+            if(page.loading || page.context.keyboardVisible || !stillAuthorized() || page.nodes.count{it.edit}!=1)return@scan
+            val fresh=DeviceScreenProjection.snapshot(page,extra(nodes),true,after.id) ?: return@scan
+            if(!DeviceScreenProjection.matches(after,fresh,SystemClock.elapsedRealtime()))return@scan
+            val native=nodes.getOrNull(index) ?: return@scan
+            if(!native.isEditable || !native.isEnabled || !native.isVisibleToUser || native.isPassword ||
+                native.packageName?.toString()!=selectedPackage || native.windowId!=after.windowId ||
+                native.viewIdResourceName!="$selectedPackage:id/${field.resourceId}" ||
+                native.isShowingHintText || (Build.VERSION.SDK_INT>=34 && native.isAccessibilityDataSensitive) ||
+                !permittedInput(native) || !uncovered(service,after.windowId,field.bounds))return@scan
+            if(!stillAuthorized() || !DeviceActionExecutor.exactWords(native.text,expected))return@scan
+            val bound=page.nodes.toMutableList()
+            bound[index]=bound[index].copy(value=expected)
+            val row=AgentSearchResultCheck.matchingRow(P.Page(page.pkg,page.window,page.frame,bound,page.time,page.context),expected)
+                ?: return@scan
+            matched=uncovered(service,after.windowId,DeviceBounds(row.left,row.top,row.right,row.bottom)) &&
+                stillAuthorized() && DeviceScreenProjection.currentRead(page.time,SystemClock.elapsedRealtime())
+        }
+        return matched
+    }
 
     /** Local postcondition, not a text reader. Never transfer, persist, log or return field
      * contents. Requires the same single search control and the exact after-observation. */

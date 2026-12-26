@@ -7,6 +7,7 @@ import { drawingDurationMs, type DrawingScene } from './drawingScene';
 import { TeachButton } from './TeachingControls';
 import { MAX_SKETCH_COMMAND, isCurrentSketchEdit, prepareSketchEdit, type SketchEditReview } from './SketchCore';
 import { useSketchForeground } from './SketchForeground';
+import { useAssistantStopParticipant } from './assistantStop';
 
 export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   active:boolean;scene:DrawingScene;selectedId:string|null;onApply:(scene:DrawingScene,nextId:string|null)=>void;
@@ -20,6 +21,7 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   const snapshot=owner.current;
   function revoke(){latest.current='';approved.current=null;setDraft('');setReview(null);setNotice('');}
   const fg=useSketchForeground(active,revoke);
+  useAssistantStopParticipant(active,revoke);
   useEffect(()=>{revoke();},[scene,selectedId]);
   const selected=scene.elements.find(e=>e.id===selectedId);
   function edit(text:string){
@@ -42,7 +44,7 @@ export function SketchVoiceEditPanel({active,scene,selectedId,onApply}:{
   const currentReview=isCurrentSketchEdit(review,scene,selectedId,fg.ready)?review:null;
   return <View style={{gap:8}}>
     <Text accessibilityRole="header" style={{fontWeight:'700',color:c.text}}>Draw or edit by voice</Text>
-    <Text style={{color:c.muted}}>Try “Draw a circle on the left then draw a box on the right then connect the circle to the box.”</Text>
+    <Text style={{color:c.muted}}>Try “Draw a car”, “Add another wheel”, or “Draw a circle on the left then draw a box on the right”.</Text>
     <Text style={{color:c.muted}}>{selected?'Selected '+selected.kind+' · '+selected.id+'. ':''}Try “make it red” or “इसे बड़ा करो”. Arrows move independently.</Text>
       {!currentReview?<AssistantVoice key={snapshot.revision} active={fg.ready} reply="" dictationOnly onTranscript={text=>{
         if(!fg.owns()||snapshot!==owner.current||!text.trim())return;

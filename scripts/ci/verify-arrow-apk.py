@@ -10,8 +10,13 @@ from apk_camera_profile import validate_camera_manifest
 from apk_feature_profile import validate_nano_manifest
 from apk_overlay_profile import validate_overlay_manifest
 from apk_wake_profile import validate_wake_manifest
+from apk_reminder_profile import validate_reminder_manifest
 from apk_secret_guard import verify_no_obvious_secrets
+from apk_contact_review import validate_contact_review
+from apk_video_study import validate_video_study
 from apk_fixture_isolation import verify_fixture_isolation
+from apk_renderer_payload import verify_renderer_payload
+from apk_native_loadability import validate_loads
 
 apk, manifest, inspector, *flags = sys.argv[1:]
 mode = flags[0] if flags else 'base'
@@ -75,6 +80,10 @@ else:
 assert sorted(accessibility) == sorted(expected)
 # System PiP is separate from SYSTEM_ALERT_WINDOW. It must not become an exported
 # arbitrary-scene entry point in any build profile.
+scene_share = component('provider', 'dev.arrow.apk.drawing.UniversalSceneShareProvider')
+assert scene_share.get(ns+'authorities') == 'com.arrowcompanion.apk.universal-scene-share'
+assert scene_share.get(ns+'exported') == 'false' and scene_share.get(ns+'grantUriPermissions') == 'true'
+assert any(m.get(ns+'name') == 'android.support.FILE_PROVIDER_PATHS' for m in scene_share.findall('meta-data'))
 scene_pip = component('activity', 'dev.arrow.apk.drawing.UniversalPipActivity')
 assert scene_pip.get(ns+'exported') == 'false' and not scene_pip.findall('intent-filter')
 assert scene_pip.get(ns+'supportsPictureInPicture') == 'true'
@@ -94,9 +103,11 @@ permissions = {n.get(ns + 'name') for n in root if n.tag.startswith('uses-permis
 assert {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO'} <= permissions
 try:
     validate_camera_manifest(root, permissions)
+    validate_contact_review(root, permissions)
     validate_nano_manifest('base' if mode == 'overlay' else mode, permissions, uses.get(ns + 'minSdkVersion'))
     validate_overlay_manifest(mode, root, permissions)
     validate_wake_manifest(mode, root, permissions)
+    validate_reminder_manifest(root, permissions)
 except ValueError as error:
     sys.exit(f'Unexpected APK profile: {error}')
 assert not permissions.intersection({
@@ -137,22 +148,35 @@ with zipfile.ZipFile(apk) as archive:
     assert archive.read(notice) == source.read_bytes(), 'Missing or modified Freedive MIT notice'
     filament_notice = 'assets/licenses/Filament-Apache-2.0.txt'
     assert archive.read(filament_notice) == (source.parent / 'Filament-Apache-2.0.txt').read_bytes(), 'Missing or modified Filament license notice'
+    third_party = 'Filament-third-party.txt'
+    assert archive.read('assets/licenses/' + third_party) == (source.parent / third_party).read_bytes(), 'Missing Filament component notices'
     axes_license = 'assets/licenses/Rotation-Axes-CC-BY-4.0.txt'
     assert archive.read(axes_license) == (source.parent / 'Rotation-Axes-CC-BY-4.0.txt').read_bytes(), 'Missing or modified rotation axes attribution'
     assert hashlib.sha256(archive.read('assets/catalog/rotation-axes.gltf')).hexdigest() == 'e03c667bb6c00f44d3172d5219adb3e406c4428fa5aaf275e8b45e6589795427', 'Missing or modified bundled rotation axes'
+    skin_license = 'assets/licenses/SimpleSkin-CC0.txt'
+    assert archive.read(skin_license) == (source.parent / 'SimpleSkin-CC0.txt').read_bytes(), 'Missing or modified joint animation attribution'
+    assert hashlib.sha256(archive.read('assets/catalog/joint-animation.gltf')).hexdigest() == 'ab50835c678af3c6eb4335ba0a50d462300ee198fe307dbf886e74d6a2501ff9', 'Missing or modified bundled joint animation'
     with archive.open('assets/index.android.bundle') as bundle:
         assert bundle.read(8) == bytes.fromhex('c61fbc03c103191f'), 'Missing release Hermes bytecode'
     libraries = [n for n in names if re.fullmatch(r'lib/[^/]+/[^/]+\.so', n)]
     assert {n.split('/')[1] for n in libraries} == {abi}
     assert {'libreactnative.so', 'libhermesvm.so', 'libc++_shared.so', 'libfilament-jni.so', 'libgltfio-jni.so'} <= {Path(n).name for n in libraries}
+    alignments = []
     for name in libraries:
-        with archive.open(name) as lib:
-            elf = lib.read(20)
-        assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == {'arm64-v8a': 183, 'x86_64': 62}[abi], name
+        try:
+            with archive.open(name) as lib:
+                alignments.append(validate_loads(lib, archive.getinfo(name).file_size, abi))
+        except ValueError as error:
+            sys.exit(f"Unexpected ELF in {name}: {error}")
+    print(f"Validated {len(libraries)} {abi} ELF shared objects; minimum PT_LOAD alignment {min(alignments)} bytes")
+    verify_renderer_payload(archive, abi)
     dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
     verify_fixture_isolation(dex, abi)
+    validate_video_study(root, permissions, dex)
     for marker in (
         b'Ldev/arrow/apk/PhoneGuideModule;',
+        b'Ldev/arrow/apk/OrganizerReminderModule;',
+        b'Ldev/arrow/apk/OrganizerAlarmReceiver;',
         b'Ldev/arrow/apk/drawing/ArrowDrawingBoardModule;',
         b'ArrowUniversalShelf', b'ArrowUniversalAsset', b'ArrowUniversalPip',
         b'universalScene', b'universalState', b'onUniversalPick', b'onUniversalStatus',

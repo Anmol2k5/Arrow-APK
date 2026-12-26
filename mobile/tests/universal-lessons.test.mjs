@@ -129,3 +129,29 @@ test('localized captions honour original level and parameter or preserve a custo
  assert.equal(tuneUniversalLesson(a,'प्राथमिक चक्कर १२ करो','hi').scene.nodes.find(n=>n.id==='primaryCoil').name,'primary winding (12 turns)');
  assert.equal(tuneUniversalLesson(a,'set input voltage to -5').kind,'clarify');
 });
+
+test('production showcases retain real internal detail, explicit finishes and semantic assembly references',()=>{
+ const named=(subject)=>Object.fromEntries(getUniversalLesson(subject).nodes.map(n=>[n.id,n]));
+ const a=named('airplane');assert.equal(a.fuselage.shape,'fairing');assert.equal(a.cabinFloor.parentId,'fuselage');
+ assert.equal(a.leftCoreShaft.parentId,'leftEngine');assert.equal(a.rightWheel0.finish,'rubber');assert.equal(a.cockpit.finish,'glass');
+ const jet=named('jetEngine');assert.equal(jet.stator0Vane0.spin,undefined);assert.ok(jet.compressor0.spin);assert.equal(jet.inletCowl.finish,'alloy');
+ const p=named('power');assert.equal(p.primaryLead0.finish,'copper');assert.equal(p.secondaryBushing1.finish,'matte');
+ const t=named('attention');assert.ok(t.dataPulse);const weights=attentionWeights([1,0],[[1,0],[0,1],[1,1]]);
+ assert.ok(Math.abs(t.mix0.scale[2]/1.52-weights[0]-weights[2])<1e-9);
+ const so=named('solar');assert.equal(so.moon.parentId,'lunarPivot');assert.equal(so.lunarPivot.parentId,'earthOrbit');
+ const f=named('fourStroke');assert.equal(f.oilRing.parentId,'piston');assert.ok(f.inletPort);
+ const h=named('heart');assert.ok(h.septum&&h.archBranch0&&h.coronaryDist);
+ const m=named('motor');assert.equal(m.contact0.shape,'splitCollar');assert.equal(m.contact1.finish,'copper');assert.equal(m.contact0.parentId,'commutator');
+ const bad=getUniversalLesson('motor');bad.nodes[0].finish='custom-shader';assert.throws(()=>validateScene(bad));
+});
+
+test('turn-count parameter updates geometric helix and survives round-trip, retaining legacy default',async()=>{
+ const {tuneUniversalLesson}=await import('../src/universalLessons.ts');
+ const s=getUniversalLesson('power',{primaryTurns:8,secondaryTurns:3});
+ const r=tuneUniversalLesson(s,'set secondary turns to 200');assert.equal(r.kind,'edited');
+ assert.equal(r.scene.nodes.find(n=>n.id==='secondaryCoil').turns,200);
+ assert.equal(r.scene.nodes.find(n=>n.id==='primaryCoil').turns,8);
+ assert.deepEqual(validateScene(JSON.parse(JSON.stringify(r.scene)),sceneBudgets.low),r.scene);
+ const wrong=getUniversalLesson('motor');wrong.nodes[0].turns=3;assert.throws(()=>validateScene(wrong));
+ for(const t of [0,201,1.2]){const n=getUniversalLesson('power');n.nodes.find(n=>n.id==='primaryCoil').turns=t;assert.throws(()=>validateScene(n));}
+});

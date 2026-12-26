@@ -41,14 +41,25 @@ internal class NavigationExchange(
             if (!post(Runnable {
                 try {
                     if (!onUi() || !waiting() || !stillCurrent()) reply.complete(null)
-                    else submit(::waiting) { value -> reply.complete(if (waiting()) value else null) }
+                    else submit(::waiting) { value ->
+                        // The native UI can remain alive after this single grant or session
+                        // changes. Do not return its delayed result merely because the waiter
+                        // still exists. Never evaluate an Android UI scope on a worker.
+                        val valid=onUi() && waiting() && runCatching(stillCurrent).getOrDefault(false)
+                        synchronized(this){reply.complete(if(valid && waiting()) value else null)}
+                    }
                 } catch (_: Exception) {
                     reply.complete(null)
                 }
             })) return null
             val remaining = timeoutMs-(now()-start)
             if (remaining !in 1L..timeoutMs) return null
-            return reply.get(remaining, TimeUnit.MILLISECONDS)
+            val value=reply.get(remaining, TimeUnit.MILLISECONDS)
+            // A value delivered just before timeout or Stop may sit in the queue while this
+            // worker is suspended. Check both the tombstone and monotonic elapsed time again.
+            return synchronized(this){
+                value.takeIf { !closed && pending===reply && now()-start in 0L until timeoutMs }
+            }
         } catch (_: TimeoutException) {
             return null
         } catch (_: InterruptedException) {

@@ -1,9 +1,13 @@
+import {parseProviderJSON} from './providerJSON.ts';
+import {composeArrangement} from './universalArrangement.ts';
 // Compact declarative recipes, not a program or a URL. One primitive may describe a
 // bounded linear/radial array. All expanded geometry follows the same native scene codec.
-import {publicSceneText,sceneBudgets,universalShapes,validateScene,type UniversalNode,type UniversalScene,type Vec3} from './universalScene.ts';
+import {publicSceneText,sceneBudgets,sceneProfile,universalFinishes,universalShapes,validateScene,type UniversalNode,type UniversalScene,type Vec3} from './universalScene.ts';
+import {composeWorkshopScene} from './universalWorkshop.ts';
+import {composeEngineeringScene} from './universalMechanisms.ts';
 export type RecipeMode='create'|'edit';
 type SceneProvider={ask(prompt:string):Promise<string>;stop():void};
-type PlanInput={idea:string;source?:UniversalScene;budget?:number};
+type PlanInput={idea:string;source?:UniversalScene;selectedId?:string;budget?:number};
 const invalid=():never=>{throw Error('Invalid 3D plan.');};
 const own=(o:object,k:string)=>Object.prototype.hasOwnProperty.call(o,k);
 const obj=(v:unknown,keys:string[],mandatory:string[])=>{
@@ -27,13 +31,29 @@ export function planSceneRequest(input:PlanInput){
   if(!Number.isInteger(budget)||budget<1||budget>sceneBudgets.high)return invalid();
   const source=input.source?validateScene(input.source,budget):undefined;
   const visible=source?visibleNodes(source):[];
+  if(source&&!visible.length)throw Error('Reveal a component locally before requesting an AI edit.');
+  // Normalize project labels locally. A user-named component past the first 48
+  // must not invisibly become an unrelated ref. Never send actual project names.
+  const words=(s:string)=>s.normalize('NFKC').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim();
+  const phrase=' '+words(idea)+' ';
+  const selected=input.selectedId?visible.find(n=>n.id===input.selectedId):undefined;
+  if(input.selectedId&&!selected)throw Error('Selected component is no longer visible.');
+  const explicitlyNamed=visible.filter(n=>[words(n.name),words(n.id)].some(w=>w.length>2&&phrase.includes(' '+w+' ')));
+  const deictic=/(?:\b(?:it|this|that|selected|isko)\b|इसे|इसको)/iu.test(idea);
+  const scope=explicitlyNamed.length?explicitlyNamed:deictic&&selected?[selected]:[];
+  if(scope.length>48)throw Error('Choose fewer components for this edit.');
+  const prioritized=[...scope,...(selected?[selected]:[]),...visible];
+  const seen=new Set<string>();const exposed=prioritized.filter(n=>!seen.has(n.id)&&!!seen.add(n.id)).slice(0,48);
   // Geometry/labels from private project files or user-generated names NEVER go to a provider.
   // Editing shares only bounded, typed shape/color descriptors for visible surfaces.
-  const refs=visible.slice(0,48).map((n,i)=>[i,n.shape,n.color]);
+  const refs=exposed.map((n,i)=>[i,n.shape,n.color]);
   const prompt=source?
-    'You are a 3D scene editor. Return only JSON {"edits":[{"ref":0,"color":"#6688CC"}]}. Choose only visible refs from the provided list [ref,shape,color]. Optional fields: color (#RRGGBB), opacity (0..1), visible (bool), rotateBy ([x,y,z] degrees), moveBy (numeric xyz), sizeFactor (0.25..4), spin (xyz degrees/sec). Apply only requests you can ground unambiguously; otherwise return {"clarify":"short question"}. No scripts, URLs or other fields.\nVisible refs: '+JSON.stringify(refs):
-    'Design the requested model as structured JSON, no prose or code. Use {"title":"...","parts":[{"id":"body","name":"Body","shape":"capsule","color":"#88AAFF","p":[0,0,0],"s":[4,8,4]}],"steps":[{"caption":"...","targets":["body"]}]}. Choose geometry and named subcomponents that fit the subject; even unfamiliar assemblies should have distinct functional components. Shape options: '+universalShapes.join(', ')+'. Local position p, dimensions s (positive), optional rotation r in degrees XYZ, optional parent (a part ID), optional spin [deg/s x,y,z], opacity [0..1]. Y up. Parent rotation/translation are inherited but dimensions are not. Optional repeat {"count":8,"delta":[dx,dy,dz]} or {"count":8,"axis":"y","degrees":360,"radius":3} expands IDs id,id-2,... around center; delta and radial are mutually exclusive. Name first ID literally. Use up to '+Math.min(budget,96)+' recipe parts, at most '+budget+' instances and 32 lesson steps. No URLs, commands, scripts, dependencies or assets. Use {"clarify":"short question"} only when the subject is genuinely ambiguous.';
-  return {source,budget,visible:visible.slice(0,48).map(n=>n.id),prompt:prompt+'\nUser description (data): '+JSON.stringify(idea)};
+    'You are a 3D scene editor. Return only JSON {"edits":[{"ref":0,"color":"#6688CC"}]}. Choose only visible refs from the provided list [ref,shape,color]. Optional fields: color (#RRGGBB), opacity (0..1), visible (bool), rotateBy ([x,y,z] degrees), moveBy (numeric xyz), sizeFactor (0.25..4), spin (xyz degrees/sec), finish (paint, alloy, copper, rubber, glass or matte), turns (1..200 integer for spring refs only). Apply only requests you can ground unambiguously; otherwise return {"clarify":"short question"}. No scripts, URLs or other fields.\nVisible refs: '+JSON.stringify(refs):
+    'Design the requested model as structured JSON, no prose or code. Use {"title":"...","parts":[{"id":"body","name":"Body","shape":"capsule","color":"#88AAFF","p":[0,0,0],"s":[4,8,4]}],"steps":[{"caption":"...","targets":["body"]}]}. Choose geometry and named subcomponents that fit the subject; even unfamiliar assemblies should have distinct functional components. Shape options: '+universalShapes.join(', ')+'. Local position p, dimensions s (positive), optional rotation r in degrees XYZ, optional parent (a part ID), optional spin [deg/s x,y,z], opacity [0..1], finish (paint, alloy, copper, rubber, glass or matte), optional turns (spring only, integer 1..200). Make novel turned forms with shape lathe and profile: 2..16 [radius 0..0.5,height -0.5..0.5] pairs in increasing height (zero radius only at an endpoint). Make straight extrusions with shape extrusion and profile: 3..16 [x,y] corners in [-0.5,0.5], strictly convex and counterclockwise. Both use s for overall dimensions; no profile on other shapes. Y up. Parent rotation/translation are inherited but dimensions are not. Optional repeat {"count":8,"delta":[dx,dy,dz]} or {"count":8,"axis":"y","degrees":360,"radius":3} expands IDs id,id-2,... around center; delta and radial are mutually exclusive. Name first ID literally. Use up to '+Math.min(budget,96)+' recipe parts, at most '+budget+' instances and 32 lesson steps. No URLs, commands, scripts, dependencies or assets. Use {"clarify":"short question"} only when the subject is genuinely ambiguous.';
+  const permitted=scope.map(n=>exposed.indexOf(n));
+  return {source,budget,visible:exposed.map(n=>n.id),permitted,prompt:prompt+
+    (permitted.length?'\nLocally grounded target refs (only these may be edited): '+JSON.stringify(permitted):'')+
+    '\nUser description (data): '+JSON.stringify(idea)};
 }
 const common=['id','name','shape','color','p','s'];
 function createScene(raw:unknown,budget:number):UniversalScene {
@@ -41,13 +61,16 @@ function createScene(raw:unknown,budget:number):UniversalScene {
   if(!Array.isArray(v.parts)||!v.parts.length||v.parts.length>Math.min(96,budget))return invalid();
   const nodes:UniversalNode[]=[];
   for(const part of v.parts){
-    const n=obj(part,[...common,'r','parent','spin','opacity','repeat'],common);
+    const n=obj(part,[...common,'r','parent','spin','opacity','repeat','finish','turns','profile'],common);
     const base=vec(n.p,-1000,1000),scale=vec(n.s,.001,1000),rotation=n.r===undefined?[0,0,0] as Vec3:vec(n.r,-3600,3600);
     const parent=n.parent===undefined?undefined:text(n.parent,48);
     const spin=n.spin===undefined?undefined:vec(n.spin,-720,720);
     const opacity=n.opacity===undefined?1:n.opacity;
     if(typeof opacity!=='number'||!Number.isFinite(opacity)||opacity<0||opacity>1)return invalid();
     const shape=universalShapes.find(s=>s===n.shape)??invalid();
+    const profile=sceneProfile(shape,n.profile);
+    const finish=n.finish===undefined?undefined:universalFinishes.find(f=>f===n.finish)??invalid();
+    const turns=n.turns===undefined?undefined:typeof n.turns==='number'&&Number.isInteger(n.turns)&&n.turns>=1&&n.turns<=200&&shape==='spring'?n.turns:invalid();
     let count=1,delta:Vec3=[0,0,0],axis=-1,degrees=0,radius=0;
     if(n.repeat!==undefined){
       const rep=obj(n.repeat,['count','delta','axis','degrees','radius'],['count']);
@@ -73,21 +96,27 @@ function createScene(raw:unknown,budget:number):UniversalScene {
         p[(axis+1)%3]+=radius*Math.cos(rad);p[(axis+2)%3]+=radius*Math.sin(rad);r[axis]+=angle;
       }
       nodes.push({id:i===0?id:id+'-'+(i+1),name:i===0?name:name+' '+(i+1),shape,color:text(n.color,7),
-        position:p,rotation:r,scale,visible:true,opacity,...(parent?{parentId:parent}:{}),...(spin?{spin}:{})});
+        position:p,rotation:r,scale,visible:true,opacity,...(profile?{profile}:{}),...(finish?{finish}:{}),...(turns?{turns}:{}),...(parent?{parentId:parent}:{}),...(spin?{spin}:{})});
     }
   }
   return validateScene({version:1,id:'generated',title:v.title,nodes,...(v.steps===undefined?{}:{steps:v.steps})},budget);
 }
-function editScene(raw:unknown,source:UniversalScene,refs:string[],budget:number){
+function editScene(raw:unknown,source:UniversalScene,refs:string[],budget:number,permitted:number[]){
   const v=obj(raw,['edits'],['edits']);
   if(!Array.isArray(v.edits)||v.edits.length<1||v.edits.length>48)return invalid();
   const updates=new Map<string,UniversalNode>();
   for(const entry of v.edits){
-    const e=obj(entry,['ref','color','opacity','visible','rotateBy','moveBy','sizeFactor','spin'],['ref']);
+    const e=obj(entry,['ref','color','opacity','visible','rotateBy','moveBy','sizeFactor','spin','finish','turns'],['ref']);
     if(typeof e.ref!=='number'||!Number.isInteger(e.ref)||e.ref<0||e.ref>=refs.length||Object.keys(e).length<2)return invalid();
+    if(permitted.length&&!permitted.includes(e.ref))return invalid();
     const id=refs[e.ref],old=source.nodes.find(n=>n.id===id);
     if(!old||updates.has(id))return invalid();
     const n={...old};
+    if(e.finish!==undefined)n.finish=universalFinishes.find(f=>f===e.finish)??invalid();
+    if(e.turns!==undefined){
+      if(n.shape!=='spring'||typeof e.turns!=='number'||!Number.isInteger(e.turns)||e.turns<1||e.turns>200)return invalid();
+      n.turns=e.turns;
+    }
     if(e.color!==undefined)n.color=text(e.color,7);
     if(e.opacity!==undefined){if(typeof e.opacity!=='number')return invalid();n.opacity=e.opacity;}
     if(e.visible!==undefined){if(typeof e.visible!=='boolean')return invalid();n.visible=e.visible;}
@@ -103,26 +132,30 @@ export type PlanResult={kind:'scene';scene:UniversalScene}|{kind:'clarify';messa
 export function decodeScenePlan(raw:string,request:ReturnType<typeof planSceneRequest>):PlanResult {
   if(typeof raw!=='string'||!raw.trim()||raw.length>32000)return invalid();
   const trimmed=raw.trim(),fence=/^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(trimmed);
-  const data=JSON.parse(fence?fence[1]:trimmed);
+  const data=parseProviderJSON(fence?fence[1]:trimmed,{chars:32000,depth:24,fields:4096});
   if(typeof data==='object'&&data!==null&&Object.hasOwn(data,'clarify')){
     const q=obj(data,['clarify'],['clarify']);return {kind:'clarify',message:text(q.clarify,140)};
   }
-  return {kind:'scene',scene:request.source?editScene(data,request.source,request.visible,request.budget):createScene(data,request.budget)};
+  const scene=request.source?editScene(data,request.source,request.visible,request.budget,request.permitted):createScene(data,request.budget);
+  // A strictly schema-valid but entirely invisible model is not a completed generation.
+  // Let the same bounded repair path handle it, including invisible ancestor chains.
+  if(!visibleNodes(scene).length)return invalid();
+  return {kind:'scene',scene};
 }
 export class SceneGeneration {
   private epoch=0;private provider:SceneProvider|null=null;
   stop(){this.epoch++;const p=this.provider;this.provider=null;p?.stop();}
-  async run(provider:SceneProvider,input:PlanInput,stillOwns:()=>boolean):Promise<PlanResult>{
+  async run(provider:SceneProvider,input:PlanInput,stillOwns:()=>boolean,maxAttempts:1|2=2):Promise<PlanResult>{
     if(this.provider)throw Error('A scene request is already running.');
     const request=planSceneRequest(input);const ticket=++this.epoch;
     const check=()=>{if(ticket!==this.epoch||!stillOwns())throw Error('Scene request stopped.');};
     check();this.provider=provider;
     try{
       let prompt=request.prompt;
-      for(let attempt=0;attempt<2;attempt++){
+      for(let attempt=0;attempt<maxAttempts;attempt++){
         check();const raw=await provider.ask(prompt);check();
         try{return decodeScenePlan(raw,request);}
-        catch {if(attempt===1)throw Error('Invalid reply. Your previous scene was kept.');
+        catch {if(attempt+1>=maxAttempts)throw Error('Invalid reply. Your previous scene was kept.');
           // One bounded repair, no echo of arbitrary provider text, no retry of transport errors.
           prompt=request.prompt+'\nThe previous reply failed validation. Use fewer parts, valid IDs, unique refs, and the exact JSON schema.';
         }
@@ -146,11 +179,21 @@ export function proceduralSceneForPrompt(input:string,budget:number=sceneBudgets
  if(!publicSceneText(input,140)||sensitive.test(input))return null;
  const desc=input.normalize('NFKC').toLowerCase().trim().replace(/[.!?]+$/,'')
   .replace(/^(?:hey arrow[, ]+)?(?:(?:make|show|create|build|draw|generate)\s+)?(?:me\s+)?(?:an?\s+)?(?:(?:3d|three dimensional)\s+)?(?:model of\s+)?(?:an?\s+)?/,'');
- let a:Mechanism|undefined,b:Mechanism|undefined;
+ const arrangement=composeArrangement(desc,budget);if(arrangement)return arrangement;
+ const workshop=composeWorkshopScene(desc,budget);if(workshop)return workshop;
+ const engineering=composeEngineeringScene(desc==='bridge'?'pedestrian truss bridge':desc,budget);if(engineering)return engineering;
+ let a:Mechanism|undefined,b:Mechanism|undefined,stages:Mechanism[]=[];
+ const sequence=desc.split(/ (?:driving|connected to|linked to|coupled to) /);
+ if(sequence.length>2){
+   if(sequence.length>4)return null;
+   const units=sequence.map(mechanism);if(units.some(k=>!k)||units.some((k,i)=>i>0&&k===units[i-1]))return null;
+   stages=units.slice(1,-1) as Mechanism[];a=units[0];b=units.at(-1);
+ }
  const driven=/^(.+?)[ -](?:powered|driven) (.+)$/.exec(desc);
  const using=/^(.+?) (?:powered by|driven by|using) (.+)$/.exec(desc);
  const linked=/^(.+?) (?:connected to|driving|linked to|coupled to) (.+)$/.exec(desc);
- if(using){a=mechanism(using[2]);b=mechanism(using[1]);}
+ if(stages.length){/* already parsed as explicit port-connected units */}
+ else if(using){a=mechanism(using[2]);b=mechanism(using[1]);}
  else if(driven){a=mechanism(driven[1]);b=mechanism(driven[2]);}
  else if(linked){a=mechanism(linked[1]);b=mechanism(linked[2]);}
  else return null;
@@ -159,8 +202,8 @@ export function proceduralSceneForPrompt(input:string,budget:number=sceneBudgets
  function piece(id:string,name:string,shape:UniversalNode['shape'],color:string,p:Vec3,s:Vec3,r:Vec3=[0,0,0],parent?:string,spin?:Vec3){
    nodes.push({id,name,shape,color,position:p,scale:s,rotation:r,visible:true,opacity:1,...(parent?{parentId:parent}:{}),...(spin?{spin}:{})});
  }
- piece('frame','Schematic base','box','#344656',[0,-3.4,0],[12,.4,6]);
- piece('link','Coupling shaft','cylinder','#BCC9D5',[0,0,0],[.48,7.8,.48],[0,0,90]);
+ piece('frame','Schematic base','box','#344656',[0,-3.4,0],[12+stages.length*6.8,.4,6]);
+ piece('link','Coupling shaft','cylinder','#BCC9D5',[0,0,0],[.48,7.8+stages.length*6.8,.48],[0,0,90]);
  function unit(kind:Mechanism,at:number,side:string){
    const group=side+'Hub';
    // A rotation about local Y rotates cylinder hubs; orient the mesh along
@@ -190,10 +233,24 @@ export function proceduralSceneForPrompt(input:string,budget:number=sceneBudgets
    }
    return group;
  }
- const start=unit(a,-3.4,'input'),end=unit(b,3.4,'output');
- try{return validateScene({version:1,id:'assembly-'+a+'-'+b,title:desc.slice(0,90)+' · schematic',nodes,steps:[
+ const left=-3.4*(stages.length+1),start=unit(a,left,'input');
+ const middle=stages.map((type,i)=>unit(type,left+6.8*(i+1),'stage'+(i+2)));
+ const end=unit(b,-left,'output');
+ try{return validateScene({version:1,id:'assembly-'+[a,...stages,b].join('-'),title:desc.slice(0,90)+' · schematic',nodes,steps:[
   {caption:'The input assembly turns the shaft. This is an illustrative coupling, not a dimensioned engineering design.',targets:[start]},
   {caption:'The coupling transmits rotation between the input and output rotors.',targets:['link']},
+  ...middle.map((id,i)=>({caption:'Intermediate module '+(i+1)+' shares the input shaft. This schematic shows the connected components, not efficiency or output power.',targets:[id,'link']})),
   {caption:b==='pump'?'The impeller transfers energy to water as it turns in the casing. Pressure and flow are not simulated.':'The output assembly rotates with the coupled shaft.',targets:[end]}
  ]},budget);}catch{return null;}
+}
+
+/** Closed offline catalog vocabulary. These are bundled, digest-checked native
+ * keys, never URLs; a guard failure must not trigger a silent provider upload. */
+export function localCatalogForSubject(input:string):'rotation-axes'|'joint-animation'|null{
+ if(!publicSceneText(input,120))return null;
+ const q=input.normalize('NFKC').toLowerCase().trim().replace(/[.!?।]+$/u,'').replace(/^hey arrow[, ]+/,'')
+  .replace(/^(?:(?:show|open|load|display)(?: me)?|explore) (?:the |a |an )?/,'').replace(/[-_]+/g,' ').replace(/\s+/gu,' ');
+ if(['rotation axes','orientation axes','coordinate axes','orientation test','xyz axes','निर्देशांक अक्ष'].includes(q))return 'rotation-axes';
+ if(['joint animation','two joint ribbon','two joint ribbon animation','two joint rig','skeletal animation example','simple skin','skinning animation','दो जोड़ों वाला रिबन'].includes(q))return 'joint-animation';
+ return null;
 }

@@ -50,6 +50,14 @@ object CatalogCheck {
             AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
         ui.serviceInfo=info
         try {
+            stepCode = "REVIEWED_PLACE"
+            checkPublicPlace(context,ui,pkg)
+            stepCode = "V3_SCOPED_VISIBLE_GOAL"
+            checkScopedVisibleGoal(context,ui,pkg)
+            stepCode = "DEMONSTRATED_TAB_JOURNEY"
+            checkDemonstratedTabJourney(context,ui,pkg)
+            stepCode = "VISION_GUIDE"
+            checkVisionGuide(context,ui,pkg)
             stepCode = "FIRST_MENU"
             checkBrainRoute(context,ui,pkg)
             val source:()->AccessibilityNodeInfo?={
@@ -228,6 +236,173 @@ object CatalogCheck {
         }
     }
 
+    /** Real platform-backed read of synthetic class, selection, progress state and a
+     * scroll action. Does not use taps, microphone, screenshots or assert live app support. */
+    /** Offline AVD-only scenario. Production policy rejects the fixture package. A
+     * test-only detached projection exercises the same matcher with the expected public
+     * app ID. That projection is NEVER passed to the Android executor. Actual dispatch is
+     * separately bound to two current fixture-pkg scans, by a synthetic review decision. */
+    private fun checkPublicPlace(context:Context,ui:UiAutomation,pkg:String) {
+        val query="Example Venue";val k=PublicResultStep.Kind.PLACE
+        fun launch(duplicate:Boolean)=context.startActivity(Intent().setClassName(pkg,"$pkg.LibraryActivity")
+            .putExtra("detail_fixture",true).putExtra("duplicate_results",duplicate)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val source:()->AccessibilityNodeInfo?={ui.rootInActiveWindow?.takeIf{it.packageName?.toString()==pkg}}
+        fun project(p:AgentScreenPolicy.Page)=AgentScreenPolicy.Page(k.pkg,p.window,p.frame,p.nodes,p.time,p.context)
+        fun results(duplicate:Boolean):AgentScreenPolicy.Page {
+            launch(duplicate)
+            return awaitPage(source,pkg){p->p.nodes.count{it.id=="result_title" && it.visibleText==query}==(if(duplicate)2 else 1) &&
+                    p.nodes.any{it.edit && it.value==query} && p.nodes.count{it.row!=null}==2}
+        }
+        val ambiguous=results(true)
+        check(PublicResultStep.resolve(project(ambiguous),k,query)==null)
+        results(false)
+        val before=checkNotNull(AgentScreen.scan(source,pkg,strictResourceOwner=true))
+        check(PublicResultStep.resolve(before,k,query)==null)
+        val choice=checkNotNull(PublicResultStep.resolve(project(before),k,query))
+        val index=checkNotNull(before.resolveLabel("tap",query))
+        check(index==choice.index && before.targets[index].label==query)
+        SystemClock.sleep(680)
+        check(choice.claim(SystemClock.elapsedRealtime()) && !choice.claim(SystemClock.elapsedRealtime()))
+        check(AgentScreen.perform(source,before,index,AgentStep("tap",query,""),strictResourceOwner=true){
+            source()?.windowId==before.window
+        })
+        var verified=false
+        val stop=SystemClock.elapsedRealtime()+3500
+        while(SystemClock.elapsedRealtime()<stop){
+            val p=AgentScreen.scan(source,pkg,strictResourceOwner=true)
+            if(p!=null && choice.verified(project(p),SystemClock.elapsedRealtime())){verified=true;break}
+            SystemClock.sleep(180)
+        }
+        check(verified){"Typed place detail not verified after fixture tap"}
+    }
+
+    /** V3 brain receives real Android accessibility snapshots from a controlled activity.
+     * Seeing an already-visible public tab twice is proof of presence, not permission to tap it.
+     * Changing the selected tab between samples must restart stabilization. There is no
+     * arbitrary gesture, account, microphone, provider call or real third-party app here. */
+    private fun checkScopedVisibleGoal(context:Context,ui:UiAutomation,pkg:String){
+        context.startActivity(Intent().setClassName(pkg,"$pkg.TabPracticeActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val src:()->AccessibilityNodeInfo?={ui.rootInActiveWindow?.takeIf {it.packageName?.toString()==pkg}}
+        fun observation(selected:String):DeviceObservation{
+            val p=awaitPage(src,pkg){page->page.nodes.count { it.selected && selected in it.labels }==1}
+            return checkNotNull(DeviceScreenProjection.snapshot(p))
+        }
+        val owner="controlled-v3-visible-tab"
+        val g=checkNotNull(DeviceScrollSearch.spoken("scroll down until you see Library"))
+        val a=observation("Music")
+        val task=checkNotNull(DeviceScrollSearch.start(owner,a,g,SystemClock.elapsedRealtime()))
+        check(task.observe(owner,a,SystemClock.elapsedRealtime())==DeviceScrollSearch.Step.Stabilize)
+        // Test driver simulates manual navigation. It never clicks the requested Library target.
+        clickFixtureControl(src,"Albums");SystemClock.sleep(300)
+        val b=observation("Albums")
+        check(a.windowId==b.windowId && a.fingerprint!=b.fingerprint)
+        check(task.observe(owner,b,SystemClock.elapsedRealtime())==DeviceScrollSearch.Step.Stabilize)
+        SystemClock.sleep(320)
+        val c=observation("Albums")
+        check(task.observe(owner,c,SystemClock.elapsedRealtime())==DeviceScrollSearch.Step.Found)
+        check(task.confirmedScrolls==0 && c.elements.single { it.label=="Library" }.selected!=true)
+        val stopped=checkNotNull(DeviceScrollSearch.start(owner,c,g,SystemClock.elapsedRealtime()))
+        stopped.cancel()
+        check(stopped.observe(owner,observation("Albums"),SystemClock.elapsedRealtime()) is DeviceScrollSearch.Step.Stop)
+    }
+
+    /** Real platform views, two independently read snapshots per manual selection, then a
+     * full replay through DeviceBrain, real Android performAction and postcondition sampling.
+     * The explicit tap and approval actor is the test driver, not a real user microphone.
+     * No personal apps, network, provider, or permission setup. */
+    private fun checkDemonstratedTabJourney(context:Context,ui:UiAutomation,pkg:String){
+        context.startActivity(Intent().setClassName(pkg,"$pkg.TabPracticeActivity")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val source:()->AccessibilityNodeInfo?={ui.rootInActiveWindow?.takeIf {it.packageName?.toString()==pkg}}
+        fun now()=SystemClock.elapsedRealtime()
+        val sid="isolated-tab-demo";val grant="fixture-tab-grant"
+        fun observed(selected:String):TabDemonstration.Frame {
+            val first=awaitPage(source,pkg){p->
+                p.nodes.count { it.selected && selected in it.labels }==1 &&
+                    p.nodes.any {"Albums" in it.labels} && p.nodes.any {"Music" in it.labels}
+            }
+            return checkNotNull(TabDemonstration.read(checkNotNull(DeviceScreenProjection.snapshot(first)),pkg))
+        }
+        val baseline=observed("Music");val demo=checkNotNull(TabDemonstration.start(sid,grant,1,now(),baseline))
+        for(tab in listOf("Albums","Library")){
+            clickFixtureControl(source,tab)
+            val first=observed(tab);SystemClock.sleep(250)
+            val second=observed(tab)
+            check(demo.record(first,second,sid,grant,1,now())==TabDemonstration.Result.RECORDED)
+        }
+        val shape=checkNotNull(demo.consume(sid,grant,1,now()));check(shape=="AL")
+        check(demo.consume(sid,grant,1,now())==null)
+        val order=checkNotNull(VerifiedRoute.tabOrder(shape))
+        val scope=NavigationJourney.Scope(sid,pkg,baseline.window,1)
+        val journey=checkNotNull(NavigationJourney.start(order,scope,now()))
+        val gate=DeviceActionPolicy(::now);check(gate.startFromNativeUser(sid,pkg))
+        try{
+            lateinit var page:AgentScreenPolicy.Page;lateinit var obs:DeviceObservation
+            fun scan():Pair<String,DeviceObservation>? {
+                if(!gate.isActive(sid))return null
+                page=AgentScreen.scan(source,pkg) ?: return null
+                obs=DeviceScreenProjection.snapshot(page) ?: return null
+                return if(obs.windowId==scope.window)sid to obs else null
+            }
+            for(expected in order){
+                val leg=checkNotNull(journey.issue(scope,now()));check(leg.label==expected)
+                var approvals=0
+                val adapter=DeviceBrain(sid,pkg,leg.label,::scan){req->
+                    val before=obs;val original=page
+                    val target=before.elements.single { it.id==req.targetElementId }
+                    check(target.label==expected && req.type==DeviceActionType.TAP)
+                    val index=original.targets.indexOfFirst { it.label==expected &&
+                        DeviceScreenProjection.elementIdForIndex(before,it.index)==target.id }
+                    check(index>=0)
+                    val ticket=checkNotNull(gate.stage(req,before).ticket)
+                    val fresh=checkNotNull(scan()).second;check(gate.approveFromNativeUser(ticket,req,fresh))
+                    approvals++;val lease=checkNotNull(gate.consume(ticket,req,fresh));val started=now()
+                    try {
+                        val sent=DeviceActionExecutor.checked(req,before,::now,{gate.isCurrent(lease)}){_,accept ->
+                            accept(DeviceActionExecutor.NativeOperation(send={
+                                AgentScreen.perform(source,original,index,AgentStep("tap",expected,"")){gate.isCurrent(lease)}
+                            }))
+                        }
+                        check(sent.executed && !sent.verified)
+                        val verifier=DeviceActionVerifier.Poll(req,before,true,started,{!gate.isCurrent(lease)})
+                        var result:DeviceActionResult?=null
+                        repeat(8){if(result==null){SystemClock.sleep(300);result=verifier.sample(scan()?.second,now())}}
+                        checkNotNull(result).also { check(it.status==DeviceStatus.VERIFIED && "selection_changed" in it.evidence) }
+                    } finally {gate.finish(lease)}
+                }
+                val brain=AgentBrain.onDevice(adapter,::now)
+                check(brain.turn(adapter.goal)==AgentBrain.Result.COMPLETE && approvals==1)
+                check(journey.verified(leg,expected,adapter.verifiedWindow(),scope,now()))
+            }
+            check(journey.status==NavigationJourney.Status.COMPLETE)
+        }finally{gate.stop()}
+    }
+
+    private fun checkVisionGuide(context:Context,ui:UiAutomation,pkg:String) {
+        context.startActivity(Intent().setClassName(pkg,"$pkg.LibraryActivity").putExtra("vision_fixture",true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val source:()->AccessibilityNodeInfo?={ui.rootInActiveWindow?.takeIf{it.packageName?.toString()==pkg}}
+        val end=SystemClock.elapsedRealtime()+10_000L
+        do{
+            val page=AgentScreen.scan(source,pkg,guideActive={true})
+            if(page!=null && page.nodes.any{it.announcesLoading} && page.nodes.any{it.selected} &&
+                page.nodes.any{it.scrollable}){
+                val loading=checkNotNull(AgentBuddyScreen.parse("Is this screen loading?"))
+                val selected=checkNotNull(AgentBuddyScreen.parse("कौन सा टैब खुला है?"))
+                val scroll=checkNotNull(AgentBuddyScreen.parse("Where can I scroll?"))
+                check(AgentBuddyScreen.answer(page,loading)?.text?.contains("as loading")==true)
+                check(AgentBuddyScreen.answer(page,selected)?.let{it.text=="चयनित टैब: वीडियो।" && it.box!=null}==true)
+                check(AgentBuddyScreen.answer(page,scroll)?.let{it.text.contains("scroll area") && it.box!=null}==true)
+                check(page.targets.none{it.label=="Videos"})
+                return
+            }
+            SystemClock.sleep(175)
+        }while(SystemClock.elapsedRealtime()<end)
+        error("Vision fixture missing stable platform metadata")
+    }
+
     /** Real separate Android activity, projection, policy, action dispatch, two samples of the
      * resulting UI, and repeated final observations. Model and native user decisions are fixtures.
      * No backend account, platform accessibility grant, or physical speech is simulated as passed. */
@@ -342,7 +517,7 @@ object CatalogCheck {
                         uniqueMenu()
                     }
                     else -> {
-                        check(outcome==AgentBrain.Result.COMPLETE && prompts==2 && reviews==2 && dispatches==2 &&
+                        check(outcome==AgentBrain.Result.COMPLETE && prompts==1 && reviews==2 && dispatches==2 &&
                             proofs==listOf("Menu","Videos")){"Reviewed two-step route failed: $outcome"}
                         stepCode = "FINAL_PAGE"
                         val finalPage=awaitPage(source,pkg){it.nodes.singleOrNull{n->"Videos" in n.labels}?.selected==true}

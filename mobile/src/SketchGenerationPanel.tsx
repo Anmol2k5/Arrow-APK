@@ -2,7 +2,7 @@ import { useIslandActivity } from './ActivityIsland';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Text, TextInput, View } from 'react-native';
 import { useArrowTheme } from './arrowTheme';
-import { ASSISTANT_PROVIDERS, ASSISTANT_PROVIDER_LABELS } from './assistantTransport';
+import { ASSISTANT_PROVIDERS, ASSISTANT_PROVIDER_LABELS, reviewedProviderNotice } from './assistantTransport';
 import { DrawingBoard, DrawingDescription } from './DrawingBoard';
 import { drawingDurationMs, type DrawingScene } from './drawingScene';
 import { TeachButton } from './TeachingControls';
@@ -13,11 +13,11 @@ import { parseInk, sunsetInk } from './liveInk';
 
 const initial:SketchForm={liveInk:true,prompt:'',relay:'',token:'',provider:'openai'};
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:6};
-export function SketchGenerationPanel({active,onScene,onClose}:{
-  active:boolean;onScene:(scene:DrawingScene)=>void;onClose:()=>void;
+export function SketchGenerationPanel({active,onScene,onClose,initialPrompt,ownsDraft}:{
+  initialPrompt?:string;ownsDraft?():boolean;active:boolean;onScene:(scene:DrawingScene)=>void;onClose:()=>void;
 }){
   const {colors:c}=useArrowTheme();
-  const [form,setForm]=useState(initial), latest=useRef(initial);
+  const [form,setForm]=useState(()=>({...initial,prompt:initialPrompt??''})), latest=useRef(form);
   const [review,setReview]=useState<SketchReview|null>(null), approved=useRef<SketchReview|null>(null);
   const [scene,setScene]=useState<DrawingScene|null>(null), result=useRef<DrawingScene|null>(null);
   const [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [cursor,setCursor]=useState(0);
@@ -39,6 +39,7 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
     setForm(next);setReview(null);setScene(null);setBusy(false);setCursor(0);setNotice('');
   }
   const fg=useSketchForeground(active,revoke);
+  const usable=()=>ownsDraft?.()!==false&&fg.owns();
   useEffect(()=>{
     let mounted=true;
     const handle=AccessibilityInfo.addEventListener('reduceMotionChanged',v=>{reduced.current=v;});
@@ -46,12 +47,12 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
     return ()=>{mounted=false;handle.remove();cancelFlight();stopPreview();result.current=null;latest.current=initial;};
   },[]);
   function edit(patch:Partial<SketchForm>) {
-    if(!fg.owns())return;
+    if(!usable())return;
     cancelFlight();stopPreview();result.current=null;setScene(null);setCursor(0);
     const next={...latest.current,...patch};latest.current=next;setForm(next);setReview(null);setBusy(false);setNotice('');
   }
   function prepare(){
-    if(!fg.owns()||controller.current||result.current)return;
+    if(!usable()||controller.current||result.current)return;
     try{
       const r=prepareSketchRequest(latest.current);
       approved.current=r;setReview(r);setNotice('');
@@ -69,7 +70,7 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
     if(play.current!==null||position.current>=end)return;
     let last=performance.now();
     play.current=setInterval(()=>{
-      if(!fg.owns()||!preview.current){stopPreview();return;}
+      if(!usable()||!preview.current){stopPreview();return;}
       const now=performance.now(), until=drawingDurationMs(preview.current);
       position.current=reduced.current?until:Math.min(until,position.current+now-last);
       last=now;
@@ -81,37 +82,36 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
     },34);
   }
   function demo(){
-    if(!fg.owns()||controller.current||approved.current)return;
+    if(!usable()||controller.current||approved.current)return;
     edit({token:''});
     const example=parseInk(sunsetInk);
     result.current=example;
     animate(example);
   }
-  // Only active streaming or animation owns a Stop control; reviewed/idle previews do not.
+  // The visible pill only tracks active streaming/animation; a global Stop must also revoke a pending review or idle preview.
   useIslandActivity(active&&(busy||(scene!==null&&play.current!==null))?'drawing':null,()=>{
-    if(!fg.owns())return;
     revoke();onClose();
-  });
+  },undefined,undefined,active);
   async function send(r:SketchReview){
-    if(!fg.owns()||r!==approved.current||controller.current)return;
+    if(!usable()||r!==approved.current||controller.current)return;
     approved.current=null;
     const lease=new AbortController();controller.current=lease;setBusy(true);setNotice('');
     try{
       const proposed=await requestGeneratedSketch(r,lease.signal,undefined,partial=>{
-        if(controller.current===lease&&fg.owns())animate(partial,true);
+        if(controller.current===lease&&usable())animate(partial,true);
       });
-      if(controller.current===lease&&fg.owns()){
+      if(controller.current===lease&&usable()){
         result.current=proposed;
         animate(proposed,r.liveInk);
       }
-    }catch{
-      if(controller.current===lease&&fg.owns()){
+    }catch(error){
+      if(controller.current===lease&&usable()){
         stopPreview();setScene(null);setCursor(0);
-        setNotice('No usable sketch came back from your selected relay. Nothing on your board changed.');
+        setNotice(reviewedProviderNotice(error,'No usable sketch came back from your selected relay.')+' Nothing on your board changed.');
       }
     }
     finally{
-      if(controller.current===lease&&fg.owns()){
+      if(controller.current===lease&&usable()){
         controller.current=null;setReview(null);setBusy(false);
         const next={...latest.current,token:''};latest.current=next;setForm(next);
       }
@@ -132,9 +132,9 @@ export function SketchGenerationPanel({active,onScene,onClose}:{
       <DrawingBoard scene={scene} timeMs={cursor}/>
       <DrawingDescription scene={scene} timeMs={cursor}/>
       <View style={row}>
-        <TeachButton label="Replay sketch preview" disabled={!fg.ready} onPress={()=>{if(fg.owns()&&result.current===scene)animate(scene);}}/>
+        <TeachButton label="Replay sketch preview" disabled={!fg.ready} onPress={()=>{if(usable()&&result.current===scene)animate(scene);}}/>
         <TeachButton label="Use this sketch" primary disabled={!fg.ready} onPress={()=>{
-          if(!fg.owns()||result.current!==scene)return;
+          if(!usable()||result.current!==scene)return;
           revoke();onScene(scene);
         }}/>
       </View>

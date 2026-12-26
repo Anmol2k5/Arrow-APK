@@ -4,13 +4,27 @@ import java.util.*;
 
 /** Ephemeral, reviewed launch/search sequence. Never accepts packages, URIs or gestures. */
 final class BuddyRoute {
+    static final long COUNTDOWN_MS=5000L;
+    static boolean dispatchTime(long started,long now){
+        return started>=0 && now>=started && now-started>=COUNTDOWN_MS && now-started<=COUNTDOWN_MS+1200L;
+    }
     private static final String THEN="(?iu) *,? *(?:\\b(?:and +)?then\\b|\\b(?:aur +)?phir\\b|(?:और +)?फिर) +";
     private static final String RUN="(?iu)^(?:run plan|plan chalao|प्लान चलाओ)[, ]+";
     private final List<WakeCommand> steps;
-    final boolean voiceRun;
-    private BuddyRoute(List<WakeCommand> steps,boolean voiceRun){this.voiceRun=voiceRun;this.steps=new ArrayList<>(steps);}
+    final boolean voiceRun,spoken;
+    private BuddyRoute(List<WakeCommand> steps,boolean voiceRun,boolean spoken){this.spoken=spoken;this.voiceRun=voiceRun;this.steps=new ArrayList<>(steps);}
     int size(){return steps.size();}
     WakeCommand step(int i){return steps.get(i);}
+    // A verified spoken plan can leave exactly the same minimal context as a
+    // sequence of separate reviewed searches. Never turn an unrelated step,
+    // a relay proposal, or a plain app launch into an implicit return target.
+    WakeCommand.Target priorSearchAt(int i){
+        if(!spoken||i<=0||i>=steps.size())return null;
+        WakeCommand previous=steps.get(i-1),current=steps.get(i);
+        return !current.query.isEmpty() && current.query.equals(previous.query)
+            && BuddyTaskContext.supportsProof(previous.target) && BuddyTaskContext.supportsProof(current.target)
+            ? previous.target : null;
+    }
     static boolean compound(String text){
         return text!=null && text.split(THEN,-1).length>1;
     }
@@ -20,8 +34,16 @@ final class BuddyRoute {
         String[] parts=clean.split(THEN,-1);
         if(parts.length<2||parts.length>3)return null;
         List<WakeCommand> commands=new ArrayList<>();
-        for(String part:parts)commands.add(WakeCommand.resolve(part,null,false));
-        return validate(commands,!normalized.equals(clean));
+        boolean inherited=false;
+        for(String part:parts){
+            if(BuddyTaskContext.repeats(part)){
+                if(commands.isEmpty())return null;
+                commands.add(BuddyTaskContext.transfer(part,commands.get(commands.size()-1)));
+                inherited=true;
+            }else commands.add(WakeCommand.resolve(part,null,false));
+        }
+        // Always show the expanded words and require a tap for cross-app reuse.
+        return validate(commands,!inherited&&!normalized.equals(clean),true);
     }
     static BuddyRoute proposed(List<String> rows){
         if(rows==null||rows.size()<2||rows.size()>3)return null;
@@ -37,9 +59,9 @@ final class BuddyRoute {
             String q=row.substring(split+1);
             commands.add(q.isEmpty()?WakeCommand.resolve("open "+target.label,null,false):WakeCommand.search(target,q));
         }
-        return validate(commands,false);
+        return validate(commands,false,false);
     }
-    private static BuddyRoute validate(List<WakeCommand> commands,boolean run){
+    private static BuddyRoute validate(List<WakeCommand> commands,boolean run,boolean spoken){
         EnumSet<WakeCommand.Target> seen=EnumSet.noneOf(WakeCommand.Target.class);
         for(int i=0;i<commands.size();i++){
             WakeCommand c=commands.get(i);
@@ -47,14 +69,14 @@ final class BuddyRoute {
             // Browser results cannot be certified from foreground metadata.
             if(!c.query.isEmpty() && i+1<commands.size() && c.target==WakeCommand.Target.CHROME)return null;
         }
-        return new BuddyRoute(commands,run);
+        return new BuddyRoute(commands,run,spoken);
     }
     String preview(){
         StringBuilder text=new StringBuilder();
         for(WakeCommand c:steps)text.append(c.preview()).append('\n');
         if(steps.stream().anyMatch(c->!c.query.isEmpty()&&c.target!=WakeCommand.Target.CHROME))
             text.append("Check visible results locally\n");
-        return text.append(voiceRun?"Starts in 5s · tap to cancel":"Tap to run · face cancels").toString();
+        return text.append(voiceRun?"Starts in "+COUNTDOWN_MS/1000+"s · tap to cancel":"Tap to run · face cancels").toString();
     }
     // Explicit destinations, a reviewed saved shortcut or Arrow's visible YouTube topic
     // prompt do not depend on conversational memory. Do not treat a query narrowed with
@@ -78,6 +100,16 @@ final class BuddyRoute {
         private long stableSince, resultSince=-1;
         private boolean retried,ended;
         Watch(WakeCommand command,long sent){this.command=command;this.sent=sent;}
+        boolean listed(){
+            return !command.query.isEmpty() && (command.target==WakeCommand.Target.SPOTIFY ||
+                    command.target==WakeCommand.Target.MAPS);
+        }
+        // A list checker consumes its two-observation proof exactly once. Start it
+        // after window arrival, so its one MATCH cannot precede window stability.
+        boolean canProbe(long now,int id){
+            return listed()&&!ended&&id>=0&&window==id&&now-stableSince>=500&&
+                now>=sent&&now-sent<12000&&(retried||now-sent<5500);
+        }
         Outcome sample(long now,int id,boolean result){
             if(ended||now<sent||now-sent>=12000){ended=true;return Outcome.END;}
             if(now-sent>=5500&&!retried || window>=0 && window!=id){
@@ -91,7 +123,8 @@ final class BuddyRoute {
             if(!result)resultSince=-1;
             else if(resultSince<0)resultSince=now;
             if(now-stableSince<500)return Outcome.WAIT;
-            if(command.query.isEmpty()||command.target!=WakeCommand.Target.CHROME&&resultSince>=0&&now-resultSince>=300){
+            if(command.query.isEmpty() || (listed() && result) ||
+                    (command.target==WakeCommand.Target.YOUTUBE && resultSince>=0 && now-resultSince>=300)){
                 ended=true;return Outcome.VERIFIED;
             }
             if(command.target==WakeCommand.Target.CHROME){ended=true;return Outcome.UNVERIFIED;}

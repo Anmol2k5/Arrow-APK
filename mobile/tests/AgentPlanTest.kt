@@ -11,6 +11,24 @@ fun main(){
     check(runCatching{AgentStep(args[0],args[1],args[2])}.isFailure)
   }
   check(runCatching{AgentPlan(List(7){first})}.isFailure)
+  // Same native planner/user reviews used by opt-in learning. No actuation is replayed by a name.
+  val workflow=AgentPlan(listOf(AgentStep("tap","Library",""),AgentStep("tap","Videos",""),first))
+  check(workflow.learnedShape()==null && workflow.learnedShape(true)=="LVQ")
+  check(workflow.consumeVerifiedRoute(true)==null) // until every approved step has been verified
+  repeat(3) {check(workflow.consume(workflow.review(it.toLong()),it.toLong()));workflow.observe(true)}
+  check(workflow.consumeVerifiedRoute(true)=="LVQ" && workflow.consumeVerifiedRoute(true)==null)
+  val named=checkNotNull(VerifiedRoute.rename(VerifiedRoute.remember(emptyList(),"LVQ",5,true),"LVQ","Quick Study"))
+  check(named.single().record()=="LVQ:5:Quick Study")
+  check(VerifiedRoute.read(named.map{it.record()},10).isEmpty())
+  check(VerifiedRoute.read(named.map{it.record()},10,true)==named)
+  check(VerifiedRoute.read(listOf("LVQ:5:private name","FB:5"),10,true).single().shape=="FB")
+  check(VerifiedRoute.read(named.map{it.record()},5+30L*24*60*60*1000,true).isEmpty())
+  val updated=VerifiedRoute.remember(named,"LVQ",12,true)
+  check(updated.single().created==12L && updated.single().name=="Quick Study")
+  check(VerifiedRoute.rename(VerifiedRoute.remember(updated,"FB",13,true),"FB","Quick Study")==null)
+  check(VerifiedRoute.rename(updated,"LVQ","My bank account")==null)
+  for (label in listOf("Send","Buy","Rahul","Delete","Library list","Vídeos"))
+    check(VerifiedRoute.shape(listOf(AgentStep("tap",label,""),first),true)==null)
   val p=AgentPlan(listOf(first,next))
   check(p.consume(p.review(0),0))
   p.observe(true,false)

@@ -25,10 +25,12 @@ public final class ShowcasePixels {
         g.drawString("Arrow 3D  |  Offline teaching scenes",14,32);
         g.setFont(new java.awt.Font("SansSerif",java.awt.Font.PLAIN,14));g.setColor(new java.awt.Color(0xB5C4D9));
         g.drawString("Actual app software-renderer pixels, captured on a desktop JVM. Not Android GPU screenshots.",14,54);
-        int cell=0;
+        int cell=0;org.json.JSONArray metrics=new org.json.JSONArray();
         for(File input:scenes) {
             String raw=Files.readString(input.toPath()),id=new JSONObject(raw).getString("id");
-            UniversalPrepared scene=new UniversalPrepared(raw,1);UniversalOrbit orbit=new UniversalOrbit();
+            long prepareStart=System.nanoTime();
+            UniversalPrepared scene=new UniversalPrepared(raw,1);long prepareNs=System.nanoTime()-prepareStart;
+            UniversalOrbit orbit=new UniversalOrbit();
             orbit.frame(scene.center[0],scene.center[1],scene.center[2],scene.radius,false);
             // Exercise the same public pose, camera transform, and CPU raster used in the app.
             UniversalSoftware pixels=UniversalPixelsSelfTest.render(scene,orbit,false,0);
@@ -44,10 +46,34 @@ public final class ShowcasePixels {
             g.drawString(new JSONObject(raw).getString("title"),x,y+n+20);
             g.setColor(new java.awt.Color(0xB5C4D9));g.setFont(new java.awt.Font("SansSerif",java.awt.Font.PLAIN,13));
             g.drawString(scene.nodes.length+" scene parts",x,y+n+39);
+            // Six fixed poses on precisely the shipped renderer. Measurements include Java
+            // raster-buffer allocation, not screen presentation. No FPS/device or heap claims.
+            long[] samples=new long[6];
+            for(int k=0;k<samples.length;k++){
+                long started=System.nanoTime();
+                UniversalSoftware sample=UniversalPixelsSelfTest.render(scene,orbit,false,k*.1);
+                samples[k]=System.nanoTime()-started;
+                check(sample.pixels.length==n*n,id+" raster size");
+            }
+            Arrays.sort(samples);
+            long exportStart=System.nanoTime();
             byte[] glb=UniversalGlb.encodeForExport(raw,1);
             Files.write(dest.resolve(id+".glb"),glb);
+            long exportNs=System.nanoTime()-exportStart;long reopenStart=System.nanoTime();
+            // Round-trip every displayed model through the exact guarded Android picker ingress.
+            UniversalAssetGuard.Verified reopened=UniversalAssetGuard.inspect(Files.readAllBytes(dest.resolve(id+".glb")));
+            long reopenNs=System.nanoTime()-reopenStart;
+            check(reopened.meshes>0&&reopened.triangles>0&&UniversalAssetGuard.inspect(reopened.glb).triangles==reopened.triangles,id+" export round-trip failed");
+            metrics.put(new JSONObject().put("scene",id).put("parts",scene.nodes.length).put("meshes",reopened.meshes)
+                .put("triangles",reopened.triangles).put("glb_bytes",glb.length).put("prepare_us",prepareNs/1000)
+                .put("raster_six_sample_middle_pair_mean_us",(samples[2]+samples[3])/2000)
+                .put("raster_six_sample_max_us",samples[5]/1000).put("encode_and_write_glb_us",exportNs/1000)
+                .put("read_and_validate_glb_us",reopenNs/1000));
             System.out.printf("Host CPU fallback %-12s nodes=%3d coveredPixels=%5d colors=%4d exportedGlbBytes=%d%n",id,scene.nodes.length,seen,colors.size(),glb.length);
         }
+        Files.writeString(dest.resolve("scene-complexity-host.json"),new JSONObject()
+            .put("scope","single host JVM, medium detail, bundled synthetic scenes; six CPU raster poses; not Android FPS, GPU, RAM peak, or physical storage timings")
+            .put("scenes",metrics).toString(2)+"\n");
         g.dispose();
         check(ImageIO.write(sheet,"PNG",dest.resolve("showcase-cpu-fallback.png").toFile()),"no PNG writer");
     }

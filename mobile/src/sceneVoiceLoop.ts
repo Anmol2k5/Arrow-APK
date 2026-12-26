@@ -1,3 +1,4 @@
+import {assistantStopWords} from './assistantStopWords.ts';
 // Foreground-only half-duplex conversation for a single model. No wall-clock or
 // microphone can start it independently; the UI must call start after a tap.
 export type SceneVoicePhase='idle'|'starting'|'listening'|'applying'|'ended';
@@ -11,9 +12,7 @@ type Driver={
 };
 const limit=45_000, maxTurns=6;
 let nextId=1_650_000_000;
-export function sceneStop(raw:string){
-  return /^(?:(?:hey )?arrow |एरो )?(?:stop|stop listening|stop scene|stop everything|cancel|bas|band karo|ruk jao|ruko|रुको|बस|बंद करो|रुक जाओ|स्टॉप)$/iu.test(raw.trim().replace(/[.!?।]+$/u,''));
-}
+export function sceneStop(raw:string){return assistantStopWords(raw);}
 export function usableSceneTranscript(raw:string):string|null {
   if(typeof raw!=='string'||raw.length>160||/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]|https?:|www\.|@/iu.test(raw)||
      /(?:\b(?:password|passcode|otp|verification code|api key|token|secret|cvv)\b|पासवर्ड|ओटीपी|पिन कोड|(?:[0-9०-९][ -]?){5}|(?:sk-|ghp_|github_pat_|AIza)[\w-]{8,})/iu.test(raw))return null;
