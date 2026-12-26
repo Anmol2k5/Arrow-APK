@@ -1627,7 +1627,7 @@ final class WakeBuddy implements AutoCloseable {
         if(selection==null){
             var match=BuddySkillRouter.match(original,provider==null,privateMemory);
             if(match!=null){reviewCreative(match,ticket);return;}
-            done("Heard you · enable ChatGPT phone navigation in Settings");return;
+            done("Heard you · choose an API key or ChatGPT navigation in Settings");return;
         }
         final boolean connected=PhoneAgentService.buddyConnected();
         final VoiceChoiceCohort.Scope scope=connected?PhoneAgentService.offerVoiceChoiceScope():null;
@@ -1652,7 +1652,7 @@ final class WakeBuddy implements AutoCloseable {
             service.buddyPhase("Review AI request",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
             // Both the exact utterance and the complete bounded canonical choices are
             // visible here. No app identity, screen contents or other actions are sent.
-            reviewPrompt("Send once to OpenAI ("+selection.getModel()+")?\n“"+phrase+"”\n"+
+            reviewPrompt("Send once to "+selection.getRecipient()+" ("+selection.getModel()+")?\n“"+phrase+"”\n"+
                 "Choices: "+String.join(", ",cohort.getLabels())+
                 (multipleGoals?"\nSelected: "+(cohort.getSelectedLabels().isEmpty()?"none":String.join(", ",cohort.getSelectedLabels()))+
                     "\nMay suggest up to four public destinations.":"")+"\nTap to send",false,()->{
@@ -1662,11 +1662,11 @@ final class WakeBuddy implements AutoCloseable {
                 }
                 BuddyVoiceChoice choice=new BuddyVoiceChoice(cohort,SystemClock::elapsedRealtime,multipleGoals);
                 AgentBrain brain=PhonePlanning.INSTANCE.brain(choice,selection);
-                if(brain==null){cohort.cancel();done("Reconnect ChatGPT in Settings");return;}
+                if(brain==null){cohort.cancel();done("Check your provider in Settings");return;}
                 pendingVoice=brain;
-                show(WakeFace.Phase.THINKING,"Asking ChatGPT · Tap to cancel");
+                show(WakeFace.Phase.THINKING,"Asking "+selection.getRecipient()+" · Tap to cancel");
                 service.buddyPhase("Understanding request",ArrowIslandSessions.Phase.THINKING);
-                ui.postDelayed(()->{if(pendingVoice==brain)done("ChatGPT timed out");},20000);
+                ui.postDelayed(()->{if(pendingVoice==brain)done("Planner timed out");},20000);
                 new Thread(()->{
                     AgentBrain.Result result=brain.turn(phrase);
                     java.util.List<String> milestones=choice.proposedPlan(result);
@@ -1676,8 +1676,11 @@ final class WakeBuddy implements AutoCloseable {
                         if(!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
                             selection!=PhonePlanning.INSTANCE.selection()){done("Navigation expired");return;}
                         if(milestones==null){
-                            done(result==AgentBrain.Result.FAILED?"ChatGPT unavailable · check connection":
-                                "No clear public destination · name the tab");return;
+                            AgentBrain.ProviderIssue issue=brain.getLastProviderIssue();
+                            if(issue!=null)done(issue.getExplanation());
+                            else if(result==AgentBrain.Result.FAILED)done("Planner unavailable · check connection");
+                            else done("No clear public destination · name the tab");
+                            return;
                         }
                         // Independently re-observe the original candidate cohort before
                         // handing off one local review. Never recast the nomination as
@@ -1696,7 +1699,7 @@ final class WakeBuddy implements AutoCloseable {
     private void offerSearchDraft(VoiceSearchDraft draft,PhonePlanning.NavigationSelection selection,long ticket){
         draftTicket=draft;
         service.buddyPhase("Review AI request",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-        reviewPrompt("Send once to OpenAI ("+selection.getModel()+")?\n“"+draft.getWords()+"”\n"+
+        reviewPrompt("Send once to "+selection.getRecipient()+" ("+selection.getModel()+")?\n“"+draft.getWords()+"”\n"+
             "One empty Search editor is available. Ask for your exact search words only, not a search or any action.\nTap to send",false,()->{
             if(closed||ticket!=serial||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
                 draftTicket!=draft||selection!=PhonePlanning.INSTANCE.selection()||
@@ -1704,11 +1707,11 @@ final class WakeBuddy implements AutoCloseable {
                 draft.cancel();done("Editor or review changed · nothing sent");return;
             }
             AgentBrain.Model model=PhonePlanning.INSTANCE.searchDraftModel(draft,selection);
-            if(model==null){done("Reconnect ChatGPT in Settings");return;}
+            if(model==null){done("Check your provider in Settings");return;}
             pendingDraft=model;
             show(WakeFace.Phase.THINKING,"Finding your search words · Tap to cancel");
             service.buddyPhase("Understanding search draft",ArrowIslandSessions.Phase.THINKING);
-            ui.postDelayed(()->{if(pendingDraft==model)done("ChatGPT timed out");},20000);
+            ui.postDelayed(()->{if(pendingDraft==model)done("Planner timed out");},20000);
             new Thread(()->{
                 String response;
                 try{response=model.choose(draft.getWords());}catch(Exception failed){response=null;}

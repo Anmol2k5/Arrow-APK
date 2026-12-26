@@ -19,7 +19,15 @@ internal open class PlanningHttp {
         connection?.let { thread { runCatching { it.disconnect() } } }
     }
 
-    fun <T> request(endpoint:String,body:String?=null,session:P.Session?=null,read:(InputStream)->T):T{
+    fun <T> request(endpoint:String,body:String?=null,session:P.Session?=null,read:(InputStream)->T):T {
+        check(requestCurrent())
+        return send(endpoint,body,session,null,read)
+    }
+
+    fun infer(api:AgentApi,planning:String)=send(api.endpoint,api.body(planning),null,api,api::answer)
+
+    private fun <T> send(endpoint:String,body:String?,session:P.Session?,api:AgentApi?,read:(InputStream)->T):T{
+        require(api==null || session==null)
         check(requestCurrent())
         // Metadata/catalog access does not grant inference. Recheck before even
         // opening the HTTPS connection (also protects non-Buddy native callers).
@@ -33,6 +41,7 @@ internal open class PlanningHttp {
             http.connectTimeout=10000
             http.readTimeout=if(chat)45000 else 14000
             http.setRequestProperty("Accept",if(chat)"text/event-stream" else "application/json")
+            api?.authorize(http)
             if(session!=null){
                 require(endpoint==P.resource+"/models" || chat)
                 http.setRequestProperty("Authorization","Bearer "+session.access)
@@ -42,7 +51,7 @@ internal open class PlanningHttp {
                 val bytes=body.toByteArray()
                 http.doOutput=true
                 http.setFixedLengthStreamingMode(bytes.size)
-                http.setRequestProperty("Content-Type",if(chat)"application/json" else "application/x-www-form-urlencoded")
+                http.setRequestProperty("Content-Type",if(chat || api!=null)"application/json" else "application/x-www-form-urlencoded")
                 http.outputStream.use { check(requestCurrent());it.write(bytes) }
             }
             check(requestCurrent())
@@ -55,18 +64,19 @@ internal open class PlanningHttp {
 }
 
 /**
- * A signed-in account can offer a navigation preview. No network request occurs until
+ * An explicitly selected provider can offer a navigation preview. No network request occurs until
  * the user approves the exact prompt. Never expose the grant to JS or the accessibility service.
  */
 internal object PhonePlanning {
     /** No credentials or routing data. A fresh registration gets a fresh identity even if the
      * account and display model happen to have the same name. Never serialize to JS or disk. */
-    class NavigationSelection internal constructor(val model: String)
-    private class Access(grant: P.Session, val model: String) {
-        val selection = NavigationSelection(model)
+    class NavigationSelection internal constructor(val model:String,val recipient:String="OpenAI")
+    private class Access(grant:P.Session?,val model:String,api:AgentApi?=null) {
+        val selection=NavigationSelection(model,api?.recipient ?: "OpenAI")
+        @Volatile var api:AgentApi?=api
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
-        fun valid() = invocationIssue(grant)==null
+        fun valid() = api!=null || invocationIssue(grant)==null
     }
     internal fun invocationIssue(grant:P.Session?,nowSeconds:Long=System.currentTimeMillis()/1000):Int?=when{
         grant==null || grant.expires-nowSeconds<=30L -> 401
@@ -76,15 +86,31 @@ internal object PhonePlanning {
     private var access: Access? = null
 
     @Synchronized fun register(grant: P.Session, model: String) {
+        check(access?.api==null) { "Disable API navigation before switching accounts" }
         revoke(access?.grant)
         access = if(invocationIssue(grant)==null) Access(grant,model) else null
     }
 
+    @Synchronized fun activate(api:AgentApi):NavigationSelection {
+        check(access?.grant==null) { "Disable account navigation before switching providers" }
+        disableApi()
+        return Access(null,api.model,api).also{access=it}.selection
+    }
+    @Synchronized fun apiSelection()=access?.takeIf{it.api!=null}?.selection
+    @Synchronized fun disableApi(){
+        val current=access ?: return
+        if(current.api!=null)invalidate(current)
+    }
+
     @Synchronized fun revoke(grant: P.Session?) {
         val current = access ?: return
-        if (grant !== current.grant) return
+        if (grant==null || grant !== current.grant) return
+        invalidate(current)
+    }
+    private fun invalidate(current:Access){
         access = null
         synchronized(current) {
+            current.api=null
             current.grant = null
             current.pending.forEach { it.cancel() }
             current.pending.clear()
@@ -110,7 +136,10 @@ internal object PhonePlanning {
     private class ChoiceModel(private val account: Access,private val milestones:Boolean=false,
         private val draft:VoiceSearchDraft?=null) : AgentBrain.Model {
         private val budget=ChoiceBudget(if(draft==null)3 else 1)
-        private val call = PlanningHttp()
+        private val epoch=ArrowIslandSessions.stopEpoch()
+        private val call:PlanningHttp=object:PlanningHttp(){
+            override fun requestCurrent()=!closed && epoch==ArrowIslandSessions.stopEpoch() && account.valid()
+        }
         override fun active() = !call.closed && account.valid()
         override fun cancel() = call.cancel()
         override fun choose(prompt: String): String {
@@ -124,7 +153,9 @@ internal object PhonePlanning {
                     P.searchDraft(account.model,prompt)
                 }else P.planning(account.model, prompt, milestones)
                 val answer = try {
-                    call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
+                    val api=account.api
+                    if(api!=null)call.infer(api,body)
+                    else call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
                 } catch (e:Exception) {
                     // Never surface or retain remote error bodies, payloads or credentials.
                     throw AgentBrain.ProviderException(issue(e))
@@ -139,6 +170,12 @@ internal object PhonePlanning {
 
     @Synchronized fun selection() = access?.takeIf { it.valid() }?.selection
     @Synchronized fun selectedModel() = selection()?.model
+
+    /** Separate explicit setup probe. Fixed synthetic data, no device or voice context. */
+    @Synchronized fun apiProbe(selection:NavigationSelection): AgentBrain.Model? {
+        val owner=access?.takeIf{it.api!=null && it.selection===selection} ?: return null
+        return ChoiceModel(owner)
+    }
 
     // Caller must obtain separate consent for sharing goals and redacted options.
     @Synchronized fun brain(device: AgentBrain.Device, approvedSelection: NavigationSelection): AgentBrain? {
@@ -164,8 +201,8 @@ internal object PhonePlanning {
             override var lastIssue:NavigationProviderIssue?=null
                 private set
             override val remaining get() = if (current.valid()) ledger.remaining else 0
-            override val endpoint = P.resource
-            override val provider = "ChatGPT · " + current.model
+            override val endpoint = current.api?.endpoint ?: P.resource
+            override val provider = current.selection.recipient + " · " + current.model
             override val previewEveryRequest = true
 
             override fun cancel() {

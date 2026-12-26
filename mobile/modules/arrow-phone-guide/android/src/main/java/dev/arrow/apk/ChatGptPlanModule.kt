@@ -85,6 +85,8 @@ private class PlanRequest(
 class ChatGptPlanModule:Module(){
     private val main=Handler(Looper.getMainLooper())
     private var active:PlanRequest?=null
+    private var apiDialog:android.app.AlertDialog?=null
+    private fun apiLabel()=PhonePlanning.apiSelection()?.let{"${it.recipient} · ${it.model}"}.orEmpty()
     // Foreground only. This opaque handle names exactly one account grant + model,
     // and cannot be used for conversation, navigation, tokens or arbitrary endpoints.
     private val skillGrants=SkillMatchGrant<P.Session>()
@@ -92,6 +94,7 @@ class ChatGptPlanModule:Module(){
         val stoppedEpoch=ArrowIslandSessions.stopEpoch()
         val invalidate=Runnable {
             if(ArrowIslandSessions.stopEpoch()==stoppedEpoch){
+                apiDialog?.dismiss()
                 skillGrants.invalidate()
                 sceneGrants.invalidate()
             }
@@ -242,6 +245,22 @@ class ChatGptPlanModule:Module(){
                 if(active?.sceneOwner==id)cancel()
             }
         }.runOnQueue(Queues.MAIN)
+        AsyncFunction("apiNavigationStatus"){apiLabel()}.runOnQueue(Queues.MAIN)
+        AsyncFunction("configureApiNavigation"){promise:Promise->
+            val activity=appContext.currentActivity
+            if(activity==null || apiDialog!=null || active!=null || !activity.hasWindowFocus()){
+                promise.reject("API_BUSY","Return to Arrow Settings.",null)
+                return@AsyncFunction
+            }
+            try {
+                apiDialog=ApiSetup.show(activity){
+                    apiDialog=null
+                    promise.resolve(apiLabel())
+                }
+            }catch(_:Exception){
+                promise.reject("API_SETUP","Could not open API settings.",null)
+            }
+        }.runOnQueue(Queues.MAIN)
         AsyncFunction("available"){
             appContext.currentActivity?.let{ArrowShortcutOverlayService.available(it)}==true
         }.runOnQueue(Queues.MAIN)
@@ -322,8 +341,8 @@ class ChatGptPlanModule:Module(){
                     "token_type_hint" to "refresh_token","token" to old.refresh)){true}
             }
         }.runOnQueue(Queues.MAIN)
-        OnActivityEntersBackground {main.post{skillGrants.invalidate();sceneGrants.invalidate();if(active?.signingIn==false)cancel()}}
-        OnActivityDestroys {main.post{cancel();session=null;models=emptyList()}}
-        OnDestroy {ArrowIslandSessions.removeStopListener(stopProviderWork);main.post{cancel();session=null;models=emptyList()}}
+        OnActivityEntersBackground {main.post{apiDialog?.dismiss();skillGrants.invalidate();sceneGrants.invalidate();if(active?.signingIn==false)cancel()}}
+        OnActivityDestroys {main.post{apiDialog?.dismiss();PhonePlanning.disableApi();cancel();session=null;models=emptyList()}}
+        OnDestroy {ArrowIslandSessions.removeStopListener(stopProviderWork);main.post{apiDialog?.dismiss();PhonePlanning.disableApi();cancel();session=null;models=emptyList()}}
     }
 }

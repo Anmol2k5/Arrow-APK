@@ -1664,7 +1664,7 @@ class PhoneAgentService : AccessibilityService() {
         val shown = now()
         val notice=replacement?.let { "Stopped ${it.old} before its first device action. Replacement: ${it.next} in ${it.pkg}. " }.orEmpty()
         val id = page(if(local)"Find $destination on this phone? Arrow can suggest one visible menu and the requested control. Nothing is shared. Review each tap."
-            else notice+"Find $destination with ChatGPT (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with OpenAI. Approve each tap or scroll. Up to one list scroll.")
+            else notice+"Find $destination with ${selection.recipient} (${selection.model})? Up to 3 requests share this goal, public navigation labels and step outcomes with ${selection.recipient}. Approve each tap or scroll. Up to one list scroll.")
         option("Allow this goal"){
             if(now()-shown !in 0L until 12_000L || deviceEngine.session()!=initialSession ||
                 windowRevision!=epoch || discoveryWindow()!=initialWindow) discover("Consent expired or screen changed. ")

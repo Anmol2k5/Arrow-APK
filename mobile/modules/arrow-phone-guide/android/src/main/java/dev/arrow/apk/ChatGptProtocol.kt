@@ -171,7 +171,7 @@ internal object ChatGptProtocol {
     }
     /** Android's JSONObject accepts duplicate keys and non-JSON syntax. Check bounded,
      * complete RFC 8259 structure before interpreting any provider envelope. */
-    internal fun strictObject(raw:String):JSONObject {
+    fun strictObject(raw:String):JSONObject {
         require(raw.length in 1..1_048_576)
         var i=0
         var values=0

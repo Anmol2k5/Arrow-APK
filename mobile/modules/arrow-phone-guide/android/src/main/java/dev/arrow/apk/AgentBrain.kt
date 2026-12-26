@@ -155,7 +155,7 @@ internal class AgentBrain(
     }
     /** Typed local diagnostic, deliberately without body, endpoint, credential or exception text. */
     enum class ProviderIssue(val explanation:String) {
-        SIGN_IN("The selected account needs a new sign-in."), DENIED("The account cannot use this model."),
+        SIGN_IN("Check the API key or sign in again."), DENIED("The account cannot use this model."),
         RATE_LIMIT("The provider rate-limited the request."), TEMPORARY("The provider is temporarily unavailable."),
         TIMEOUT("The provider did not answer in time."), NETWORK("The provider could not be reached."),
         INVALID_REPLY("The provider returned an unusable choice."), BUDGET("The approved model-request limit was reached.")

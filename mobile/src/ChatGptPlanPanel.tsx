@@ -86,7 +86,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
       const enabled=await plan.navigation(navigation?'':model);
       if(id===revision.current){setNavigation(enabled);if(!enabled)setNote(navigation?'AI navigation is off. Use Stop in the overlay to end any local phone session.':'Model access was not enabled. Sign in again.');}
     }catch{
-      if(id===revision.current)setNote('Navigation unavailable. Sign in again.');
+      if(id===revision.current)setNote('Turn off API navigation first or reconnect ChatGPT.');
     }finally{
       if(id===revision.current){pending.current=false;setBusy('');}
     }

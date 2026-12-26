@@ -1,0 +1,8 @@
+# Phone API credentials must flow through the same reviewed choice model and guarded HTTP request.
+api-model-inference	PhonePlanning$ChoiceModel	choose	PlanningHttp	infer	1
+api-body	PlanningHttp	infer	AgentApi	body	1
+api-send	PlanningHttp	infer	PlanningHttp	send	1
+api-header	PlanningHttp	send	AgentApi	authorize	1
+api-current	PlanningHttp	send	PlanningHttp	requestCurrent	1
+api-envelope	AgentApi	answer	ChatGptProtocol	strictObject	1
+api-revoke	PhonePlanning	disableApi	PhonePlanning	invalidate	1

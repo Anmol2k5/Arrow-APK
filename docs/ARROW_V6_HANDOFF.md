@@ -1,0 +1,30 @@
+# V6 phone planning with your own API key
+
+Base commit `4106eb2` on `integration/brain-v5-complete`. Local branch
+`integration/arrow-v6-universal-brain`. This checkpoint covers reviewed
+phone navigation, including Buddy nominations and reviewed search drafts.
+
+## Android setup
+
+1. Start as a guest. Open Settings → Connections and permissions → Use an API key for phone navigation. If ChatGPT navigation is active, turn that off first.
+2. Pick OpenAI, Gemini, Anthropic, Groq, OpenRouter, DeepSeek or Custom HTTPS. Use the exact ID of a text model available to your account. It must support the selected chat protocol and return a small JSON object. For a custom server use a trusted lowercase HTTPS origin, e.g. `https://planner.example`. Arrow appends `/v1/chat/completions`. Use a dedicated key for that host.
+3. Enter the key in the native Android dialog. Optionally save the profile encrypted on this device. Enabling a provider sends no request. To check it, select Manage navigation key → Send test request. This sends a synthetic Photos choice and may incur a provider charge.
+4. Choose a test app in selected-app discovery. Review the proposed disclosure and use AI navigation in the overlay. Confirm the intended provider appears at every network review. Check the actual destination before approving a tap.
+5. Turn off API navigation to cancel pending provider calls. Forget saved key and disable removes the one saved profile and its Android Keystore key. A session-only key does not overwrite a previously saved profile. A saved key needs explicit reactivation after the app process restarts.
+
+The API setting only applies to phone planning. It does not replace credentials for realtime audio, drawing, teaching, a configured relay or the ChatGPT account. The local on-device routes continue to work without a network provider.
+
+## Implementation
+
+- Native ApiSetup keeps key entry and encrypted storage outside JavaScript. One optional AES-GCM profile in Android no-backup storage binds the provider, model, origin and secret. The password field excludes autofill and the dialog uses FLAG_SECURE.
+- AgentApi implements Anthropic Messages and OpenAI-compatible text requests. PlanningHttp rejects redirects. The existing planner checks strict response envelopes, validates nominations against the observed options and rechecks native action policy. No model output is executable code.
+- The per-goal request budget remains in force. Disabling or replacing a key invalidates earlier selections. A user must review a new provider. No silent provider fallback.
+- The connection test has no user or device content. Real planning requests can include the reviewed utterance and public options. Read the preview. Provider charges and retention policies vary.
+
+## Next checks
+
+Run both CI test scripts with a report directory. AgentApiTest uses a process-local simulated HTTPS handler. The Settings render test uses a simulated native module. Run the release linkage audit on a real release AAR as well.
+
+On a device verify Android Keystore persistence, key deletion, rotation, Stop during network activity, expiry, revoked keys, and consent on every provider switch. Test live API access only with explicit authorization. Validate model compatibility individually. No real key should appear in logs, test files, backups or exports.
+
+Remaining V6 work includes per-provider usage and spending controls, model discovery, local inference for the planner, multimodal routes, continuous voice, cross-app plan recovery and physical acceptance. The original V23 selected-app and action review boundaries still apply.
