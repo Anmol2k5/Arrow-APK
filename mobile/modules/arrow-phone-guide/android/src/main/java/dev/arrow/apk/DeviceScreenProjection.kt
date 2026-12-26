@@ -46,11 +46,21 @@ internal object DeviceScreenProjection {
         return p.staticCaption(owner){label(it)==name}
     }
 
-    /** Exact Android TabWidget membership, not an ID or label suffix. Only
+    /** Native TabWidget or complete one-dimensional accessibility collection with independently
+     * reported Tab roles, ordinal spans and matching item selection. No ID or label suffix. Only
      * existing canonical public TAP candidates are considered. The observation
      * describes the currently visible group, not app identity or authority. */
-    private fun publicTabGroup(page:P.Page,targets:Map<Int,P.Target>,captions:Map<Int,Int>):Set<Int>{
-        val group=page.nodes.singleOrNull {it.role=="android.widget.TabWidget"} ?: return emptySet()
+    private fun publicTabGroup(page:P.Page,targets:Map<Int,P.Target>,captions:Map<Int,Int>,userNamed:Boolean=false):Set<Int>{
+        val semanticMembers=page.nodes.filter{it.tabSemantic}
+        val semanticParents=semanticMembers.mapTo(mutableSetOf()){it.path.substringBeforeLast('/',"")}
+        val candidates=page.nodes.filter { it.role=="android.widget.TabWidget" ||
+            it.path in semanticParents && it.stripItemCount!=null && it.collection in
+                setOf(P.CollectionAxis.HORIZONTAL,P.CollectionAxis.VERTICAL) }
+        val group=candidates.singleOrNull() ?: return emptySet()
+        val semantic=group.role!="android.widget.TabWidget"
+        if(semantic && (semanticParents!=setOf(group.path) ||
+            group.role !in setOf("android.view.View","android.view.ViewGroup","android.widget.LinearLayout",
+                "android.widget.FrameLayout","androidx.compose.ui.platform.AndroidComposeView")))return emptySet()
         if(!group.enabled || !page.readable(group) || group.tap || group.edit || group.scrollable ||
             group.clippedAtWindow || page.context.keyboardVisible || page.loading || page.dialogVisible ||
             page.nodes.any{it.unsafe || it.foreignResource} || page.nodes.map{it.path}.toSet().size!=page.nodes.size)return emptySet()
@@ -59,19 +69,46 @@ internal object DeviceScreenProjection {
         if(!contains(page.frame,group.box))return emptySet()
         val children=page.nodes.withIndex().filter{it.value.path.substringBeforeLast('/',"")==group.path}
         if(children.size !in 2..12 || children.count{it.value.selected}!=1)return emptySet()
+        if(semantic){
+            val horizontal=group.collection==P.CollectionAxis.HORIZONTAL
+            if(group.stripItemCount!=children.size || semanticMembers.size!=children.size ||
+                children.any { (_,n)->!n.tabSemantic || n.itemSelected!=n.selected || n.heading ||
+                    n.scrollable || n.edit || n.checked!=null || n.role !in setOf("android.view.View",
+                        "android.widget.TextView","android.widget.Button","android.app.ActionBar\$Tab") ||
+                    (if(horizontal)n.row else n.column)!=0 ||
+                    // No caption borrowed for an inactive semantic field/owner.
+                    n.labels.isEmpty() || page.nodes.any { it.path.startsWith(n.path+"/") } } ||
+                children.map { (_,n)->if(horizontal)n.column else n.row }.toSet()!=(0 until children.size).toSet())return emptySet()
+        }
         val prefix=group.path+"/"
         val direct=children.mapTo(mutableSetOf()){it.value.path}
         if(page.nodes.any{it.path.startsWith(prefix) && prefix+it.path.removePrefix(prefix).substringBefore('/') !in direct})
             return emptySet()
         val names=mutableSetOf<String>()
         for((index,n) in children){
-            val t=targets[index] ?: return emptySet()
+            val t=targets[index]
+            // A selected Compose Tab intentionally loses ACTION_CLICK. Keep it as a
+            // passive selection witness only; NEVER manufacture a TAP affordance.
+            val passive=semantic && n.selected && !n.tap
+            if(!passive && (t==null || "tap" !in t.verbs || n.kind!=P.Role.BUTTON || !n.tap))return emptySet()
             // Unknown names never graduate to model-visible labels. This is a
             // relationship between already redacted values, not a label reader.
-            val text=label(t.label) ?: return emptySet()
-            if(index !in captions && (n.labels.isEmpty() || !n.labels.all{label(it)==text}))return emptySet()
-            if(!names.add(DevicePublicNavigation.meaning(text)) || "tap" !in t.verbs || n.kind!=P.Role.BUTTON ||
-                !n.enabled || !n.tap || n.checked!=null || n.clippedAtWindow || !contains(group.box,n.box))return emptySet()
+            val text=if(userNamed){
+                // Do not infer a private name from descendants, a resource ID, aliases, OCR
+                // or a visual match. The entire strip must be direct, single-caption leaves.
+                if(page.nodes.any{it.path.startsWith(n.path+"/")} || n.labels.isEmpty() ||
+                    n.labels.any{!localCaption(it)})return emptySet()
+                val exact=n.labels.map{it.lowercase(Locale.ROOT)}.distinct().singleOrNull() ?: return emptySet()
+                if(!passive && t?.label?.lowercase(Locale.ROOT)!=exact)return emptySet()
+                exact
+            } else {
+                val closed=if(passive)n.labels.map(::label).distinct().singleOrNull() ?: return emptySet()
+                    else label(t?.label) ?: return emptySet()
+                if(index !in captions && (n.labels.isEmpty() || !n.labels.all{label(it)==closed}))return emptySet()
+                DevicePublicNavigation.meaning(closed)
+            }
+            if(!names.add(text) || !n.enabled ||
+                n.checked!=null || n.clippedAtWindow || !contains(group.box,n.box))return emptySet()
             if(page.nodes.any{other->other!==n && other.box.overlaps(n.box) &&
                 !(n.path.startsWith(other.path+"/") && !other.tap && !other.edit) &&
                 !(other.path.startsWith(n.path+"/") && other.kind in setOf(P.Role.TEXT,P.Role.OTHER) &&
@@ -84,7 +121,53 @@ internal object DeviceScreenProjection {
             boxes.sortedBy{it.left}.zipWithNext().all{(a,b)->a.right<=b.left}
         val col=boxes.maxOf{it.left}<boxes.minOf{it.right} &&
             boxes.sortedBy{it.top}.zipWithNext().all{(a,b)->a.bottom<=b.top}
+        if(semantic && (row!=(group.collection==P.CollectionAxis.HORIZONTAL) ||
+                col!=(group.collection==P.CollectionAxis.VERTICAL)))return emptySet()
         return if(row!=col)children.mapTo(mutableSetOf()){it.index} else emptySet()
+    }
+    private val plainTabWords=Regex("""[\p{L}][\p{L}\p{M}]*(?: [\p{L}][\p{L}\p{M}]*){0,3}""")
+    private fun localCaption(s:String)=s.length in 1..40 && plainTabWords.matches(s) &&
+        java.text.Normalizer.isNormalized(s,java.text.Normalizer.Form.NFKC) && P.permittedLabel(s)
+    /** Native review only. No raw sibling names leave the tree; no generic observation or
+     * provider call uses this projection. Prove even the other (withheld) members did not
+     * change identity, while allowing legitimate post-tap selection/click-state changes. */
+    fun snapshotAuthoredTab(page:P.Page,extra:Map<Int,Extra>,detailed:Boolean,receipt:String,authored:LocalTabWords):DeviceObservation? {
+        if(authored.pkg!=page.pkg || authored.window!=page.window || !authored.live(page.time) ||
+            !localCaption(authored.label) || page.loading || page.context.keyboardVisible || page.dialogVisible ||
+            page.nodes.any { n->n.edit || n.checked!=null || n.foreignResource || n.unsafe ||
+                n.kind in setOf(P.Role.WEB_CONTENT,P.Role.OTHER_FIELD,P.Role.TOGGLE,P.Role.DROPDOWN) ||
+                n.labels.any{!P.permittedLabel(it)} || n.id.isNotEmpty() && !P.permittedLabel(n.id) })return null
+        val base=snapshot(page,extra,detailed,receipt) ?: return null
+        val targets=page.targets.associateBy{it.index}
+        val members=publicTabGroup(page,targets,emptyMap(),userNamed=true)
+        val name=authored.label.lowercase(Locale.ROOT)
+        val i=members.singleOrNull{page.nodes[it].labels.first().lowercase(Locale.ROOT)==name} ?: return null
+        val n=page.nodes[i]
+        // A duplicate anywhere on the page cannot be resolved from this utterance.
+        if(page.nodes.withIndex().any{(j,other)->j!=i && other.labels.any{it.lowercase(Locale.ROOT)==name}})return null
+        if(!n.selected && (targets[i]?.verbs?.contains("tap")!=true || !n.tap))return null
+        val groupPath=n.path.substringBeforeLast('/',"")
+        val group=page.nodes.singleOrNull{it.path==groupPath} ?: return null
+        val shape=java.security.MessageDigest.getInstance("SHA-256").apply{
+            update(salt)
+            fun field(v:Any?){val bytes=v.toString().toByteArray(Charsets.UTF_8)
+                update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array());update(bytes)}
+            field("local-tab-strip-v1");field(page.pkg);field(page.window);field(page.frame);field(page.context)
+            field(group.path);field(group.role);field(group.id);field(group.collection);field(group.box);field(group.stripItemCount)
+            for(index in members.sorted()){
+                val peer=page.nodes[index];field(index);field(peer.path);field(peer.role);field(peer.id);field(peer.box)
+                field(peer.row);field(peer.column);field(peer.tabSemantic);field(peer.labels.first().lowercase(Locale.ROOT))
+            }
+        }.digest().joinToString(""){"%02x".format(Locale.ROOT,it)}
+        val exactId=elementIdForIndex(base,i) ?: return null
+        // Clear even ordinary public sibling actions on this short-lived private observation.
+        val elements=base.elements.map { e->
+            val match=e.id==exactId
+            e.copy(label=if(match)authored.label else "",description="",hint="",
+                actions=if(match && !n.selected)setOf("TAP") else emptySet(),
+                publicTabMember=match,role=if(match)"button" else e.role)
+        }
+        return base.copy(elements=Collections.unmodifiableList(elements),localTabWords=authored,localTabShape=shape)
     }
     fun snapshot(page:P.Page, extra:Map<Int,Extra> = emptyMap(), detailed:Boolean=false,
                  receipt:String=(if(detailed)"n-" else "p-")+UUID.randomUUID()):DeviceObservation? {
@@ -163,7 +246,7 @@ internal object DeviceScreenProjection {
                 .takeIf { it.substringAfterLast('.') in setOf("Button","ImageButton","TextView","ImageView","EditText","ScrollView",
                     "HorizontalScrollView","LinearLayout","FrameLayout","RelativeLayout","View","ViewGroup","Switch","CheckBox",
                     "RadioButton","Spinner","ListView","RecyclerView","AndroidComposeView","ProgressBar","SeekBar") }.orEmpty()
-            val role=when(klass){"android.widget.ProgressBar"->"progress";"android.widget.SeekBar"->"slider";else->n.kind.name.lowercase(Locale.ROOT)}
+            val role=if(i in publicTabs)"button" else when(klass){"android.widget.ProgressBar"->"progress";"android.widget.SeekBar"->"slider";else->n.kind.name.lowercase(Locale.ROOT)}
             // The reader recognizes a closed local loading announcement even when it only
             // exists in Android's stateDescription. Carry just that public fact; never its words.
             val status=if(role=="progress" && n.enabled && !n.unsafe && !n.edit && !n.tap && n.announcesLoading)
@@ -173,7 +256,7 @@ internal object DeviceScreenProjection {
                 hint=label(x.hint).orEmpty(),enabled=n.enabled,clickable=n.tap,longClickable=x.longClickable,
                 editable=n.edit,scrollable=n.scrollable,selected=n.selected,checked=n.checked,focused=x.focused,
                 parentId=parent[i]?.let(::id),childIds=Collections.unmodifiableList(children[i].orEmpty().map(::id)),
-                actions=Collections.unmodifiableSet(caps),publicTabMember=i in publicTabs && "TAP" in caps,
+                actions=Collections.unmodifiableSet(caps),publicTabMember=i in publicTabs && ("TAP" in caps || n.tabSemantic && n.selected && !n.tap),
                 verticalCollection=n.scrollable && n.collection==P.CollectionAxis.VERTICAL,
                 singleColumnRow=n.row?.takeIf {row-> row in 0..9999 && n.column==0 && !n.clippedAtWindow &&
                     !n.edit && !n.scrollable && n.enabled && parent[i]?.let{idx->
@@ -194,7 +277,7 @@ internal object DeviceScreenProjection {
             val publicComparison=if(retained[i] && !n.edit && !n.unsafe)n.labels.filter(P::permittedLabel) else emptyList()
             add(publicComparison.size.toString());publicComparison.forEach(::add);add(n.selected.toString());add(n.checked.toString())
             add(n.enabled.toString());add(n.tap.toString());add(n.forward.toString());add(n.backward.toString())
-            add(n.announcesLoading.toString());add(n.foreignResource.toString());add(n.clippedAtWindow.toString());add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString())
+            add(n.announcesLoading.toString());add(n.foreignResource.toString());add(n.clippedAtWindow.toString());add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString());add(n.tabSemantic.toString());add(n.stripItemCount.toString());add(n.itemSelected.toString())
         }
         for ((i,n) in indices.zip(nodes)){ add(i.toString());add(n.actions.sorted().joinToString(","));add(n.focused.toString())
             add(n.longClickable.toString());add(n.publicTabMember.toString());add(n.label);add(n.hint);add(n.description) }

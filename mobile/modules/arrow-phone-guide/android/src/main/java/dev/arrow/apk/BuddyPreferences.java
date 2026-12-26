@@ -13,6 +13,7 @@ final class BuddyPreferences {
     BuddyPreferences(Context context){ prefs=context.getSharedPreferences("wake-local",0); }
 
     int timeout(){return BuddySession.timeout(prefs.getInt("turnSeconds",12));}
+    boolean navigationStop(){return prefs.getBoolean("navigationStopMic",false);}
     boolean spoken(){return prefs.getBoolean("spokenStatus",false);}
     String language(){
         String code=prefs.getString("buddyLocale","auto");
@@ -66,6 +67,11 @@ final class BuddyPreferences {
         voice.setChecked(spoken());
         voice.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("spokenStatus",on).apply());
         parent.addView(voice);
+        CheckBox interrupt=new CheckBox(context);
+        interrupt.setText("During a reviewed Buddy navigation, listen on this phone for Stop for up to 8 seconds. No other words are used. Off by default.");
+        interrupt.setChecked(navigationStop());
+        interrupt.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("navigationStopMic",on).apply());
+        parent.addView(interrupt);
         TextView recovery=new TextView(context);
         recovery.setText("Mic blocked? Close Camera or other recorders, enable Android microphone access and Arrow’s microphone permission, then reopen Arrow and tap Start.");
         parent.addView(recovery);

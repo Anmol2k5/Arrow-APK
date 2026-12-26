@@ -28,7 +28,7 @@ javac -source 17 -target 17 -d "$work/java" "$native/ArrowIslandSessions.java"
 "$k" -jvm-target 17 -cp "$work/android-json.jar:$android:$work/java" -include-runtime -d "$work/device-tests.jar" \
   "$native"/{AgentPlan,AgentActionProof,AgentMapsRoute,AgentScreenPolicy,AgentScreen,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentRoute,AgentRouteClient,AgentBrain,DeviceBrain,BuddyVoiceChoice,NavigationJourney,AgentPlanning,ChatGptProtocol,DeviceEngineTypes,DeviceScreenProjection,DeviceScreenObservation,DeviceActionExecutor,DeviceScrollSearch,DeviceActionPolicy,DeviceActionVerifier,DeviceAppTools,DeviceVoiceLaunch,DeviceIntentReview,NativePickerReturn,DeviceVisualGuard}.kt \
   mobile/tests/{DeviceScreenProjectionTest,DeviceActionExecutorContractTest,DeviceScrollSearchTest,DeviceOwnedSearchTest,AgentMapsRouteTest,DeviceAppToolsTest,NativePickerReturnTest,DeviceActionVerifierTest,DeviceEngineSafetyTest,DeviceEngineSafetyIntegratedTest,DeviceVisualGuardTest,PhonePlanningConsentTest}.kt \
-  qa/brain-v4/{HeldOutNavigation,HeldOutProposals}.kt
+  qa/brain-v4/{HeldOutNavigation,HeldOutProposals}.kt qa/brain-v5/HeldOutLive.kt
 for t in DeviceScreenProjectionTest DeviceActionExecutorContractTest DeviceScrollSearchTest DeviceOwnedSearchTest AgentMapsRouteTest DeviceAppToolsTest NativePickerReturnTest DeviceActionVerifierTest DeviceEngineSafetyTest DeviceEngineSafetyIntegratedTest DeviceVisualGuardTest PhonePlanningConsentTest; do
   java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" "dev.arrow.apk.${t}Kt"
 done 2>&1 | tee "$report/device-engine-native.log"
@@ -43,3 +43,9 @@ java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java"
 # Exercise fixture truth model separately; this is not an agent result or an on-device test.
 javac --release 17 -d "$work/java" qa/brain-v4/fixture/{Board,BoardTest}.java
 java -ea -cp "$work/java" dev.arrow.qa.holdout.BoardTest | tee "$report/v4-fixture-board.log"
+
+# Additional seeded V5 multi-turn cohort. Never pool its denominators with the V4 comparison.
+java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" \
+  dev.arrow.apk.HeldOutLiveKt | tee "$report/v5-live-continuation.log"
+
+python3 -B -m unittest discover -s qa/brain-v5 -p "test_*.py" -v 2>&1 | tee "$report/v5-evidence-checks.log"

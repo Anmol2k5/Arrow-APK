@@ -145,8 +145,11 @@ internal object DeviceVisualContext {
                             val hit=e.box()
                             val item=if(hit!=null && e.supported() && e.width()==mapping.width && e.height()==mapping.height)
                                 DeviceVisualGuard.candidate(before,mapping,DeviceBounds(hit.left(),hit.top(),hit.right(),hit.bottom())) else null
-                            if(item==null)finish(result(DeviceStatus.TARGET_NOT_FOUND,"No unique, privacy-checked guide target."))
-                            else finish(result(DeviceStatus.VERIFIED,e.basisNote()+" Inspect it yourself. No input sent.",listOf(item)))
+                            val visible=DeviceVisualGuard.visibleCandidate(item,::permitted){ bounds->
+                                DeviceScreenObservation.hintIsUncovered(service,before.windowId,bounds)
+                            }
+                            if(visible==null)finish(result(DeviceStatus.TARGET_NOT_FOUND,"No unique, privacy-checked guide target."))
+                            else finish(result(DeviceStatus.VERIFIED,e.basisNote()+" Inspect it yourself. No input sent.",listOf(visible)))
                         }
                         pixels=null
                     }catch(_:RuntimeException){finish(result(DeviceStatus.FAILED,"Visual lookup unavailable."))}

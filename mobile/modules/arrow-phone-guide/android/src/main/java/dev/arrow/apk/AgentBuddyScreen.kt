@@ -413,7 +413,7 @@ internal object AgentBuddyScreen {
             "नीला बटन कहाँ है","नीले बटन की जगह दिखाओ"))return Question("Blue button",
             hindi=text.contains("kahan") || text.any{it.code in 0x0900..0x097f})
         detailQuestions[text]?.let { return Question(null,detail=it.first,hindi=it.second) }
-        if(text in overview)return Question(null)
+        if(text in overview)return Question(null,hindi=text.any{it.code in 0x0900..0x097f} || text.startsWith("is screen") || text.startsWith("screen pe"))
         val scoped=text.removePrefix("is screen par ").removePrefix("is screen pe ").removePrefix("इस स्क्रीन पर ")
         val locator=scoped.replaceFirst(Regex("^find (?!the )(?=.+ (?:icon|आइकन)$)"),"find the ")
         val mark=parseMark(locator.removeSuffix(" button"),::guideLabel)
@@ -451,6 +451,12 @@ internal object AgentBuddyScreen {
 
     fun answer(page:Policy.Page,question:Question):Answer? {
         if(!Policy.allowedPackage(page.pkg) || page.context.multiWindow || page.context.keyboardVisible)return null
+        page.webOutline?.let { w->
+            if(page.nodes.isNotEmpty() || question.target!=null || question.detail!=null)return null
+            return Answer(if(question.hindi)
+                "एम्बेडेड वेब क्षेत्र: ${w.headings} शीर्षक, ${w.buttons} बटन, ${w.scrollAreas} स्क्रॉल क्षेत्र। पेज का टेक्स्ट नहीं पढ़ा।"
+                else "Embedded web area: ${w.headings} headings, ${w.buttons} buttons, ${w.scrollAreas} scroll regions exposed. Page text was not read.")
+        }
         if(page.dialogVisible)return if(question.target!=null)null else Answer(if(question.hindi)
             "ऐप में संवाद खुला है। उसके विकल्प खुद जाँचें।" else "An app dialog is open. Review it yourself before continuing.")
         if(page.nodes.any { it.edit && it.kind!=Policy.Role.SEARCH_FIELD })return null

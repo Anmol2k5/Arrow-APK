@@ -39,6 +39,8 @@ internal class DeviceBrain(
         fun verified(owner:String,grant:Any,destination:String,now:Long,window:Int=-1,
             pkg:String?=null,structural:VoiceChoiceCohort.Binding?=null){
             checkScope(owner,grant,now,window)
+            // Exact privately named tab words have no place in recall, history or learned routes.
+            if(structural?.authored!=null){clear();return}
             if(owner.isBlank() || now<0 || window<0)return
             if(destination !in goals && (pkg==null || structural?.sameWindow(owner,pkg,window)!=true ||
                 !structural.structuralName(destination))){
@@ -101,11 +103,32 @@ internal class DeviceBrain(
         private fun publicName(words:String):String?=keywords.entries.singleOrNull { (_,names)-> words in names }?.key
         private val indirect=Regex("""(?:(?:could|can|may) (?:we|i) |i(?:'d|’d| would) like to |i want to |let's |let us )?(?:look at|view|see|visit|navigate to|switch over to|bring up|head to|go into|take me to|show me|open|switch to|go to) (?:the )?([\p{L}\p{M} ]{1,32}?)(?: tab| section| area| page)?(?: here| in this app| on this screen)?""")
         private val indirectHindi=Regex("""(?:क्या )?(?:आप )?(?:मुझे )?([\p{L}\p{M} ]{1,32}?)(?: वाला हिस्सा| टैब| सेक्शन)? (?:दिखा सकते हो|दिखा सकते हैं|खोल सकते हो|खोल सकते हैं|दिखाइए|खोलिए)""")
+        // Return a semantic position, not a caption or an action handle. The grammar
+        // must consume the user's entire request; never select a tab using a word
+        // inside a conditional, compound instruction or untrusted accessibility label.
+        private val positionWords=mapOf(
+            "first" to listOf("first","1st","pehla","pahla","पहला","पहले"),
+            "second" to listOf("second","2nd","doosra","dusra","दूसरा","दूसरे"),
+            "third" to listOf("third","3rd","teesra","तीसरा","तीसरे"),
+            "fourth" to listOf("fourth","4th","chautha","चौथा","चौथे"),
+            "last" to listOf("last","aakhri","akhri","आखिरी","अंतिम"),
+            "next" to listOf("next","agla","agle","अगला","अगले"),
+            "left" to listOf("left","baaya","baaye","बायाँ","बाएँ","बाएं"),
+            "right" to listOf("right","daaya","daaye","दायाँ","दाएँ","दाएं"),
+            "above" to listOf("upper","upar","ऊपर"), "below" to listOf("lower","neeche","नीचे"))
+        private val positions=positionWords.flatMap{(key,terms)->terms.map{it to key}}.toMap()
+        private val relative=Regex("""(?:(?:go to|select|open|switch to) (?:the )?)?([\p{L}\p{M}0-9]+)(?: hand)? tab(?: please)?""")
+        private val relativeHindi=Regex("""(?:ab |अब )?([\p{L}\p{M}]+)(?: wala| वाला)? (?:tab|टैब)(?: (?:kholo|dikhao|chuno|par jao|पर जाओ|खोलो|दिखाओ|चुनो))?""")
+        private val adjacent=Regex("""(?:(?:go to|select|open|switch to) (?:the )?)?tab (?:immediately |just )?(?:(?:to (?:the )?)?(left|right)(?: of)|((?:above|below))) (?:this|the current|the selected)(?: one| tab)?""")
+        private val adjacentHindi=Regex("""(?:is|इस) (?:tab|टैब) (?:ke|के) ([\p{L}\p{M}]+)(?: wala| वाला)? (?:tab|टैब)(?: (?:kholo|kholein|खोलो|खोलें|dikhao|दिखाओ))?""")
         fun relativeTab(raw:String):String? {
             val words=voiceWords(raw) ?: return null
-            return relative.matchEntire(words)?.groupValues?.get(1)
+            adjacent.matchEntire(words)?.let { return it.groupValues[1].ifEmpty { it.groupValues[2] } }
+            val spatial=setOf("left","right","above","below")
+            adjacentHindi.matchEntire(words)?.let { return positions[it.groupValues[1]]?.takeIf(spatial::contains) }
+            val token=(relative.matchEntire(words) ?: relativeHindi.matchEntire(words))?.groupValues?.get(1)
+            return positions[token]?.takeUnless(spatial::contains)
         }
-        private val relative=Regex("""(?:(?:go to|select|open|switch to) (?:the )?)?(first|second|third|fourth|last|next) tab(?: please)?""")
         private fun commandDestination(words:String):String? {
             // Resolve a complete request, never a keyword somewhere in a longer instruction.
             val w=words.removePrefix("could you ").removePrefix("can you ").removeSuffix(" please")
@@ -252,12 +275,19 @@ internal class DeviceBrain(
     private var attempts = 0
     private var couldHaveDispatched = false
     private var scrolled = false
+    private var sourceWindow:Int?=null
+    // Only a verified new native route may pin the next review. This is never an
+    // approval, nor a hint to try a different control if the expected route disappears.
+    private var pendingRoute:String?=null
+    private var routeFrame:String?=null
+    private var discoveredRoute=false
     private val liveReads = mutableSetOf<String>() // bounded by the short goal budget; receipt IDs never leave native
     private var newestRead = -1L
 
     @Volatile private var proofWindow = -1
     fun verifiedWindow() = if(cancelled) -1 else proofWindow
 
+    override val localOnly:Boolean get()=structuralScope?.authored!=null
     override fun contract(goal:String)=AgentBrain.Contract.DESTINATION
     override fun cancel(session: String) { cancelled = true }
     // Runs on the planner worker. A visible loading indicator can leave stale controls
@@ -282,8 +312,9 @@ internal class DeviceBrain(
         if (cancelled) return null
         val (session, page) = read() ?: return null
         if (cancelled || session != engineSession || page.packageName != pkg || page.protected ||
-            structuralGoal && structuralScope?.sameWindow(session,pkg,page.windowId)!=true ||
-            page.multiWindow || page.windowId < 0 || !page.bounds.valid || page.id.isBlank() ||
+            structuralGoal && structuralScope?.sameStructuralFrame(session,page)!=true ||
+            page.multiWindow || page.windowId < 0 || (sourceWindow!=null && page.windowId!=sourceWindow) ||
+            !page.bounds.valid || page.id.isBlank() ||
             page.fingerprint.isBlank() || page.createdAtMs < 0 || page.createdAtMs < newestRead ||
             page.elements.size !in 1..220 || page.elements.any { it.sensitive ||
                 it.role in setOf("dialog","web_content","other_field") || !it.id.startsWith(page.id + ":") } ||
@@ -293,6 +324,7 @@ internal class DeviceBrain(
         if(!couldHaveDispatched && offered!=null && !offered.matches(engineSession,page))return null
         val bound=condition
         if(!couldHaveDispatched && bound!=null && bound.rule.bind(engineSession,pkg,page)!=bound)return null
+        sourceWindow=page.windowId
         newestRead = page.createdAtMs
         return page
     }
@@ -318,6 +350,15 @@ internal class DeviceBrain(
     private fun candidates(page: DeviceObservation): List<Candidate> {
         if (page.keyboardVisible || reached(page)) return emptyList()
         val controls = eligible(page)
+        pendingRoute?.let{expected->
+            val eligible=controls.singleOrNull{meaning(it.label) in intermediate} ?: return emptyList()
+            if(page.fingerprint!=routeFrame || meaning(eligible.label)!=expected || !eligible.clickable || eligible.selected ||
+                eligible.editable || eligible.checked!=null || eligible.role!="button" || eligible.scrollable ||
+                eligible.resourceId.isBlank() || "TAP" !in eligible.actions ||
+                controls.any{it.id!=eligible.id && it.clickable && it.bounds.overlaps(eligible.bounds)} ||
+                controls.any{meaning(it.label)==destination}) return emptyList()
+            return listOf(Candidate(eligible,DeviceActionType.TAP,AgentBrain.Tool.TAP,expected))
+        }
         val direct = controls.any { meaning(it.label) == destination }
         // Never explore, scroll or guess an alternate control for a user-reviewed
         // non-catalogue structural tab. Its unique role must still exist on this page.
@@ -372,7 +413,14 @@ internal class DeviceBrain(
         val localReveal = manual ?: if (navigators.size == 1) available.singleOrNull { it.type == DeviceActionType.TAP &&
             it.element.id == navigators.single().id && it.label in setOf("Menu","Browse","More options") } else null
         return AgentBrain.Frame(page.id,"Selected app",page.fingerprint,available.map {
-            AgentBrain.Option(it.key,it.tool,it.label)
+            val effects=when {
+                it.type!=DeviceActionType.TAP -> setOf(AgentBrain.Postcondition.CONTENT_MOVED)
+                it.label==destination -> setOf(if(destination=="Search")AgentBrain.Postcondition.SEARCH_OPENED else AgentBrain.Postcondition.TAB_SELECTED)
+                !discoveredRoute && attempts==0 && destination in goals && it.label in setOf("Menu","Browse","More options") ->
+                    setOf(AgentBrain.Postcondition.CONTROL_REVEALED,AgentBrain.Postcondition.ROUTE_REVEALED)
+                else -> setOf(AgentBrain.Postcondition.CONTROL_REVEALED)
+            }
+            AgentBrain.Option(it.key,it.tool,it.label,effects)
         }, destinationObserved = reached(page), exactGoalKey = exact?.key, localRevealKey = localReveal?.key)
     }
 
@@ -395,7 +443,9 @@ internal class DeviceBrain(
             return receipt(AgentBrain.Outcome.STALE_OBSERVATION)
         val expected = when {
             choice.type!=DeviceActionType.TAP -> DeviceExpected(screenChanged=true)
-            meaning(button.label) != destination -> DeviceExpected(revealedNavigationGoal=destination)
+            meaning(button.label) != destination -> DeviceExpected(revealedNavigationGoal=destination,
+                allowRouteDiscovery=!discoveredRoute && attempts==1 && destination in goals &&
+                    meaning(button.label) in setOf("Menu","Browse","More options"))
             destination == "Search" -> DeviceExpected(keyboardVisible=true)
             else -> DeviceExpected(selectedElement=button.label)
         }
@@ -423,7 +473,16 @@ internal class DeviceBrain(
             return receipt(AgentBrain.Outcome.EXECUTED_UNVERIFIED)
         // A generic "verified" boolean, changed fingerprint, or dispatcher success cannot
         // supply the effect-specific proof promised in the proposed action.
+        val routeFacts=mapOf("new_public_menu_route" to "Menu","new_public_browse_route" to "Browse",
+            "new_public_more_route" to "More options")
+        val routeFact=result.evidence.filter{it in routeFacts}
+        val enteredRoute=routeFact.singleOrNull()?.let{routeFacts.getValue(it)}
+        if(routeFact.isNotEmpty() && (enteredRoute==null || !expected.allowRouteDiscovery || result.navigationBranchFrame.isNullOrBlank() ||
+            "confirmed_on_second_sample" !in result.evidence ||
+            "unique_public_navigation_control_appeared" in result.evidence))
+            return receipt(AgentBrain.Outcome.EXECUTED_UNVERIFIED)
         val required=when {
+            enteredRoute!=null -> AgentBrain.Postcondition.ROUTE_REVEALED to routeFact.single()
             choice.type!=DeviceActionType.TAP -> AgentBrain.Postcondition.CONTENT_MOVED to "scoped_content_moved_in_requested_direction"
             expected.revealedNavigationGoal!=null -> AgentBrain.Postcondition.CONTROL_REVEALED to "unique_public_navigation_control_appeared"
             expected.keyboardVisible==true -> AgentBrain.Postcondition.SEARCH_OPENED to "keyboard_changed"
@@ -432,12 +491,14 @@ internal class DeviceBrain(
         if(required.second !in result.evidence)
             return AgentBrain.Receipt(request,AgentBrain.Outcome.EXECUTED_UNVERIFIED,required.first)
         if(choice.type!=DeviceActionType.TAP)scrolled=true
+        pendingRoute=enteredRoute
+        routeFrame=if(enteredRoute!=null){discoveredRoute=true;result.navigationBranchFrame} else null
         lastVerified = request
         return AgentBrain.Receipt(request,AgentBrain.Outcome.VERIFIED,required.first,required.first)
     }
 
     override fun goalMet(goal: String, latest: AgentBrain.Receipt, observation: String): Boolean {
-        if (latest.outcome != AgentBrain.Outcome.VERIFIED || latest.request != lastVerified) return false
+        if (pendingRoute!=null || latest.outcome != AgentBrain.Outcome.VERIFIED || latest.request != lastVerified) return false
         return independentlyReached(goal, observation)
     }
 

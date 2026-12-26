@@ -91,10 +91,48 @@ internal object AgentScreen {
         return endFrame==frame && windowContext(service,pkg)==geometry && SystemClock.elapsedRealtime()-started<=450
     }
 
+    /**
+     * Explicit local "describe this screen" only, after ordinary Guide preflight abstained.
+     * Inspect bounds and standard accessibility metadata, never text, descriptions, hints,
+     * URLs, pixels, DOM, extras or input values. This returns no nodes/element IDs; passing it
+     * to device projection or vision cannot grant a capability. One scoped window only.
+     */
+    fun webOutline(service:AccessibilityService,pkg:String,window:Int,current:()->Boolean):Policy.Page? {
+        if(Build.VERSION.SDK_INT<33 || !Policy.allowedPackage(pkg) || !current())return null
+        val started=SystemClock.elapsedRealtime()
+        fun valid()=SystemClock.elapsedRealtime()-started in 0L..450L && current()
+        val geometry=windowContext(service,pkg)?.takeUnless{it.multiWindow || it.keyboardVisible} ?: return null
+        val root=focused(service,pkg)?.takeIf{it.windowId==window} ?: return null
+        val frame=Rect().also{root.window?.getBoundsInScreen(it)}
+        if(frame.isEmpty)return null
+        val summary=Policy.WebOutlineCollector()
+        val ok=AgentSafeTraversal.scan(root,::valid,{n->
+            val klass=n.className?.toString().orEmpty()
+            val id=n.viewIdResourceName.orEmpty()
+            AgentSafeTraversal.webOutlineGate(pkg,window,n.packageName?.toString(),n.windowId,klass,id,n.inputType,
+                n.isPassword || (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive),n.isEditable,n.isCheckable,AgentVideoTitleReader::knownResourceOwner)
+        },{it.childCount},{n,i->n.getChild(i,0)},{},{n,path->
+            if(n.isVisibleToUser && n.isEnabled){
+                val b=Rect().also(n::getBoundsInScreen)
+                if(!b.isEmpty && frame.contains(b)){
+                    val a=n.actionList
+                    summary.add(path,n.className?.toString().orEmpty(),n.isClickable && a.any{it.id==Info.ACTION_CLICK},
+                        n.isHeading,n.isScrollable && a.any{it.id==Info.ACTION_SCROLL_FORWARD || it.id==Info.ACTION_SCROLL_BACKWARD})
+                }
+            }
+            true
+        })
+        val outline=summary.finish() ?: return null
+        if(!ok || !valid())return null
+        val fresh=focused(service,pkg)?.takeIf{it.windowId==window} ?: return null
+        if(Rect().also{fresh.window?.getBoundsInScreen(it)}!=frame || windowContext(service,pkg)!=geometry || !valid())return null
+        return Policy.Page(pkg,window,frame.box(),emptyList(),SystemClock.elapsedRealtime(),geometry,outline)
+    }
+
     fun scan(service:AccessibilityService,pkg:String,strictResourceOwner:Boolean=false)=
         scan({focused(service,pkg)},pkg,{windowContext(service,pkg)},strictResourceOwner=strictResourceOwner)
     fun scan(source:()->Info?,pkg:String,context:()->Policy.WindowContext?={Policy.WindowContext()},
-             guideActive:(()->Boolean)?=null, strictResourceOwner:Boolean=false, action:((Policy.Page,List<Info>)->Unit)?=null):Policy.Page? {
+             guideActive:(()->Boolean)?=null, strictResourceOwner:Boolean=false, noFields:Boolean=false, action:((Policy.Page,List<Info>)->Unit)?=null):Policy.Page? {
         if(!Policy.allowedPackage(pkg))return null
         val started=SystemClock.elapsedRealtime()
         val windowContext=context()?.takeUnless { it.multiWindow } ?: return null
@@ -114,6 +152,8 @@ internal object AgentScreen {
                 strictResourceOwner && !AgentVideoTitleReader.knownResourceOwner(id,pkg))
                 return AgentSafeTraversal.Gate.PRIVATE
             val klass=n.className?.toString().orEmpty()
+            if(noFields && (n.isEditable || n.isCheckable || isGuideField(klass,id.substringAfterLast('/'),n.inputType)))return AgentSafeTraversal.Gate.PRIVATE
+            if(AgentSafeTraversal.hostedWebClass(klass))return AgentSafeTraversal.Gate.PRIVATE
             val rect=Rect().also(n::getBoundsInScreen)
             if(n.isVisibleToUser && Policy.opaqueSurface(klass,id) && rect.intersect(frame))
                 return AgentSafeTraversal.Gate.OPAQUE_DIALOG
@@ -163,7 +203,13 @@ internal object AgentScreen {
                     if(n.isShowingHintText || text.isEmpty())"" else text.takeIf(Policy::permittedQuery)
                 } else null
                 val item=n.collectionItemInfo
-                val collection=n.collectionInfo?.let { Policy.axis(it.rowCount,it.columnCount) } ?: Policy.CollectionAxis.NONE
+                val info=n.collectionInfo
+                val collection=info?.let { Policy.axis(it.rowCount,it.columnCount) } ?: Policy.CollectionAxis.NONE
+                // Read only after full metadata preflight. AndroidX exposes its localized
+                // semantic role via this standard compat key; do not retain or publish it.
+                val tab=item!=null && (klass=="android.app.ActionBar\$Tab" ||
+                    (klass=="android.view.View" || klass=="android.widget.TextView" || klass=="android.widget.Button") &&
+                    Policy.reportedTab(n.extras.getCharSequence("AccessibilityNodeInfo.roleDescription")))
                 nodes.add(Policy.Node(path,Policy.className(n.className?.toString().orEmpty()),id,rect.box(),labels,
                     tap=usable && n.isClickable && Info.ACTION_CLICK in actions, edit=edit,value=value,
                     forward=usable && Info.ACTION_SCROLL_FORWARD in actions,
@@ -177,6 +223,8 @@ internal object AgentScreen {
                     visibleText=text.trim().takeIf { !edit && Policy.permittedLabel(it) },
                     description=n.contentDescription?.takeIf{it.length<=80}?.toString()?.trim()
                         ?.takeIf{!edit && Policy.permittedLabel(it)},guideOnlyName=guideOnly,
+                    tabSemantic=tab,stripItemCount=info?.let { Policy.stripSize(it.rowCount,it.columnCount) },
+                    itemSelected=item?.isSelected,
                     appOwnedId=id.isNotEmpty() && fullId.startsWith("$pkg:id/"),
                     clippedAtWindow=clippedAtWindow,
                     foreignResource=fullId.contains(':') && !fullId.startsWith("$pkg:id/") && !fullId.startsWith("android:id/"),

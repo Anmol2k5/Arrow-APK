@@ -18,7 +18,33 @@ public final class BoardActivity extends Activity {
     public void onCreate(Bundle saved){
         super.onCreate(saved);
         board=new Board(BuildSeed.SEED);
-        render();
+        if ("dev.arrow.qa.holdout.LIVE_TABS".equals(getIntent().getAction())) renderTabs();
+        else render();
+    }
+    /** Test-only public tabs. No account, saved state, IPC, network or private input.
+     * Selection and number of activations are independent view state readable by the test oracle. */
+    private void renderTabs(){
+        LinearLayout outer=stack();outer.setPadding(dp(12),dp(24),dp(12),dp(16));setContentView(outer);
+        text(outer,"Practice tabs",20);
+        TabWidget strip=new TabWidget(this);strip.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        strip.setStripEnabled(false);strip.setOrientation(LinearLayout.VERTICAL);outer.addView(strip);
+        // The canonical trial fixture is LTR regardless of user's display locale.
+        strip.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        List<String> labels=new ArrayList<String>(Arrays.asList("Books","Overview","Details","Albums"));
+        Collections.shuffle(labels,new Random(BuildSeed.SEED));
+        TextView outcome=text(outer,"Fixture start",16);final int[] dispatches={0};
+        final List<Button> members=new ArrayList<Button>();
+        // Set our listener *after* TabWidget.addView() registers its internal click listener.
+        for(final String label:labels){
+            final Button button=new Button(this);button.setText(label);button.setAllCaps(false);
+            button.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);button.setFilterTouchesWhenObscured(true);
+            strip.addView(button,new LinearLayout.LayoutParams(-1,dp(52)));
+            members.add(button);button.setOnClickListener(v->{
+                for(Button existing:members)existing.setSelected(existing==button);
+                outcome.setText("Fixture settled: "+(++dispatches[0])+" / "+label);
+            });
+        }
+        for(int j=0;j<members.size();j++)members.get(j).setSelected(j==0);
     }
     private int dp(int x){ return Math.round(x*getResources().getDisplayMetrics().density); }
     private TextView text(LinearLayout parent,String s,int size){

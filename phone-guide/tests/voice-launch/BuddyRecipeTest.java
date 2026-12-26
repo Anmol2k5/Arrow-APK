@@ -14,6 +14,14 @@ public final class BuddyRecipeTest {
     learner.verified(c,107,1000);req(!learner.armed(108)&&learner.pending(108).value.query.equals(c.query));
     req(learner.pending(120107)==null);
     learner.arm(200000);learner.verified(c,200001,2000);learner.clear();req(learner.pending(200002)==null);
+    learner.arm(300);learner.verified(c,299,2000);req(!learner.armed(300)&&learner.pending(300)==null);
+    learner.arm(300);learner.verified(c,301,2000);req(learner.pending(300)==null&&learner.pending(302)==null);
+    for(String secret:new String[]{"8742","three four one two","आठ दो चार नौ"}){
+      learner.arm(401);
+      WakeCommand privateQuery=WakeCommand.search(WakeCommand.Target.YOUTUBE,secret);
+      req(privateQuery!=null);learner.verified(privateQuery,402,2000);
+      req(learner.pending(403)==null&&!learner.armed(403));
+    }
     BuddyRecipes.Entry a=new BuddyRecipes.Entry("study mode",c,2000,true);
     shelf=shelf.add(a);req(shelf.spoken("study mode")==null);// Never shadow built-ins or act on partials
     req(shelf.spoken("run shortcut study mode").query.equals("physics lectures"));

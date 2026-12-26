@@ -10,7 +10,7 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
     data class Decision(val status:DeviceStatus,val reason:String,val ticket:String?=null,val risk:DeviceRisk=DeviceRisk.BLOCKED)
     class Lease internal constructor(internal val generation:Long, internal val until:Long)
     private data class Page(val pkg:String,val win:Int,val box:DeviceBounds,val fingerprint:String,val rotation:Int,
-        val w:Int,val h:Int,val ime:Boolean,val nodes:List<DeviceElement>)
+        val w:Int,val h:Int,val ime:Boolean,val nodes:List<DeviceElement>,val authored:LocalTabWords?,val shape:String?)
     private data class Pending(val ticket:String,val req:DeviceActionRequest,val page:Page,val index:Int,
         val observedAt:Long,val until:Long,var approvedAt:Long?=null)
     private var session:String?=null
@@ -67,7 +67,7 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
             val children=e.childIds.map{order[it]?:return null}
             e.copy(id=i.toString(),parentId=parent,childIds=children,actions=e.actions.toSet())
         }
-        return Page(o.packageName,o.windowId,o.bounds,o.fingerprint,o.rotation,o.widthPx,o.heightPx,o.keyboardVisible,nodes)
+        return Page(o.packageName,o.windowId,o.bounds,o.fingerprint,o.rotation,o.widthPx,o.heightPx,o.keyboardVisible,nodes,o.localTabWords,o.localTabShape)
     }
     private fun validTarget(p:Page,i:Int,a:DeviceActionType):Boolean {
         val e=p.nodes.getOrNull(i)?:return false
@@ -106,6 +106,15 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
         if(session!=r.sessionId)return deny("No active native session",DeviceStatus.CANCELLED)
         if(r.schemaVersion!=DEVICE_ENGINE_VERSION || !id.matches(r.actionId) || r.timeoutMs !in 1..30_000)return deny("Invalid request")
         if(r.targetPackage!=pkg || o.packageName!=pkg)return deny("Foreground application changed",DeviceStatus.APP_CHANGED)
+        if((o.localTabWords==null)!=(o.localTabShape==null))return deny("Invalid local tab projection")
+        o.localTabWords?.let{authored->
+            val target=o.elements.singleOrNull{it.publicTabMember}
+            if(!authored.live(t)||authored.session!=r.sessionId||authored.pkg!=o.packageName||authored.window!=o.windowId||
+                o.localTabShape.isNullOrBlank()||target==null||target.label!=authored.label||
+                r.type!=DeviceActionType.TAP||r.arguments.isNotEmpty()||
+                r.expected!=DeviceExpected(selectedElement=authored.label)||target.selected||
+                (initial && target.id!=r.targetElementId)||o.keyboardVisible)return deny("Only the requested reviewed tab can be selected")
+        }
         if(protected(o))return deny("Restricted screen")
         if(t-o.createdAtMs !in 0L..OBS_MS || o.createdAtMs<started || (initial && o.id!=r.observationId))
             return deny("A current observation is required",DeviceStatus.STALE_OBSERVATION)

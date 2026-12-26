@@ -112,17 +112,27 @@ internal object DeviceAppMatch {
     }
 }
 
-internal fun visibleLaunchers(context: Context, allowed: (String) -> Boolean): List<DeviceInstalledApp> {
+/** Local PackageManager metadata only; no package inventory is returned to the voice/provider path.
+ * Android allows the label of a launcher activity/alias to differ from its application's label. */
+internal data class DeviceLauncherNames(val app:DeviceInstalledApp,val applicationLabel:String?)
+internal fun visibleLauncherNames(context: Context, includeApplicationLabels:Boolean=true, allowed: (String) -> Boolean): List<DeviceLauncherNames> {
     val pm = context.packageManager
     val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val labelCache=mutableMapOf<String,String?>() // Only within this single explicit query.
     return pm.queryIntentActivities(launcher, 0).mapNotNull { r ->
         val a = r.activityInfo ?: return@mapNotNull null
         if (!allowed(a.packageName) || !a.enabled || !a.applicationInfo.enabled || !a.exported ||
             (!a.permission.isNullOrBlank() && context.checkSelfPermission(a.permission) != PackageManager.PERMISSION_GRANTED)) return@mapNotNull null
         val label = r.loadLabel(pm).toString().takeIf { DeviceAppMatch.plain(it, 128) } ?: a.packageName
-        DeviceInstalledApp(a.packageName, label, ComponentName(a.packageName,a.name).flattenToString())
+        val appLabel=if(!includeApplicationLabels) null else if(a.packageName in labelCache) labelCache[a.packageName] else
+            runCatching { a.applicationInfo.loadLabel(pm).toString() }.getOrNull()
+                ?.takeIf { DeviceAppMatch.plain(it,128) && it!=a.packageName && AgentScreenPolicy.permittedLabel(it) }
+                .also { labelCache[a.packageName]=it }
+        DeviceLauncherNames(DeviceInstalledApp(a.packageName,label,ComponentName(a.packageName,a.name).flattenToString()),appLabel)
     }
 }
+internal fun visibleLaunchers(context:Context,allowed:(String)->Boolean):List<DeviceInstalledApp> =
+    visibleLauncherNames(context,false,allowed).map { it.app }
 
 /** Foreground-only device intent boundary. Caller owns native session authorization and Stop.
  * Discovery and full previews remain local. Raw recipient data is not logged or returned to JS.

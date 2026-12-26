@@ -46,6 +46,30 @@ fun main(){
             if(i==2)epoch+1 else epoch,if(i==3)91_001 else 3_400)==null)
         check(t.recorded.isEmpty())
     }
+    fun strip(n:Long,word:String,widths:List<Int>,mutate:(List<DeviceElement>)->List<DeviceElement> = {it}):TabDemonstration.Frame? {
+        val o=observed(n,word);var x=0
+        val nodes=o.elements.mapIndexed{i,e->
+            val start=x;x+=widths[i]
+            e.copy(publicTabMember=true,bounds=DeviceBounds(start,800,x,860))}
+        return TabDemonstration.read(o.copy(elements=mutate(nodes)),pkg)
+    }
+    val normal=listOf(160,100,100);val expanded=listOf(105,100,155)
+    fun demo()=TabDemonstration.start(owner,permit,epoch,1001,strip(1000,"Music",normal))!!
+    val reflow=demo()
+    check(reflow.record(strip(1800,"Albums",expanded),strip(2050,"Albums",expanded),owner,permit,epoch,2051)==TabDemonstration.Result.RECORDED)
+    check(reflow.record(strip(2200,"Library",listOf(100,160,100)),strip(2450,"Library",listOf(100,160,100)),owner,permit,epoch,2451)==TabDemonstration.Result.RECORDED)
+    check(reflow.consume(owner,permit,epoch,2460)=="AL") // Only canonical tokens persisted.
+    for(mutate in listOf<(List<DeviceElement>)->List<DeviceElement>>(
+        {it.map{e->e.copy(publicTabMember=false)}},
+        {it.map{e->e.copy(resourceId="new-tabs")}},
+        {it.map{e->e.copy(bounds=e.bounds.copy(top=500,bottom=560))}},
+        {it.mapIndexed{i,e->e.copy(bounds=it[2-i].bounds)}},
+        {it+it[0].copy(label="Unknown")}
+    )){
+        val t=demo();check(t.record(strip(1800,"Albums",expanded,mutate),strip(2050,"Albums",expanded,mutate),owner,permit,epoch,2051)==TabDemonstration.Result.AMBIGUOUS)
+    }
+    val animation=demo()
+    check(animation.record(strip(1800,"Albums",expanded),strip(2050,"Albums",normal),owner,permit,epoch,2051)==TabDemonstration.Result.AMBIGUOUS)
     val single=fresh();record(single,1_800,"Albums")
     check(single.consume(owner,permit,epoch,2_051)==null)
     println("TabDemonstration: reviewed two-observation capture, single-use save, stable tab identities, scope, private surfaces, replay and expiry passed")

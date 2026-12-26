@@ -24,7 +24,30 @@ public final class RealtimeVoiceActivity extends Activity {
  private final Object lock=new Object(); private volatile long ticket;
  private HttpsURLConnection signal; private ArrowIslandSessions.Lease island; private Object micLease;
  private WebView rtc; private LinearLayout layout; private TextView state,caption; private EditText key; private Spinner language;
- private Button start,stop,mute,interrupt,permission,captions;private AudioFocusRequest focus;
+ private Button start,stop,mute,interrupt,permission,captions,freeze,useDraft;
+ private TextView interim; private EditText edited; private String draftOwner,lastWords="";private boolean transferred;
+ private boolean draftCurrent(){return ReviewedVoiceGoal.LOCAL.current(draftOwner,ArrowIslandSessions.stopEpoch(),SystemClock.elapsedRealtime());}
+ private void discardEdit(){if(edited!=null){edited.setText("");edited.setVisibility(View.GONE);useDraft.setVisibility(View.GONE);}}
+ private void freezeDraft(){
+  if(!inFront()||!sessionLive||!draftCurrent()||!ReviewedVoiceGoal.safe(lastWords))return;
+  // Stop the stream before exposing the frozen candidate for manual correction/review.
+  String text=lastWords;end("Microphone disconnected. Edit the transcript below; it is not a command yet.");
+  edited.setText(text);edited.setVisibility(View.VISIBLE);useDraft.setVisibility(View.VISIBLE);
+  start.setEnabled(false);stop.setEnabled(true);
+  island=ArrowIslandSessions.register(ArrowIslandSessions.Source.VOICE,ArrowIslandSessions.Phase.WAITING_CONFIRMATION,
+      ()->end("Emergency Stop: phone goal discarded."),false);
+  main.postDelayed(()->{if(edited.isShown())end("Phone goal review expired. Nothing ran.");},ReviewedVoiceGoal.TEXT_MS);
+ }
+ private void acceptDraft(){
+  if(!inFront()||!edited.isShown()||rtc!=null||!draftCurrent())return;
+  String text=edited.getText().toString();
+  if(!ReviewedVoiceGoal.LOCAL.stage(draftOwner,text,ArrowIslandSessions.stopEpoch(),SystemClock.elapsedRealtime())){
+   state.setText("Use a short, non-private phone goal without codes, addresses or credentials.");return;
+  }
+  String id=draftOwner;new Handler(Looper.getMainLooper()).postDelayed(()->ReviewedVoiceGoal.LOCAL.drop(id),ReviewedVoiceGoal.TEXT_MS);
+  transferred=true;discardEdit();finish();
+ }
+ private AudioFocusRequest focus;
  private boolean grantedToPage,resumed,sessionLive,muted,showCaptions;private String oneUse;
  private AudioManager routeManager; private AudioDeviceCallback routeCallback;
  private final WakeHandoff.HeadsetPorts routePorts=new WakeHandoff.HeadsetPorts();
@@ -74,6 +97,9 @@ public final class RealtimeVoiceActivity extends Activity {
  }
  @Override protected void onCreate(Bundle unused){
   super.onCreate(unused);
+  draftOwner=getIntent().getStringExtra("draftOwner");
+  // A recreated Activity cannot resume the reviewed input session.
+  if(draftOwner!=null&&(unused!=null||!draftCurrent())){ReviewedVoiceGoal.LOCAL.drop(draftOwner);finish();return;}
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
   ScrollView scroll=new ScrollView(this);layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
   layout.setPadding(pad(20),pad(22),pad(20),pad(24));scroll.setBackgroundColor(Color.rgb(17,21,29));
@@ -84,6 +110,7 @@ public final class RealtimeVoiceActivity extends Activity {
   permission=action("Allow microphone on this phone",()->{
     if(rtc==null&&resumed&&hasWindowFocus()&&!hasMic())requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},1);
   });
+  if(draftCurrent())label("Phone goal mode: OpenAI transcribes your microphone audio as well as answering. Additional provider charges may apply. Say only a public goal. Review and edit one finished utterance locally before importing it into Phone Agent. No app or screen content is shared.",16);
   label("Short-lived OpenAI Realtime client secret (ek_…)",16);
   key=new EditText(this);key.setHint("Short-lived client secret, not an API key");key.setSingleLine(true);
   key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -94,11 +121,19 @@ public final class RealtimeVoiceActivity extends Activity {
   language=new Spinner(this);language.setContentDescription("Preferred live reply language");
   language.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Match the speaker","English","Hindi","Hinglish"}));
   layout.addView(language);
-  start=action("Start live audio with OpenAI",this::begin);
+  start=action(draftCurrent()?"Start live audio + input transcription with OpenAI":"Start live audio with OpenAI",this::begin);
   stop=action("Stop and disconnect",()->end("Disconnected. To reconnect, start a new session."));
   mute=action("Mute microphone",()->{if(rtc!=null&&sessionLive){muted=!muted;rtc.evaluateJavascript("window.arrowRtc?.mute("+muted+")",null);mute.setText(muted?"Unmute microphone":"Mute microphone");state.setText(muted?"Microphone muted. OpenAI audio may still play.":"Live: microphone audio is shared with OpenAI.");}});
   interrupt=action("Interrupt reply",()->{if(rtc!=null&&sessionLive)rtc.evaluateJavascript("window.arrowRtc?.interrupt()",null);});
   captions=action("Show reply captions",()->{if(rtc!=null&&sessionLive){showCaptions=!showCaptions;rtc.evaluateJavascript("window.arrowRtc?.captions("+showCaptions+")",null);captions.setText(showCaptions?"Hide reply captions":"Show reply captions");caption.setText("");caption.setVisibility(showCaptions?View.VISIBLE:View.GONE);}});
+  interim=label("",15);interim.setSaveEnabled(false);interim.setVisibility(View.GONE);
+  interim.setContentDescription("Your current live speech · preview only");
+  freeze=action("Disconnect and review my last spoken goal",this::freezeDraft);
+  freeze.setVisibility(draftCurrent()?View.VISIBLE:View.GONE);
+  edited=new EditText(this);edited.setSaveEnabled(false);edited.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+  edited.setHint("Editable phone goal");edited.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+  edited.setFilters(new InputFilter[]{new InputFilter.LengthFilter(400)});layout.addView(edited);
+  useDraft=action("Use these words in Phone Agent · no actions yet",this::acceptDraft);discardEdit();
   caption=label("",17);caption.setVisibility(View.GONE);caption.setSaveEnabled(false);caption.setContentDescription("Current spoken reply captions");
   state=label("Not connected. Allow the microphone, then enter a temporary client secret and choose Start.",16);
   state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -106,15 +141,17 @@ public final class RealtimeVoiceActivity extends Activity {
  }
  private boolean hasMic(){return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;}
  private void controls(){
+  if(freeze==null)return;
+  freeze.setEnabled(sessionLive&&draftCurrent()&&ReviewedVoiceGoal.safe(lastWords));
   permission.setVisibility(hasMic()?View.GONE:View.VISIBLE);start.setEnabled(hasMic()&&rtc==null);
-  language.setEnabled(rtc==null);captions.setEnabled(sessionLive);key.setEnabled(rtc==null);stop.setEnabled(rtc!=null);mute.setEnabled(sessionLive);interrupt.setEnabled(sessionLive);
+  language.setEnabled(rtc==null);captions.setEnabled(sessionLive);key.setEnabled(rtc==null);stop.setEnabled(rtc!=null||edited.isShown());mute.setEnabled(sessionLive);interrupt.setEnabled(sessionLive);
  }
  @Override public void onRequestPermissionsResult(int code,String[] perms,int[] result){
   super.onRequestPermissionsResult(code,perms,result);controls();if(code==1)state.setText(hasMic()?"Microphone allowed. Audio stays off until you choose Start.":"Microphone not allowed. Use text or return to offline features.");
  }
  private boolean inFront(){return resumed&&!isFinishing()&&!isDestroyed()&&hasWindowFocus();}
  private void begin(){
-  if(rtc!=null||!inFront()||!hasMic())return;
+  if(rtc!=null||!inFront()||!hasMic()||(draftOwner!=null&&!draftCurrent()))return;discardEdit();
   String secret=key.getText().toString().trim();if(!RealtimeSignals.clientSecret(secret)){state.setText("Enter an unexpired ek_ client secret, not your normal API key.");key.setText("");return;}
   key.setText("");long id=++ticket;oneUse=secret;
   String pref=switch(language.getSelectedItemPosition()){case 1->"en";case 2->"hi";case 3->"mix";default->"auto";};
@@ -151,7 +188,7 @@ public final class RealtimeVoiceActivity extends Activity {
     @Override public void onPageFinished(WebView v,String url){
      if(rtc!=view||ticket!=id||!inFront())return;
      if(!(ORIGIN+"/").equals(url)){end("Local audio interface unavailable.");return;}
-     view.evaluateJavascript("window.arrowRtc.start("+JSONObject.quote(pref)+");void 0",null);poll(id,view);
+     view.evaluateJavascript("window.arrowRtc.start("+JSONObject.quote(pref)+","+draftCurrent()+");void 0",null);poll(id,view);
     }
     @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail){if(rtc==view)end("Android audio interface closed.");return true;}
    });
@@ -165,7 +202,7 @@ public final class RealtimeVoiceActivity extends Activity {
  }
  private void poll(long id,WebView view){
   if(id!=ticket||view!=rtc)return;
-  if(!inFront()||!hasMic()){end("Voice stopped when Arrow lost focus or microphone access.");return;}
+  if(!inFront()||!hasMic()||(draftOwner!=null&&!draftCurrent())){end("Voice stopped when Arrow lost focus or microphone access.");return;}
   if(routeCallback==null||routePorts.sample(headsetSnapshot())){end("Audio route changed. Live voice stopped; choose Start to reconnect.");return;}
   view.evaluateJavascript("window.arrowRtc.snapshot()",value->{
    if(id!=ticket||view!=rtc)return;
@@ -185,13 +222,21 @@ public final class RealtimeVoiceActivity extends Activity {
     }else if(phase.equals("live")&&!sessionLive){
      sessionLive=true;if(island!=null)island.update(ArrowIslandSessions.Phase.LISTENING);state.setText("Live: microphone audio is shared with OpenAI. Talk over a reply to interrupt it.");controls();
     }
+    if(sessionLive&&draftCurrent()){
+      String candidate=report.optString("userDraft","");
+      String preview=report.optString("inputPreview","");
+      String printable=ReviewedVoiceGoal.safe(preview)?preview:"";
+      if(!printable.contentEquals(interim.getText()))interim.setText(printable);
+      interim.setVisibility(printable.isEmpty()?View.GONE:View.VISIBLE);
+      lastWords=ReviewedVoiceGoal.safe(candidate)?candidate:"";freeze.setEnabled(!lastWords.isEmpty());
+    }
     if(sessionLive&&showCaptions&&report.has("caption")){String line=report.optString("caption","");if(line.length()<=500&&!line.contentEquals(caption.getText()))caption.setText(line);}
     main.postDelayed(()->poll(id,view),sessionLive?600:180);
    }catch(Exception e){end("Couldn’t initialize local WebRTC. Use offline voice instead.");}
   });
  }
  private void end(String reason){
-  ++ticket;showCaptions=false;oneUse=null;sessionLive=false;grantedToPage=false;muted=false;
+  ++ticket;lastWords="";if(interim!=null){interim.setText("");interim.setVisibility(View.GONE);}discardEdit();showCaptions=false;oneUse=null;sessionLive=false;grantedToPage=false;muted=false;
   main.removeCallbacksAndMessages(null);stopRouteWatch();
   HttpsURLConnection c;synchronized(lock){c=signal;signal=null;}
   if(c!=null){Thread cleanup=new Thread(c::disconnect,"arrow-stop-signaling");cleanup.setDaemon(true);cleanup.start();}
@@ -207,8 +252,8 @@ public final class RealtimeVoiceActivity extends Activity {
   if(focus!=null){AudioManager am=getSystemService(AudioManager.class);if(am!=null)am.abandonAudioFocusRequest(focus);focus=null;}
   if(state!=null){caption.setText("");caption.setVisibility(View.GONE);captions.setText("Show reply captions");mute.setText("Mute microphone");state.setText(reason);key.setText("");controls();}
  }
- @Override public void onWindowFocusChanged(boolean yes){super.onWindowFocusChanged(yes);if(!yes&&rtc!=null)end("Voice stopped when Arrow lost focus.");}
+ @Override public void onWindowFocusChanged(boolean yes){super.onWindowFocusChanged(yes);if(!yes&&(rtc!=null||(edited!=null&&edited.isShown())))end("Voice stopped when Arrow lost focus.");}
  @Override protected void onResume(){super.onResume();resumed=true;if(permission!=null)controls();}
  @Override protected void onPause(){resumed=false;end("Not connected. Live voice only runs in the foreground.");super.onPause();}
- @Override protected void onDestroy(){end("Stopped.");network.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){if(!transferred)ReviewedVoiceGoal.LOCAL.drop(draftOwner);end("Stopped.");network.shutdownNow();super.onDestroy();}
 }

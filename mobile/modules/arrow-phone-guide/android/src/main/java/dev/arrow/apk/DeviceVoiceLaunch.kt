@@ -65,7 +65,10 @@ internal object DeviceVoiceLaunch {
         return question.takeIf{DeviceBounds(box.left,box.top,box.right,box.bottom)==match.bounds}
     }
     /** Query package metadata for the one named installed launcher, not the installed-app list. */
-    fun installedGuide(context:Context,original:Target):Target?=runCatching {
+    fun installedGuide(context:Context,original:Target):Target? = installedIdentity(context,original,true)
+    /** Also used before reporting a non-catalogue launch. Check only the single reviewed
+     * component, current install UID and update time; a new installation cannot inherit proof. */
+    @JvmStatic fun installedIdentity(context:Context, original:Target, forGuide:Boolean):Target? = runCatching {
         val pkg=original.app.packageName
         if(pkg==context.packageName || !DeviceActionPolicy.allowedPackage(pkg))return null
         val component=ComponentName.unflattenFromString(original.app.component)?.takeIf{it.packageName==pkg} ?: return null
@@ -74,23 +77,37 @@ internal object DeviceVoiceLaunch {
         @Suppress("DEPRECATION") val launcher=pm.getActivityInfo(component,0)
         val info=app.applicationInfo ?: return null
         val system=android.content.pm.ApplicationInfo.FLAG_SYSTEM or android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
-        if(!info.enabled || info.flags and system !=0 || info.uid!=original.uid || app.lastUpdateTime!=original.updated ||
-            !launcher.enabled || !launcher.exported || launcher.packageName!=pkg || !launcher.permission.isNullOrEmpty())return null
+        if(!info.enabled || (forGuide && info.flags and system !=0) || info.uid!=original.uid || app.lastUpdateTime!=original.updated ||
+            !launcher.enabled || !launcher.exported || launcher.packageName!=pkg ||
+            (!launcher.permission.isNullOrEmpty() && (forGuide ||
+                context.checkSelfPermission(launcher.permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED)))return null
         return original
     }.getOrNull()
 
-    fun matches(apps: List<DeviceInstalledApp>, query: String): List<DeviceInstalledApp> {
-        fun exact(label: String): List<DeviceInstalledApp> {
-            val key = DeviceAppMatch.key(label).replace(" ", "")
-            if (key.isEmpty()) return emptyList()
-            return apps.filter { DeviceAppMatch.key(it.label).replace(" ", "") == key }
-                .distinctBy { it.component }
+    fun matches(apps:List<DeviceInstalledApp>,query:String):List<DeviceInstalledApp> =
+        namedMatches(apps.map { DeviceLauncherNames(it,null) },query)
+
+    /** All matching activities from either *actual* installed label; same-name apps and
+     * multiple aliases remain ambiguous. No fuzzy prefix/package/domain/online lookup. */
+    fun namedMatches(apps:List<DeviceLauncherNames>,query:String):List<DeviceInstalledApp> {
+        if (!DeviceAppMatch.plain(query,60) || !name.matches(query)) return emptyList()
+        fun exact(label:String):List<DeviceInstalledApp> {
+            val key=DeviceAppMatch.key(label).replace(" ","")
+            if(key.isEmpty()) return emptyList()
+            return apps.filter { row ->
+                listOfNotNull(row.app.label,row.applicationLabel).any { title ->
+                    title!=row.app.packageName && DeviceAppMatch.plain(title,128) &&
+                        DeviceAppMatch.key(title).replace(" ","")==key
+                }
+            }.map { it.app }.distinctBy { it.component }
         }
-        // Keep literal titles (including duplicates) ahead of spoken "app" qualifiers.
-        val literal = exact(query)
-        if (literal.isNotEmpty()) return literal
-        val short = query.replaceFirst(Regex("(?i) (?:app|ऐप)$"), "")
-        return if (short == query) emptyList() else exact(short)
+        // Never strip qualifiers if a literal title resolves, even if that title is ambiguous.
+        val literal=exact(query)
+        if(literal.isNotEmpty())return literal
+        val short=query.replaceFirst(Regex("(?i) (?:app|ऐप)$"),"")
+        if(short!=query){ val named=exact(short);if(named.isNotEmpty())return named }
+        val noArticle=short.replaceFirst(Regex("(?i)^the "),"")
+        return if(noArticle!=short)exact(noArticle) else emptyList()
     }
 
     data class Target(val app: DeviceInstalledApp, val updated: Long, val uid: Int)
@@ -107,8 +124,8 @@ internal object DeviceVoiceLaunch {
     // Run on a worker both before review and again after a deliberate tap.
     @JvmStatic fun resolve(context: Context, spoken: String): Target? = runCatching {
         val label = query(spoken) ?: return null
-        val apps = visibleLaunchers(context) { it != context.packageName }
-        val app = matches(apps, label).singleOrNull() ?: return null
+        val apps = visibleLauncherNames(context) { it != context.packageName }
+        val app = namedMatches(apps, label).singleOrNull() ?: return null
         if (!DeviceActionPolicy.allowedPackage(app.packageName) ||
             !AgentScreenPolicy.permittedLabel(app.label)) return null
         val info = context.packageManager.getPackageInfo(app.packageName, 0)

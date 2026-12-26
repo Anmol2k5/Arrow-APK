@@ -40,4 +40,19 @@ fun main() {
     val event = """data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}]}}""" + "\n"
     check(protocol.answer(event.byteInputStream()) == "ok")
     check(runCatching { protocol.answer(event.replace("completed", "incomplete").byteInputStream()) }.isFailure)
+    val malformed = listOf(
+        event.replace("\"status\":\"completed\"", "\"status\":\"failed\",\"status\":\"completed\""),
+        event.replace("\"role\":\"assistant\"", "\"role\":\"system\",\"r\\u006fle\":\"assistant\""),
+        event.replace("\"type\":\"message\"", "'type':'message'"),
+        event.replace("\"type\":\"message\"", "/* malformed */\"type\":\"message\""),
+        event.replace("\"status\":\"completed\"", "\"status\":\"completed\",\"x\":01"),
+        "data: {\"type\":\"response.function_call_arguments.delta\"}\n"+event,
+        "data: {\"type\":\"response.refusal.delta\"}\n"+event
+    )
+    for (bad in malformed) check(runCatching {protocol.answer(bad.byteInputStream())}.isFailure)
+    check(protocol.strictObject("""{"array":[null,true,false,-1.5e+4,{"key":"value"}]}""").has("array"))
+    check(runCatching{protocol.strictObject("{"+"\"x\":"+"[".repeat(41)+"0"+"]".repeat(41)+"}")}.isFailure)
+    for (bad in listOf("{\"a\":1,}","{\"a\":NaN}","{\"a\":1} {}","{\"a\":1,\"\\u0061\":2}"))
+        check(runCatching{protocol.strictObject(bad)}.isFailure)
+    println("ChatGPT strict transport: duplicate/escaped keys, refusal/tool events and malformed/deep data rejected")
 }

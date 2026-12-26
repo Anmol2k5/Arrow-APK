@@ -41,9 +41,7 @@ internal class DeviceScrollSearch private constructor(
         if(!current(now) || r.sessionId!=session || r.actionId!=req.actionId)return false
         pending=null
         // A successful dispatch or changed display is not a safe basis for another scroll.
-        if(!r.verified || !r.executed || r.status!=DeviceStatus.VERIFIED || r.beforeObservationId!=req.observationId ||
-            r.afterObservationId.isNullOrBlank() || r.afterObservationId==r.beforeObservationId ||
-            "scoped_content_moved_in_requested_direction" !in r.evidence || "confirmed_on_second_sample" !in r.evidence){
+        if(!confirmedScroll(req,r)){
             stop("Scroll was not independently verified. Check the app before retrying.");return false
         }
         confirmedScrolls++;pinnedList=pendingScope;pendingScope=null
@@ -110,7 +108,7 @@ internal class DeviceScrollSearch private constructor(
         companion object {
             fun offer(owner:String?,o:DeviceObservation?,direction:DeviceActionType,now:Long):PaneChoice?{
                 if(owner.isNullOrBlank() || o==null || !safe(o) || now-o.createdAtMs !in 0L..750L ||
-                    direction !in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD) ||
+                    direction !in singleDirections ||
                     o.elements.count{it.scrollable} !in 2..4)return null
                 val panes=eligiblePanes(o,direction)
                 if(panes.isEmpty())return null
@@ -170,16 +168,37 @@ internal class DeviceScrollSearch private constructor(
                     other.className==n.className && other.resourceId==n.resourceId}==1 }
         private fun eligibleList(o:DeviceObservation,it:DeviceElement,direction:DeviceActionType):Boolean =
                 it.visible && it.enabled && !it.editable && !it.clickable && it.checked==null && it.role=="list" &&
-                it.resourceId.isNotBlank() && it.className.isNotBlank() && it.className!="android.widget.HorizontalScrollView" &&
-                contained(o.bounds,it.bounds) && direction.name in it.actions && DeviceActionVerifier.canTrackVerticalRows(o,it)
+                it.resourceId.isNotBlank() && it.className.isNotBlank() &&
+                contained(o.bounds,it.bounds) && direction.name in it.actions &&
+                if(direction in horizontalDirections)DeviceActionVerifier.canTrackHorizontalItems(o,it)
+                else it.className!="android.widget.HorizontalScrollView" && DeviceActionVerifier.canTrackVerticalRows(o,it)
         private fun request(session:String,o:DeviceObservation,direction:DeviceActionType,list:DeviceElement)=
             DeviceActionRequest(sessionId=session,actionId=UUID.randomUUID().toString(),observationId=o.id,
                 targetPackage=o.packageName,type=direction,targetElementId=list.id,timeoutMs=4000)
         fun single(session:String?,o:DeviceObservation?,direction:DeviceActionType,now:Long):DeviceActionRequest? {
             if(session.isNullOrBlank() || o==null || !safe(o) || now-o.createdAtMs !in 0L..750L ||
-                direction !in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD))return null
+                direction !in singleDirections)return null
             return listFor(o,direction)?.let{request(session,o,direction,it)}
         }
+        private val horizontalDirections=setOf(DeviceActionType.SCROLL_LEFT,DeviceActionType.SCROLL_RIGHT)
+        private val singleDirections=horizontalDirections+setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD)
+        /** Horizontal input means a reviewed semantic carousel step, not a raw
+         * finger swipe that could dismiss an item or trigger a contextual action. */
+        fun spokenDirection(input:String):DeviceActionType? {
+            singleDirection(input)?.let{return it}
+            if(input.length !in 5..64 || input.any{it.isISOControl()||it.category==CharCategory.FORMAT})return null
+            val line=input.trim().lowercase(Locale.ROOT).trimEnd('.','!','।').replace(Regex(" +")," ")
+            val m=Regex("""(?:please )?(?:scroll (?:(?:the )?carousel )?(left|right)|(?:(?:carousel|कैरोसेल) )?(left|right|बाएँ|दाएँ|बाएं|दाएं) (?:scroll karo|स्क्रॉल करो))""").matchEntire(line) ?: return null
+            return if(m.groupValues[1]+m.groupValues[2] in setOf("left","बाएँ","बाएं"))DeviceActionType.SCROLL_LEFT else DeviceActionType.SCROLL_RIGHT
+        }
+        /** A current voice result must come from the exact reviewed request,
+         * strict native directional proof and a second independent sample. */
+        fun confirmedScroll(request:DeviceActionRequest,result:DeviceActionResult):Boolean =
+            request.type in singleDirections && result.sessionId==request.sessionId && result.actionId==request.actionId &&
+                result.status==DeviceStatus.VERIFIED && result.executed && result.verified &&
+                !request.observationId.isNullOrBlank() && result.beforeObservationId==request.observationId &&
+                !result.afterObservationId.isNullOrBlank() && result.afterObservationId!=request.observationId &&
+                "scoped_content_moved_in_requested_direction" in result.evidence && "confirmed_on_second_sample" in result.evidence
         fun singleDirection(input:String):DeviceActionType? {
             if(input.length !in 4..60 || input.any{it.isISOControl()||it.category==CharCategory.FORMAT})return null
             val s=input.trim().lowercase(Locale.ROOT).trimEnd('.','!','।').replace(Regex(" +")," ")

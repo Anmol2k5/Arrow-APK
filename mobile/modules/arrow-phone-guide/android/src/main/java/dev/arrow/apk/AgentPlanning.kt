@@ -12,6 +12,7 @@ import kotlin.concurrent.thread
 internal open class PlanningHttp {
     @Volatile var closed=false
     @Volatile var connection:HttpsURLConnection?=null
+    protected open fun requestCurrent() = !closed
 
     open fun cancel(){
         closed=true
@@ -19,7 +20,7 @@ internal open class PlanningHttp {
     }
 
     fun <T> request(endpoint:String,body:String?=null,session:P.Session?=null,read:(InputStream)->T):T{
-        check(!closed)
+        check(requestCurrent())
         // Metadata/catalog access does not grant inference. Recheck before even
         // opening the HTTPS connection (also protects non-Buddy native callers).
         if(endpoint==P.resource+"/responses")PhonePlanning.invocationIssue(session)?.let{throw P.HttpFailure(it)}
@@ -36,18 +37,19 @@ internal open class PlanningHttp {
                 require(endpoint==P.resource+"/models" || chat)
                 http.setRequestProperty("Authorization","Bearer "+session.access)
             }
-            check(!closed)
+            check(requestCurrent())
             if(body!=null){
                 val bytes=body.toByteArray()
                 http.doOutput=true
                 http.setFixedLengthStreamingMode(bytes.size)
                 http.setRequestProperty("Content-Type",if(chat)"application/json" else "application/x-www-form-urlencoded")
-                http.outputStream.use { check(!closed);it.write(bytes) }
+                http.outputStream.use { check(requestCurrent());it.write(bytes) }
             }
+            check(requestCurrent())
             val status=http.responseCode
-            check(!closed)
+            check(requestCurrent())
             if(status!=200)throw P.HttpFailure(status)
-            return http.inputStream.use(read)
+            return http.inputStream.use(read).also{check(requestCurrent())}
         }finally{http.disconnect();connection=null}
     }
 }

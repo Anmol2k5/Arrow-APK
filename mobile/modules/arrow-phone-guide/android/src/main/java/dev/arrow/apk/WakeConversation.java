@@ -63,11 +63,22 @@ final class WakeConversation {
             clear();
             return false;
         }
-        if (sent != null) {
+        if (sent != null && !sent.query.isEmpty() && !retainableQuery(sent.query)) {
+            forgetDestination(); // Do not keep PIN-shaped spoken values as request history.
+        } else if (sent != null) {
             earlier = !sent.query.isEmpty() && last != null && last.target == sent.target ? last.query : "";
             last = sent;
         }
         return true;
+    }
+
+    // Existing command validation rejects explicitly labelled credentials; memory also
+    // conservatively drops standalone PIN-shaped values (including Unicode digits).
+    private static final Pattern SPOKEN_DIGITS=Pattern.compile(
+        "(?iu)(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|shunya|ek|do|teen|char|chaar|paanch|panch|chhah|chhe|saat|aath|nau|शून्य|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|[\\p{Nd}])(?:[ -]+|$)){3,12}");
+    static boolean retainableQuery(String value){
+        return value!=null&&value.length()<=100&&!SPOKEN_DIGITS.matcher(value).matches()&&!value.matches("[\\p{Nd} -]+")&&
+            WakeCommand.search(WakeCommand.Target.YOUTUBE,value)!=null;
     }
 
     private static String normalize(String raw) {

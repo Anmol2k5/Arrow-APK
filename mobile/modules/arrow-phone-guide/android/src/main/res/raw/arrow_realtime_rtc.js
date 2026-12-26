@@ -7,6 +7,10 @@
   const languages = {auto:'Respond in the language the speaker uses.',en:'Respond in English.',hi:'Respond in Hindi.',mix:'Respond in natural conversational Hindi and English (Hinglish).'};
   let showCaptions=false, caption='', responseId=null;
   let speechActive=false, awaitingFreshTurn=false;
+  let draftMode=false, turnItem=null, endedItem=null, lastWords='', partialWords='';
+  const seenInput=new Set();
+  const validItem=id=>typeof id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
+  const clearInput=()=>{turnItem=null;endedItem=null;lastWords='';partialWords='';};
   const retired=new Set();
   function retire(id) {
     if(typeof id!=='string'||!id||id.length>256) return;
@@ -15,7 +19,7 @@
   function clean(s) {return s.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,' ');}
   function release(stream) { for (const t of stream?.getTracks() || []) t.stop(); }
   function close(reason = 'stopped') {
-    phase = reason; awaiting = false; offer = ''; showCaptions=false; caption=''; responseId=null; speechActive=false; awaitingFreshTurn=false; retired.clear(); audio.pause(); audio.srcObject = null;
+    clearInput();seenInput.clear();draftMode=false;phase = reason; awaiting = false; offer = ''; showCaptions=false; caption=''; responseId=null; speechActive=false; awaitingFreshTurn=false; retired.clear(); audio.pause(); audio.srcObject = null;
     release(mic); mic = null;
     if (dc) { dc.onclose = dc.onerror = dc.onmessage = dc.onopen = null; dc.close(); dc = null; }
     if (pc) { pc.onconnectionstatechange = pc.ontrack = null; pc.close(); pc = null; }
@@ -51,13 +55,29 @@
       const s=data.session;
       if (!s || !Array.isArray(s.tools) || s.tools.length || s.tool_choice !== 'none' ||
           s.audio?.input?.turn_detection?.type !== 'server_vad' ||
-          s.audio.input.turn_detection.interrupt_response !== true) { fail(); return; }
+          s.audio.input.turn_detection.interrupt_response !== true ||
+          (draftMode?s.audio.input.transcription?.model !== 'gpt-4o-mini-transcribe':s.audio.input.transcription!=null)) { fail(); return; }
       void activate();
     } else if (data.type === 'input_audio_buffer.speech_started' && phase==='live' && !muted) {
       speechActive=true; awaitingFreshTurn=true;
+      clearInput();
+      if(draftMode && validItem(data.item_id) && !seenInput.has(data.item_id)){
+        if(seenInput.size>=128){fail();return;} // bounded per session, never evict and revive an old item.
+        seenInput.add(data.item_id);turnItem=data.item_id;
+      }
       discardPlayback();
     } else if (data.type === 'input_audio_buffer.speech_stopped' && phase==='live' && speechActive) {
       speechActive=false; awaitingFreshTurn=false;
+      if(draftMode && turnItem!==null && turnItem===data.item_id)endedItem=turnItem;
+      turnItem=null;
+    } else if(data.type==='conversation.item.input_audio_transcription.delta' && phase==='live' && draftMode &&
+        !muted && validItem(data.item_id) && (data.item_id===turnItem||data.item_id===endedItem) && data.content_index===0){
+      if(typeof data.delta==='string')partialWords=clean(partialWords+data.delta).slice(0,400);
+    } else if(data.type==='conversation.item.input_audio_transcription.completed' && phase==='live' &&
+        draftMode && !muted && endedItem && data.item_id===endedItem && data.content_index===0) {
+      endedItem=null;partialWords='';
+      const t=data.transcript;
+      lastWords=typeof t==='string'&&t.trim()&&t.length<=400&&clean(t)===t?t.trim():'';
     } else if (data.type === 'response.created' && phase==='live') {
       const id=data.response?.id;
       if(typeof id!=='string'||!id||id.length>256||retired.has(id))return;
@@ -82,9 +102,9 @@
       if (!['response_cancel_not_active', 'output_audio_buffer_empty'].includes(data.error?.code)) fail();
     }
   }
-  async function start(language='auto') {
+  async function start(language='auto',draft=false) {
     if (phase !== 'new') return;
-    phase='offering';
+    phase='offering';draftMode=draft===true;
     const instruction=Object.hasOwn(languages,language)?languages[language]:languages.auto;
     try {
       pc = new RTCPeerConnection({iceServers:[]});
@@ -106,7 +126,7 @@
         if (!pc || phase === 'stopped' || phase === 'failed') return;
         phase = 'configuring'; awaiting=true;
         dc.send(JSON.stringify({type:'session.update',session:{type:'realtime',instructions:'Answer the user with speech only. Cannot operate their device. '+instruction,tools:[],tool_choice:'none',
-          audio:{input:{turn_detection:{type:'server_vad',create_response:true,interrupt_response:true}}}}}));
+          audio:{input:{transcription:draftMode?{model:'gpt-4o-mini-transcribe'}:null,turn_detection:{type:'server_vad',create_response:true,interrupt_response:true}}}}}));
       };
       const local=await pc.createOffer(); if (connection !== pc) return;
       await pc.setLocalDescription(local); if (connection !== pc) return;
@@ -122,7 +142,8 @@
       phase='offer';
     } catch { fail(); }
   }
-  function snapshot() { const s={phase}; if(phase==='live'&&showCaptions)s.caption=caption; if (phase==='offer' && offer) { s.offer=offer; offer='';phase='signaling'; } return s; }
+  function snapshot() { const s={phase}; if(phase==='live'&&draftMode&&lastWords)s.userDraft=lastWords;
+    if(phase==='live'&&draftMode&&partialWords)s.inputPreview=partialWords; if(phase==='live'&&showCaptions)s.caption=caption; if (phase==='offer' && offer) { s.offer=offer; offer='';phase='signaling'; } return s; }
   async function answer(sdp) {
     if (phase!=='signaling' || typeof sdp!=='string' || sdp.length>65536) return;
     phase='connecting';
@@ -131,13 +152,13 @@
   function interrupt() {
     if (phase!=='live'||dc?.readyState!=='open') return;
     if (played) dc.send(JSON.stringify({type:'response.cancel'}));
-    speechActive=false; awaitingFreshTurn=true;
+    clearInput();speechActive=false; awaitingFreshTurn=true;
     discardPlayback();
     dc.send(JSON.stringify({type:'output_audio_buffer.clear'}));
   }
   function mute(value) {
     if (phase!=='live') return;
-    muted = !!value; for (const t of mic?.getAudioTracks() || []) t.enabled=!muted;
+    muted = !!value;clearInput(); for (const t of mic?.getAudioTracks() || []) t.enabled=!muted;
   }
   function captions(enable) { showCaptions=enable===true && phase==='live';caption=''; }
   document.addEventListener('visibilitychange',()=>{if (document.hidden) close();});
