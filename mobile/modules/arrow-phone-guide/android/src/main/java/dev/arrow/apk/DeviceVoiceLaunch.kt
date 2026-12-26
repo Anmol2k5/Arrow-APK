@@ -132,3 +132,46 @@ internal object DeviceVoiceLaunch {
         Target(app, info.lastUpdateTime, info.applicationInfo?.uid ?: return null)
     }.getOrNull()
 }
+
+/** One locally reviewed sequence of explicit launcher requests. No UI actions or query transfer.
+ * A changed installation, stale review, repeated callback or expired run ends the sequence. */
+internal class InstalledSequence private constructor(private val targets:List<DeviceVoiceLaunch.Target>) {
+    private var next=0
+    private var awaiting=false
+    private var ended=false
+    fun preview()=targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+"\nTap to open in order"
+    fun size()=targets.size
+    fun target(i:Int)=targets[i]
+    fun claim(i:Int,current:DeviceVoiceLaunch.Target?):DeviceVoiceLaunch.Review? {
+        if(ended || awaiting || i!=next || i !in targets.indices || current!=targets[i]){
+            ended=true
+            return null
+        }
+        awaiting=true
+        return DeviceVoiceLaunch.Review(targets[i])
+    }
+    fun verified(i:Int,installed:DeviceVoiceLaunch.Target?,window:Int,currentWindow:Int):Boolean {
+        if(ended || !awaiting || next!=i || i !in targets.indices || installed!=targets[i] ||
+            window<0 || currentWindow!=window){
+            ended=true
+            return false
+        }
+        awaiting=false
+        next++
+        ended=next==targets.size
+        return true
+    }
+    companion object {
+        @JvmStatic fun accepts(parts:Array<String>)=parts.size in 2..3 && parts.all{
+            DeviceVoiceLaunch.query(it)!=null && BuddyVoiceChoice.planEligible(it)
+        }
+        @JvmStatic fun prepare(targets:List<DeviceVoiceLaunch.Target?>):InstalledSequence? {
+            val resolved=targets.filterNotNull()
+            if(resolved.size !in 2..3 || resolved.size!=targets.size ||
+                resolved.distinctBy{it.app.packageName}.size!=resolved.size ||
+                resolved.any{!DeviceActionPolicy.allowedPackage(it.app.packageName) ||
+                    !DeviceAppMatch.plain(it.app.label,60) || !AgentScreenPolicy.permittedLabel(it.app.label)})return null
+            return InstalledSequence(resolved)
+        }
+    }
+}

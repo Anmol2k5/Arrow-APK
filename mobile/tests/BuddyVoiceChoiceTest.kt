@@ -273,6 +273,10 @@ private fun testStructuralDestination(){
     check(DeviceBrain.observedTabWords("Overview tab kholo")=="overview")
     check(DeviceBrain.observedTabWords("Do not open Details tab")==null)
     check(DeviceBrain.observedTabWords("Open my password tab")==null)
+    check(DeviceBrain.observedTabWords("Take me to the Field Notes section in this app")=="field notes")
+    check(DeviceBrain.observedTabWords("mujhe Trips section dikhao")=="trips")
+    check(DeviceBrain.observedTabWords("मुझे यात्रा पेज दिखाओ")=="यात्रा")
+    check(DeviceBrain.observedTabWords("open trips and photos section")==null)
     check(DeviceBrain.observedTabWords("Open Details")==null) // may be an application
     val p=PublicTabs("org.heldout.sample",listOf("Books","Overview","Details"),true)
     check(p.names.none{it in DeviceBrain.goals})

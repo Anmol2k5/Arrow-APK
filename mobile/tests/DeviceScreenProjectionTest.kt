@@ -184,6 +184,15 @@ fun main(){
     val maps=sa.copy(labels=listOf("Continents"))
     fun named(vararg ns:P.Node,at:Long=16L,receipt:String="n-authored")=
         mapper.snapshotAuthoredTab(page(host,*ns,time=at),emptyMap(),true,receipt,asked)
+    val ownerTab=second.copy(labels=emptyList())
+    val donor=caption.copy(path=second.path+"/0",box=second.box,labels=listOf("World Atlas"))
+    val wrapped=checkNotNull(named(widget,first,ownerTab,donor))
+    expect(wrapped.elements.single{it.actions.isNotEmpty()}.let{it.publicTabMember && it.label==asked.label})
+    expect(wrapped.localTabShape==named(widget,first.copy(selected=false),ownerTab.copy(selected=true),donor)?.localTabShape)
+    expect(named(widget,first,ownerTab,donor.copy(foreignResource=true))==null)
+    expect(named(widget,first,ownerTab,donor.copy(tap=true))==null)
+    expect(named(widget,first,ownerTab,donor,donor.copy(path="r/9"))==null)
+    expect(named(widget,first,ownerTab,donor.copy(box=first.box))==null)
     val askedBefore=checkNotNull(named(strip,maps,atlas))
     val askedAfter=checkNotNull(named(strip,maps.copy(tap=true,selected=false,itemSelected=false),
         atlas.copy(tap=false,selected=true,itemSelected=true),at=39L,receipt="n-authored-fresh"))

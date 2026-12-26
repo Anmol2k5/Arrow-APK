@@ -1435,6 +1435,9 @@ final class WakeBuddy implements AutoCloseable {
                                 beginLiveNavigation(phrase,ticket,null,null))return;
                         if(provider==null&&!privateMemory&&PhoneAgentService.proposeLocalJourney(phrase)){done("Review workflow on Phone Agent");return;}
                         BuddyRoute route=BuddyRoute.spoken(wordsHeard);
+                        if(route==null && provider==null && !privateMemory && InstalledSequence.accepts(BuddyRoute.clauses(wordsHeard))){
+                            prepareInstalled(BuddyRoute.clauses(wordsHeard),ticket);return;
+                        }
                         if(route==null && provider==null && !privateMemory && BuddyVoiceChoice.planEligible(phrase))
                             offerVoiceNavigation(phrase,wordsHeard,ticket);
                         else if(route==null)done("Heard you · try one action at a time");
@@ -1556,6 +1559,74 @@ final class WakeBuddy implements AutoCloseable {
             preferences.configure(request,provider==null);
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
+    }
+    private void prepareInstalled(String[] parts,long ticket){
+        ui.removeCallbacksAndMessages(null);clearRead();release();
+        forgetTask();recentApp.clear();conversation.forgetDestination();appTrail.clear();returning=null;
+        if(!acceptsRoute()||!permitted()){done("Enable Phone Agent verification for app sequences");return;}
+        final long epoch=ArrowIslandSessions.stopEpoch(),start=SystemClock.elapsedRealtime();
+        show(WakeFace.Phase.THINKING,"Checking installed apps…");
+        Runnable timeout=()->{if(ticket==serial&&!closed)done("App lookup timed out");};
+        ui.postDelayed(timeout,5000);
+        new Thread(()->{
+            java.util.List<DeviceVoiceLaunch.Target> targets=new java.util.ArrayList<>();
+            for(String part:parts)targets.add(DeviceVoiceLaunch.resolve(service,part));
+            InstalledSequence plan=InstalledSequence.prepare(targets);
+            ui.post(()->{
+                if(ticket!=serial||closed)return;
+                ui.removeCallbacks(timeout);
+                if(!sequenceActive(epoch,start)||SystemClock.elapsedRealtime()-start>=5000){done("Plan expired");return;}
+                if(plan==null){done("Name distinct installed apps with unique names");return;}
+                service.buddyPhase("Review apps",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                routePrompt(plan.preview(),()->launchInstalled(parts,plan,0,ticket,epoch,SystemClock.elapsedRealtime(),-1));
+            });
+        },"Arrow-sequence-lookup").start();
+    }
+    private boolean sequenceActive(long epoch,long start){
+        long age=SystemClock.elapsedRealtime()-start;
+        return age>=0&&age<20000&&epoch==ArrowIslandSessions.stopEpoch()&&permitted()&&acceptsRoute()&&service.checkHeadsets();
+    }
+    private void launchInstalled(String[] parts,InstalledSequence plan,int i,long ticket,long epoch,long start,int previous){
+        if(ticket!=serial||closed)return;
+        if(!sequenceActive(epoch,start)){done("Sequence stopped");return;}
+        show(WakeFace.Phase.EXECUTING,(i+1)+"/"+plan.size()+" · "+plan.target(i).getApp().getLabel());
+        Runnable timeout=()->{if(ticket==serial&&!closed)done("App lookup timed out");};
+        ui.postDelayed(timeout,4000);
+        new Thread(()->{
+            DeviceVoiceLaunch.Target current=DeviceVoiceLaunch.resolve(service,parts[i]);
+            ui.post(()->{
+                if(ticket!=serial||closed)return;
+                ui.removeCallbacks(timeout);
+                try{
+                    if(!sequenceActive(epoch,start)){done("Sequence stopped");return;}
+                    DeviceVoiceLaunch.Review review=plan.claim(i,current);
+                    Intent intent=review==null?null:review.consume(current);
+                    if(intent==null || (i>0 && (DeviceVoiceLaunch.installedIdentity(service,plan.target(i-1),false)==null ||
+                        PhoneAgentService.buddyForegroundWindow(plan.target(i-1).getApp().getPackageName())!=previous))){
+                        done("App changed · sequence stopped");return;
+                    }
+                    service.buddyPhase("Opening reviewed app",ArrowIslandSessions.Phase.EXECUTING);
+                    if(!sequenceActive(epoch,start)){done("Sequence stopped");return;}
+                    service.startActivity(intent);
+                    BuddyWindowProof proof=new BuddyWindowProof(SystemClock.elapsedRealtime());
+                    ui.postDelayed(()->verifyInstalled(parts,plan,i,ticket,epoch,start,proof),350);
+                }catch(RuntimeException failed){done("Cannot open app · sequence stopped");}
+            });
+        },"Arrow-sequence-recheck").start();
+    }
+    private void verifyInstalled(String[] parts,InstalledSequence plan,int i,long ticket,long epoch,long start,BuddyWindowProof proof){
+        if(ticket!=serial||closed||proof.completed())return;
+        if(!sequenceActive(epoch,start)||proof.expired(SystemClock.elapsedRealtime())){done("Could not verify app · stopped");return;}
+        DeviceVoiceLaunch.Target target=plan.target(i);
+        String pkg=target.getApp().getPackageName();
+        int window=PhoneAgentService.buddyForegroundWindow(pkg);
+        if(!proof.sample(SystemClock.elapsedRealtime(),window)){
+            ui.postDelayed(()->verifyInstalled(parts,plan,i,ticket,epoch,start,proof),350);return;
+        }
+        if(!plan.verified(i,DeviceVoiceLaunch.installedIdentity(service,target,false),window,
+                PhoneAgentService.buddyForegroundWindow(pkg))||!sequenceActive(epoch,start)){done("App changed · stopped");return;}
+        if(i+1==plan.size())done("Verified "+plan.size()+" app launches");
+        else launchInstalled(parts,plan,i+1,ticket,epoch,start,window);
     }
     private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review){ lookupApp(ticket,phrase,review,false); }
     private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review,boolean guide){

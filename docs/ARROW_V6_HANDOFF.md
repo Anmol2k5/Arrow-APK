@@ -49,3 +49,31 @@ The local synthetic navigation comparison moved from 46 to 48 verified
 goals out of 54 after adding preference phrasing. The six unresolved goals
 use unfamiliar names. This corpus informed the changes and is regression
 evidence only. The separate multilingual cohort stayed at 36/36.
+
+## Voice navigation and installed app sequences
+
+Use on-device speech, regular mode and Phone Agent verification. In Buddy, say
+“Open Clock then launch Calendar” using two or three distinct installed
+launcher names. Check the expanded names and package IDs before tapping the
+single plan review. No provider or saved app mapping is required for this path.
+Existing supported search sequences retain their own verification rules.
+
+Each launch is re-resolved against the reviewed component, UID and update time.
+The next launch requires stable foreground observations at least 300 ms apart
+and a final check of the previous window. Missing proof stops the run after
+four seconds per launch. The whole execution expires after 20 seconds. Stop
+cancels remaining work. It cannot reverse an earlier Android launch. Success
+only establishes that those apps reached the foreground. The sequence grants
+no permission to copy data or operate controls inside them.
+
+For a selected app with an active Assist session, try “Take me to the Field
+Notes section” or “mujhe Trips section dikhao”. Review local inspection,
+then the exact tab. A native TabWidget may supply the name via one contained
+static TextView. Compose still requires direct semantics. Ambiguous captions
+and unrelated page text cannot nominate a tab.
+
+Ask Guide “Where is the search icon?” on a non-sensitive test screen. It can
+recognize an app-owned semantic resource ID on a button or its single inert
+image child. A hint is read-only. Check duplicate icons, conflicting IDs,
+moving layouts, missing labels, Stop during lookup, switching apps during
+verification and an unavailable second launcher on a real device.

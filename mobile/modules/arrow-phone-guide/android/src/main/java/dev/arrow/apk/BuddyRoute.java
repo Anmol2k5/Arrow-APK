@@ -25,6 +25,7 @@ final class BuddyRoute {
             && BuddyTaskContext.supportsProof(previous.target) && BuddyTaskContext.supportsProof(current.target)
             ? previous.target : null;
     }
+    static String[] clauses(String text){return WakeCommand.normalize(text).split(THEN,-1);}
     static boolean compound(String text){
         return text!=null && text.split(THEN,-1).length>1;
     }

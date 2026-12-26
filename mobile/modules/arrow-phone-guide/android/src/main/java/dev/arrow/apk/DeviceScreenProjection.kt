@@ -95,11 +95,13 @@ internal object DeviceScreenProjection {
             // Unknown names never graduate to model-visible labels. This is a
             // relationship between already redacted values, not a label reader.
             val text=if(userNamed){
-                // Do not infer a private name from descendants, a resource ID, aliases, OCR
-                // or a visual match. The entire strip must be direct, single-caption leaves.
-                if(page.nodes.any{it.path.startsWith(n.path+"/")} || n.labels.isEmpty() ||
-                    n.labels.any{!localCaption(it)})return emptySet()
-                val exact=n.labels.map{it.lowercase(Locale.ROOT)}.distinct().singleOrNull() ?: return emptySet()
+                // A native TabWidget may put the caption on one inert TextView. Require
+                // policy proof of ownership. Compose still needs its own semantics.
+                val caption=captions[index]
+                if(caption==null && page.nodes.any{it.path.startsWith(n.path+"/")})return emptySet()
+                val words=page.nodes[caption ?: index].labels
+                if(words.isEmpty() || words.any{!localCaption(it)})return emptySet()
+                val exact=words.map{it.lowercase(Locale.ROOT)}.distinct().singleOrNull() ?: return emptySet()
                 if(!passive && t?.label?.lowercase(Locale.ROOT)!=exact)return emptySet()
                 exact
             } else {
@@ -140,12 +142,20 @@ internal object DeviceScreenProjection {
                 n.labels.any{!P.permittedLabel(it)} || n.id.isNotEmpty() && !P.permittedLabel(n.id) })return null
         val base=snapshot(page,extra,detailed,receipt) ?: return null
         val targets=page.targets.associateBy{it.index}
-        val members=publicTabGroup(page,targets,emptyMap(),userNamed=true)
+        val captions=targets.mapNotNull{(index,t)->
+            if(page.nodes[index].labels.isNotEmpty() || !localCaption(t.label))return@mapNotNull null
+            val donor=page.staticCaption(index){it.equals(t.label,true)} ?: return@mapNotNull null
+            val child=page.nodes[donor]
+            if(child.path.substringBeforeLast('/')!=page.nodes[index].path ||
+                page.nodes.count{it.path.startsWith(page.nodes[index].path+"/")}!=1)return@mapNotNull null
+            index to donor
+        }.toMap()
+        val members=publicTabGroup(page,targets,captions,userNamed=true)
         val name=authored.label.lowercase(Locale.ROOT)
-        val i=members.singleOrNull{page.nodes[it].labels.first().lowercase(Locale.ROOT)==name} ?: return null
+        val i=members.singleOrNull{page.nodes[captions[it] ?: it].labels.first().lowercase(Locale.ROOT)==name} ?: return null
         val n=page.nodes[i]
         // A duplicate anywhere on the page cannot be resolved from this utterance.
-        if(page.nodes.withIndex().any{(j,other)->j!=i && other.labels.any{it.lowercase(Locale.ROOT)==name}})return null
+        if(page.nodes.withIndex().any{(j,other)->j!=i && j!=captions[i] && other.labels.any{it.lowercase(Locale.ROOT)==name}})return null
         if(!n.selected && (targets[i]?.verbs?.contains("tap")!=true || !n.tap))return null
         val groupPath=n.path.substringBeforeLast('/',"")
         val group=page.nodes.singleOrNull{it.path==groupPath} ?: return null
@@ -157,7 +167,10 @@ internal object DeviceScreenProjection {
             field(group.path);field(group.role);field(group.id);field(group.collection);field(group.box);field(group.stripItemCount)
             for(index in members.sorted()){
                 val peer=page.nodes[index];field(index);field(peer.path);field(peer.role);field(peer.id);field(peer.box)
-                field(peer.row);field(peer.column);field(peer.tabSemantic);field(peer.labels.first().lowercase(Locale.ROOT))
+                field(peer.row);field(peer.column);field(peer.tabSemantic)
+                val source=page.nodes[captions[index] ?: index]
+                field(source.path);field(source.role);field(source.box);field(source.id)
+                field(source.labels.first().lowercase(Locale.ROOT))
             }
         }.digest().joinToString(""){"%02x".format(Locale.ROOT,it)}
         val exactId=elementIdForIndex(base,i) ?: return null

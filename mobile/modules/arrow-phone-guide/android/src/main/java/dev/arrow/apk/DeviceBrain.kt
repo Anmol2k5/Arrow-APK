@@ -155,11 +155,12 @@ internal class DeviceBrain(
         // Parse only the user's explicit tab reference, not an app catalogue entry. Neither
         // these words nor the locale can mint a target. The current projected TabWidget
         // must expose exactly one eligible public member with this wording after local review.
-        private val explicitTab=Regex("""(?:open|select|show me|show|switch to|go to) (?:the )?([\p{L}\p{M} ]{1,32}) tab""")
-        private val explicitTabHi=Regex("""([\p{L}\p{M} ]{1,32}) (?:tab|टैब) (?:kholo|dikhao|par jao|खोलो|दिखाओ|पर जाओ)""")
+        private val explicitTab=Regex("""(?:open|select|show me|show|switch to|go to|take me to|navigate to|visit) (?:the )?([\p{L}\p{M} ]{1,32}?) (?:tab|section|page)(?: in this app| here)?""")
+        private val explicitTabHi=Regex("""(?:mujhe |मुझे )?([\p{L}\p{M} ]{1,32}?) (?:tab|टैब|section|सेक्शन|पेज) (?:kholo|dikhao|par jao|खोलो|दिखाओ|पर जाओ)""")
         fun observedTabWords(raw:String):String?{
             val phrase=voiceWords(raw) ?: return null
             if(!BuddyVoiceChoice.planEligible(phrase) || spoken(phrase)!=null)return null
+            if(Regex("""(?:^| )(?:and|then|aur|phir|और|फिर|or|या)(?: |$)""").containsMatchIn(phrase))return null
             val command=phrase.removePrefix("could you ").removePrefix("can you ").removeSuffix(" please")
             return (explicitTab.matchEntire(command) ?: explicitTabHi.matchEntire(command))?.groupValues?.get(1)
                 ?.trim()?.takeIf{it.isNotEmpty() && AgentScreenPolicy.permittedLabel(it)}

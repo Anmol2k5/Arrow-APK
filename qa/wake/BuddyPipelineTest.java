@@ -3,6 +3,8 @@ package dev.arrow.apk;
 /** Real Kotlin clause parser -> Java launch grammar -> short-lived verified history. */
 public final class BuddyPipelineTest {
     public static void main(String[] args) {
+        assert java.util.Arrays.equals(BuddyRoute.clauses("Hey Arrow, open Forest then launch Atlas."),new String[]{"open Forest","launch Atlas"});
+        assert java.util.Arrays.equals(BuddyRoute.clauses("Atlas kholo phir Clock kholo"),new String[]{"Atlas kholo","Clock kholo"});
         // Production resolves this neutral public word locally, without input data or launching any Intent.
         if(WakeCommand.search(WakeCommand.Target.MAPS,"Arrow")==null || WakeCommand.search(WakeCommand.Target.SPOTIFY,"Arrow")==null)
             throw new AssertionError("Owned search handler probe must be a valid launcher resolution");
