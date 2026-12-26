@@ -130,6 +130,7 @@ node qa/teaching-component/sketch-check.cjs 2>&1 | tee "$report/studio-voice-ui.
 node qa/teaching-component/check-settings.cjs 2>&1 | tee "$report/settings-product-ui.log"
 
 node qa/teaching-component/check-account.cjs 2>&1 | tee "$report/account-product-ui.log"
+node qa/teaching-component/check-api-navigation.cjs 2>&1 | tee "$report/api-navigation-ui.log"
 node qa/teaching-component/check-local-organizer.cjs 2>&1 | tee "$report/local-organizer-ui.log"
 node qa/teaching-component/check-organizer-voice.cjs 2>&1 | tee "$report/organizer-voice-ui.log"
 

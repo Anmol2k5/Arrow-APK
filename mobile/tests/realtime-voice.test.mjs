@@ -29,8 +29,8 @@ function mock({deferMic=false}={}){
   return {rtc:window.arrowRtc,log,sent,pc:()=>pc,dc:()=>dc,track,audio,window,document,calls:()=>micCalls,resolve:()=>giveMic?.(stream),
     emit(event){dc.onmessage?.({data:JSON.stringify(event)});}};
 }
-async function negotiate(m){
-  await m.rtc.start(); const offer=m.rtc.snapshot();assert.equal(offer.phase,'offer');assert.equal(m.rtc.snapshot().offer,undefined);
+async function negotiate(m,draft=false){
+  await m.rtc.start('auto',draft); const offer=m.rtc.snapshot();assert.equal(offer.phase,'offer');assert.equal(m.rtc.snapshot().offer,undefined);
   assert.equal(m.calls(),0);
   await m.rtc.answer('v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n');m.dc().onopen();
   assert.deepEqual(m.sent[0].session.tools,[]);assert.equal(m.sent[0].session.tool_choice,'none');
@@ -110,4 +110,37 @@ test('manual interruption waits for a fresh spoken turn and rejects duplicate re
  create('fresh');play('fresh');assert.equal(m.audio.muted,false);
  create('fresh');assert.equal(m.audio.muted,false);
  m.rtc.stop();assert.equal(m.track.readyState,'ended');
+});
+
+const draftSession={...safeSession,session:{...safeSession.session,audio:{input:{...safeSession.session.audio.input,transcription:{model:'gpt-4o-mini-transcribe'}}}}};
+test('phone goal requires exactly the opted-in transcription configuration before mic starts',async()=>{
+ for(const [draft,ack] of [[true,safeSession],[false,draftSession]]){
+  const m=mock();await negotiate(m,draft);assert.equal(m.sent[0].session.audio.input.transcription?.model,draft?'gpt-4o-mini-transcribe':undefined);
+  m.emit(ack);await flush();assert.equal(m.calls(),0);assert.equal(m.rtc.snapshot().phase,'failed');
+ }
+});
+test('only current completed input item can become a draft; output, old items and duplicate completions cannot',async()=>{
+ const m=mock();await negotiate(m,true);m.emit(draftSession);await flush();
+ const heard=(id,transcript)=>m.emit({type:'conversation.item.input_audio_transcription.completed',item_id:id,content_index:0,transcript});
+ const vad=(type,id)=>m.emit({type:'input_audio_buffer.speech_'+type,item_id:id});
+ heard('x','old');assert.equal(m.rtc.snapshot().userDraft,undefined);
+ vad('started','a');vad('stopped','a');heard('x','Open private');assert.equal(m.rtc.snapshot().userDraft,undefined);
+ heard('a','Scroll forward');assert.equal(m.rtc.snapshot().userDraft,'Scroll forward');
+ heard('a','Changed');assert.equal(m.rtc.snapshot().userDraft,'Scroll forward');
+ m.emit({type:'response.output_audio_transcript.done',response_id:'a',transcript:'tap this'});
+ assert.equal(m.rtc.snapshot().userDraft,'Scroll forward');
+ vad('started','b');assert.equal(m.rtc.snapshot().userDraft,undefined);
+ vad('stopped','b');m.rtc.mute(true);heard('b','Late');assert.equal(m.rtc.snapshot().userDraft,undefined);
+ m.rtc.stop();assert.equal(m.rtc.snapshot().userDraft,undefined);
+});
+
+test('input preview is item-scoped, bounded and never eligible for a reviewed draft until final',async()=>{
+ const m=mock();await negotiate(m,true);m.emit(draftSession);await flush();
+ const ev=(type,more={})=>m.emit({type,item_id:'a',content_index:0,...more});
+ ev('input_audio_buffer.speech_started');ev('conversation.item.input_audio_transcription.delta',{delta:'a'.repeat(500)});
+ assert.equal(m.rtc.snapshot().inputPreview.length,400);assert.equal(m.rtc.snapshot().userDraft,undefined);
+ ev('input_audio_buffer.speech_stopped');ev('conversation.item.input_audio_transcription.completed',{transcript:'First tab'});
+ assert.equal(m.rtc.snapshot().inputPreview,undefined);assert.equal(m.rtc.snapshot().userDraft,'First tab');
+ ev('input_audio_buffer.speech_started');ev('input_audio_buffer.speech_stopped');ev('conversation.item.input_audio_transcription.completed',{transcript:'replayed'});
+ assert.equal(m.rtc.snapshot().userDraft,undefined);m.rtc.stop();
 });

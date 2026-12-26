@@ -65,7 +65,10 @@ internal object DeviceVoiceLaunch {
         return question.takeIf{DeviceBounds(box.left,box.top,box.right,box.bottom)==match.bounds}
     }
     /** Query package metadata for the one named installed launcher, not the installed-app list. */
-    fun installedGuide(context:Context,original:Target):Target?=runCatching {
+    fun installedGuide(context:Context,original:Target):Target? = installedIdentity(context,original,true)
+    /** Also used before reporting a non-catalogue launch. Check only the single reviewed
+     * component, current install UID and update time; a new installation cannot inherit proof. */
+    @JvmStatic fun installedIdentity(context:Context, original:Target, forGuide:Boolean):Target? = runCatching {
         val pkg=original.app.packageName
         if(pkg==context.packageName || !DeviceActionPolicy.allowedPackage(pkg))return null
         val component=ComponentName.unflattenFromString(original.app.component)?.takeIf{it.packageName==pkg} ?: return null
@@ -74,23 +77,37 @@ internal object DeviceVoiceLaunch {
         @Suppress("DEPRECATION") val launcher=pm.getActivityInfo(component,0)
         val info=app.applicationInfo ?: return null
         val system=android.content.pm.ApplicationInfo.FLAG_SYSTEM or android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
-        if(!info.enabled || info.flags and system !=0 || info.uid!=original.uid || app.lastUpdateTime!=original.updated ||
-            !launcher.enabled || !launcher.exported || launcher.packageName!=pkg || !launcher.permission.isNullOrEmpty())return null
+        if(!info.enabled || (forGuide && info.flags and system !=0) || info.uid!=original.uid || app.lastUpdateTime!=original.updated ||
+            !launcher.enabled || !launcher.exported || launcher.packageName!=pkg ||
+            (!launcher.permission.isNullOrEmpty() && (forGuide ||
+                context.checkSelfPermission(launcher.permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED)))return null
         return original
     }.getOrNull()
 
-    fun matches(apps: List<DeviceInstalledApp>, query: String): List<DeviceInstalledApp> {
-        fun exact(label: String): List<DeviceInstalledApp> {
-            val key = DeviceAppMatch.key(label).replace(" ", "")
-            if (key.isEmpty()) return emptyList()
-            return apps.filter { DeviceAppMatch.key(it.label).replace(" ", "") == key }
-                .distinctBy { it.component }
+    fun matches(apps:List<DeviceInstalledApp>,query:String):List<DeviceInstalledApp> =
+        namedMatches(apps.map { DeviceLauncherNames(it,null) },query)
+
+    /** All matching activities from either *actual* installed label; same-name apps and
+     * multiple aliases remain ambiguous. No fuzzy prefix/package/domain/online lookup. */
+    fun namedMatches(apps:List<DeviceLauncherNames>,query:String):List<DeviceInstalledApp> {
+        if (!DeviceAppMatch.plain(query,60) || !name.matches(query)) return emptyList()
+        fun exact(label:String):List<DeviceInstalledApp> {
+            val key=DeviceAppMatch.key(label).replace(" ","")
+            if(key.isEmpty()) return emptyList()
+            return apps.filter { row ->
+                listOfNotNull(row.app.label,row.applicationLabel).any { title ->
+                    title!=row.app.packageName && DeviceAppMatch.plain(title,128) &&
+                        DeviceAppMatch.key(title).replace(" ","")==key
+                }
+            }.map { it.app }.distinctBy { it.component }
         }
-        // Keep literal titles (including duplicates) ahead of spoken "app" qualifiers.
-        val literal = exact(query)
-        if (literal.isNotEmpty()) return literal
-        val short = query.replaceFirst(Regex("(?i) (?:app|ऐप)$"), "")
-        return if (short == query) emptyList() else exact(short)
+        // Never strip qualifiers if a literal title resolves, even if that title is ambiguous.
+        val literal=exact(query)
+        if(literal.isNotEmpty())return literal
+        val short=query.replaceFirst(Regex("(?i) (?:app|ऐप)$"),"")
+        if(short!=query){ val named=exact(short);if(named.isNotEmpty())return named }
+        val noArticle=short.replaceFirst(Regex("(?i)^the "),"")
+        return if(noArticle!=short)exact(noArticle) else emptyList()
     }
 
     data class Target(val app: DeviceInstalledApp, val updated: Long, val uid: Int)
@@ -107,11 +124,171 @@ internal object DeviceVoiceLaunch {
     // Run on a worker both before review and again after a deliberate tap.
     @JvmStatic fun resolve(context: Context, spoken: String): Target? = runCatching {
         val label = query(spoken) ?: return null
-        val apps = visibleLaunchers(context) { it != context.packageName }
-        val app = matches(apps, label).singleOrNull() ?: return null
+        val apps = visibleLauncherNames(context) { it != context.packageName }
+        val app = namedMatches(apps, label).singleOrNull() ?: return null
         if (!DeviceActionPolicy.allowedPackage(app.packageName) ||
             !AgentScreenPolicy.permittedLabel(app.label)) return null
         val info = context.packageManager.getPackageInfo(app.packageName, 0)
         Target(app, info.lastUpdateTime, info.applicationInfo?.uid ?: return null)
     }.getOrNull()
+}
+
+/** One locally reviewed sequence of explicit launcher requests. No UI actions or query transfer.
+ * A changed installation, stale review, repeated callback or expired run ends the sequence. */
+internal class InstalledSequence private constructor(private val targets:List<DeviceVoiceLaunch.Target>,val tab:String?) {
+    private var next=0
+    private var awaiting=false
+    private var ended=false
+    fun preview()=targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+
+        (tab?.let{"\nThen inspect “$it” locally. Tap separately to select."} ?: "\nTap to open in order")
+    fun size()=targets.size
+    fun target(i:Int)=targets[i]
+    fun claim(i:Int,current:DeviceVoiceLaunch.Target?):DeviceVoiceLaunch.Review? {
+        if(ended || awaiting || i!=next || i !in targets.indices || current!=targets[i]){
+            ended=true
+            return null
+        }
+        awaiting=true
+        return DeviceVoiceLaunch.Review(targets[i])
+    }
+    fun verified(i:Int,installed:DeviceVoiceLaunch.Target?,window:Int,currentWindow:Int):Boolean {
+        if(ended || !awaiting || next!=i || i !in targets.indices || installed!=targets[i] ||
+            window<0 || currentWindow!=window){
+            ended=true
+            return false
+        }
+        awaiting=false
+        next++
+        ended=next==targets.size
+        return true
+    }
+    companion object {
+        @JvmStatic fun accepts(parts:Array<String>)=parts.size in 2..3 && parts.all{
+            DeviceVoiceLaunch.query(it)!=null && BuddyVoiceChoice.planEligible(it) && DeviceBrain.explicitTabWords(it)==null
+        }
+        // Only a final explicitly named tab can follow the launches. Never interpret
+        // a rejected tab as a launcher, a general button or a model instruction.
+        @JvmStatic fun finalTab(parts:Array<String>):String? {
+            if(parts.size !in 2..4 || !parts.dropLast(1).all {
+                    DeviceVoiceLaunch.query(it)!=null && BuddyVoiceChoice.planEligible(it) &&
+                    DeviceBrain.explicitTabWords(it)==null })return null
+            return DeviceBrain.explicitTabWords(parts.last())?.takeIf(::eligibleTab)
+        }
+        private fun eligibleTab(words:String)=DevicePublicNavigation.goal(words)?.let{it!="Search"}
+            ?: LocalTabWords.eligibleLabel(words)
+        @JvmStatic @JvmOverloads fun prepare(targets:List<DeviceVoiceLaunch.Target?>,tab:String?=null):InstalledSequence? {
+            val resolved=targets.filterNotNull()
+            if(resolved.size !in 1..3 || resolved.size!=targets.size ||
+                (tab==null && resolved.size<2) || (tab!=null && !eligibleTab(tab)) ||
+                resolved.distinctBy{it.app.packageName}.size!=resolved.size ||
+                resolved.any{!DeviceActionPolicy.allowedPackage(it.app.packageName) ||
+                    !DeviceAppMatch.plain(it.app.label,60) || !AgentScreenPolicy.permittedLabel(it.app.label)})return null
+            return InstalledSequence(resolved,tab)
+        }
+    }
+}
+
+/** Only the explicitly requested tab in this launch window, with no generic button fallback. */
+internal object LaunchTab {
+    fun alreadySelected(before:DeviceObservation,after:DeviceObservation,pkg:String,window:Int,words:String):Boolean {
+        val first=target(before,pkg,window,words) ?: return false
+        val last=target(after,pkg,window,words) ?: return false
+        return first.selected && last.selected && first.label==last.label && first.bounds==last.bounds &&
+            before.id!=after.id && after.createdAtMs-before.createdAtMs in 250L..4000L &&
+            before.fingerprint==after.fingerprint && before.rotation==after.rotation && before.bounds==after.bounds &&
+            before.localTabWords===after.localTabWords && before.localTabShape==after.localTabShape
+    }
+    fun target(page:DeviceObservation,pkg:String,window:Int,words:String):DeviceElement? {
+        if(page.packageName!=pkg || page.windowId!=window || window<0 || page.protected ||
+            page.multiWindow || page.keyboardVisible || page.elements.any{it.sensitive})return null
+        val goal=DevicePublicNavigation.goal(words)
+        if(goal=="Search")return null
+        if(goal==null){
+            val receipt=page.localTabWords ?: return null
+            if(receipt.label!=words || receipt.pkg!=pkg || receipt.window!=window || page.localTabShape.isNullOrBlank())return null
+        }else if(page.localTabWords!=null)return null
+        return page.elements.singleOrNull{ e->
+            if(goal==null)e.label==words else DevicePublicNavigation.goal(e.label)==goal
+        }?.takeIf{e->e.publicTabMember && e.role=="button" && e.enabled && e.visible && e.packageName==pkg &&
+            e.windowId==window && e.source=="accessibility" && !e.editable && e.checked==null &&
+            (e.selected || (e.clickable && "TAP" in e.actions))}
+    }
+}
+
+/** Local speech only. Preserve the user's exact query and never infer a second operation. */
+internal class VoiceAppSearch private constructor(val launch:String?,val words:String,val draft:Boolean) {
+    companion object {
+        private val split=Regex("""(?iu) (?:and then|then|and|aur phir|aur|phir|और फिर|और|फिर) """)
+        private val named=Regex("""(?iu)search (?!for )(.+?) for (.+)""")
+        private val inApp=Regex("""(?iu)(.+?) (?:mein|me|में) (.+?) (?:search karo|ढूंढो|खोजो)""")
+        private val search=Regex("""(?iu)(?:search(?: for)?|find) (.+)""")
+        private val hindi=Regex("""(?iu)(.+?) (?:search karo|ढूंढो|खोजो)""")
+        private val type=Regex("""(?iu)(?:type|enter) (.+?) (?:in|into) (?:the )?search (?:box|field|bar)""")
+        private val conditional=Regex("""(?iu)(?:^| )(?:if|unless|then|phir|फिर|अगर|cancel|stop|mat|नहीं|and (?:open|launch|share|play|tap|type|search|select|call|send|delete))(?: |$)""")
+        @JvmStatic fun parse(raw:String):VoiceAppSearch? {
+            if(raw.length !in 3..160 || raw.any{it.isISOControl() || it.category==CharCategory.FORMAT})return null
+            val phrase=raw.trim()
+            val parts=phrase.split(split,limit=2)
+            val first=parts.first().trimEnd(',')
+            val combined=parts.size==2 && DeviceVoiceLaunch.query(first)!=null
+            val command=if(combined)parts.last() else phrase
+            val app=if(combined)null else named.matchEntire(command) ?: inApp.matchEntire(command)
+            if(combined && named.matches(command))return null
+            val launcher=when {
+                combined->first
+                app!=null->"open "+app.groupValues[1]
+                else->null
+            }
+            if(launcher!=null && (DeviceVoiceLaunch.query(launcher)==null || !BuddyVoiceChoice.planEligible(launcher)))return null
+            val typing=type.matchEntire(command)
+            val query=app?.groupValues?.get(2) ?: (typing ?: search.matchEntire(command) ?: hindi.matchEntire(command))
+                ?.groupValues?.get(1) ?: return null
+            if(query.lowercase(java.util.Locale.ROOT) in setOf("for","this","it","same","again","karo","करो"))return null
+            if(query.length !in 1..64 || !query.any(Char::isLetterOrDigit) || conditional.containsMatchIn(query) ||
+                !AgentScreenPolicy.permittedLabel(query) || !AgentScreenPolicy.permittedQuery(query) ||
+                runCatching{AgentStep("type","Search",query)}.isFailure)return null
+            return VoiceAppSearch(launcher,query,typing!=null)
+        }
+    }
+    class Plan(val input:VoiceAppSearch,val target:DeviceVoiceLaunch.Target,val handler:ComponentName?) {
+        private val used=AtomicBoolean()
+        fun claim(current:Plan?):Boolean=used.compareAndSet(false,true) && current!=null &&
+            current.input===input && current.target==target && current.handler==handler
+        fun searchIntent():Intent?=handler?.let{
+            Intent(Intent.ACTION_SEARCH).setComponent(it).putExtra(android.app.SearchManager.QUERY,input.words)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    fun resolve(context:Context,foreground:String?):Plan?=runCatching {
+        val target=if(launch!=null)DeviceVoiceLaunch.resolve(context,launch) ?: return null else {
+            val pkg=foreground ?: return null
+            val app=visibleLaunchers(context){it==pkg}.distinctBy{it.component}.singleOrNull() ?: return null
+            val info=context.packageManager.getPackageInfo(pkg,0)
+            DeviceVoiceLaunch.Target(app,info.lastUpdateTime,info.applicationInfo?.uid ?: return null)
+        }
+        if(DeviceVoiceLaunch.installedGuide(context,target)==null ||
+            !DeviceAppMatch.plain(target.app.label,60) || !AgentScreenPolicy.permittedLabel(target.app.label))return null
+        val pkg=target.app.packageName
+        val handler=if(draft)null else context.packageManager.queryIntentActivities(Intent(Intent.ACTION_SEARCH).setPackage(pkg),0)
+            .mapNotNull{it.activityInfo}.filter{it.enabled && it.exported && it.packageName==pkg &&
+                it.applicationInfo.uid==target.uid && it.permission.isNullOrEmpty()}
+            .map{ComponentName(pkg,it.name)}.distinct().singleOrNull()
+        Plan(this,target,handler)
+    }.getOrNull()
+    fun request(session:String,page:DeviceObservation,allowOpen:Boolean):DeviceActionRequest? {
+        if(page.protected || page.multiWindow || page.windowId<0 || !DeviceActionPolicy.allowedPackage(page.packageName) ||
+            page.elements.any{it.sensitive || it.role in setOf("dialog","web_content","other_field")})return null
+        val editors=page.elements.filter{it.editable}
+        val node=if(editors.isEmpty() && allowOpen && !page.keyboardVisible)
+            page.elements.singleOrNull{DevicePublicNavigation.goal(it.label)=="Search" && it.clickable &&
+                it.checked==null && !it.selected && "TAP" in it.actions}
+        else editors.singleOrNull()?.takeIf{it.role=="search_field" && "TYPE_TEXT" in it.actions}
+        if(node==null || !node.enabled || !node.visible || node.source!="accessibility" ||
+            node.packageName!=page.packageName || node.windowId!=page.windowId)return null
+        return DeviceActionRequest(sessionId=session,actionId=java.util.UUID.randomUUID().toString(),
+            observationId=page.id,targetPackage=page.packageName,targetElementId=node.id,
+            type=if(node.editable)DeviceActionType.TYPE_TEXT else DeviceActionType.TAP,
+            arguments=if(node.editable)mapOf("text" to words) else emptyMap(),
+            expected=if(node.editable)DeviceExpected(textEquals=words) else DeviceExpected(keyboardVisible=true))
+    }
 }

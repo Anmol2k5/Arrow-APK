@@ -35,8 +35,30 @@ internal data class DeviceObservation(
     val id:String, val packageName:String,val windowId:Int,val bounds:DeviceBounds,val createdAtMs:Long,
     val fingerprint:String,val elements:List<DeviceElement>,val rotation:Int=0,val widthPx:Int=0,val heightPx:Int=0,
     val keyboardVisible:Boolean=false,val multiWindow:Boolean=false,val protected:Boolean=false,
-    val summary:String=""
+    val summary:String="",
+    // Null for ALL normal, provider and exported observations. Only the explicit
+    // one-use local authored-tab reader passes this opaque object by identity.
+    val localTabWords:LocalTabWords?=null,val localTabShape:String?=null
 )
+/** One locally reviewed native-strip lookup. The words came from the user, not
+ * the screen; no app caption is learned. A lookup is not an input approval. */
+internal class LocalTabWords private constructor(val label:String,val session:String,val pkg:String,
+    val window:Int,private val epoch:Long,private val stop:Long,private val started:Long) {
+    fun live(now:Long)=now>=started && now-started in 0L until 30_000L
+    fun sameScope(session:String,pkg:String,window:Int,epoch:Long,stop:Long,now:Long)=
+        this.session==session && this.pkg==pkg && this.window==window && this.epoch==epoch && this.stop==stop && live(now)
+    companion object {
+        private val format=Regex("""[\p{L}\p{M}]+(?: [\p{L}\p{M}]+){0,3}""")
+        private val withheld=Regex("""(?i)(?:^| )(?:account|accounts|profile|settings|security|privacy|history|passwords|permissions|inbox|contacts|chats?|bank|wallet|messages|gallery|camera|payment|notifications|address|personal|private|files|mail|calls|purchases|orders|करें|बैंक|खाता|सेटिंग्स|संदेश|भुगतान|प्रोफ़ाइल)(?: |$)""")
+        fun eligibleLabel(label:String)=label.length in 2..32 && format.matches(label) &&
+            !withheld.containsMatchIn(label) && AgentScreenPolicy.permittedLabel(label) && DevicePublicNavigation.goal(label)==null
+        fun reviewed(label:String,session:String,pkg:String,window:Int,epoch:Long,stop:Long,now:Long):LocalTabWords? {
+            if(!eligibleLabel(label) || session.isBlank() || !AgentScreenPolicy.allowedPackage(pkg) ||
+                window<0 || epoch<0 || stop<0 || now<0)return null
+            return LocalTabWords(label,session,pkg,window,epoch,stop,now)
+        }
+    }
+}
 /** Fixed public semantics shared by navigation choice and its independent postcondition.
  * Unknown or decorative text is not a target. Keep this in the native engine, not a provider prompt. */
 internal object DevicePublicNavigation {
@@ -63,7 +85,10 @@ internal data class DeviceExpected(val packageName:String?=null,val elementLabel
     val elementGone:String?=null,val selectedElement:String?=null,val screenChanged:Boolean=false,
     val keyboardVisible:Boolean?=null,val textEquals:String?=null,
     // Internal native resolver only. Not a model-supplied label, regex, coordinate or intent.
-    val revealedNavigationGoal:String?=null)
+    val revealedNavigationGoal:String?=null,
+    // Native-only first-hop condition. A newly revealed reviewed navigation affordance
+    // is partial progress, never proof that the user’s destination is open.
+    val allowRouteDiscovery:Boolean=false)
 internal data class DeviceActionRequest(val schemaVersion:Int=DEVICE_ENGINE_VERSION,val sessionId:String,
     val actionId:String,val observationId:String?,val targetPackage:String,val type:DeviceActionType,
     val targetElementId:String?=null,val arguments:Map<String,String> = emptyMap(),
@@ -71,7 +96,9 @@ internal data class DeviceActionRequest(val schemaVersion:Int=DEVICE_ENGINE_VERS
 internal data class DeviceActionResult(val sessionId:String,val actionId:String,val status:DeviceStatus,
     val executed:Boolean=false,val verified:Boolean=false,val beforeObservationId:String?=null,
     val afterObservationId:String?=null,val evidence:List<String> = emptyList(),val reason:String="",
-    val retryable:Boolean=false,val alternatives:List<String> = emptyList(),val durationMs:Long=0)
+    val retryable:Boolean=false,val alternatives:List<String> = emptyList(),val durationMs:Long=0,
+    // Opaque process-local comparison only. No raw screen details or execution authority.
+    val navigationBranchFrame:String?=null)
 internal data class DeviceInstalledApp(val packageName:String,val label:String,val component:String, val matched:Boolean=true)
 internal data class DeviceContact(val id:String,val label:String,val maskedNumber:String)
 internal data class DeviceCapability(val name:String,val supported:Boolean,val reason:String="")

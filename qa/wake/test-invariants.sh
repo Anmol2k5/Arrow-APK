@@ -29,3 +29,8 @@ java -ea -cp "$t" dev.arrow.apk.BuddyOrganizerDraftTest
 
 "${jc[@]}" -source 17 -target 17 -cp "$t" -d "$t" "$native/BuddySkillRouter.java" "$here/qa/wake/BuddySkillRouterV3Test.java"
 java -ea -cp "$t" dev.arrow.apk.BuddySkillRouterV3Test
+
+"${jc[@]}" -source 17 -target 17 -cp "$t" -d "$t" "$native/BuddyNavStop.java" "$here/qa/wake/BuddyNavigationStopTest.java"
+java -ea -cp "$t" dev.arrow.apk.BuddyNavigationStopTest
+"${jc[@]}" -source 17 -target 17 -cp "$t" -d "$t" "$native/ReviewedVoiceGoal.java" "$here/qa/wake/ReviewedVoiceGoalTest.java"
+java -ea -cp "$t" dev.arrow.apk.ReviewedVoiceGoalTest

@@ -9,6 +9,12 @@ const chosen={id:'picked:ad64373c-956a-41e8-8348-c2bfb1fd18fa',packageName:'dev.
 const launches=[],requests=[];const token='r'+'2a'.repeat(16);
 const row={verb:'type',label:'Search',text:'electric cars'};
 let running=false,stopCount=0,clears=0;const grants=[],listeners=new Map();
+let voiceGoal=null,voiceCalls=0;
+let localHeard=async()=>'Scroll down',stoppedTurn=null;
+let takeVoiceGoal=async()=>{const t=voiceGoal;voiceGoal=null;return t;};
+const liveVoice={dictatePhoneGoal:async id=>{assert.ok(id>2_000_000_000);return localHeard();},stopRequest:async id=>{stoppedTurn=id;},openRealtimeGoal:async()=>{voiceCalls++;return 'local-live-owner';},
+ takeRealtimeGoal:async id=>{assert.equal(id,'local-live-owner');return takeVoiceGoal();},
+ discardRealtimeGoal:async()=>{voiceGoal=null;}};
 const plan={available:async()=>true,login:async()=>['fixture-model','other-model'],navigation:async name=>{grants.push(name);return !!name;},clear:async()=>{clears++;}};
 const guide={agentStatus:async()=>({available:true,connected:true,running,...(running?{phase:'verifying',navigationReviews:{proposed:2,approved:2,dispatched:2,verified:1,untrusted:'private fixture label'}}:{}),message:running?'Waiting for the selected app.':''}),
  stopAgent:async()=>{stopCount++;running=false;},
@@ -18,7 +24,7 @@ const load=Module._load;
 Module._load=function(name,...args){
  if(name==='react')return React;
  if(name==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
- if(name==='expo')return {requireOptionalNativeModule:n=>n==='ArrowChatGptPlan'?plan:guide};
+ if(name==='expo')return {requireOptionalNativeModule:n=>n==='ArrowChatGptPlan'?plan:n==='ArrowLocalAssistantVoice'?liveVoice:guide};
  if(name==='./HandsFree'&&args[0]?.filename.endsWith('ChatGptPlanPanel.tsx'))return {HandsFree:()=>null};
  if(name==='expo-secure-store')return {getItemAsync:async()=>null};
  if(name==='react-native')return {Platform:{OS:'android',Version:35},AppState:{currentState:'active',addEventListener:(key,f)=>{if(!listeners.has(key))listeners.set(key,new Set());listeners.get(key).add(f);return {remove(){listeners.get(key).delete(f);}}}},
@@ -42,6 +48,44 @@ const text=x=>typeof x==='string'?x:(x.children||[]).map(text).join('');
    assert.ok(field,name);await R.act(async()=>field.props.onChangeText(s));};
  try{
    await press('Open Phone Agent');await press('Choose app for agent');await press('Draft steps from a goal');
+   await press('Speak goal on this phone');
+   assert.equal(ui.root.findAllByType('Input').find(x=>x.props.accessibilityLabel.startsWith('Goal,')).props.value,'Scroll down');
+   let late;localHeard=()=>new Promise(r=>{late=r;});await press('Speak goal on this phone');await press('Stop goal dictation');
+   await R.act(async()=>late('Should not replace anything'));assert.ok(stoppedTurn>2_000_000_000);
+   assert.equal(ui.root.findAllByType('Input').find(x=>x.props.accessibilityLabel.startsWith('Goal,')).props.value,'Scroll down');
+   assert.equal(requests.length,0);assert.equal(launches.length,0);
+   // An editable goal always belongs to the latest explicit user edit, not an outstanding recognizer.
+   let editedLocal;
+   localHeard=()=>new Promise(r=>{editedLocal=r;});stoppedTurn=null;
+   await press('Speak goal on this phone');
+   await fill('Goal, e.g. Search for electric cars, then scroll','Search for manual topic');
+   await R.act(async()=>editedLocal('Stale recognizer words'));
+   assert.ok(stoppedTurn>2_000_000_000,'manual edit must stop the pending recognizer');
+   assert.equal(ui.root.findAllByType('Input').find(x=>x.props.accessibilityLabel.startsWith('Goal,')).props.value,'Search for manual topic');
+   // Native activity result is simulated. Production composer, local parser and step review run as shipped.
+   await press('Get goal from OpenAI live voice');assert.equal(voiceCalls,1);
+   await press('Import the reviewed voice goal');assert.match(text(ui.root),/No current reviewed voice goal/);
+   assert.equal(requests.length,0);assert.equal(launches.length,0);
+   await press('Get goal from OpenAI live voice');
+   const originalTake=takeVoiceGoal;
+   let editedLive;takeVoiceGoal=()=>new Promise(r=>{editedLive=r;});
+   await press('Import the reviewed voice goal'); // native promise deliberately still pending
+   await fill('Goal, e.g. Search for electric cars, then scroll','Search for edited live goal');
+   await R.act(async()=>editedLive('Late imported voice words'));
+   takeVoiceGoal=originalTake;
+   assert.equal(ui.root.findAllByType('Input').find(x=>x.props.accessibilityLabel.startsWith('Goal,')).props.value,'Search for edited live goal');
+   assert.equal(requests.length,0);assert.equal(launches.length,0);
+   await press('Get goal from OpenAI live voice');voiceGoal='Search for monsoon clouds';
+   await press('Import the reviewed voice goal');
+   assert.equal(ui.root.findAllByType('Input').find(x=>x.props.accessibilityLabel.startsWith('Goal,')).props.value,'Search for monsoon clouds');
+   assert.equal(voiceGoal,null);assert.equal(requests.length,0);assert.equal(launches.length,0);
+   await press('Preview offline draft');assert.match(text(ui.root),/monsoon clouds/);
+   await press('Back to editing the goal');assert.equal(launches.length,0);
+   await R.act(async()=>{for(const f of listeners.get('blur')||[])f();for(const f of listeners.get('focus')||[])f();});
+   assert.equal(ui.root.findAllByType('Input').find(x=>x.props.accessibilityLabel.startsWith('Goal,')).props.value,'');
+   await press('Get goal from OpenAI live voice');
+   await R.act(async()=>{for(const kind of ['blur','focus','blur','focus'])for(const f of listeners.get(kind)||[])f();});
+   assert.ok(!text(ui.root).includes('Import the reviewed voice goal'));
    await fill('Goal, e.g. Search for electric cars, then scroll','Scroll');
    await press('Preview offline draft');
    assert.match(text(ui.root),/Which way: scroll down or scroll up/);

@@ -25,7 +25,7 @@ internal object DeviceVisualGuard {
     fun frame(r:DeviceVisualRequest,o:DeviceObservation,now:Long):Frame? {
         if(r.sessionId.isBlank() || r.sessionId.length>256 || r.observationId.isBlank() || r.observationId.length>128 || r.observationId!=o.id ||
             r.packageName!=o.packageName || !AgentScreenPolicy.allowedPackage(o.packageName) || o.windowId<0 ||
-            o.protected || o.keyboardVisible || o.multiWindow || o.rotation !in 0..3 ||
+            o.localTabWords!=null || o.localTabShape!=null || o.protected || o.keyboardVisible || o.multiWindow || o.rotation !in 0..3 ||
             o.createdAtMs<0 || now<o.createdAtMs || now-o.createdAtMs>MAX_AGE || o.fingerprint.isBlank() ||
             o.elements.any { it.sensitive || (it.editable && (it.role!="search_field" || !contains(o.bounds,it.bounds))) || it.packageName!=o.packageName || it.windowId!=o.windowId } ||
             o.elements.isEmpty() || r.maximumSide !in 64..1024)return null
@@ -45,9 +45,17 @@ internal object DeviceVisualGuard {
         val b=it.bounds; val f=o.bounds
         DeviceBounds(maxOf(f.left,b.left-4),maxOf(f.top,b.top-4),minOf(f.right,b.right+4),minOf(f.bottom,b.bottom+4))
     }
+    /** A window screenshot omits overlying windows. A match behind a dialog, keyboard
+     * or the assistant's bubble is not an on-screen guide. Always recheck the session after
+     * querying native geometry, without reading the overlying window's identity or contents. */
+    fun visibleCandidate(e:DeviceElement?,current:()->Boolean,clear:(DeviceBounds)->Boolean):DeviceElement? {
+        if(e==null || e.source!="local_visual_guide" || e.enabled || e.actions.isNotEmpty() ||
+            !e.bounds.valid || !current() || !clear(e.bounds) || !current())return null
+        return e
+    }
     fun candidate(o:DeviceObservation,frame:Frame,b:DeviceBounds):DeviceElement? {
         val box=frame.screen(b) ?: return null
-        if(masks(o).any(box::overlaps))return null
+        if(o.localTabWords!=null || o.localTabShape!=null || masks(o).any(box::overlaps))return null
         return DeviceElement("${o.id}:guide:1",o.packageName,o.windowId,"visual_hint",box,
             label="Visual guide 1",enabled=false,source="local_visual_guide",
             // A shape/OCR hypothesis, not a calibrated detector probability.

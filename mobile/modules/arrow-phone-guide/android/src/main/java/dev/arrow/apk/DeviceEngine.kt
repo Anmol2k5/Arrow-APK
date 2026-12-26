@@ -52,6 +52,16 @@ internal class DeviceEngine(private val service: AccessibilityService) {
         val next=DeviceScreenObservation.observe(service,pkg,{active() && packageName==pkg})
         detailedObservation=true;observation=next;return next
     }
+    // Per-call projection only: neither the default engine observation nor any provider
+    // gets a new vocabulary. Stage can only use the same in-process user-bound receipt.
+    fun observeAuthoredTab(authored:LocalTabWords,stillReviewed:()->Boolean):DeviceObservation? {
+        val owner=session() ?: return null
+        fun valid()=authored.session==owner && packageName==authored.pkg && session()==owner &&
+            authored.live(SystemClock.elapsedRealtime()) && stillReviewed()
+        if(!valid())return null
+        val next=DeviceScreenObservation.observeAuthoredTab(service,authored.pkg,authored,::valid,true)
+        detailedObservation=true;observation=next;return next
+    }
     fun stage(page:AgentScreenPolicy.Page,index:Int,step:AgentStep):Review? {
         val id=session() ?: return null
         val pkg=packageName ?: return null
@@ -89,7 +99,9 @@ internal class DeviceEngine(private val service: AccessibilityService) {
         fun remains()=active() && review.epoch==epoch && stillReviewed()
         fun rejected(status:DeviceStatus,why:String)=DeviceActionResult(request.sessionId,request.actionId,status,reason=why)
         if(!remains())return rejected(DeviceStatus.CANCELLED,"Review no longer active")
-        val fresh=DeviceScreenObservation.observe(service,request.targetPackage,{remains()},detailed=review.detailed)
+        val authored=review.before.localTabWords
+        val fresh=(if(authored!=null)DeviceScreenObservation.observeAuthoredTab(service,request.targetPackage,authored,::remains,review.detailed)
+            else DeviceScreenObservation.observe(service,request.targetPackage,{remains()},detailed=review.detailed))
             ?: return rejected(DeviceStatus.STALE_OBSERVATION,"Approved screen is unavailable")
         if(!remains() || !policy.approveFromNativeUser(review.ticket,request,fresh))
             return rejected(DeviceStatus.STALE_OBSERVATION,"Approved screen changed or expired")

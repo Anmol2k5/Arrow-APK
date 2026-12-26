@@ -110,5 +110,14 @@ fun main() {
     check(held(imeWindow));check(!held(null));check(!held(imeWindow,8))
     check(!held(imeWindow.copy(keyboard=null)));check(!held(imeWindow.copy(rotation=2)));check(!held(imeWindow.copy(multiWindow=true)))
     check(!held(imeWindow.copy(screenWidth=500)));check(!held(imeWindow.copy(screenHeight=null)))
+    val editor=DeviceActionExecutor.EditorAnchor(pkg,7,"$pkg:id/search_box","android.widget.EditText",frame,1,true)
+    check(DeviceActionExecutor.sameEditor(editor,editor,pkg,7));cases++
+    for(changed in listOf(editor.copy(owner=null),editor.copy(window=8),editor.copy(resource=null),
+        editor.copy(klass="Other"),editor.copy(box=DeviceBounds(1,0,300,500)),editor.copy(inputType=129),
+        editor.copy(focused=false))){
+        check(!DeviceActionExecutor.sameEditor(editor,changed,pkg,7));cases++
+    }
+    check(!DeviceActionExecutor.sameEditor(editor,editor,"other.app",7));cases++
+    check(!DeviceActionExecutor.sameEditor(editor,editor,pkg,8));cases++
     println("Reviewed device executor: $cases production-gate cases passed (native callback fixture, not a device)")
 }

@@ -180,10 +180,34 @@ internal object DeviceActionExecutor {
 
     internal fun exactWords(value:CharSequence?,expected:String)=value!=null && expected.isNotEmpty() &&
         value.length==expected.length && expected.indices.all{value[it]==expected[it]}
+    /** Only metadata is retained for the final Android editor refresh. Do not
+     * cache or log an editable value. A changed private editor is rejected
+     * without inspecting its content. This is not an atomic OS edit lock. */
+    internal data class EditorAnchor(val owner:String?,val window:Int,val resource:String?,val klass:String?,
+        val box:DeviceBounds,val inputType:Int,val focused:Boolean)
+    internal fun sameEditor(old:EditorAnchor,new:EditorAnchor,targetPackage:String,window:Int):Boolean =
+        old==new && old.owner==targetPackage && old.window==window && old.box.valid && !old.klass.isNullOrBlank()
+    private fun editorAnchor(n:Info):EditorAnchor{
+        val box=android.graphics.Rect().also(n::getBoundsInScreen)
+        return EditorAnchor(n.packageName?.toString(),n.windowId,n.viewIdResourceName,n.className?.toString(),
+            DeviceBounds(box.left,box.top,box.right,box.bottom),n.inputType,n.isFocused)
+    }
     private fun operation(n: Info, r: DeviceActionRequest, window: Int): NativeOperation {
         if (n.windowId != window || n.packageName?.toString() != r.targetPackage || !n.isEnabled || !n.isVisibleToUser ||
             n.isPassword || (Build.VERSION.SDK_INT >= 34 && n.isAccessibilityDataSensitive))
             return NativeOperation(DeviceStatus.BLOCKED)
+        // The tree scan may have taken hundreds of ms. In particular do not
+        // use a stale empty snapshot to overwrite text a person just entered.
+        // Refresh the exact node first; a replacement, focus/geometry change or
+        // newly restricted field fails closed before even comparing text.
+        if(r.type==DeviceActionType.TYPE_TEXT || DeviceOwnedSearch.requiresGrant(r.type)){
+            val original=editorAnchor(n)
+            if(!n.refresh() || !sameEditor(original,editorAnchor(n),r.targetPackage,window))
+                return NativeOperation(DeviceStatus.STALE_OBSERVATION)
+            if(!n.isEnabled || !n.isEditable || !n.isVisibleToUser || n.isPassword ||
+                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive))
+                return NativeOperation(DeviceStatus.BLOCKED)
+        }
         val id = when (r.type) {
             DeviceActionType.TAP, DeviceActionType.PLAY_MEDIA, DeviceActionType.PAUSE_MEDIA -> {
                 if (!n.isClickable || n.isCheckable || n.isEditable) return NativeOperation(DeviceStatus.BLOCKED)

@@ -83,11 +83,13 @@ internal class NavigationJourney private constructor(private val destinations:Li
             if(parts.size !in 2..4)return null
             var novel=false
             val refs=parts.map{p->
+                val position=DeviceBrain.relativeTab(p)
                 val tab=DeviceBrain.observedTabWords(p)
-                if(tab!=null){novel=true;tab}
+                if(position!=null){novel=true;"$position tab"}
+                else if(tab!=null){novel=true;tab}
                 else DeviceBrain.spoken(p)?.lowercase(java.util.Locale.ROOT) ?: return null
             }
-            return refs.takeIf{novel && "search" !in it && it.distinct().size==it.size}
+            return refs.takeIf{novel && "search" !in it}
         }
         fun spoken(phrase:String):List<String>? {
             val parts=words(phrase)?.split(Regex("""(?:,? (?:and then|then|phir|fir|फिर|और फिर) )""")) ?: return null

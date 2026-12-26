@@ -248,5 +248,17 @@ fun main() {
     val budget=poll();repeat(7){check(budget.sample(null,151L+it)==null)};expect(budget.sample(null,200)!!,S.TIMEOUT)
     val timeout=poll();expect(timeout.sample(null,5200)!!,S.TIMEOUT)
     val interrupt=DeviceActionVerifier.Poll(base,toggleOld,true,100,{true});expect(interrupt.sample(after,200)!!,S.CANCELLED)
+    val latency=DeviceActionVerifier.ReviewLatency(900)
+    check(latency.snapshot(899)==null && latency.snapshot(1000)?.lastProofMs==null)
+    latency.terminal(true,1040);check(latency.snapshot(1050)?.proved==0) // no ack, no sample
+    latency.acknowledged(1100);latency.terminal(false,1160)
+    latency.terminal(true,1200);check(latency.snapshot(1201)?.lastProofMs==null)
+    latency.acknowledged(1220);latency.terminal(true,1600);latency.terminal(true,1750)
+    check(latency.snapshot(1850)==DeviceActionVerifier.ReviewLatency.Snapshot(950,1,380))
+    latency.acknowledged(1900);latency.terminal(true,1800)
+    latency.acknowledged(1900);latency.terminal(true,17200)
+    check(latency.snapshot(17201)?.proved==1 && latency.snapshot(182000)==null)
+    latency.acknowledged(17300);latency.close();latency.terminal(true,17500)
+    check(latency.snapshot(17501)==null)
     println("DeviceActionVerifier: $tests native assertion groups passed (plus binding, redaction, one-shot and stable-poll invariants).")
 }

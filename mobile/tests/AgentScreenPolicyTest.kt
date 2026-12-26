@@ -51,6 +51,17 @@ fun main(){
     check(guide.fallback(page(hamburger,declared),overflowQuestion)==null)
     check(guide.fallback(page(blankIcon,declared.copy(labels=listOf("Menu"))),overflowQuestion)==null)
     check(guide.fallback(page(blankIcon,declared,declared.copy(path="r/9",box=P.Box(300,30,360,100))),overflowQuestion)==null)
+    val childIcon=P.Node("r/0/0","android.widget.ImageView","ic_search_24dp",P.Box(40,40,90,90),appOwnedId=true)
+    check(guide.fallback(page(blankIcon,childIcon.copy(id="ic_camera")),iconQuestion)==null)
+    check(guide.answer(page(blankIcon,childIcon,blankIcon.copy(path="r/1",id="ic_search",appOwnedId=true)),iconQuestion)?.box==null)
+    check(guide.answer(page(blankIcon,childIcon),iconQuestion)?.box==blankIcon.box)
+    check(page(blankIcon,childIcon).targets.isEmpty())
+    for(bad in listOf(childIcon.copy(appOwnedId=false),childIcon.copy(foreignResource=true),
+        childIcon.copy(box=box),childIcon.copy(tap=true),childIcon.copy(id="not_search"),
+        childIcon.copy(unsafe=true),childIcon.copy(labels=listOf("Camera"))))
+        check(guide.answer(page(blankIcon,bad),iconQuestion)?.box==null) { "Unexpected match $bad" }
+    check(guide.answer(page(blankIcon.copy(id="camera_button"),childIcon),iconQuestion)?.box==null)
+    check(guide.answer(page(blankIcon.copy(id="icSearch",appOwnedId=true)),iconQuestion)?.box==blankIcon.box)
     val namedIcon=blankIcon.copy(path="r/1",id="search_button")
     check(guide.answer(page(blankIcon,namedIcon),iconQuestion)?.box==namedIcon.box)
     check(guide.fallback(page(blankIcon,namedIcon),iconQuestion)==null)

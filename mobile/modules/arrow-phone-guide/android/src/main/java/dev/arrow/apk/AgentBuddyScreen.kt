@@ -52,6 +52,28 @@ internal object AgentBuddyScreen {
         "download" to "Download","download_button" to "Download","download_icon" to "Download","action_download" to "Download"
     )
     private fun idKey(id:String)=id.replace(Regex("(?<=[a-z0-9])(?=[A-Z])"),"_").lowercase(Locale.ROOT)
+    // Local guide evidence only. A decorative child can identify its clickable parent
+    // only when it is the sole contained glyph, with an app-owned, exact semantic ID.
+    private val glyphId=Regex("""(?:ic|icon|btn|action|nav)_(search|home|back|settings|profile|camera|refresh|library|filters|menu|play|pause)(?:_24dp)?""")
+    private fun glyphName(node:Policy.Node):String? {
+        if(!node.appOwnedId || node.foreignResource || node.clippedAtWindow || node.unsafe ||
+            !node.enabled || node.checked!=null || node.edit || node.labels.isNotEmpty())return null
+        val id=idKey(node.id)
+        return ids[id] ?: glyphId
+            .matchEntire(id)?.groupValues?.get(1)?.let(::category)
+    }
+    private fun inferredIcon(node:Policy.Node,children:List<Policy.Node>):String? {
+        if(node.kind!=Policy.Role.BUTTON || node.foreignResource || node.clippedAtWindow ||
+            node.unsafe || node.checked!=null || node.labels.isNotEmpty())return null
+        if(children.isEmpty())return glyphName(node)
+        val child=children.singleOrNull() ?: return null
+        if(child.tap || child.role.substringAfterLast('.')!="ImageView" ||
+            child.box.left>=child.box.right || child.box.top>=child.box.bottom || child.box.left<node.box.left || child.box.right>node.box.right ||
+            child.box.top<node.box.top || child.box.bottom>node.box.bottom)return null
+        val name=glyphName(child) ?: return null
+        val parent=ids[idKey(node.id)] ?: glyphName(node)
+        return name.takeIf{parent==null || parent==it}
+    }
     // Download is safe to locate but not safe to dispatch as a task tap.
     fun readOnlyName(raw:List<String>,id:String):String? {
         val name="Download"
@@ -361,9 +383,9 @@ internal object AgentBuddyScreen {
             return emptyList()
         return page.nodes.filter { n ->
             n.tap && n.enabled && n.kind==Policy.Role.BUTTON && n.labels.isEmpty() && n.guideOnlyName==null &&
-                ids[idKey(n.id)]==null && n.box.overlaps(page.frame) &&
+                ids[idKey(n.id)]==null && glyphName(n)==null && n.box.overlaps(page.frame) &&
                 page.nodes.none { child -> child.path.startsWith(n.path+"/") &&
-                    (child.edit || child.tap || child.labels.isNotEmpty()) }
+                    (child.edit || child.tap || child.labels.isNotEmpty() || glyphName(child)!=null) }
         }.takeIf { it.size in 1..12 }.orEmpty()
     }
 
@@ -413,7 +435,7 @@ internal object AgentBuddyScreen {
             "नीला बटन कहाँ है","नीले बटन की जगह दिखाओ"))return Question("Blue button",
             hindi=text.contains("kahan") || text.any{it.code in 0x0900..0x097f})
         detailQuestions[text]?.let { return Question(null,detail=it.first,hindi=it.second) }
-        if(text in overview)return Question(null)
+        if(text in overview)return Question(null,hindi=text.any{it.code in 0x0900..0x097f} || text.startsWith("is screen") || text.startsWith("screen pe"))
         val scoped=text.removePrefix("is screen par ").removePrefix("is screen pe ").removePrefix("इस स्क्रीन पर ")
         val locator=scoped.replaceFirst(Regex("^find (?!the )(?=.+ (?:icon|आइकन)$)"),"find the ")
         val mark=parseMark(locator.removeSuffix(" button"),::guideLabel)
@@ -451,6 +473,12 @@ internal object AgentBuddyScreen {
 
     fun answer(page:Policy.Page,question:Question):Answer? {
         if(!Policy.allowedPackage(page.pkg) || page.context.multiWindow || page.context.keyboardVisible)return null
+        page.webOutline?.let { w->
+            if(page.nodes.isNotEmpty() || question.target!=null || question.detail!=null)return null
+            return Answer(if(question.hindi)
+                "एम्बेडेड वेब क्षेत्र: ${w.headings} शीर्षक, ${w.buttons} बटन, ${w.scrollAreas} स्क्रॉल क्षेत्र। पेज का टेक्स्ट नहीं पढ़ा।"
+                else "Embedded web area: ${w.headings} headings, ${w.buttons} buttons, ${w.scrollAreas} scroll regions exposed. Page text was not read.")
+        }
         if(page.dialogVisible)return if(question.target!=null)null else Answer(if(question.hindi)
             "ऐप में संवाद खुला है। उसके विकल्प खुद जाँचें।" else "An app dialog is open. Review it yourself before continuing.")
         if(page.nodes.any { it.edit && it.kind!=Policy.Role.SEARCH_FIELD })return null
@@ -476,7 +504,11 @@ internal object AgentBuddyScreen {
                 val evidence=(node.labels+descendants.flatMap { it.labels }).map(::clean).distinct()
                 val labels=evidence.filter { l-> key?.let { category(l)==it } ?: (l==wanted) }
                 val known=evidence.mapNotNull(::category).distinct()
-                val idName=ids[idKey(node.id)]
+                val inferred=inferredIcon(node,descendants)?.takeUnless {
+                    page.nodes.any { parent->parent.tap && node.path.startsWith(parent.path+"/") }
+                }
+                val idName=ids[idKey(node.id)] ?: inferred
+                if(descendants.any{glyphName(it)?.let{hint->hint!=key}==true})return@mapNotNull null
                 // A name and role that disagree with the ID do not justify guessing.
                 val readOnly=key!=null && node.guideOnlyName==key && descendants.isEmpty()
                 val exact=labels.isNotEmpty() && evidence.all { it in labels } &&

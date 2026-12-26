@@ -22,7 +22,11 @@ import kotlin.concurrent.thread
 
 private class PlanRequest(
     val promise: Promise, val signingIn:Boolean=false, val sceneOwner:String?=null,
+    val stopEpoch:Long=ArrowIslandSessions.stopEpoch(),
 ) : PlanningHttp() {
+    /** A delayed callback cannot revive a request even before main-thread Stop cleanup runs. */
+    fun current() = !closed && stopEpoch==ArrowIslandSessions.stopEpoch()
+    override fun requestCurrent() = current()
     @Volatile var socket:ServerSocket?=null
     override fun cancel(){
         super.cancel()
@@ -30,22 +34,23 @@ private class PlanRequest(
     }
     fun json(endpoint:String, body:String?=null, session:P.Session?=null):JSONObject =
         request(endpoint,body,session){ stream->
+            check(current())
             val bytes=ByteArrayOutputStream()
             val buffer=ByteArray(8192)
             while(true){
-                check(!closed)
+                check(current())
                 val size=stream.read(buffer)
                 if(size<0)break
                 require(bytes.size()+size<=1024*1024)
                 bytes.write(buffer,0,size)
             }
-            JSONObject(bytes.toByteArray().decodeToString(throwOnInvalidSequence=true))
+            P.strictObject(bytes.toByteArray().decodeToString(throwOnInvalidSequence=true))
         }
 
     /** Accept only a single state-bound GET sent to this ephemeral loopback port. */
     fun await(listener:ServerSocket,state:String,previous:String?):P.Code{
         val stop=SystemClock.elapsedRealtime()+125000
-        while(!closed){
+        while(current()){
             listener.soTimeout=(stop-SystemClock.elapsedRealtime()).toInt().also{require(it>0)}
             val accepted=listener.accept().use { peer->
                 val parsed=runCatching{
@@ -80,14 +85,22 @@ private class PlanRequest(
 class ChatGptPlanModule:Module(){
     private val main=Handler(Looper.getMainLooper())
     private var active:PlanRequest?=null
+    private var apiDialog:android.app.AlertDialog?=null
+    private fun apiLabel()=PhonePlanning.apiSelection()?.let{"${it.recipient} · ${it.model}"}.orEmpty()
     // Foreground only. This opaque handle names exactly one account grant + model,
     // and cannot be used for conversation, navigation, tokens or arbitrary endpoints.
     private val skillGrants=SkillMatchGrant<P.Session>()
     private val stopProviderWork=Runnable {
+        val stoppedEpoch=ArrowIslandSessions.stopEpoch()
         val invalidate=Runnable {
-            skillGrants.invalidate()
-            sceneGrants.invalidate()
-            if(active?.sceneOwner!=null)cancel()
+            if(ArrowIslandSessions.stopEpoch()==stoppedEpoch){
+                apiDialog?.dismiss()
+                skillGrants.invalidate()
+                sceneGrants.invalidate()
+            }
+            // Includes ordinary chat and sign-in, not only creative/skill requests.
+            // Never cancel a new request started after this Stop.
+            if(active?.let{it.stopEpoch < stoppedEpoch}==true)cancel()
         }
         if(Looper.getMainLooper()==Looper.myLooper())invalidate.run() else main.post(invalidate)
     }
@@ -119,12 +132,12 @@ class ChatGptPlanModule:Module(){
         active=request
         main.postAtTime({if(active===request)cancel(timedOut=true)},request,SystemClock.uptimeMillis()+if(signingIn)180000L else if(sceneOwner?.startsWith("skill:")==true || sceneOwner?.startsWith("scene-once:")==true)18_000L else 65000L)
         thread(name="Arrow plan"){
-            val result=runCatching{run(request,activity)}
+            val result=runCatching{check(request.current());run(request,activity)}
             main.post{
                 if(active!==request)return@post
                 main.removeCallbacksAndMessages(request)
                 active=null
-                if(!stillOwned()){promise.reject("PLAN_STOP","Review no longer active.",null);return@post}
+                if(!request.current() || !stillOwned()){promise.reject("PLAN_STOP","Review no longer active.",null);return@post}
                 val value=result.getOrNull()
                 if(value==null)promise.reject(P.failureCode(result.exceptionOrNull(),signingIn),"Request could not be verified.",null)
                 else promise.resolve(value)
@@ -144,11 +157,11 @@ class ChatGptPlanModule:Module(){
         val redirect:String
         val code=ServerSocket(0,4,InetAddress.getByName("127.0.0.1")).use{ server->
             request.socket=server
-            check(!request.closed)
+            check(request.current())
             redirect="http://127.0.0.1:${server.localPort}/auth/callback"
             val url=P.authorize(host,redirect,previous,state,nonce,verifier)
             main.post {
-                if(active!==request)return@post
+                if(active!==request || !request.current())return@post
                 runCatching {
                     check(activity.hasWindowFocus() && !activity.isDestroyed)
                     activity.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -157,15 +170,16 @@ class ChatGptPlanModule:Module(){
             request.await(server,state,previous)
         }
         request.socket=null
+        check(request.current())
         val tokens=request.json(P.token,P.form("grant_type" to "authorization_code","code" to code.value,
             "client_id" to code.client,"code_verifier" to verifier,"redirect_uri" to redirect,"resource" to P.resource))
         val subject=P.identity(tokens.getString("id_token"),request.json(P.issuer+"/.well-known/jwks.json"),code.client,nonce)
         if(previous!=null)require(store.getString("subject",null)==subject)
         val grant=P.Session(code.client,tokens)
         grant.requireModelScope() // A visible catalogue or signed-in consumer is not execution permission.
-        check(!request.closed && store.edit().putString("client",code.client).putString("subject",subject).commit())
+        check(request.current() && store.edit().putString("client",code.client).putString("subject",subject).commit())
         val list=P.catalog(request.json(P.resource+"/models",session=grant))
-        main.post{if(active===request){session=grant;models=list}}
+        main.post{if(active===request && request.current()){session=grant;models=list}}
         return list
     }
     private fun submit(model:String,promise:Promise,buildBody:()->String){
@@ -179,9 +193,10 @@ class ChatGptPlanModule:Module(){
                 val response=request.json(P.token,P.form("grant_type" to "refresh_token","client_id" to grant.client,
                     "refresh_token" to grant.refresh,"resource" to P.resource))
                 P.Session(grant.client,response,grant.refresh).also{fresh->
-                    main.post{if(active===request)session=fresh}
+                    main.post{if(active===request && request.current())session=fresh}
                 }
             }
+            check(request.current())
             current.requireModelScope() // Refresh can narrow the granted scope. Never send the prompt in that case.
             request.request(P.resource+"/responses",body,current,P::answer)
         }
@@ -220,7 +235,7 @@ class ChatGptPlanModule:Module(){
             else launch(promise,sceneOwner=id,stillOwned={session===p.account && p.stop==ArrowIslandSessions.stopEpoch() &&
                 p.model in models && p.account.expires>System.currentTimeMillis()/1000 &&
                 appContext.currentActivity?.hasWindowFocus()==true}){request,_->
-                check(!request.closed&&p.stop==ArrowIslandSessions.stopEpoch())
+                check(request.current()&&p.stop==ArrowIslandSessions.stopEpoch())
                 request.request(P.resource+"/responses",P.question(p.model,p.prompt),p.account,P::answer)
             }
         }.runOnQueue(Queues.MAIN)
@@ -228,6 +243,22 @@ class ChatGptPlanModule:Module(){
             if(id.startsWith("skill:")){
                 skillGrants.revoke(id)
                 if(active?.sceneOwner==id)cancel()
+            }
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("apiNavigationStatus"){apiLabel()}.runOnQueue(Queues.MAIN)
+        AsyncFunction("configureApiNavigation"){promise:Promise->
+            val activity=appContext.currentActivity
+            if(activity==null || apiDialog!=null || active!=null || !activity.hasWindowFocus()){
+                promise.reject("API_BUSY","Return to Arrow Settings.",null)
+                return@AsyncFunction
+            }
+            try {
+                apiDialog=ApiSetup.show(activity){
+                    apiDialog=null
+                    promise.resolve(apiLabel())
+                }
+            }catch(_:Exception){
+                promise.reject("API_SETUP","Could not open API settings.",null)
             }
         }.runOnQueue(Queues.MAIN)
         AsyncFunction("available"){
@@ -276,7 +307,7 @@ class ChatGptPlanModule:Module(){
             if(grant==null || !sceneGrants.begin(grant,prompt)){
                 promise.reject("PLAN_LOGIN","Enable 3D generation for the current model again.",null)
             }else launch(promise,sceneOwner=handle,stillOwned={currentSceneGrant(handle)===grant}){request,_->
-                check(!request.closed && grant.stop==ArrowIslandSessions.stopEpoch())
+                check(request.current() && grant.stop==ArrowIslandSessions.stopEpoch())
                 request.request(P.resource+"/responses",P.question(grant.model,prompt),grant.account,P::answer)
             }
         }.runOnQueue(Queues.MAIN)
@@ -310,8 +341,8 @@ class ChatGptPlanModule:Module(){
                     "token_type_hint" to "refresh_token","token" to old.refresh)){true}
             }
         }.runOnQueue(Queues.MAIN)
-        OnActivityEntersBackground {main.post{skillGrants.invalidate();sceneGrants.invalidate();if(active?.signingIn==false)cancel()}}
-        OnActivityDestroys {main.post{cancel();session=null;models=emptyList()}}
-        OnDestroy {ArrowIslandSessions.removeStopListener(stopProviderWork);main.post{cancel();session=null;models=emptyList()}}
+        OnActivityEntersBackground {main.post{apiDialog?.dismiss();skillGrants.invalidate();sceneGrants.invalidate();if(active?.signingIn==false)cancel()}}
+        OnActivityDestroys {main.post{apiDialog?.dismiss();PhonePlanning.disableApi();cancel();session=null;models=emptyList()}}
+        OnDestroy {ArrowIslandSessions.removeStopListener(stopProviderWork);main.post{apiDialog?.dismiss();PhonePlanning.disableApi();cancel();session=null;models=emptyList()}}
     }
 }

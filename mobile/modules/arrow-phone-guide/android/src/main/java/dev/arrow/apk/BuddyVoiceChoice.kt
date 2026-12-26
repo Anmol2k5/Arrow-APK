@@ -11,27 +11,78 @@ internal class VoiceChoiceCohort private constructor(
     private data class Control(val label:String,val bounds:DeviceBounds,val resource:String,val role:String,
         val selected:Boolean,val editable:Boolean,val structural:Boolean)
     private data class Layout(val session:String,val pkg:String,val window:Int,val rotation:Int,val width:Int,val height:Int,
-        val viewport:DeviceBounds,val fingerprint:String,val controls:List<Control>)
+        val viewport:DeviceBounds,val fingerprint:String,val controls:List<Control>,val structuralCount:Int,
+        val authored:LocalTabWords?,val authoredShape:String?)
     /** The local planner must independently see this same public cohort on its initial
      * observations. It may verify the result only through the existing native policy. */
     class Binding private constructor(private val layout:Layout){
         val labels:List<String> get()=layout.controls.map { it.label }
+        val authored:LocalTabWords? get()=layout.authored
         val selectedLabels:List<String> get()=layout.controls.filter { it.selected }.map { it.label }
         // An enrolled word is not an action target. Current tab structure, eligibility,
         // unique name, exact owner/window, human review and independent proof remain mandatory.
         fun structuralName(label:String)=layout.controls.any { it.label==label&&it.structural }
+        /** Position is meaningful only within a complete, single public tab strip.
+         * Never skip an ineligible or ambiguous member or infer order from tree indices. */
+        private fun strip():Pair<List<Control>,Boolean>? {
+            val tabs=layout.controls.filter{it.structural}
+            if(tabs.size<2 || tabs.size!=layout.structuralCount || tabs.count{it.selected}!=1 || tabs.any{it.label=="Search"})return null
+            val byX=tabs.sortedBy{it.bounds.left};val byY=tabs.sortedBy{it.bounds.top}
+            val row=tabs.maxOf{it.bounds.top}<tabs.minOf{it.bounds.bottom} &&
+                byX.zipWithNext().all{(first,second)->first.bounds.right<=second.bounds.left}
+            val column=tabs.maxOf{it.bounds.left}<tabs.minOf{it.bounds.right} &&
+                byY.zipWithNext().all{(first,second)->first.bounds.bottom<=second.bounds.top}
+            if(row==column)return null
+            return (if(row)byX else byY) to row
+        }
+        private fun index(position:String,current:Int,last:Int,row:Boolean):Int? = when(position){
+            "first" -> 0; "second" -> 1; "third" -> 2; "fourth" -> 3; "last" -> last; "next" -> current+1
+            // Physical adjacency only, not the prior historically verified destination.
+            "left" -> if(row)current-1 else null; "right" -> if(row)current+1 else null
+            "above" -> if(!row)current-1 else null; "below" -> if(!row)current+1 else null
+            else -> null
+        }
+        fun relative(position:String,page:DeviceObservation):String? {
+            if(!matches(layout.session,page))return null
+            val (ordered,row)=strip() ?: return null
+            return index(position,ordered.indexOfFirst{it.selected},ordered.lastIndex,row)?.let{ordered.getOrNull(it)?.label}
+        }
         fun resolveTabOrder(words:List<String>):List<String>? {
             if(words.size !in 2..4)return null
-            val resolved=words.map{word->layout.controls.singleOrNull{it.structural &&
-                it.label.equals(word,ignoreCase=true)}?.label ?: return null}
+            // Model replies cannot construct this route. Each position from the utterance
+            // is resolved relative to the *prior intended* destination; neither state nor
+            // approvals advance until native verification. Never extrapolate off either edge.
+            val strip=if(words.any{it.endsWith(" tab")})strip() ?: return null else null
+            var current=strip?.first?.indexOfFirst{it.selected} ?: -1
+            val resolved=words.map{word->
+                val target=if(word.endsWith(" tab")){
+                    val (ordered,row)=strip ?: return null
+                    val i=index(word.removeSuffix(" tab"),current,ordered.lastIndex,row) ?: return null
+                    ordered.getOrNull(i) ?: return null
+                }else layout.controls.singleOrNull{it.structural && it.label.equals(word,ignoreCase=true)} ?: return null
+                if(strip!=null)current=strip.first.indexOf(target).takeIf{it>=0} ?: return null
+                target.label
+            }
             return resolved.takeIf{it.distinct().size==it.size && "Search" !in it}
         }
+        // A named positional itinerary is reviewed against one typed strip. While content
+        // and selected state change after each step, do not silently reinterpret an ordinal
+        // after a re-order, reflow or role loss. Native input review still has final authority.
+        fun sameStructuralFrame(owner:String,page:DeviceObservation):Boolean {
+            val fresh=snapshot(owner,layout.pkg,page,layout.authored) ?: return false
+            fun anchors(l:Layout)=l.controls.filter{it.structural}.map{it.copy(selected=false)}.toSet()
+            return fresh.session==layout.session && fresh.window==layout.window && fresh.rotation==layout.rotation &&
+                fresh.viewport==layout.viewport && fresh.width==layout.width && fresh.height==layout.height &&
+                fresh.structuralCount==layout.structuralCount && fresh.authoredShape==layout.authoredShape && anchors(layout)==anchors(fresh)
+        }
         fun sameWindow(owner:String,pkg:String,window:Int)=layout.session==owner&&layout.pkg==pkg&&layout.window==window
-        fun matches(session:String,page:DeviceObservation)=snapshot(session,layout.pkg,page)==layout
+        fun matches(session:String,page:DeviceObservation)=snapshot(session,layout.pkg,page,layout.authored)==layout
         fun matchesOwner(session:String,pkg:String) = layout.session==session&&layout.pkg==pkg
         companion object {
             fun create(session:String,pkg:String,page:DeviceObservation):Binding? =
                 snapshot(session,pkg,page)?.let{Binding(it)}
+            fun createAuthored(authored:LocalTabWords,page:DeviceObservation):Binding? =
+                snapshot(authored.session,authored.pkg,page,authored)?.let{Binding(it)}
         }
     }
     val labels:List<String> get()=binding.labels
@@ -108,9 +159,12 @@ internal class VoiceChoiceCohort private constructor(
             "Play","Pause","Playing","Paused","Playback","Camera","Switch camera","Settings","Profile","History",
             "Scroll","Loading","Search results","Results","Search box","Search field","Search bar","Search button",
             "Filters","वापस","मेन्यू","आगे","पीछे","प्ले","पॉज़")
-        private fun structuralNameEligible(label:String)=label.length in 1..32 && label !in nonDestination &&
+        private fun structuralNameEligible(label:String)=label.length in 1..32 && nonDestination.none { it.equals(label,true) } &&
             AgentScreenPolicy.permittedLabel(label)
-        private fun snapshot(session:String,pkg:String,page:DeviceObservation):Layout? {
+        private fun snapshot(session:String,pkg:String,page:DeviceObservation,authored:LocalTabWords?=null):Layout? {
+            if(page.localTabWords!==authored || (authored==null)!=(page.localTabShape==null))return null
+            if(authored!=null && (authored.pkg!=pkg || authored.session!=session || authored.window!=page.windowId ||
+                !authored.live(page.createdAtMs) || page.localTabShape.isNullOrBlank()))return null
             if(session.isBlank()||!AgentScreenPolicy.allowedPackage(pkg)||page.packageName!=pkg||page.windowId<0||
                 page.id.isBlank()||page.fingerprint.isBlank()||!page.bounds.valid||page.multiWindow||page.keyboardVisible||page.protected||
                 page.elements.size !in 1..220||page.elements.distinctBy{it.id}.size!=page.elements.size||
@@ -134,7 +188,13 @@ internal class VoiceChoiceCohort private constructor(
                 Control(label,el.bounds,el.resourceId,el.role,el.selected,el.editable,el.publicTabMember)
             }
             if(controls.isEmpty()||controls.size>16)return null
-            return Layout(session,pkg,page.windowId,page.rotation,page.widthPx,page.heightPx,page.bounds,page.fingerprint,controls)
+            if(authored!=null){
+                val member=page.elements.singleOrNull{it.publicTabMember} ?: return null
+                val c=controls.singleOrNull() ?: return null
+                if(!c.structural || member.label!=authored.label || c.label!=authored.label ||
+                    page.elements.any{node->if(node.id==member.id)node.actions.any{it!="TAP"} else node.actions.isNotEmpty() || node.label.isNotEmpty()})return null
+            }
+            return Layout(session,pkg,page.windowId,page.rotation,page.widthPx,page.heightPx,page.bounds,page.fingerprint,controls,page.elements.count{it.publicTabMember},authored,page.localTabShape)
         }
     }
 }
@@ -228,5 +288,27 @@ internal class BuddyVoiceChoice(private val cohort:VoiceChoiceCohort,
             !unsupportedPlan.containsMatchIn(goal)
         @JvmStatic fun eligible(goal: String) = goal.isNotBlank() && AgentScreenPolicy.permittedLabel(goal)&&
             !unresolved.containsMatchIn(goal)
+    }
+}
+
+/** A voice turn can continue only from its own verified native goal, once.
+ * Review cards change generation during a goal. The final card must stay unchanged
+ * through the follow-up delay. Called only on the main thread. */
+internal class LiveNavigation(private val start:VoiceChoiceCohort.Scope,private val began:Long) {
+    private var ended=false
+    private var result:VoiceChoiceCohort.Scope?=null
+    fun sameOwner(scope:VoiceChoiceCohort.Scope?,now:Long)=scope!=null && now-began in 0L until 90_000L &&
+        scope==start.copy(generation=scope.generation)
+    fun finish(verified:Boolean,scope:VoiceChoiceCohort.Scope?,now:Long):Boolean {
+        if(ended)return false
+        ended=true
+        if(!verified || !sameOwner(scope,now))return false
+        result=scope
+        return true
+    }
+    fun consume(scope:VoiceChoiceCohort.Scope?,now:Long):Boolean {
+        val expected=result ?: return false
+        result=null
+        return expected==scope && sameOwner(scope,now)
     }
 }

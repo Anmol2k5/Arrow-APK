@@ -69,7 +69,7 @@ internal object LearnedRoutes {
     private data class Enrollment(val stamp:String,val routes:List<VerifiedRoute.Entry>) {
         val publicTabs get()=stamp.endsWith(":tabs")
     }
-    private val bindings=java.util.WeakHashMap<AgentPlan,String>()
+    private val bindings=LearnedRouteRevision.Pending<AgentPlan>()
 
     private fun store(c:Context,pkg:String):AtomicFile {
         require(pkg in apps && AgentScreenPolicy.allowedPackage(pkg))
@@ -108,6 +108,7 @@ internal object LearnedRoutes {
         try{
             stream.write(data.toByteArray())
             file.finishWrite(stream)
+            bindings.retire(pkg)
         }catch(e:Exception){
             file.failWrite(stream)
             throw e
@@ -180,11 +181,11 @@ internal object LearnedRoutes {
                 }
             }
             "disable" -> {
-                file.delete()
+                file.delete();bindings.retire(pkg)
                 return !file.baseFile.exists()
             }
             "clearAll" -> {
-                for(app in apps)store(c,app).delete()
+                for(app in apps){store(c,app).delete();bindings.retire(app)}
                 return apps.none{store(c,it).baseFile.exists()}
             }
             else -> {
@@ -238,14 +239,15 @@ internal object LearnedRoutes {
         if(pkg !in apps)return
         val state=runCatching { read(c,pkg) }.getOrNull() ?: return
         if(run.learnedShape(state.publicTabs)==null)return
-        bindings[run]=pkg+"|"+state.stamp
+        bindings.bind(run,pkg,revision(pkg,state))
     }
 
     private fun finish(c:Context,pkg:String,run:AgentPlan,verified:Boolean):Boolean {
-        val binding=bindings.remove(run) ?: return false
+        if(!bindings.has(run))return false // no enrollment: never read app storage
+        val state=runCatching { read(c,pkg) }.getOrNull()
+        if(state==null){bindings.discard(run);return false}
+        if(!bindings.claim(run,pkg,revision(pkg,state)))return false
         return runCatching {
-            val state=read(c,pkg) ?: return false
-            if(binding!=pkg+"|"+state.stamp)return false
             val shape=(if(verified)run.consumeVerifiedRoute(state.publicTabs) else run.learnedShape(state.publicTabs)) ?: return false
             val routes=if(verified)VerifiedRoute.remember(state.routes,shape,System.currentTimeMillis(),state.publicTabs)
                 else state.routes.filterNot{it.shape==shape}

@@ -1,0 +1,90 @@
+package dev.arrow.apk
+
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URI
+import javax.net.ssl.HttpsURLConnection
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Phone inference only. Neither OAuth tokens nor a destination supplied by a model
+ * can enter this adapter. A key belongs to one immutable endpoint for its lifetime. */
+internal class AgentApi(val vendor:String,val model:String,private val secret:String,origin:String="") {
+    companion object {
+        val endpoints=mapOf(
+            "OpenAI" to "https://api.openai.com/v1/chat/completions",
+            "Gemini" to "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "Anthropic" to "https://api.anthropic.com/v1/messages",
+            "Groq" to "https://api.groq.com/openai/v1/chat/completions",
+            "OpenRouter" to "https://openrouter.ai/api/v1/chat/completions",
+            "DeepSeek" to "https://api.deepseek.com/chat/completions"
+        )
+        const val CUSTOM="Custom HTTPS"
+        private fun custom(origin:String):String {
+            require(origin.length in 12..140 && origin.matches(Regex("https://[a-z0-9.-]+")))
+            val host=URI(origin).host ?: error("Invalid host")
+            require(host.contains('.') && !host.endsWith('.') && host.last().isLetter() &&
+                !host.endsWith(".local") && !host.endsWith(".localhost") && !host.contains("xn--"))
+            return "$origin/v1/chat/completions"
+        }
+    }
+    val endpoint=if(vendor==CUSTOM)custom(origin) else endpoints.getValue(vendor)
+    val recipient=if(vendor==CUSTOM)URI(endpoint).host else vendor
+    init {
+        require(vendor==CUSTOM || origin.isEmpty())
+        require(secret.length in 8..512 && secret.all{it.code in 33..126})
+        require(model.matches(Regex("[A-Za-z0-9][A-Za-z0-9_./:-]{0,109}")) &&
+            !model.contains("..") && !model.contains("//") && !model.contains(secret) &&
+            !model.startsWith("sk-") && !model.startsWith("AIza"))
+    }
+    fun authorize(http:HttpsURLConnection) {
+        require(http.url.toExternalForm()==endpoint && !http.instanceFollowRedirects)
+        if(vendor=="Anthropic"){
+            http.setRequestProperty("x-api-key",secret)
+            http.setRequestProperty("anthropic-version","2023-06-01")
+        } else http.setRequestProperty("Authorization","Bearer $secret")
+    }
+    // Share the exact account planner's policies for single, ordered and search responses.
+    fun body(planning:String):String {
+        val spec=JSONObject(planning)
+        require(spec.getString("model")==model)
+        val messages=JSONArray()
+        val request=JSONObject().put("model",model).put("messages",messages)
+        val instructions=spec.getString("instructions")
+        if(vendor=="Anthropic")request.put("system",instructions)
+        else messages.put(JSONObject().put("role","system").put("content",instructions))
+        messages.put(spec.getJSONArray("input").getJSONObject(0))
+        return request.put(if(vendor=="OpenAI")"max_completion_tokens" else "max_tokens",512).toString()
+    }
+    fun answer(stream:InputStream):String {
+        val bytes=ByteArrayOutputStream()
+        val chunk=ByteArray(4096)
+        while(true){
+            val count=stream.read(chunk)
+            if(count<0)break
+            require(bytes.size()+count<=65536)
+            bytes.write(chunk,0,count)
+        }
+        val raw=bytes.toByteArray().decodeToString(throwOnInvalidSequence=true)
+        val response=ChatGptProtocol.strictObject(raw)
+        require(!response.has("error"))
+        val text=if(vendor=="Anthropic"){
+            require(response.get("role")=="assistant" && response.get("stop_reason")=="end_turn")
+            val parts=response.getJSONArray("content")
+            val part=parts.getJSONObject(0)
+            require(parts.length()==1 && part.get("type")=="text")
+            part.get("text")
+        }else{
+            val choices=response.getJSONArray("choices")
+            val choice=choices.getJSONObject(0)
+            require(choices.length()==1 && choice.get("finish_reason")=="stop")
+            val message=choice.getJSONObject("message")
+            require(message.get("role")=="assistant" && message.isNull("tool_calls") &&
+                message.isNull("function_call") && message.isNull("refusal"))
+            message.get("content")
+        }
+        require(text is String && text.length in 1..2048)
+        ChatGptProtocol.strictObject(text)
+        return text
+    }
+}

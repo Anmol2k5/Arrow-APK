@@ -75,7 +75,7 @@ jobs:
           # The separate Java instrumentation APK calls a single typed Kotlin test driver.
           # No reflection across Kotlin callback interfaces, data class constructors or enum names.
           cp ../qa/emulator-target/DeviceLauncherCheck.kt modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
-          echo '-keep class dev.arrow.apk.DeviceLauncherCheck { public static void run(android.app.Instrumentation,android.app.Activity); }' >> android/app/proguard-rules.pro
+          echo '-keep class dev.arrow.apk.DeviceLauncherCheck { public static void run(android.app.Instrumentation,android.app.Activity); public static android.os.Bundle runLive(android.app.Instrumentation,android.app.Activity); }' >> android/app/proguard-rules.pro
 
           cp ../qa/emulator-target/UniversalVoiceCheck.java modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk/
           echo '-keep class dev.arrow.apk.UniversalVoiceCheck { public static void open(android.app.Activity); }' >> android/app/proguard-rules.pro

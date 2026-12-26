@@ -66,7 +66,9 @@ internal class AgentBuddyRead(
                         { if(active())AgentScreen.focused(owner,pkg)?.takeIf { it.windowId==window } else null },pkg,
                         { if(active())AgentScreen.windowContext(owner,pkg)?.takeIf{it==geometry} else null },
                         guideActive={active()})
-                    page?.let { it to AgentBuddyScreen.answer(it,question) }
+                    val safe=page ?: if(question.target==null && question.detail==null && permitted())
+                        AgentScreen.webOutline(owner,pkg,window){active() && visible.asBoolean} else null
+                    safe?.let { it to AgentBuddyScreen.answer(it,question) }
                 }.getOrNull()
                 ui.post {
                     if(closed)return@post

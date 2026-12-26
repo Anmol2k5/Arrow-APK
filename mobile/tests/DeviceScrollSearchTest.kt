@@ -284,5 +284,46 @@ fun main() {
     expect(projected(group(owned=false),"foreign").elements.none{"SCROLL_FORWARD" in it.actions})
     val noOrd=mutate(aa){it.copy(singleColumnRow=null)}
     expect(DeviceScrollSearch.single("s",noOrd,g.direction,3020)==null)
+    // Horizontal movement is a native collection operation, not a screen swipe.
+    // The setup uses arbitrary panes and resource IDs; no named media app is needed.
+    val rightward=DeviceActionType.SCROLL_RIGHT
+    val leftward=DeviceActionType.SCROLL_LEFT
+    for(words in listOf("scroll the carousel right","Please scroll carousel right!","carousel right scroll karo","कैरोसेल दाएँ स्क्रॉल करो"))
+        expect(DeviceScrollSearch.spokenDirection(words)==rightward)
+    for(words in listOf("scroll left","scroll carousel left","कैरोसेल बाएं स्क्रॉल करो"))
+        expect(DeviceScrollSearch.spokenDirection(words)==leftward)
+    for(words in listOf("don't scroll carousel right","scroll carousel left then share","swipe right","next item","scroll left and send"))
+        expect(DeviceScrollSearch.spokenDirection(words)==null)
+    fun carousel(id:String,t:Long,fp:String,dx:Int=0,dy:Int=0):DeviceObservation{
+        val src=page(id,t,fp)
+        return src.copy(elements=src.elements.mapIndexed {i,n->if(i==0)n.copy(
+            className="android.widget.HorizontalScrollView",actions=setOf("SCROLL_LEFT","SCROLL_RIGHT"))
+            else n.copy(bounds=DeviceBounds(50+(i-1)*120+dx,100+dy,130+(i-1)*120+dx,160+dy))})
+    }
+    val strip=carousel("horizontal",1100,"source")
+    val right=checkNotNull(DeviceScrollSearch.single("s",strip,rightward,1101))
+    expect(right.targetElementId=="horizontal:0")
+    expect(DeviceScrollSearch.single("s",strip,g.direction,1101)==null)
+    expect(DeviceScrollSearch.single("s",mutate(strip){if(it.scrollable)it.copy(verticalCollection=true) else it},rightward,1101)==null)
+    expect(DeviceScrollSearch.single("s",mutate(strip){if(it.scrollable)it.copy(actions=setOf("SCROLL_LEFT")) else it},rightward,1101)==null)
+    expect(DeviceScrollSearch.single("s",mutate(strip){if(it.id.endsWith(":2"))it.copy(bounds=DeviceBounds(172,240,252,300)) else it},rightward,1101)==null)
+    val rightPoll=DeviceActionVerifier.Poll(right,strip,true,1200,{false})
+    expect(rightPoll.sample(carousel("hr1",1500,"shift",-23),1501)==null)
+    val rightProof=checkNotNull(rightPoll.sample(carousel("hr2",1800,"shift",-23),1801))
+    expect(DeviceScrollSearch.confirmedScroll(right,rightProof))
+    for(bad in listOf(rightProof.copy(verified=false),rightProof.copy(executed=false),
+        rightProof.copy(sessionId="foreign"),rightProof.copy(actionId="old"),
+        rightProof.copy(afterObservationId=right.observationId),rightProof.copy(beforeObservationId="old"),
+        rightProof.copy(status=DeviceStatus.CANCELLED),rightProof.copy(evidence=rightProof.evidence-"confirmed_on_second_sample"),
+        rightProof.copy(evidence=rightProof.evidence-"scoped_content_moved_in_requested_direction")))
+        expect(!DeviceScrollSearch.confirmedScroll(right,bad))
+    for(frame in listOf(carousel("wrongway",1500,"shift",23),carousel("crossaxis",1500,"shift",0,23),
+        carousel("diagonal",1500,"shift",-23,12),carousel("newwin",1500,"shift",-23).copy(windowId=3),
+        carousel("rotated",1500,"shift",-23).copy(rotation=1)))
+        expect(!DeviceActionVerifier.verify(right,strip,frame,true,1200,1550){false}.verified)
+    var halted=false
+    val haltProof=DeviceActionVerifier.Poll(right,strip,true,1200,{halted})
+    expect(haltProof.sample(carousel("hs1",1500,"shift",-23),1501)==null);halted=true
+    expect(!DeviceScrollSearch.confirmedScroll(right,checkNotNull(haltProof.sample(carousel("hs2",1800,"shift",-23),1801))))
     println("$cases scoped scroll-search, independent movement, fresh visible-control proof and cancellation assertions passed")
 }

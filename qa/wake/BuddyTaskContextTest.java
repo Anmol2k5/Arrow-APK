@@ -1,6 +1,90 @@
 package dev.arrow.apk;
 
 public class BuddyTaskContextTest {
+    static void nativeDestinationPrivacy(){
+        var gate=new BuddyTaskContext.DestinationMemory();
+        assert !gate.enabled()&&gate.writer()==null&&!gate.accepts(null);
+        gate.enable(true);Object first=gate.writer();
+        assert gate.enabled()&&gate.accepts(first);
+        gate.enable(true);assert gate.accepts(first);
+        gate.forget();assert !gate.enabled()&&!gate.accepts(first);
+        gate.enable(true);Object second=gate.writer();
+        assert gate.accepts(second)&&!gate.accepts(first);
+        gate.enable(false);assert gate.writer()==null&&!gate.accepts(second);
+        gate.enable(true);assert !gate.accepts(first)&&!gate.accepts(second);
+        gate.enable(false);assert !gate.accepts(new Object());
+    }
+
+    private static void scopedSearchSubjects(){
+        // Test real search receipt → source/destination resolution → review → single-use consumption.
+        // Times, foreground/window and user approval here are controlled inputs, not Android events.
+        var m=new BuddyTaskContext.Readback();var yt=WakeCommand.Target.YOUTUBE;var sp=WakeCommand.Target.SPOTIFY;
+        var maps=WakeCommand.Target.MAPS;var ok=BuddyTaskContext.Readback.Resolution.OK;
+        var previous=BuddyTaskContext.Readback.entityRequest("Find my previous YouTube search on Spotify");
+        var last=BuddyTaskContext.Readback.entityRequest("YouTube ki last search Spotify pe search karo");
+        var latest=BuddyTaskContext.Readback.entityRequest("यूट्यूब की आखिरी सर्च स्पॉटिफाई पर सर्च करो");
+        assert latest.equals(last)&&last.source()==yt&&last.destination()==sp;
+        assert m.resolve(last,1).state()!=ok;
+        m.search(WakeCommand.search(yt,"Paper Lanterns"),false,7,2);
+        m.search(WakeCommand.search(maps,"Coffee shops"),false,19,4);
+        assert m.resolve(last,5).state()==ok&&m.resolve(previous,5).state()!=ok;
+        assert m.reviewEntity(last,maps,19,5)==null; // no disclosure in intervening app
+        m.search(WakeCommand.search(yt,"North Wind"),false,7,6);
+        m.search(WakeCommand.search(yt,"North Wind"),false,7,7); // same verified request isn't a new ordinal
+        assert m.reviewEntity(previous,yt,7,8).command.query.equals("Paper Lanterns");
+        for(String question:new String[]{"What was my previous YouTube search?","YouTube ki pichli search kya thi","यूट्यूब की पिछली सर्च क्या थी"}){
+            assert m.wordOwner(question,9).equals(yt.pkg);
+            assert m.titleWindowMatches(question,7)&&!m.titleWindowMatches(question,8);
+            assert m.answer(question,9,true).endsWith(": Paper Lanterns");
+            assert m.answer(question,9,false).equals("Verified YouTube search.");
+            assert BuddyTaskContext.Readback.entityRequest(question)==null;
+        }
+        assert m.wordOwner("What was my last Chrome query?",9)==null;
+        assert m.answer("What was my last Chrome query?",9,true).startsWith("No matching");
+        var r=m.reviewEntity(last,yt,7,9);
+        assert r.command.query.equals("North Wind")&&m.consumeEntity(r,yt,8,10)==null;
+        assert m.consumeEntity(r,yt,7,11)==null;
+        r=m.reviewEntity(last,yt,7,11);assert m.consumeEntity(r,yt,7,12)==r.command&&m.consumeEntity(r,yt,7,12)==null;
+        assert !m.titleWindowMatches("what did I last search for",8)&&m.titleWindowMatches("what did I last search for",7);
+        for(String phrase:new String[]{"Find my last Chrome search on YouTube","Find my previous banking app search on YouTube",
+            "Find my last YouTube search on an unknown app"})
+            assert m.resolve(BuddyTaskContext.Readback.entityRequest(phrase),13).state()!=ok:phrase;
+        assert BuddyTaskContext.Readback.entityRequest("Find my last YouTube search on Spotify then send it")==null;
+        var expired=m.reviewEntity(previous,yt,7,20);assert m.consumeEntity(expired,yt,7,60_002)==null;
+        m.search(WakeCommand.search(yt,"Moss"),false,-1,60_010);
+        assert m.resolve(last,60_011).state()!=ok; // missing original verified window
+        for(int i=0;i<5;i++)m.search(WakeCommand.search(i==0?maps:yt,"Public subject "+i),false,7,61_000+i);
+        assert m.resolve(BuddyTaskContext.Readback.entityRequest("Find my latest Maps search on Spotify"),61_006).state()!=ok;
+        var before=m.reviewEntity(last,yt,7,61_007);m.clear();
+        assert m.consumeEntity(before,yt,7,61_008)==null&&m.resolve(last,61_009).state()!=ok;
+        var task=new BuddyTaskContext();var subject=WakeCommand.search(maps,"Pune");
+        task.verified(subject,11,100,false);
+        for(String phrase:new String[]{"Actually, search on Spotify instead","No, use Spotify for the same search",
+            "nahi wahi search Spotify pe karo","नहीं वही सर्च स्पॉटिफाई पर करो"}){
+            assert !BuddyTaskContext.correctionRequested(phrase):phrase;
+            assert BuddyTaskContext.repeats(phrase):phrase;
+            var replacement=task.forward(phrase,100);
+            assert replacement!=null&&replacement.target==sp&&replacement.query.equals("Pune"):phrase;
+        }
+        assert task.forward("Actually, search on WhatsApp instead",100)==null;
+        assert task.forward("Actually, search on Spotify then send instead",100)==null;
+        assert !BuddyTaskContext.repeats("Actually, Spotify");
+        var old=task.correct("Actually, Nashik",11,101);var correction=task.correct("Actually, Goa",11,102);
+        assert old!=null&&correction!=null&&task.consume(old,11,103)==null&&task.consume(correction,11,104)==correction.replacement;
+        correction=task.correct("Actually, Goa",11,105);
+        assert task.consume(correction,11,12_105)==null; // original search alive, correction review expired
+        var pin=WakeCommand.search(yt,"4825");assert pin!=null;
+        m.search(pin,false,7,61_010);assert m.resolve(last,61_011).state()!=ok;
+        for(String q:new String[]{"four eight two five","eight 2 three 4","चार एक आठ नौ","saat chhe do ek"}){
+            assert !WakeConversation.retainableQuery(q):q;
+            assert !BuddyTaskContext.validTitle(q):q;
+        }
+        assert WakeConversation.retainableQuery("Four Seasons");
+        task.verified(pin,7,61_010,false);assert task.source(61_011)==null;
+        var speech=new WakeConversation();speech.start(1);speech.advance(subject,2);speech.advance(pin,3);
+        assert speech.dispatchOwner(4)==null&&!speech.answerForBuddy("what did I ask",true).contains("4825");
+        System.out.println("V5 host: scoped multilingual verified query transfer, ordinal collision, exact source window, expiry, forget, corrected-turn replacement and nonretained numeric inputs passed.");
+    }
     private static void typedEntityTransfer(){
         var mem =new BuddyTaskContext.Readback();
         var yt=WakeCommand.Target.YOUTUBE; var spotify=WakeCommand.Target.SPOTIFY;var maps=WakeCommand.Target.MAPS;
@@ -41,8 +125,30 @@ public class BuddyTaskContextTest {
         assert mem.resolve(unique,27).state()==BuddyTaskContext.Readback.Resolution.AMBIGUOUS;
         assert mem.reviewEntity(prev,spotify,10,28).command.query.equals(first.query);
         assert mem.reviewEntity(latest,spotify,10,29).command.query.equals("Turbine Quartet");
-        var expired=mem.reviewEntity(prev,spotify,10,30);
-        assert mem.consumeEntity(expired,spotify,10,12_030)==null;
+        assert mem.beginClarification(unique,80,4,30);
+        var clarified=mem.requestForTurn("pichla wala",81,4,31);
+        assert clarified.order()==BuddyTaskContext.Readback.Order.PREVIOUS;
+        assert mem.reviewEntity(clarified,spotify,11,32)==null; // answer alone has no authority
+        assert mem.reviewEntity(clarified,spotify,10,32).command.query.equals(first.query);
+        assert mem.requestForTurn("previous",81,4,32)==null;
+        for(int i=0;i<4;i++){
+            assert mem.beginClarification(unique,90,4,33);
+            var staleAnswer=mem.requestForTurn("latest",i==0?90:i==1?92:91,i==2?5:4,i==3?12_033:34);
+            assert mem.resolve(staleAnswer,34).state()!=BuddyTaskContext.Readback.Resolution.OK;
+        }
+        assert mem.beginClarification(unique,100,4,35);
+        assert mem.requestForTurn("search for coffee",101,4,36)==null;
+        assert mem.requestForTurn("previous",102,4,37)==null; // intervening intent spent the slot
+        assert mem.beginClarification(unique,110,4,38);
+        assert mem.requestForTurn("सबसे नया",111,4,39).destination()==yt;
+        assert mem.beginClarification(unique,120,4,40);
+        mem.search(WakeCommand.search(spotify,"Coastal Wind"),false,10,41);
+        var replacedAnswer=mem.requestForTurn("previous",121,4,42);
+        assert mem.resolve(replacedAnswer,42).state()==BuddyTaskContext.Readback.Resolution.UNSUPPORTED;
+        assert mem.beginClarification(unique,130,4,43);
+        assert mem.requestForTurn("Find my latest artist on Chrome",131,4,44).equals(latest); // fully specified replacement
+        var expired=mem.reviewEntity(prev,spotify,10,45);
+        assert mem.consumeEntity(expired,spotify,10,12_045)==null;
         var stale=mem.reviewEntity(latest,spotify,10,59_999);
         assert mem.consumeEntity(stale,spotify,10,60_026)==null;
         mem.search(WakeCommand.search(yt,"Jade Compass"),true,22,70_000);
@@ -379,7 +485,8 @@ public class BuddyTaskContextTest {
         System.out.println("Interrupted task continuation: verified-search/channel-only checkpoint, safe interruption, one new owner, stale/wrong/expired/replaced/attempted and privacy revocation checks passed.");
     }
     public static void main(String[] args){
-        typedEntityTransfer();taskLedger();
+        nativeDestinationPrivacy();
+        scopedSearchSubjects();typedEntityTransfer();taskLedger();
         historyAndCorrections();preferredMusic();sustainedTrace();priorAppAndVerifiedReplay();memoryReviewWindowFence();interruptedDetailContinuation();
         for(String voice:new String[]{"Open YouTube then search Ronnie Gaming","YouTube kholo, Ronnie Gaming search karo",
                 "Open Spotify, then search Ronnie Gaming","open Maps then search Ronnie Gaming"})

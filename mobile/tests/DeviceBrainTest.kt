@@ -37,6 +37,9 @@ private class Scenario : AgentBrain.Model {
         check(pkg !in prompt && "Personal inbox" !in prompt && current.id !in prompt && session !in prompt)
         val options = JSONObject(prompt.substringAfter("Data:\n")).getJSONArray("choices")
         check(options.length()==1 && options.getJSONObject(0).getString("label")==if(phase==0)"Menu" else "Videos")
+        if(phase==0)check(options.getJSONObject(0).getJSONArray("possibleObservedEffects").let{
+            (0 until it.length()).map(it::getString).toSet()==
+                (if(dispatches==0)setOf("CONTROL_REVEALED","ROUTE_REVEALED") else setOf("CONTROL_REVEALED"))})
         if (mode=="switch") scope = "replacement"
         if (mode=="change" && phase==0) phase=1
         if (mode=="unknown") return """{"choice":7}"""
@@ -50,6 +53,8 @@ private class Scenario : AgentBrain.Model {
             phase=2
             return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION)
         }
+        if (mode=="missing" && offers==1 || mode=="always-missing")
+            return DeviceActionResult(session,request.actionId,DeviceStatus.TARGET_NOT_FOUND)
         if (mode=="unchanged-stale" && offers==1)
             return DeviceActionResult(session,request.actionId,DeviceStatus.STALE_OBSERVATION)
         if (mode=="always-stale")
@@ -213,7 +218,74 @@ private class ListScenario(private val mode:String):AgentBrain.Model {
     }
 }
 
+/** The real planner, projection, one-use native policy, result poll and goal verifier.
+ * Only the visible app, Android input effects and explicit human approvals are fixtures. */
+private fun nestedPublicRoute() {
+    val pkg="org.example.navigation"
+    val owner="fixture-assist"
+    for(mode in listOf("valid","missing-first","stale-middle","changing","double","role","already","moved","window","cycle","no-proof","no-second","late-stop")){
+        var tick=1_100L;var state=0;var inputs=0;var afterReceipt=false;var cancelled=false
+        val outer=P.Box(0,0,400,600)
+        val policy=DeviceActionPolicy{tick}
+        check(policy.startFromNativeUser(owner,pkg))
+        lateinit var observed:DeviceObservation
+        fun sample():DeviceObservation {
+            val button=P.Node("r/0","Button",when(state){0->"menu";1->"more_options";else->"videos"},
+                P.Box(20,90,310,155),listOf(when(state){0->"Menu";1->"More options";else->if(mode=="cycle")"Menu" else "Videos"}),
+                tap=true,selected=state==3)
+            val node=when{
+                state==1 && mode=="role" -> button.copy(role="TextView",tap=false)
+                state==1 && mode=="moved" && afterReceipt -> button.copy(box=P.Box(25,200,320,260))
+                else -> button
+            }
+            val nodes=mutableListOf(node)
+            if(state==1 && mode=="double")nodes+=button.copy(path="r/1",id="browse",box=P.Box(25,180,300,251),labels=listOf("Browse"))
+            if(state==1 && mode=="already")nodes+=button.copy(path="r/1",id="menu",box=P.Box(25,180,300,251),labels=listOf("Menu"))
+            tick+=12
+            observed=checkNotNull(DeviceScreenProjection.snapshot(P.Page(pkg,if(mode=="window" && state==1 && afterReceipt)5 else 4,outer,nodes,tick)))
+            return observed
+        }
+        val decisions=mutableSetOf<String>()
+        val frames=mutableSetOf<String>()
+        val adapter=DeviceBrain(owner,pkg,"Videos",{ owner to sample() }){q->
+            check(decisions.add(q.actionId) && frames.add(checkNotNull(q.observationId)))
+            if(mode=="missing-first" && decisions.size==1)
+                return@DeviceBrain DeviceActionResult(owner,q.actionId,DeviceStatus.TARGET_NOT_FOUND)
+            if(mode=="stale-middle" && decisions.size==2)
+                return@DeviceBrain DeviceActionResult(owner,q.actionId,DeviceStatus.STALE_OBSERVATION)
+            val old=observed;val stage=policy.stage(q,old)
+            val t=checkNotNull(stage.ticket);val fresh=sample()
+            check(policy.approveFromNativeUser(t,q,fresh))
+            val lease=checkNotNull(policy.consume(t,q,fresh));check(policy.isCurrent(lease));inputs++;state++
+            val poll=DeviceActionVerifier.Poll(q,old,true,tick,{cancelled})
+            val first=sample(); val r1=poll.sample(first,tick)
+            if(state==1 && mode=="late-stop")cancelled=true
+            if(state==1 && mode=="changing")state++ // distinct samples cannot jointly prove a branch
+            tick+=300;val next=sample()
+            var result=r1 ?: poll.sample(next,tick)
+            if(result==null){tick+=6000;result=checkNotNull(poll.sample(null,tick))}
+            afterReceipt=state==1
+            policy.finish(lease);check(policy.consume(t,q,fresh)==null)
+            if(state==1 && mode=="no-proof")result.copy(navigationBranchFrame=null)
+            else if(state==1 && mode=="no-second")result.copy(evidence=result.evidence-"confirmed_on_second_sample")
+            else result
+        }
+        val brain=AgentBrain.onDevice(adapter){tick}
+        val result=brain.turn(adapter.goal)
+        if(mode in setOf("valid","missing-first","stale-middle")){
+            check(decisions.size==if(mode=="valid")3 else 4){"$mode $result $decisions"}
+            check(result==AgentBrain.Result.COMPLETE && inputs==3 && adapter.verifiedWindow()==4){"$mode $result $inputs"}
+            check(brain.progress()?.actionsVerified==3 && brain.progress()?.providerCalls==0)
+        }else {
+            check(result!=AgentBrain.Result.COMPLETE && adapter.verifiedWindow()<0){"$mode $result $inputs"}
+            check(inputs==if(mode=="cycle")2 else 1){"$mode repeated or lost input: $inputs / $result"}
+        }
+    }
+    println("V5 adaptive nested public routes: actual one-use reviews and two-sample route proof; no premature completion, blind retry, stale-window or alternate input across 13 controlled layouts.")
+}
+
 fun main() {
+    nestedPublicRoute()
     val menus=Scenario().apply{mode="separate-menu"}
     fun route(hint:Pair<DeviceBrain.RouteChoice,String>?=null):Pair<AgentBrain.Result,DeviceBrain.RouteChoice?> {
         val engine=DeviceBrain(menus.session,menus.pkg,"Videos",{ menus.session to menus.scan() },menus::review)
@@ -268,12 +340,17 @@ fun main() {
     }
 
     for((phrase,target) in listOf("Could you switch to the Photos tab?" to "Photos",
+        "I prefer the Downloads tab over Music" to "Downloads",
+        "Show me Photos instead of the Gallery" to "Photos",
+        "I would like Explore rather than History" to "Explore",
         "mujhe library dikhao" to "Library", "कृपया संगीत पर जाओ।" to "Music",
         "Open Library, no, I mean Videos" to "Videos","Library nahi balki Photos kholo" to "Photos",
         "लाइब्रेरी नहीं बल्कि वीडियो खोलो" to "Videos")){
         check(DeviceBrain.spoken(phrase)==target){"Expected natural destination for $phrase"}
     }
-    for(bad in listOf("Don't open Library","Search if Photos is open","open Settings, actually Videos",
+    for(bad in listOf("I prefer Music over संगीत","Open Gallery instead of Videos",
+        "Show me Library instead of sending money","I want Videos over Music then open Search",
+        "Don't open Library","Search if Photos is open","open Settings, actually Videos",
         "open Library, actually buy music","Open Photos then open Videos","Open Videos, actually Music, actually Photos",
         "Open Music\u202E","show me Send", "go to the Library tab and buy")) check(DeviceBrain.spoken(bad)==null)
     val memory=DeviceBrain.Destinations()
@@ -351,6 +428,10 @@ fun main() {
         finishedElsewhere.offers==1 && finishedElsewhere.proofReads==2)
     val transient=Scenario().apply {mode="unchanged-stale"}
     check(transient.run()==AgentBrain.Result.COMPLETE && transient.offers==3 && transient.dispatches==2)
+    val missing=Scenario().apply { mode="missing" }
+    check(missing.run(local=true)==AgentBrain.Result.COMPLETE && missing.offers==3 && missing.dispatches==2)
+    val gone=Scenario().apply { mode="always-missing" }
+    check(gone.run(local=true)==AgentBrain.Result.LIMIT && gone.offers==2 && gone.dispatches==0)
     val permanentlyStale=Scenario().apply {mode="always-stale"}
     check(permanentlyStale.run()==AgentBrain.Result.LIMIT && permanentlyStale.offers==2 && permanentlyStale.dispatches==0)
     val deniedBeforeDispatch=Scenario().apply {mode="native-stale"}

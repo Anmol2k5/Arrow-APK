@@ -13,7 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 public final class ArrowRunner extends Instrumentation {
     private static final String APP = "com.arrowcompanion.apk";
 
-    private boolean frontCameraOnly, universalOnly, reminderOnly, videoStudyOnly, overlay;
+    private boolean liveTabsOnly, frontCameraOnly, universalOnly, reminderOnly, videoStudyOnly, overlay;
     private String fileMode;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -23,6 +23,7 @@ public final class ArrowRunner extends Instrumentation {
         reminderOnly=arguments!=null && "true".equals(arguments.getString("reminderOnly"));
         fileMode=arguments==null?null:arguments.getString("controlledFiles");
         videoStudyOnly=arguments!=null && "true".equals(arguments.getString("videoStudyOnly"));
+        liveTabsOnly=arguments!=null && "true".equals(arguments.getString("liveTabsOnly"));
         start();
     }
 
@@ -51,6 +52,17 @@ public final class ArrowRunner extends Instrumentation {
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             Activity homeActivity=startActivitySync(launch);
             awaitVisible("Home", false);
+            if(liveTabsOnly){
+                stage="V5_SIGNED_FIXTURE_LIVE";
+                if(!overlay)throw new AssertionError("Requires the disposable overlay test candidate");
+                try {
+                    Object checked=homeActivity.getClassLoader().loadClass("dev.arrow.apk.DeviceLauncherCheck")
+                        .getMethod("runLive", Instrumentation.class, Activity.class).invoke(null,this,homeActivity);
+                    result.putAll((Bundle)checked);
+                }catch(java.lang.reflect.InvocationTargetException failed){throw failed.getCause();}
+                result.putString("arrow_result","PASS: signed fixture UI, reviewed planner, actual selected widget, one-use continuation; synthetic final transcript");
+                finish(Activity.RESULT_OK,result);return;
+            }
             if(reminderOnly) {
                 stage="LOCAL_REMINDER_ALARM";
                 ReminderAlarmCheck.run(this, target);

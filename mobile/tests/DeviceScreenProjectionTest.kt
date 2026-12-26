@@ -20,6 +20,19 @@ fun main(){
     var checks=0
     fun expect(x:Boolean){check(x);checks++}
     val a=checkNotNull(mapper.snapshot(p,extra,true));val b=checkNotNull(mapper.snapshot(p,extra,true))
+    val spoken=checkNotNull(VoiceAppSearch.parse("Open Atlas then type Blue Lake in Search box"))
+    val proposed=checkNotNull(spoken.request("owner",a,true))
+    expect(proposed.type==DeviceActionType.TYPE_TEXT && proposed.arguments["text"]=="Blue Lake" &&
+        proposed.targetElementId==a.elements.last().id && proposed.expected?.textEquals=="Blue Lake")
+    val opener=checkNotNull(mapper.snapshot(page(button)))
+    expect(spoken.request("owner",opener,true)?.type==DeviceActionType.TAP)
+    expect(spoken.request("owner",opener,false)==null)
+    expect(spoken.request("owner",a.copy(multiWindow=true),true)==null)
+    expect(spoken.request("owner",a.copy(protected=true),true)==null)
+    expect(spoken.request("owner",a.copy(elements=a.elements+listOf(a.elements.last().copy(id="second"))),true)==null)
+    expect(spoken.request("owner",a.copy(elements=listOf(a.elements.last().copy(role="other_field"))),true)==null)
+    expect(spoken.request("owner",a.copy(elements=listOf(a.elements.last().copy(sensitive=true))),true)==null)
+    expect(spoken.request("owner",a.copy(elements=listOf(a.elements.last().copy(actions=emptySet()))),true)==null)
     expect(a.id!=b.id && a.elements.none{x->b.elements.any{it.id==x.id}})
     expect(a.fingerprint==b.fingerprint)
     expect(a.elements.size==4 && a.widthPx==960 && a.heightPx==1600)
@@ -137,5 +150,167 @@ fun main(){
     val foldedTab=first.copy(labels=emptyList())
     val tc=caption.copy(path=first.path+"/0",box=first.box)
     expect(project(widget,foldedTab,tc,second).elements.single{it.label=="History"}.publicTabMember)
+    // AndroidX Compose semantics: the active virtual Tab is selected but no longer clickable.
+    // Exercise actual planner binding and verifier using separate independently projected reads.
+    val strip=widget.copy(role="android.view.View",stripItemCount=2,collection=P.CollectionAxis.HORIZONTAL)
+    val sa=first.copy(role="android.view.View",labels=listOf("Books"),tap=false,tabSemantic=true,
+        row=0,column=0,itemSelected=true)
+    val sb=second.copy(role="android.view.View",tabSemantic=true,row=0,column=1,itemSelected=false)
+    fun sem(vararg ns:P.Node,at:Long=15L)=checkNotNull(mapper.snapshot(page(host,*ns,time=at)))
+    val pre=sem(strip,sa,sb);val owner="fixture-session"
+    val selected=pre.elements.single{it.label=="Books"}
+    val next=pre.elements.single{it.label=="Overview"}
+    expect(selected.publicTabMember && selected.selected && selected.role=="button" && !selected.clickable && selected.actions.isEmpty())
+    expect(next.publicTabMember && next.clickable && next.actions==setOf("TAP"))
+    val binding=checkNotNull(VoiceChoiceCohort.Binding.create(owner,pre.packageName,pre))
+    expect(binding.relative("next",pre)=="Overview")
+    expect(VoiceChoiceCohort.Binding.create(owner,pre.packageName,sem(strip,sa.copy(box=sb.box),sb.copy(box=sa.box)))?.relative("first",sem(strip,sa.copy(box=sb.box),sb.copy(box=sa.box)))=="Overview")
+    val req=DeviceActionRequest(sessionId=owner,actionId="a",observationId=pre.id,targetPackage=pre.packageName,
+        type=DeviceActionType.TAP,targetElementId=next.id,expected=DeviceExpected(selectedElement=next.label))
+    val old=sa.copy(tap=true,selected=false,itemSelected=false); val active=sb.copy(tap=false,selected=true,itemSelected=true)
+    val post=sem(strip,old,active,at=28)
+    fun proved(result:DeviceObservation)=DeviceActionVerifier.verify(req,pre,result,true,18L,30L){false}.verified
+    expect(proved(post))
+    val library=sb.copy(labels=listOf("Library"))
+    val libraryPage=sem(strip,sa,library)
+    val pkg=pre.packageName
+    val win=pre.windowId
+    expect(LaunchTab.target(libraryPage,pkg,win,"library")?.selected==false)
+    expect(LaunchTab.target(libraryPage,pkg,win+1,"library")==null)
+    expect(LaunchTab.target(libraryPage,"dev.other",win,"library")==null)
+    expect(LaunchTab.target(libraryPage.copy(keyboardVisible=true),pkg,win,"library")==null)
+    expect(LaunchTab.target(sem(library),pkg,win,"library")==null)
+    expect(LaunchTab.target(libraryPage,pkg,win,"videos")==null)
+    val selectedLibrary=active.copy(labels=listOf("Library"))
+    val receipt=sem(strip,old,selectedLibrary,at=380L)
+    val confirmed=sem(strip,old,selectedLibrary,at=740L)
+    // Spoken final tab -> fresh reviewed node -> one input lease -> two independent observations.
+    val desired=checkNotNull(InstalledSequence.finalTab(arrayOf("launch Reader","select the Library tab")))
+    val launchTarget=checkNotNull(LaunchTab.target(libraryPage,pkg,win,desired))
+    var clock=10L
+    val launchPolicy=DeviceActionPolicy{clock}
+    expect(launchPolicy.startFromNativeUser(owner,pkg))
+    clock=16L
+    val action=req.copy(actionId="tab-1",observationId=libraryPage.id,targetElementId=launchTarget.id,
+        expected=DeviceExpected(selectedElement=launchTarget.label))
+    val ticket=checkNotNull(launchPolicy.stage(action,libraryPage).ticket)
+    clock=32L
+    val freshLibrary=sem(strip,sa,library,at=31L)
+    expect(launchPolicy.approveFromNativeUser(ticket,action,freshLibrary))
+    val lease=checkNotNull(launchPolicy.consume(ticket,action,freshLibrary))
+    expect(launchPolicy.isCurrent(lease))
+    launchPolicy.finish(lease)
+    expect(launchPolicy.consume(ticket,action,freshLibrary)==null)
+    val proof=DeviceActionVerifier.Poll(action,libraryPage,true,clock,{false})
+    expect(proof.sample(receipt,381L)==null)
+    val result=checkNotNull(proof.sample(confirmed,741L))
+    expect(result.verified && "selection_changed" in result.evidence && "confirmed_on_second_sample" in result.evidence)
+    expect(LaunchTab.alreadySelected(receipt,confirmed,pkg,win,"library"))
+    expect(!LaunchTab.alreadySelected(receipt,receipt,pkg,win,"library"))
+    expect(!LaunchTab.alreadySelected(receipt,confirmed.copy(fingerprint="moved"),pkg,win,"library"))
+    expect(!LaunchTab.alreadySelected(libraryPage,confirmed,pkg,win,"library"))
+    fun none(vararg ns:P.Node)=sem(*ns).elements.none{it.publicTabMember}
+    expect(none(strip,sa,sb.copy(tabSemantic=false)))
+    expect(none(strip.copy(stripItemCount=3),sa,sb))
+    expect(none(strip,sa,sb.copy(column=0)))
+    expect(none(strip,sa,sb.copy(row=1)))
+    expect(none(strip,sa,sb.copy(itemSelected=true)))
+    expect(none(strip,sa,sb.copy(checked=false)))
+    expect(none(strip,sa,sb.copy(labels=listOf("Private user caption"))))
+    expect(none(strip,sa,sb.copy(labels=listOf("Approve transfer"))))
+    expect(none(strip,sa,sb.copy(labels=listOf("Books"))))
+    expect(none(strip,sa,sb,host.copy(path="r/1/1/0",box=sb.box)))
+    expect(none(strip,sa,sb.copy(tap=false)))
+    expect(none(strip,sa,sb.copy(box=sa.box)))
+    expect(none(strip.copy(role="evil.TabStrip"),sa,sb))
+    expect(none(strip.copy(collection=P.CollectionAxis.VERTICAL),sa,sb))
+    expect(!proved(sem(strip,old,active.copy(tabSemantic=false),at=28)))
+    expect(!proved(sem(strip,old,active.copy(box=active.box.copy(left=active.box.left+1)),at=28)))
+    expect(!mapper.matches(pre,checkNotNull(mapper.snapshot(page(host,strip,sa,sb.copy(itemSelected=true),time=20),receipt=pre.id)),20))
+    expect(P.reportedTab("Tab") && P.reportedTab("टैब") && !P.reportedTab("tab: allow") && !P.reportedTab("Tab\u200d"))
+    expect(P.stripSize(1,2)==2 && P.stripSize(9,1)==9 && P.stripSize(2,2)==null && P.stripSize(-1,1)==null)
+    // Exact words supplied independently of the screen, within one local reviewed session.
+    val asked=checkNotNull(LocalTabWords.reviewed("World Atlas",owner,pre.packageName,pre.windowId,1,2,11))
+    val atlas=sb.copy(labels=listOf("world atlas"))
+    val maps=sa.copy(labels=listOf("Continents"))
+    fun named(vararg ns:P.Node,at:Long=16L,receipt:String="n-authored")=
+        mapper.snapshotAuthoredTab(page(host,*ns,time=at),emptyMap(),true,receipt,asked)
+    val ownerTab=second.copy(labels=emptyList())
+    val donor=caption.copy(path=second.path+"/0",box=second.box,labels=listOf("World Atlas"))
+    val wrapped=checkNotNull(named(widget,first,ownerTab,donor))
+    expect(wrapped.elements.single{it.actions.isNotEmpty()}.let{it.publicTabMember && it.label==asked.label})
+    expect(wrapped.localTabShape==named(widget,first.copy(selected=false),ownerTab.copy(selected=true),donor)?.localTabShape)
+    expect(named(widget,first,ownerTab,donor.copy(foreignResource=true))==null)
+    expect(named(widget,first,ownerTab,donor.copy(tap=true))==null)
+    expect(named(widget,first,ownerTab,donor,donor.copy(path="r/9"))==null)
+    expect(named(widget,first,ownerTab,donor.copy(box=first.box))==null)
+    val askedBefore=checkNotNull(named(strip,maps,atlas))
+    val askedAfter=checkNotNull(named(strip,maps.copy(tap=true,selected=false,itemSelected=false),
+        atlas.copy(tap=false,selected=true,itemSelected=true),at=39L,receipt="n-authored-fresh"))
+    expect(LaunchTab.target(askedBefore,pkg,win,asked.label)?.selected==false)
+    expect(LaunchTab.target(askedAfter,pkg,win,asked.label)?.selected==true)
+    expect(LaunchTab.target(askedBefore,pkg,win,"other")==null)
+    expect(LaunchTab.target(askedBefore.copy(localTabShape=null),pkg,win,asked.label)==null)
+    expect(askedBefore.localTabShape?.length==64 && askedBefore.localTabShape==askedAfter.localTabShape)
+    expect(askedBefore.elements.single{it.actions.isNotEmpty()}.let{it.publicTabMember && it.label==asked.label &&
+        it.actions==setOf("TAP") && it.clickable && !it.selected})
+    expect(askedAfter.elements.single{it.publicTabMember}.let{it.selected && !it.clickable && it.label==asked.label})
+    expect(askedAfter.elements.all{it.actions.isEmpty()})
+    expect(askedBefore.elements.filter{!it.publicTabMember}.all{it.label.isEmpty() && it.description.isEmpty() && it.hint.isEmpty()})
+    expect("Continents" !in askedBefore.toString() && askedBefore.localTabWords===asked)
+    val ordinary=sem(strip,maps,atlas)
+    expect(ordinary.localTabWords==null && ordinary.localTabShape==null &&
+        ordinary.elements.none{it.publicTabMember || it.label.equals(asked.label,true) || it.actions.isNotEmpty()})
+    expect(named(strip,maps,atlas,at=30_011L)==null && named(strip,maps,atlas,at=10)==null)
+    expect(named(strip,maps,atlas.copy(labels=listOf("World Atlas Extra")))==null)
+    expect(named(strip,maps,atlas,host.copy(path="r/7",labels=listOf("World Atlas")))==null)
+    expect(named(strip,maps,atlas.copy(labels=listOf("world atlas","Other word")))==null)
+    expect(named(strip,maps.copy(labels=listOf("Delete")),atlas)==null)
+    expect(named(strip,maps,atlas.copy(row=1))==null)
+    expect(named(strip,maps,atlas,host.copy(path="r/8",edit=true))==null)
+    expect(named(strip,maps,atlas,host.copy(path="r/8",foreignResource=true))==null)
+    expect(named(strip,maps.copy(labels=listOf("New places")),atlas)?.localTabShape?.let{it!=askedBefore.localTabShape}==true)
+    expect(named(strip,maps.copy(box=maps.box.copy(right=maps.box.right-1)),atlas)?.localTabShape?.let{it!=askedBefore.localTabShape}==true)
+    expect(named(strip,maps,atlas,host.copy(path="r/8",unsafe=true))==null)
+    expect(named(strip,maps,atlas.copy(labels=listOf("world atlas​")))==null)
+    // A separate content-free, local Guide response for WebViews. It has no element
+    // IDs/capabilities, and the action/vision projection still rejects the entire page.
+    val wpkg="org.arrow.fixture"
+    fun gate(k:String="android.webkit.WebView",rid:String="",ownerPkg:String=wpkg,win:Int=4,typ:Int=0,
+        privateNode:Boolean=false,edit:Boolean=false,check:Boolean=false)=
+        AgentSafeTraversal.webOutlineGate(wpkg,4,ownerPkg,win,k,rid,typ,privateNode,edit,check,AgentVideoTitleReader::knownResourceOwner)
+    expect(AgentSafeTraversal.hostedWebClass("android.webkit.WebView") &&
+        AgentSafeTraversal.hostedWebClass("com.example.AdvancedWebView") &&
+        !AgentSafeTraversal.hostedWebClass("android.widget.TextView"))
+    expect(gate()==AgentSafeTraversal.Gate.ALLOW && gate(rid="$wpkg:id/webview")==AgentSafeTraversal.Gate.ALLOW)
+    expect(listOf(gate(k="android.widget.EditText"),gate(rid="alien.app:id/label"),gate(win=9),
+        gate(privateNode=true),gate(ownerPkg="other.app"),gate(edit=true),gate(check=true),gate(typ=1),
+        gate(rid="$wpkg:id/verification_code"),gate(k="android.app.Dialog"),gate(k="evil.webview"))
+        .all{it==AgentSafeTraversal.Gate.PRIVATE})
+    val wc=P.WebOutlineCollector()
+    wc.add("r/0","android.widget.Button",true,false,false) // outside web boundary
+    wc.add("r/1","android.webkit.WebView",false,false,false)
+    wc.add("r/1/0","android.webkit.WebView",false,false,true) // nested Chromium virtual root
+    wc.add("r/1/0/0","android.widget.Button",true,false,false)
+    wc.add("r/1/0/1","android.widget.TextView",false,true,false)
+    val outline=checkNotNull(wc.finish()); expect(outline==P.WebOutline(1,1,1))
+    fun outlinePage(at:Long,w:P.WebOutline=outline)=P.Page(wpkg,4,box,emptyList(),at,
+        P.WindowContext(rotation=0,screenWidth=960,screenHeight=1600),w)
+    val wp=outlinePage(18L)
+    expect(wp.nodes.isEmpty() && wp.targets.isEmpty() && mapper.snapshot(wp)==null)
+    val oq=checkNotNull(AgentBuddyScreen.parse("describe this screen"))
+    val oa=checkNotNull(AgentBuddyScreen.answer(wp,oq))
+    expect(oa.box==null && "1 headings, 1 buttons, 1 scroll regions" in oa.text && "text was not read" in oa.text)
+    expect(AgentBuddyScreen.answer(wp,checkNotNull(AgentBuddyScreen.parse("where is the Search button")))==null)
+    expect(AgentBuddyScreen.fallback(wp,oq)==null)
+    val publication=AgentGuidePublication(wpkg,4,wp.context,15L)
+    expect(publication.observe(wp,oa,18L).state==AgentGuidePublication.State.WITHHOLD)
+    val repeated=outlinePage(380L)
+    expect(publication.observe(repeated,AgentBuddyScreen.answer(repeated,oq),380L).state==AgentGuidePublication.State.PUBLISH)
+    val changedWeb=outlinePage(760L,P.WebOutline(2,1,1))
+    expect(changedWeb.changeSince(repeated)==P.Change.CONTENT &&
+        publication.observe(changedWeb,AgentBuddyScreen.answer(changedWeb,oq),760L).state==AgentGuidePublication.State.WITHHOLD)
+    wc.add("r/2","android.webkit.WebView",false,false,false)
+    expect(wc.finish()==null && P.WebOutlineCollector().finish()==null)
     println("DeviceScreenProjection: $checks behavioral checks passed")
 }

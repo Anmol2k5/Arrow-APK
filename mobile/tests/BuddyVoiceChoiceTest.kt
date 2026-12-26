@@ -3,7 +3,7 @@ package dev.arrow.apk
 import dev.arrow.apk.AgentScreenPolicy as P
 
 private class PublicTabs(val pkg:String="dev.arrow.catalog",val names:List<String> = listOf("Music","Videos","Albums"),
-    var structural:Boolean=false) {
+    var structural:Boolean=false,val authored:LocalTabWords?=null) {
     val session="local-engine";val window=7
     val scope=VoiceChoiceCohort.Scope(session,pkg,window,3,9,11)
     var selected=names.first();var clock=100L
@@ -16,7 +16,9 @@ private class PublicTabs(val pkg:String="dev.arrow.catalog",val names:List<Strin
             P.Node("r/$i","android.widget.Button","public_tab_$i",P.Box(i*95,500,i*95+80,580),
                 listOf(tab),tap=true,selected=tab==selected)
         }+change.toList()
-        return checkNotNull(DeviceScreenProjection.snapshot(P.Page(pkg,window,P.Box(0,0,300,600),nodes,++clock)))
+        val page=P.Page(pkg,window,P.Box(0,0,300,600),nodes,++clock)
+        return checkNotNull(if(authored!=null)DeviceScreenProjection.snapshotAuthoredTab(page,emptyMap(),true,"n-$clock",authored)
+            else DeviceScreenProjection.snapshot(page))
     }
     fun captured()=checkNotNull(VoiceChoiceCohort.capture(scope,screen(),clock))
     fun authorized()=captured().also {check(it.authorizeSend(scope,screen(),clock))}
@@ -36,9 +38,14 @@ private class PublicTabs(val pkg:String="dev.arrow.catalog",val names:List<Strin
             val ticket=checkNotNull(staged.ticket);val fresh=screen()
             check(policy.approveFromNativeUser(ticket,request,fresh));val lease=checkNotNull(policy.consume(ticket,request,fresh))
             check(policy.isCurrent(lease));taps++
-            selected=target
+            selected=names.single{it.equals(target,true)}
             val sent=clock;val next=screen()
-            DeviceActionVerifier.verify(request,before,next,true,sent,clock){false}.also{policy.finish(lease)}
+            if(authored!=null){
+                val poll=DeviceActionVerifier.Poll(request,before,true,sent,{false})
+                check(poll.sample(next,clock)==null)
+                clock+=300
+                checkNotNull(poll.sample(screen(),clock)).also{policy.finish(lease)}
+            } else DeviceActionVerifier.verify(request,before,next,true,sent,clock){false}.also{policy.finish(lease)}
         })
         if(binding!=null)check(device.requireVoiceNomination(binding))
         return AgentBrain.onDevice(device){clock}.turn(device.goal)
@@ -46,6 +53,45 @@ private class PublicTabs(val pkg:String="dev.arrow.catalog",val names:List<Strin
 }
 
 fun main() {
+    run {
+        val pkg="dev.arrow.catalog";val session="local-engine"
+        fun words(label:String)=LocalTabWords.reviewed(label,session,pkg,7,3,11,100)
+        val key=checkNotNull(words("terrain"))
+        check(key.sameScope(session,pkg,7,3,11,100) && !key.sameScope(session,pkg,7,4,11,100) &&
+            !key.sameScope(session,pkg,7,3,12,100) && !key.live(30_100))
+        for(label in listOf("account","Send money","OTP 123456","not/a/tab","Private","Camera",
+            "Terrain\nthen send","123456","Downloads","select a different item now"))check(words(label)==null)
+        val phone=PublicTabs(pkg,listOf("Coastal","Terrain","Foothills"),true,key)
+        val before=phone.screen()
+        check(before.localTabWords===key && before.elements.map{it.label}.filter{it.isNotBlank()}==listOf("terrain"))
+        check(VoiceChoiceCohort.capture(phone.scope,before,phone.clock)==null &&
+            VoiceChoiceCohort.Binding.create(session,pkg,before)==null)
+        val bound=checkNotNull(VoiceChoiceCohort.Binding.createAuthored(key,before))
+        check(VoiceChoiceCohort.Binding.createAuthored(checkNotNull(words("terrain")),before)==null)
+        check(!bound.sameStructuralFrame(session,before.copy(localTabShape="different strip")) &&
+            !bound.matches(session,before.copy(localTabWords=null,localTabShape=null)) &&
+            !bound.matches(session,before.copy(keyboardVisible=true)))
+        val bad=DeviceBrain(session,pkg,"terrain",bound,{error("No remote observation")},{error("No remote input")})
+        val provider=object:AgentBrain.Model{
+            override fun choose(prompt:String):String=error("A private tab caption must never reach a provider")
+            override fun cancel(){}
+        }
+        check(AgentBrain(bad,provider).turn(bad.goal)==AgentBrain.Result.BLOCKED)
+        // Test policy refuses object-retagging and the existing grant cannot approve another tab.
+        val target=before.elements.single{it.publicTabMember}
+        val request=DeviceActionRequest(sessionId=session,actionId="local-a",observationId=before.id,
+            targetPackage=pkg,type=DeviceActionType.TAP,targetElementId=target.id,
+            expected=DeviceExpected(selectedElement=key.label))
+        check(phone.policy.stage(request.copy(actionId="wrong",expected=DeviceExpected(screenChanged=true)),before).ticket==null)
+        val staged=checkNotNull(phone.policy.stage(request,before).ticket)
+        check(!phone.policy.approveFromNativeUser(staged,request,phone.screen().copy(localTabShape="modified")))
+        phone.policy.abandon(session,request.actionId)
+        check(phone.run(bound,key.label)==AgentBrain.Result.COMPLETE && phone.taps==1)
+        val mem=DeviceBrain.Destinations();val grant=Any()
+        mem.verified(session,grant,key.label,phone.clock,7,pkg,bound)
+        check(mem.localReference("open the same tab",session,grant,phone.clock,7)==null)
+        println("Private authored target: actual native projection, planner, approval and two observed selection samples; 0 provider calls")
+    }
     for((spoken,goal) in listOf("Where can I find my downloaded items?" to "Downloads",
         "Where do I see the search box?" to "Search","mere downloads kahan milenge" to "Downloads",
         "मेरी लाइब्रेरी कहाँ है?" to "Library","Take me to the trending section" to "Trending")){
@@ -156,6 +202,7 @@ fun main() {
         "नहीं वीडियो खोलो"))check(!BuddyVoiceChoice.eligible(text))
     testScopedMilestones()
     testStructuralDestination()
+    testLiveNavigation()
     testObservedSearchDraft()
     println("Buddy voice: fresh local cohort, no private payload, one model nomination, one-use native review/dispatch/proof, changed screen/stop/expiry and unavailable choices passed")
 }
@@ -226,6 +273,10 @@ private fun testStructuralDestination(){
     check(DeviceBrain.observedTabWords("Overview tab kholo")=="overview")
     check(DeviceBrain.observedTabWords("Do not open Details tab")==null)
     check(DeviceBrain.observedTabWords("Open my password tab")==null)
+    check(DeviceBrain.observedTabWords("Take me to the Field Notes section in this app")=="field notes")
+    check(DeviceBrain.observedTabWords("mujhe Trips section dikhao")=="trips")
+    check(DeviceBrain.observedTabWords("मुझे यात्रा पेज दिखाओ")=="यात्रा")
+    check(DeviceBrain.observedTabWords("open trips and photos section")==null)
     check(DeviceBrain.observedTabWords("Open Details")==null) // may be an application
     val p=PublicTabs("org.heldout.sample",listOf("Books","Overview","Details"),true)
     check(p.names.none{it in DeviceBrain.goals})
@@ -357,4 +408,84 @@ private fun testObservedSearchDraft(){
     check(proof.sample(after(250),250)==AgentActionProof.Result.WAIT)
     check(proof.sample(after(550),550)==AgentActionProof.Result.VERIFIED)
     println("V4: goal-authored native Search draft, untouched casing, unknown package, misleading/filled/private/stale controls refused and two matching field observations; no submission")
+}
+
+private fun testLiveNavigation(){
+    val p=PublicTabs("org.example.reader",listOf("Books","Overview","Details"),true)
+    fun resolve(words:String):Pair<VoiceChoiceCohort.Binding,String>{
+        val screen=p.screen()
+        val group=checkNotNull(VoiceChoiceCohort.Binding.create(p.session,p.pkg,screen))
+        return group to checkNotNull(group.relative(checkNotNull(DeviceBrain.relativeTab(words)),screen))
+    }
+    for((utterance,label) in listOf("दूसरे टैब पर जाओ" to "Overview","ab teesra tab kholo" to "Details",
+            "इस टैब के दाएँ वाला टैब खोलो" to "Overview","open the tab just to the right of this one" to "Overview")){
+        val (_,name)=resolve(utterance);check(name==label)
+    }
+    val sequence=PublicTabs(names=listOf("Books","Overview","Details"),structural=true)
+    val sequenceStart=checkNotNull(VoiceChoiceCohort.Binding.create(sequence.session,sequence.pkg,sequence.screen()))
+    for(words in listOf("go to the next tab then go to the next tab","agla tab kholo phir agla tab kholo",
+        "दूसरे टैब पर जाओ फिर अगला टैब खोलो","open the Overview tab then next tab")){
+        val goals=checkNotNull(NavigationJourney.observedTabOrder(words)){words}
+        check(sequenceStart.resolveTabOrder(goals)==listOf("Overview","Details")){words}
+    }
+    for(words in listOf("last tab then next tab","last tab then third tab","next tab then send the current page"))
+        check(NavigationJourney.observedTabOrder(words)?.let(sequenceStart::resolveTabOrder)==null)
+    check(sequence.run(sequenceStart,"Overview")==AgentBrain.Result.COMPLETE)
+    check(sequence.run(null,"Details",sequenceStart)==AgentBrain.Result.COMPLETE && sequence.taps==2)
+    val frameForEdges=p.screen()
+    val currentGroup=checkNotNull(VoiceChoiceCohort.Binding.create(p.session,p.pkg,frameForEdges))
+    check(currentGroup.relative("left",frameForEdges)==null && currentGroup.relative("below",frameForEdges)==null)
+    for(words in listOf("right tab","pehla tab delete karo","अगर दूसरा टैब दिखे तो खोलो",
+            "the tab to the right of Gmail","pichla tab kholo","open the second tab and send"))
+        check(DeviceBrain.relativeTab(words)==null)
+    val memory=DeviceBrain.Destinations()
+    val grant=Any()
+    for((utterance,expected) in listOf("next tab" to "Overview","switch to the next tab" to "Details",
+            "open the first tab" to "Books")){
+        val live=LiveNavigation(p.scope,p.clock)
+        val (binding,goal)=resolve(utterance)
+        check(goal==expected)
+        check(p.run(binding,goal)==AgentBrain.Result.COMPLETE)
+        memory.verified(p.session,grant,goal,p.clock,p.window,p.pkg,binding)
+        val final=p.scope.copy(generation=13)
+        check(live.finish(true,final,p.clock))
+        check(live.consume(final,p.clock+1300))
+        check(!live.consume(final,p.clock+1301))
+    }
+    check(p.taps==3)
+    check(memory.localReference("previous tab",p.session,Any(),p.clock,p.window)==null)
+    check(memory.localReference("previous tab",p.session,grant,p.clock,p.window)=="Details")
+    // The model list follows the public vocabulary. Resolve positions in screen order.
+    val reordered=PublicTabs(names=listOf("Videos","Albums","Music"),structural=true)
+    val frame=reordered.screen()
+    val strip=checkNotNull(VoiceChoiceCohort.Binding.create(reordered.session,reordered.pkg,frame))
+    check(strip.relative("first",frame)=="Videos" && strip.relative("next",frame)=="Albums")
+    val unsafe=PublicTabs(names=listOf("Albums","Settings","Music"),structural=true)
+    val restricted=unsafe.screen()
+    check(VoiceChoiceCohort.Binding.create(unsafe.session,unsafe.pkg,restricted)?.relative("next",restricted)==null)
+    val (frozen,_)=resolve("second tab")
+    p.selected="Details"
+    check(frozen.relative("second",p.screen())==null)
+    val (last,_)=resolve("last tab")
+    check(last.relative("next",p.screen())==null && last.relative("fourth",p.screen())==null)
+    p.structural=false
+    check(last.relative("first",p.screen())==null)
+    val s=p.scope
+    for(other in listOf(null,s.copy(session="other"),s.copy(pkg="other"),s.copy(window=9),
+            s.copy(epoch=4),s.copy(stop=12))){
+        val live=LiveNavigation(s,10)
+        check(!live.finish(true,other,20) && !live.finish(true,s,21))
+        val late=LiveNavigation(s,10)
+        check(late.finish(true,s,20) && !late.consume(other,30) && !late.consume(s,31))
+    }
+    check(!LiveNavigation(s,10).finish(false,s,12))
+    check(!LiveNavigation(s,10).finish(true,s,90010))
+    check(!LiveNavigation(s,10).finish(true,s,9))
+    val changed=LiveNavigation(s,10)
+    check(changed.finish(true,s,20) && !changed.consume(s.copy(generation=33),25))
+    for(words in listOf("not the next tab","open the next tab then delete","next tab if possible","second tab\u202e"))
+        check(DeviceBrain.relativeTab(words)==null)
+    check(DeviceBrain.spoken("Can we view the albums section here?")=="Albums")
+    check(DeviceBrain.spoken("क्या आप मुझे संगीत दिखा सकते हैं?")=="Music")
+    check(DeviceBrain.spoken("I want to see photos and send them")==null)
 }

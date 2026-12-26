@@ -61,7 +61,7 @@ internal object ChatGptProtocol {
         val parts=jwt.split('.')
         require(parts.size==3 && jwt.length<=32768)
         fun decode(value:String)=Base64.getUrlDecoder().decode(value)
-        val header=JSONObject(decode(parts[0]).decodeToString(throwOnInvalidSequence=true))
+        val header=strictObject(decode(parts[0]).decodeToString(throwOnInvalidSequence=true))
         require(header.get("alg")=="RS256" && !header.has("crit"))
         val kid=header.get("kid") as String
         val jwks=keys.getJSONArray("keys")
@@ -72,7 +72,7 @@ internal object ChatGptProtocol {
         verifier.initVerify(KeyFactory.getInstance("RSA").generatePublic(spec))
         verifier.update((parts[0]+"."+parts[1]).toByteArray())
         require(verifier.verify(decode(parts[2])))
-        val claims=JSONObject(decode(parts[1]).decodeToString(throwOnInvalidSequence=true))
+        val claims=strictObject(decode(parts[1]).decodeToString(throwOnInvalidSequence=true))
         require(claims.get("iss")==issuer && claims.get("nonce")==nonce)
         val aud=claims.get("aud")
         if(aud is JSONArray){
@@ -169,6 +169,61 @@ internal object ChatGptProtocol {
             .put("instructions","Answer this standalone question in the user's language. Return text only.")
             .put("input",JSONArray().put(JSONObject().put("role","user").put("content",prompt))).toString()
     }
+    /** Android's JSONObject accepts duplicate keys and non-JSON syntax. Check bounded,
+     * complete RFC 8259 structure before interpreting any provider envelope. */
+    fun strictObject(raw:String):JSONObject {
+        require(raw.length in 1..1_048_576)
+        var i=0
+        var values=0
+        fun ws(){while(i<raw.length && raw[i] in " \t\r\n")i++}
+        fun take(c:Char):Boolean {ws();return if(i<raw.length && raw[i]==c){i++;true}else false}
+        fun expect(c:Char){require(take(c))}
+        fun string():String {
+            ws();require(i<raw.length && raw[i++]=='"')
+            val out=StringBuilder()
+            while(i<raw.length){
+                val c=raw[i++]
+                if(c=='"')return out.toString()
+                require(c>=' ')
+                if(c!='\\'){out.append(c);continue}
+                require(i<raw.length)
+                when(val e=raw[i++]){
+                    '"','\\','/'->out.append(e)
+                    'b'->out.append('\b'); 'f'->out.append('\u000c'); 'n'->out.append('\n')
+                    'r'->out.append('\r'); 't'->out.append('\t')
+                    'u'->{require(i+4<=raw.length);val v=raw.substring(i,i+4).toIntOrNull(16)
+                        require(v!=null && raw.substring(i,i+4).all{it in '0'..'9'||it in 'a'..'f'||it in 'A'..'F'})
+                        out.append(v.toChar());i+=4}
+                    else->error("Invalid JSON escape")
+                }
+            }
+            error("Incomplete JSON string")
+        }
+        fun digit()=i<raw.length && raw[i] in '0'..'9'
+        fun value(depth:Int){
+            require(depth<=40 && ++values<=24_000)
+            ws();require(i<raw.length)
+            when(raw[i]){
+                '{'->{i++;val keys=HashSet<String>();if(!take('}')){
+                    do{require(keys.add(string()));expect(':');value(depth+1)}while(take(','));expect('}')
+                }}
+                '['->{i++;if(!take(']')){do{value(depth+1)}while(take(','));expect(']')}}
+                '"'->{string()}
+                't','f','n'->{val literal=when(raw[i]){'t'->"true";'f'->"false";else->"null"}
+                    require(raw.startsWith(literal,i));i+=literal.length}
+                else->{
+                    if(raw[i]=='-')i++
+                    require(digit());if(raw[i]=='0')i++ else while(digit())i++
+                    if(i<raw.length&&raw[i]=='.'){i++;require(digit());while(digit())i++}
+                    if(i<raw.length&&raw[i] in "eE"){i++;if(i<raw.length&&raw[i] in "+-")i++
+                        require(digit());while(digit())i++}
+                }
+            }
+        }
+        ws();require(i<raw.length&&raw[i]=='{');value(1);ws();require(i==raw.length)
+        return JSONObject(raw)
+    }
+
     /** Only return completed assistant text. Tool requests, partial output and errors never become answers. */
     fun answer(input:InputStream):String{
         val line=ByteArrayOutputStream()
@@ -188,9 +243,11 @@ internal object ChatGptProtocol {
                 val text=line.toByteArray().decodeToString(throwOnInvalidSequence=true).trimEnd()
                 line.reset()
                 if(!text.startsWith("data:"))continue
-                val event=JSONObject(text.substringAfter(':').trim())
+                val event=strictObject(text.substringAfter(':'))
                 when(event.getString("type")){
-                    "response.failed","response.incomplete","error","response.refusal.done"->error("No answer")
+                    "response.failed","response.incomplete","error","response.refusal.done",
+                    "response.refusal.delta","response.function_call_arguments.delta",
+                    "response.function_call_arguments.done"->error("No answer")
                     "response.completed"->{
                         val reply=event.getJSONObject("response")
                         require(reply.getString("status")=="completed" && reply.isNull("error") && reply.isNull("incomplete_details"))

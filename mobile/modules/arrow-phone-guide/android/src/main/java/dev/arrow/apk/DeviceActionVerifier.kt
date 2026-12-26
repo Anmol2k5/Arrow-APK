@@ -72,6 +72,8 @@ internal object DeviceActionVerifier {
             nowMs-after.createdAtMs >= FRESH_SAMPLE_MAX_AGE || after.windowId < 0 || !after.bounds.valid || after.fingerprint.isBlank())
             return result(DeviceStatus.STALE_OBSERVATION,"A fresh post-action observation is required")
         val expected = request.expected ?: DeviceExpected()
+        if(expected.allowRouteDiscovery && expected.revealedNavigationGoal==null)
+            return unproved("A route requires an explicit public navigation goal")
         if (expected.packageName != null && expected.packageName != after.packageName)
             return unproved("Expected foreground package was not observed")
         val sameWindow = before.windowId == after.windowId
@@ -144,17 +146,47 @@ internal object DeviceActionVerifier {
             // a second window, a passive label, or the unchanged presence of a goal as proof.
             if(request.type!=DeviceActionType.TAP || !sameWindow || !sameFrame ||
                 destination !in DevicePublicNavigation.words || request.arguments.isNotEmpty() ||
-                expected!=DeviceExpected(revealedNavigationGoal=destination) || oldTarget==null ||
+                expected!=DeviceExpected(revealedNavigationGoal=destination,allowRouteDiscovery=expected.allowRouteDiscovery) || oldTarget==null ||
                 !oldTarget.clickable || !oldTarget.enabled || oldTarget.editable || oldTarget.scrollable ||
                 oldTarget.checked!=null || "TAP" !in oldTarget.actions ||
                 DevicePublicNavigation.meaning(oldTarget.label) !in DevicePublicNavigation.intermediate ||
                 old.count{DevicePublicNavigation.meaning(it.label)==DevicePublicNavigation.meaning(oldTarget.label)}!=1)
                 return fail("Unsupported public navigation postcondition")
             val matches=fresh.filter { DevicePublicNavigation.goal(it.label)==destination }
-            if(old.any { DevicePublicNavigation.goal(it.label)==destination } ||
-                matches.singleOrNull()?.let{DevicePublicNavigation.eligible(it,destination)}!=true)
-                return fail("No unique newly revealed navigation control")
-            e += "unique_public_navigation_control_appeared"; goalChange=true
+            if(old.any { DevicePublicNavigation.goal(it.label)==destination })
+                return fail("The destination was already present")
+            if(matches.singleOrNull()?.let{DevicePublicNavigation.eligible(it,destination)}==true)
+                e += "unique_public_navigation_control_appeared"
+            else {
+                // A nested public navigation surface can reveal a route rather than the
+                // destination. Never certify this via an unchanged menu, an unrelated new
+                // widget, an ambiguous/disabled goal, or the mere absence of private text.
+                if(!expected.allowRouteDiscovery || matches.isNotEmpty() || !screenChanged ||
+                    before.keyboardVisible || after.keyboardVisible) return fail("No unique newly revealed navigation control")
+                val from=DevicePublicNavigation.meaning(oldTarget.label)
+                val routeNames=setOf("Menu","More options","Browse")
+                fun usable(page:DeviceObservation)=page.elements.size in 1..220 &&
+                    page.elements.distinctBy{it.id}.size==page.elements.size &&
+                    page.elements.none{it.packageName!=page.packageName || it.windowId!=page.windowId || it.sensitive ||
+                        !it.id.startsWith(page.id+":") || it.role in setOf("web_content","other_field","dropdown","dialog","progress") }
+                fun anchor(n:DeviceElement,view:DeviceObservation)=n.visible && n.enabled && n.clickable &&
+                    n.role=="button" && !n.selected && !n.editable && !n.scrollable && n.checked==null &&
+                    n.source=="accessibility" && n.resourceId.isNotBlank() && "TAP" in n.actions &&
+                    n.bounds.valid && n.bounds.left>=view.bounds.left && n.bounds.top>=view.bounds.top &&
+                    n.bounds.right<=view.bounds.right && n.bounds.bottom<=view.bounds.bottom &&
+                    view.elements.none{it.id!=n.id && it.visible && it.clickable && it.bounds.overlaps(n.bounds)}
+                val oldRoutes=old.filter{DevicePublicNavigation.meaning(it.label) in DevicePublicNavigation.intermediate}
+                val next=fresh.singleOrNull{DevicePublicNavigation.meaning(it.label) in DevicePublicNavigation.intermediate}
+                    ?: return fail("No unique public follow-on route")
+                val name=DevicePublicNavigation.meaning(next.label)
+                if(!usable(before)||!usable(after)||from !in routeNames||name !in routeNames||from==name ||
+                    oldRoutes.singleOrNull()?.id!=oldTarget.id || !anchor(oldTarget,before)||!anchor(next,after) ||
+                    oldTarget.resourceId==next.resourceId || fresh.any{it.resourceId==oldTarget.resourceId} ||
+                    old.any{it.resourceId==next.resourceId})return fail("Follow-on route is not independently identifiable")
+                e += when(name) { "Menu" -> "new_public_menu_route"; "Browse" -> "new_public_browse_route"
+                    else -> "new_public_more_route" }
+            }
+            goalChange=true
         }
         expected.elementLabel?.let { s ->
             if (named(fresh,s).size != 1) return fail("Expected visible element is absent or ambiguous")
@@ -163,6 +195,16 @@ internal object DeviceActionVerifier {
         expected.elementGone?.let { s ->
             if (s.isBlank() || named(old,s).size != 1 || named(fresh,s).isNotEmpty() || fresh.isEmpty()) return fail("Requested disappearance not established")
             e += "expected_element_disappeared"; goalChange = true
+        }
+        if(before.localTabWords!=null || after.localTabWords!=null || before.localTabShape!=null || after.localTabShape!=null){
+            val local=before.localTabWords ?: return unproved("Missing authored tab scope")
+            if(after.localTabWords!==local || before.localTabShape.isNullOrBlank() || after.localTabShape!=before.localTabShape ||
+                !local.live(nowMs)||local.session!=request.sessionId||local.pkg!=request.targetPackage||local.window!=before.windowId||
+                request.type!=DeviceActionType.TAP || request.arguments.isNotEmpty() ||
+                expected!=DeviceExpected(selectedElement=local.label) ||
+                old.singleOrNull{it.publicTabMember}?.let{it===oldTarget && it.label==local.label && !it.selected}!=true ||
+                fresh.singleOrNull{it.publicTabMember}?.let{it.label==local.label && it.selected}!=true)
+                return unproved("Authored native tab was not freshly confirmed")
         }
         expected.selectedElement?.let { s ->
             val node = named(fresh,s).singleOrNull()
@@ -261,7 +303,9 @@ internal object DeviceActionVerifier {
             else -> return unproved("No independent outcome witness for this operation")
         }
         if (stopped(cancelled)) return result(DeviceStatus.CANCELLED,"Session stopped; prior input is not undone")
-        return result(DeviceStatus.VERIFIED,"Observed the stated postcondition",*(e+fact).toTypedArray())
+        val verified=result(DeviceStatus.VERIFIED,"Observed the stated postcondition",*(e+fact).toTypedArray())
+        return if(expected.allowRouteDiscovery && e.any{it in setOf("new_public_menu_route","new_public_more_route","new_public_browse_route")})
+            verified.copy(navigationBranchFrame=after.fingerprint) else verified
     }
 
     private fun safe(o: DeviceObservation): List<DeviceElement> {
@@ -308,13 +352,24 @@ internal object DeviceActionVerifier {
     /** Whether the same movement verifier has two independently identifiable visible rows to track.
      * A public label can live below a recycled clickable wrapper; never equate duplicate labels
      * or count two labels in the same row as two witnesses. No coordinates are dispatched. */
-    fun canTrackVerticalRows(o:DeviceObservation,root:DeviceElement):Boolean {
-        val rows=witnesses(root,descendants(root,safe(o))).values.mapNotNull{it.singleOrNull()}.filter{w->
+    private fun trackableRows(o:DeviceObservation,root:DeviceElement):List<DeviceElement> {
+        return witnesses(root,descendants(root,safe(o))).values.mapNotNull{it.singleOrNull()}.filter{w->
             w.node.visible && w.node.enabled && w.row.visible && w.row.enabled &&
             w.node.bounds.valid && w.row.bounds.valid && w.node.bounds.overlaps(w.row.bounds) &&
             w.row.bounds.left>=root.bounds.left && w.row.bounds.right<=root.bounds.right &&
             w.row.bounds.top>=root.bounds.top && w.row.bounds.bottom<=root.bounds.bottom
         }.map{it.row}.distinctBy{it.id}
+    }
+    fun canTrackHorizontalItems(o:DeviceObservation,root:DeviceElement):Boolean {
+        if(root.verticalCollection)return false
+        val items=trackableRows(o,root)
+        // A grid or a vertical list can also expose scroll actions. Require two
+        // independent complete items on the same horizontal lane.
+        return items.any{a->items.any{b->a.id!=b.id && a.bounds.right<=b.bounds.left &&
+            a.bounds.top<b.bounds.bottom && b.bounds.top<a.bounds.bottom}}
+    }
+    fun canTrackVerticalRows(o:DeviceObservation,root:DeviceElement):Boolean {
+        val rows=trackableRows(o,root)
         return rows.any{a->rows.any{b->a.id!=b.id && a.bounds.bottom<=b.bounds.top}} ||
             (o.elements.count{it.scrollable}==1 && indexedRows(root,safe(o))!=null)
     }
@@ -407,6 +462,33 @@ internal object DeviceActionVerifier {
             if(axis<3 || kotlin.math.abs(off)>2)null else Move(x.row.id,y.row.id,axis)
         }
         return moves.any { x->moves.any { y->x.from!=y.from && x.to!=y.to && kotlin.math.abs(x.axis-y.axis)<=2 } }
+    }
+
+    /** Passive, per-visible-session measurements; no package, target, text,
+     * wall-clock time, network, wakeup or authority. The owner supplies elapsed
+     * realtime from actual Android acknowledgement and terminal verification.
+     * One acknowledged attempt contributes at most one successful timing. */
+    class ReviewLatency(private val started:Long) {
+        data class Snapshot(val sessionElapsedMs:Long,val proved:Int,val lastProofMs:Long?)
+        private var dispatch:Long?=null
+        private var last:Long?=null
+        private var proofs=0
+        private var ended=false
+        @Synchronized fun acknowledged(now:Long) {
+            if(!ended && elapsed(now)!=null)dispatch=now else dispatch=null
+        }
+        @Synchronized fun terminal(confirmed:Boolean,now:Long) {
+            val sent=dispatch ?: return
+            dispatch=null
+            if(!ended && confirmed && elapsed(now)!=null && now>=sent && now-sent<=MAX_TIMEOUT && proofs<128){
+                last=now-sent;proofs++
+            }
+        }
+        @Synchronized fun close(){ended=true;dispatch=null;last=null;proofs=0}
+        private fun elapsed(now:Long):Long?=
+            if(started>=0 && now>=started && now-started<=180_000L)now-started else null
+        @Synchronized fun snapshot(now:Long):Snapshot?=
+            if(ended)null else elapsed(now)?.let{Snapshot(it,proofs,last)}
     }
 
     /** One matching content-change hint can advance the *first* independent sample.

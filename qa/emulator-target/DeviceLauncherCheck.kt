@@ -65,6 +65,12 @@ object DeviceLauncherCheck {
         val spoken = "Open Arrow Practice Calculator"
         val voiceTarget = checkNotNull(DeviceVoiceLaunch.resolve(arrow, spoken))
         requireStep(voiceTarget.app == app, "VOICE_DISCOVERY")
+        // Use PackageManager for the actual installed controlled target. A changed install
+        // identity must not inherit a previous run's launch or Guide proof.
+        requireStep(DeviceVoiceLaunch.installedIdentity(arrow,voiceTarget,false)==voiceTarget,"CURRENT_INSTALL")
+        requireStep(DeviceVoiceLaunch.installedIdentity(arrow,voiceTarget.copy(updated=voiceTarget.updated+1),false)==null,"CHANGED_INSTALL")
+        requireStep(DeviceVoiceLaunch.installedIdentity(arrow,voiceTarget.copy(uid=voiceTarget.uid+1),false)==null,"CHANGED_UID")
+        requireStep(DeviceVoiceLaunch.installedIdentity(arrow,voiceTarget.copy(app=voiceTarget.app.copy(component="wrong.example/.Other")),false)==null,"CHANGED_LAUNCHER")
         val review = DeviceVoiceLaunch.Review(voiceTarget)
         val intent = checkNotNull(review.consume(DeviceVoiceLaunch.resolve(arrow, spoken)))
         requireStep(intent.component?.flattenToString() == voiceTarget.app.component &&
@@ -110,5 +116,113 @@ object DeviceLauncherCheck {
         requireStep(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK), "BACK_DISPATCH")
         requireStep(waitUntil(5000) { foreground(ui, pkg) }, "BACK_FOREGROUND")
         inst.waitForIdleSync()
+    }
+    /**
+     * Only in disposable x86 instrumentation target. UIAutomation supplies actual accessibility
+     * nodes from one separately installed permissionless test fixture. The test models final ASR
+     * and human approval, not microphone accuracy, OS AccessibilityService lifecycle or user taps.
+     * Never accepts arbitrary packages, labels, URIs or free-form test commands.
+     */
+    @JvmStatic fun runLive(inst:Instrumentation, arrow:Activity):android.os.Bundle {
+        val pkg="org.arrowqa.holdout.f539"
+        val session="fixture-live-v5"
+        val ui=inst.uiAutomation
+        requireStep(arrow.packageName=="com.arrowcompanion.apk" &&
+            android.os.Build.SUPPORTED_ABIS.any{it=="x86_64"},"V5_FIXTURE_X86")
+        // Start only the known fixture with the same disposable signer, never any personal app.
+        val pm=arrow.packageManager
+        requireStep(pm.checkSignatures(arrow.packageName,pkg)==android.content.pm.PackageManager.SIGNATURE_MATCH,"V5_SIGNER")
+        val intent=android.content.Intent("dev.arrow.qa.holdout.LIVE_TABS")
+            .setClassName(pkg,"dev.arrow.qa.holdout.BoardActivity").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val start=SystemClock.elapsedRealtimeNanos()
+        val battery=arrow.getSystemService(android.os.BatteryManager::class.java)
+        fun energy():Long?=runCatching{battery?.getLongProperty(android.os.BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)}
+            .getOrNull()?.takeIf{it>0}
+        val initialEnergy=energy()
+        val info=ui.serviceInfo
+        val originalFlags=info.flags
+        info.flags=info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        ui.serviceInfo=info
+        try {
+        main(inst){arrow.startActivity(intent)}
+        requireStep(waitUntil(6000){foreground(ui,pkg)},"V5_FIXTURE_FOREGROUND")
+        val active=java.util.concurrent.atomic.AtomicBoolean(true)
+        val source={if(active.get())ui.rootInActiveWindow?.takeIf{it.packageName?.toString()==pkg} else null}
+        val window=checkNotNull(source()).windowId
+        fun raw():AgentScreenPolicy.Page?=AgentScreen.scan(source,pkg,guideActive={active.get()&&foreground(ui,pkg)})
+            ?.takeIf{it.window==window}
+        fun observe()=raw()?.let{DeviceScreenProjection.snapshot(it)}
+        val scope=VoiceChoiceCohort.Scope(session,pkg,window,1,1,0)
+        val policy=DeviceActionPolicy(SystemClock::elapsedRealtime)
+        requireStep(policy.startFromNativeUser(session,pkg),"V5_SESSION")
+        try{
+            val baseline=checkNotNull(observe())
+            val cohort=checkNotNull(VoiceChoiceCohort.Binding.create(session,pkg,baseline))
+            val pos=checkNotNull(DeviceBrain.relativeTab("second tab"))
+            val goal=checkNotNull(cohort.relative(pos,baseline))
+            requireStep(goal !in cohort.selectedLabels,"V5_DISTINCT_INITIAL")
+            val turn=LiveNavigation(scope,SystemClock.elapsedRealtime())
+            val sent=AtomicReference<DeviceObservation?>()
+            var dispatches=0
+            val engine=DeviceBrain(session,pkg,goal,cohort,{observe()?.also(sent::set)?.let{session to it}}){request->
+                val before=checkNotNull(sent.get())
+                val ticket=checkNotNull(policy.stage(request,before).ticket)
+                val fresh=checkNotNull(observe())
+                check(policy.approveFromNativeUser(ticket,request,fresh))
+                val lease=checkNotNull(policy.consume(ticket,request,fresh))
+                check(policy.consume(ticket,request,fresh)==null)
+                val at=SystemClock.elapsedRealtime()
+                val dispatch=DeviceActionExecutor.checked(request,before,SystemClock::elapsedRealtime,{policy.isCurrent(lease) && active.get()}){element,perform->
+                    var handled=false
+                    AgentScreen.scan(source,pkg,guideActive={active.get() && foreground(ui,pkg)}){frame,refs->
+                        val idx=DeviceScreenProjection.indexForId(before,element.id)
+                        val projected=DeviceScreenProjection.snapshot(frame,receipt=before.id)
+                        if(frame.window==window && idx!=null && projected!=null &&
+                            DeviceScreenProjection.matches(before,projected,SystemClock.elapsedRealtime())){
+                            val n=refs.getOrNull(idx)
+                            if(n!=null && n.packageName?.toString()==pkg && n.windowId==window &&
+                                n.className=="android.widget.Button" && n.isEnabled && n.isVisibleToUser &&
+                                n.isClickable && !n.isEditable && !n.isPassword && n.text?.toString()==goal)
+                                handled=perform(DeviceActionExecutor.NativeOperation(send={
+                                    check(++dispatches==1);n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                                }))
+                        }
+                    }
+                    handled
+                }
+                check(dispatch.executed && !dispatch.verified)
+                var result:DeviceActionResult?=null
+                waitUntil(2000){
+                    val after=observe()
+                    if(after!=null) result=DeviceActionVerifier.verify(request,before,after,true,at,SystemClock.elapsedRealtime()){!policy.isCurrent(lease)}
+                    result?.verified==true
+                }
+                policy.finish(lease);checkNotNull(result)
+            }
+            check(engine.requireVoiceNomination(cohort))
+            val beginPlan=SystemClock.elapsedRealtimeNanos()
+            val brain=AgentBrain.onDevice(engine,SystemClock::elapsedRealtime)
+            check(brain.turn(engine.goal)==AgentBrain.Result.COMPLETE)
+            val latency=SystemClock.elapsedRealtimeNanos()-beginPlan
+            // Independently verify Android widget and fixture-owned visible effect counter, not an engine receipt.
+            val tree=checkNotNull(source())
+            val widget=tree.findAccessibilityNodeInfosByText(goal).singleOrNull{it.isSelected && it.text?.toString()==goal}
+            requireStep(widget!=null && widget.windowId==window && dispatches==1,"V5_SELECTED")
+            requireStep(tree.findAccessibilityNodeInfosByText("Fixture settled: 1 / "+goal).any{
+                it.isVisibleToUser && it.text?.toString()=="Fixture settled: 1 / "+goal
+            },"V5_ORACLE_COUNT")
+            val next=scope.copy(generation=2)
+            check(turn.finish(true,next,SystemClock.elapsedRealtime()) && turn.consume(next,SystemClock.elapsedRealtime()) &&
+                !turn.consume(next,SystemClock.elapsedRealtime()))
+            return android.os.Bundle().apply{
+                putInt("arrow_v5_os_inputs",dispatches);putLong("arrow_v5_plan_to_verify_ns",latency)
+                putLong("arrow_v5_trial_total_ns",SystemClock.elapsedRealtimeNanos()-start)
+                val end=energy()
+                if(initialEnergy!=null && end!=null){
+                    putLong("arrow_v5_start_energy_nwh",initialEnergy);putLong("arrow_v5_end_energy_nwh",end)
+                }
+            }
+        } finally { active.set(false);policy.stop() }
+        } finally {info.flags=originalFlags;ui.serviceInfo=info}
     }
 }

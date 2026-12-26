@@ -83,6 +83,16 @@ internal object AgentScreenPolicy {
         columns>1 -> CollectionAxis.HORIZONTAL
         else -> CollectionAxis.NONE
     }
+    // Only a closed semantic type crosses this boundary, not the app-provided role string.
+    fun reportedTab(value:CharSequence?):Boolean {
+        if(value==null || value.length !in 1..12)return false
+        return value.toString().lowercase(Locale.ROOT) in setOf("tab","टैब")
+    }
+    fun stripSize(rows:Int,columns:Int):Int?=when {
+        rows==1 && columns in 2..12 -> columns
+        columns==1 && rows in 2..12 -> rows
+        else -> null
+    }
     private val revisions=java.util.concurrent.atomic.AtomicLong()
     private val toggles=setOf("switch","togglebutton","checkbox","radiobutton")
     private val dropdowns=setOf("spinner","autocompletepopupwindow","dropdownmenu")
@@ -111,6 +121,9 @@ internal object AgentScreenPolicy {
         val clippedAtWindow:Boolean=false,
         // Only namespace provenance, never expose the foreign resource name.
         val foreignResource:Boolean=false,
+        // Native collection/item metadata (including virtualized Compose accessibility nodes).
+        // A reported tab alone is NOT evidence of membership, a target or an action.
+        val tabSemantic:Boolean=false,val stripItemCount:Int?=null,val itemSelected:Boolean?=null,
     ) {
         val kind:Role = run {
             val klass=role.substringAfterLast('.').lowercase(Locale.ROOT)
@@ -147,8 +160,27 @@ internal object AgentScreenPolicy {
     data class Scene(val role:ScreenRole, val confidence:Confidence, val evidence:Set<Basis>)
     enum class Change { STALE, PACKAGE, WINDOW, DISPLAY, DIALOG, KEYBOARD, LOADING, LIST, GEOMETRY, STATE, CONTENT, STABLE }
 
+    /** Dedicated local read-only outline. No labels, IDs, locations or targets. */
+    data class WebOutline(val buttons:Int,val headings:Int,val scrollAreas:Int)
+    class WebOutlineCollector {
+        private var root:String?=null;private var refused=false
+        private var buttons=0;private var headings=0;private var scrolls=0;private var count=0
+        fun add(path:String,klass:String,buttonAction:Boolean,heading:Boolean,scrollAction:Boolean) {
+            if(++count>220 || refused){refused=true;return}
+            val prefix=root
+            if(klass=="android.webkit.WebView"){
+                if(prefix==null)root=path
+                else if(!path.startsWith(prefix+"/"))refused=true // unrelated browser panes
+            }
+            if(prefix==null || !path.startsWith(prefix+"/"))return
+            if(buttonAction && klass in setOf("android.widget.Button","android.widget.ImageButton"))buttons++
+            if(heading)headings++
+            if(scrollAction)scrolls++
+        }
+        fun finish()=if(!refused && root!=null)WebOutline(buttons,headings,scrolls) else null
+    }
     class Page(val pkg: String, val window: Int, val frame: Box, nodes: List<Node>, val time: Long,
-               val context:WindowContext=WindowContext()) {
+               val context:WindowContext=WindowContext(),val webOutline:WebOutline?=null) {
         // The source list and Android-derived label buffers belong to the scan.
         // Action review must never accidentally observe their later mutation.
         val nodes:List<Node> = java.util.Collections.unmodifiableList(nodes.map { node ->
@@ -202,6 +234,7 @@ internal object AgentScreenPolicy {
             if(dialogVisible!=previous.dialogVisible)return Change.DIALOG
             if(context.keyboard!=previous.context.keyboard)return Change.KEYBOARD
             if(loading!=previous.loading)return Change.LOADING
+            if(webOutline!=previous.webOutline)return Change.CONTENT
             if(nodes==previous.nodes)return Change.STABLE
             fun listMarker(n:Node)=n.row!=null || n.column!=null || n.collection!=CollectionAxis.NONE
             if(nodes.filter(::listMarker)!=previous.nodes.filter(::listMarker))return Change.LIST
@@ -828,6 +861,22 @@ internal object AgentSafeTraversal {
             AgentScreenPolicy.sensitive(resource) || AgentScreenPolicy.opaqueSurface(klass,resource) ||
             "suggestion" in id || ((editable || isGuideField(klass,id,inputType)) &&
               !(resource.startsWith("$pkg:id/") && publicHeader(id))))Gate.PRIVATE else Gate.ALLOW
+    }
+    // This denies ordinary legacy reads and inputs before reading even an earlier sibling.
+    // A separately reviewed overview can count standard roles without any page content.
+    fun hostedWebClass(klass:String)=klass.contains("webview",ignoreCase=true)
+    fun webOutlineGate(pkg:String,window:Int,owner:String?,actualWindow:Int,klass:String,id:String,
+                       inputType:Int,privateNode:Boolean,editable:Boolean,checkable:Boolean,
+                       knownOwner:(String,String)->Boolean):Gate {
+        val exactWeb=klass=="android.webkit.WebView"
+        val localId=id.substringAfterLast('/')
+        val fieldId=if(exactWeb && localId in setOf("webview","web_view","webView"))"" else localId
+        if(owner!=pkg || actualWindow!=window || privateNode || editable || checkable || inputType!=0 ||
+            !knownOwner(id,pkg) || WindowInput.privateIdentifier(localId) ||
+            AgentScreenPolicy.sensitive(id) || AgentScreenPolicy.opaqueSurface(klass,id) ||
+            isGuideField(if(exactWeb)"" else klass,fieldId,0))
+            return Gate.PRIVATE
+        return Gate.ALLOW
     }
     fun publicEditor(id:String,hint:CharSequence?):Boolean {
         if(id.length>80 || (hint?.length ?: 0)>80)return false
