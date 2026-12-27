@@ -22,6 +22,7 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     var onLocate:()->Unit={}
     val disclosures=mutableListOf<List<String>>()
     var captures=0
+    var rejectFirst=false
     var outcome:(AgentStep)->Unit={}
     var callback:(()->Unit)?=null
     val taps=mutableListOf<String>()
@@ -66,7 +67,7 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
         check(page.resolveLabel(step.verb,step.label)==index && live)
         taps+=step.label.ifEmpty{step.verb}
         outcome(step)
-        return true
+        return !(rejectFirst && taps.size==1)
     }
     var ring=false
     val highlights=mutableListOf<String>()
@@ -176,6 +177,39 @@ private fun continuationCases(){
     }}
     check(recover.run("go to Stone",true) && recover.taps==listOf("Collections","Favorites","Stone") &&
         recover.recoveries==listOf(false,true)){recover.result+recover.taps+recover.recoveries}
+    // An app reveals a nested collection without any heading or selected state.
+    val nested=World(listOf(button("Menu"),button("Personal Notes",300)))
+    nested.outcome={step->nested.nodes=when(step.label){
+        "Menu"->nested.nodes+button("Collections",100)
+        "Collections"->listOf(button("Favorites"))
+        "Favorites"->listOf(button("Stone"))
+        else->listOf(heading("Stone"))
+    }}
+    check(nested.run("go to Stone",true)){nested.result+nested.taps+nested.prompts}
+    check(nested.taps==listOf("Menu","Collections","Favorites","Stone") && nested.reviews==nested.taps)
+    check(nested.disclosures==listOf(listOf("Collections"),listOf("Favorites")))
+    check(nested.prompts.none{"Personal Notes" in it} && "Collections" !in nested.prompts.last())
+    val refused=World(listOf(button("Collections"),button("Favorites",100)))
+    refused.rejectFirst=true
+    refused.outcome={step->if(step.label=="Favorites")refused.nodes=listOf(button("Stone"))
+        else if(step.label=="Stone")refused.nodes=listOf(heading("Stone"))}
+    check(refused.run("go to Stone",true) && refused.taps==recover.taps && refused.recoveries==listOf(false,true))
+    val late=World(listOf(button("Menu"),button("Explore",100)))
+    late.rejectFirst=true
+    late.outcome={late.later(500){late.nodes=listOf(button("Stone"))}}
+    check(!late.run("go to Stone",true) && late.taps==listOf("Menu") && late.prompts.size==1)
+    val delayed=World(listOf(button("Menu"),button("Explore",100)))
+    delayed.rejectFirst=true
+    delayed.outcome={delayed.later(3000){delayed.nodes=listOf(button("Stone"))}}
+    check(!delayed.run("go to Stone",true) && delayed.taps==listOf("Menu") && delayed.prompts.size==1)
+    val ambiguous=World(listOf(button("Menu")))
+    ambiguous.outcome={ambiguous.nodes=listOf(button("Collections"),button("Collections",120))}
+    check(!ambiguous.run("go to Stone",true) && ambiguous.taps==listOf("Menu") && ambiguous.disclosures.isEmpty())
+    val stoppedPanel=World(listOf(button("Menu")))
+    stoppedPanel.outcome={stoppedPanel.nodes=listOf(button("Collections"))}
+    stoppedPanel.onShare={stoppedPanel.live=false}
+    check(!stoppedPanel.run("go to Stone",true) && stoppedPanel.taps==listOf("Menu") && stoppedPanel.prompts.size==1)
+    println("Nested unfamiliar panels, rejected actions, late changes, duplicate labels and Stop passed.")
     val unavailable=World(listOf(button("Menu")))
     unavailable.onModel={if(unavailable.prompts.size==1)throw AgentBrain.ProviderException(AgentBrain.ProviderIssue.NETWORK)}
     unavailable.outcome={step->unavailable.nodes=if(step.label=="Menu")listOf(button("Stone")) else listOf(heading("Stone"))}

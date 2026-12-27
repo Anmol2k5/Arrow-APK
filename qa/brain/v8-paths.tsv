@@ -45,3 +45,5 @@ scan-provider	PhonePlanning	explainDocument	PlanningHttp	infer	1
 scan-account	PhonePlanning	explainDocument	PlanningHttp	request	1
 scan-answer	PhonePlanning	explainDocument	AgentDocument	answer	1
 scan-cancel	AgentScanActivity	cancelWork	PlanningHttp	cancel	1
+runtime-panel	AgentRuntime	@ktlambda:verify	AgentRuntime	revealed	1
+runtime-panel-target	AgentRuntime	revealed	AgentRuntime	control	1

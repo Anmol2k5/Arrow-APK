@@ -261,10 +261,29 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         return p.nodes.none{(it===title || title.path.startsWith(it.path+"/")) &&
             (it.row!=null || it.collection!=P.CollectionAxis.NONE)}
     }
+    // Only the verified new panel can supply these candidates. A persistent toolbar
+    // must not hide newly revealed routes or get selected a second time.
+    private var panel:Pair<P.Page,List<Choice>>?=null
+    private fun revealed(before:P.Page,after:P.Page):List<Choice>{
+        if(model==null || goal.localOnly || after.nodes.any{it.unsafe || it.edit} ||
+            after.findText(wanted) || after.loading)return emptyList()
+        val visible=after.targets.indices.mapNotNull { i->
+            val t=after.targets[i]
+            val public=DeviceScreenProjection.isPublicCaption(t.label.lowercase())
+            if("tap" !in t.verbs || before.findText(t.label) ||
+                !public && (!LocalTabWords.eligibleLabel(t.label) || guideLabel(t.label)==null))null
+            else control(after,i,false)
+        }
+        return visible.takeIf{it.size<=5}.orEmpty()
+    }
     private fun choices(p:P.Page):List<Choice> {
         if(next==goal.resultIndex)return listOfNotNull(resultChoice(p))
         val exact=p.targets.indices.filter{p.targets[it].label.equals(wanted,true) && "tap" in p.targets[it].verbs}
         if(exact.isNotEmpty() || p.findText(wanted))return listOfNotNull(exact.singleOrNull()?.let{control(p,it,true)})
+        panel?.let{(snapshot,candidates)->
+            if(p.changeSince(snapshot)==P.Change.STABLE)
+                return candidates.filter{key(p,it) !in attempts && control(p,it.index,false)==it}
+        }
         val list=p.nodes.singleOrNull{it.scrollable}
         val scroll=p.resolveLabel("forward","")?.takeIf { list!=null && p.readable(list) && list===p.nodes[p.targets[it].index] &&
             list.collection!=P.CollectionAxis.HORIZONTAL && list.kind==P.Role.LIST && !list.tap && !list.edit &&
@@ -300,7 +319,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         return true
     }
 
-    private fun observe(){
+    private fun observe(expected:P.Page?=null){
         val token=++generation
         if(!current(token))return
         if(!nextTurn())return finish("Navigation limit reached")
@@ -310,6 +329,8 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             return searchStep(editor,goal.search,token)
         }
         val page=read() ?: return finish("Screen unavailable or private")
+        if(expected!=null && page.changeSince(expected)!=P.Change.STABLE)
+            return finish("Action unverified · screen changed")
         if(page.loading)return port.later(400){if(current(token))observe()}
         if(next==goal.resultIndex){
             val match=resultChoice(page) ?: return finish("No unique exact result · choose in the app")
@@ -328,6 +349,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         if(inputs>=10)return finish("Action limit reached")
         if(next in goal.taps && page.findText(wanted) && !page.targets.any{it.label.equals(wanted,true) && "tap" in it.verbs})
             return finish("No unique tappable control")
+        if(panel?.first?.let{page.changeSince(it)!=P.Change.STABLE}==true)panel=null
         val options=choices(page)
         val screen=layout(page)
         val returned=cameBack(screen,screens)
@@ -459,11 +481,11 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             }
         }
     }
-    private fun retry(){
+    private fun retry(expected:P.Page?=null){
         nominated=null
         if(++failures>2)return finish("Screen kept changing · stopped")
         val token=++generation
-        port.later(300){if(current(token))observe()}
+        port.later(300){if(current(token))observe(expected)}
     }
     private fun offer(page:P.Page,c:Choice,token:Int){
         val action=key(page,c)
@@ -484,7 +506,13 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(!current(token) || !attempts.add(action))return
             val lease=++generation
             inputs++
-            if(!port.perform(fresh,c.index,c.step))return finish("Action unverified · check the app")
+            val accepted=port.perform(fresh,c.index,c.step)
+            if(!accepted){
+                if(c.direct || model==null)return finish("Action unverified · check the app")
+                // A failed callback is not proof that the app did nothing. Observe
+                // the same screen for the full verification interval before replanning.
+                return verify(fresh,c,lease,null,0,rejected=true)
+            }
             verify(fresh,c,lease,null,0)
         }
         val node=page.nodes[page.targets[c.index].index]
@@ -497,7 +525,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         else if(page.iconCaption==c.step.label)port.review("${c.step.label} · inferred from navigation ID",::dispatch)
         else port.review(c.step.label,::dispatch)
     }
-    private fun verify(before:P.Page,c:Choice,token:Int,prior:P.Page?,count:Int){
+    private fun verify(before:P.Page,c:Choice,token:Int,prior:P.Page?,count:Int,rejected:Boolean=false){
         val guide=goal.mode==Mode.SHOW
         if(count>=(if(guide)45 else 9))return finish("Could not verify · check the app")
         port.later(320){
@@ -505,15 +533,20 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             val after=read() ?: return@later finish("Screen changed · check the app")
             val moved=c.step.verb=="forward"
             val label=goal.labels.getOrNull(next+1)
-            val proof=after.revision>before.revision && !after.loading && after.time>before.time && when {
+            val newControls=if(!rejected && !c.direct && !moved && after.revision>before.revision &&
+                after.time>before.time && (!after.findText(c.step.label) ||
+                    c.step.label in DevicePublicNavigation.intermediate))revealed(before,after) else emptyList()
+            val proof=!rejected && after.revision>before.revision && !after.loading && after.time>before.time && when {
                 next==goal.resultIndex->detail(after,c.step.label)
                 moved->P.verified(before,after,c.index,"forward","")
                 c.direct->at(after,wanted) || label!=null && !before.findText(label) && after.findText(label)
-                else->after.findText(wanted) || goal.intent && after.targets.any{
+                else->after.findText(wanted) || newControls.isNotEmpty() || goal.intent && after.targets.any{
                     "tap" in it.verbs && !before.findText(it.label) && P.permittedLabel(it.label)
                 } || at(after,c.step.label) && !at(before,c.step.label) ||
                     after.targets.any{it.label in DevicePublicNavigation.intermediate && !before.findText(it.label)}
             }
+            if(rejected && after.changeSince(before)!=P.Change.STABLE)
+                return@later finish("Action unverified · screen changed")
             if(guide && after.changeSince(before)!=P.Change.STABLE){
                 port.hideSpotlight()
                 if(!after.loading && !proof && prior==null)return@later finish("Screen changed · ask for a new guide")
@@ -521,12 +554,13 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(!guide && !proof && count==8 && !c.direct && !after.loading &&
                 after.changeSince(before)==P.Change.STABLE && choices(after).isNotEmpty()){
                 history.add("Unchanged screen after ${c.step.verb} · use a different route")
-                return@later retry()
+                return@later retry(after)
             }
             if(!proof || prior==null || after.time-prior.time<250 || after.changeSince(prior)!=P.Change.STABLE)
-                return@later verify(before,c,token,after.takeIf{proof},count+1)
+                return@later verify(before,c,token,after.takeIf{proof},count+1,rejected)
             if(guide)port.hideSpotlight()
-            history.add(if(moved)"Scrolled down" else if(c.direct)"Requested step verified" else "Route changed")
+            panel=if(newControls.isEmpty())null else after to newControls
+            history.add(if(newControls.isNotEmpty())"New navigation controls appeared" else if(moved)"Scrolled down" else if(c.direct)"Requested step verified" else "Route changed")
             if(!c.direct && !moved && c.step.label in DevicePublicNavigation.intermediate && after.findText(wanted))
                 learned=routeKey(before)?.let{it to c.step.label}
             failures=0
@@ -534,6 +568,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         }
     }
     private fun advance(){
+        panel=null
         if(++next==goal.labels.size){
             learned?.let{(key,label)->port.hints()?.save(key,label,port.now())}
             finish("Verified · "+(nominated ?: goal.labels.last()))
