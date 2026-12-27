@@ -164,6 +164,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
     {options&&running&&!info.usingSystemSpeech&&<Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.followUp}}
       disabled={busy} onPress={()=>void toggleFollowUp()} style={s.link}>
       <Text style={[s.hint,{color:c.text}]}>{info.followUp?'Keep talking · On':'Keep talking · Off'}</Text>
+      {info.followUp&&verify&&<Text style={[s.hint,{color:c.muted}]}>After a verified search, say “Open that result” or “Search the same in [app]”. Buddy keeps the search on this phone for up to 60 seconds.</Text>}
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>{info.followUp?'Turn off':'Turn on for this session'}</Text>
     </Pressable>}
     {options&&supported&&<Text style={[s.hint,{color:c.muted}]}>Tap the floating face to talk. Hold it for Pause or Resume. Stop ends this session.</Text>}

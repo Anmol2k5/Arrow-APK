@@ -63,6 +63,12 @@ final class WakeBuddy implements AutoCloseable {
     };
     private long serial;
     private final WakeConversation conversation=new WakeConversation();
+    private final AgentRuntime.SearchFollowUp recentSearch=new AgentRuntime.SearchFollowUp();
+    private final Runnable expireSearch=recentSearch::clear;
+    private void clearSearch(){
+        expiry.removeCallbacks(expireSearch);
+        recentSearch.clear();
+    }
     private final BuddyTaskContext task=new BuddyTaskContext();
     private final BuddyTaskContext.Readback readback=new BuddyTaskContext.Readback();
     private final BuddyTaskContext.AppTrail appTrail=new BuddyTaskContext.AppTrail();
@@ -70,7 +76,7 @@ final class WakeBuddy implements AutoCloseable {
     private final Runnable expireReadback=()->{
         long now=SystemClock.elapsedRealtime();readback.expire(now);appTrail.expire(now);
     };
-    private void forgetHistory(){PhoneAgentService.forgetBuddyNavigationHistory();forgetDirectionsPlace();PhoneAgentService.invalidateBuddyMemoryReview();expiry.removeCallbacks(expireReadback);readback.clear();appTrail.clear();returning=null;}
+    private void forgetHistory(){clearSearch();PhoneAgentService.forgetBuddyNavigationHistory();forgetDirectionsPlace();PhoneAgentService.invalidateBuddyMemoryReview();expiry.removeCallbacks(expireReadback);readback.clear();appTrail.clear();returning=null;}
     private boolean beginTrail(WakeCommand command){
         var approved=returning;returning=null;
         if(!rememberLocally()||!acceptsRoute()){
@@ -125,6 +131,7 @@ final class WakeBuddy implements AutoCloseable {
         playAfterChannel=false;
     }
     private void forgetTask(){
+        clearSearch();
         forgetDirectionsPlace();
         resetGoal();
         expiry.removeCallbacks(forget);
@@ -139,6 +146,11 @@ final class WakeBuddy implements AutoCloseable {
         expiry.postDelayed(forget,BuddyTaskContext.TTL);
         if(rememberLocally()&&task.matches(window,SystemClock.elapsedRealtime())){
             readback.search(search,channel,window,SystemClock.elapsedRealtime());scheduleHistoryExpiry();
+            if(!channel){
+                var scope=PhoneAgentService.searchScope();
+                if(scope!=null && window==scope.getWindow() && search.target.pkg.equals(scope.getPkg()))
+                    keepVerifiedSearch(search.query,scope);
+            }
         }
     }
     private final WakeConversation.RecentApp recentApp=new WakeConversation.RecentApp();
@@ -1373,6 +1385,14 @@ final class WakeBuddy implements AutoCloseable {
                         service.holdAutomaticInput();done("Media playing · Tap to speak");return;
                     }
                     if(BuddySession.cancelWord(wordsHeard)||WakeCommand.cancelled(wordsHeard)){forgetTask();recentApp.clear();done("Cancelled");return;}
+                    String followWords=WakeCommand.normalize(wordsHeard);
+                    if(!topic && AgentRuntime.SearchFollowUp.requested(followWords) &&
+                        task.forward(followWords,SystemClock.elapsedRealtime())==null){
+                        if(!session.submit(voiceTurn,wordsHeard)){done("No speech heard");return;}
+                        followVerifiedSearch(followWords,ticket);
+                        return;
+                    }
+                    clearSearch();
                     if(!topic&&BuddyTaskContext.continuationRequested(wordsHeard)){
                         if(!session.submit(voiceTurn,"Continue reviewed task")){done("No speech heard");return;}
                         resumeContinuation(ticket);return;
@@ -1688,7 +1708,18 @@ final class WakeBuddy implements AutoCloseable {
             public void end(String message){
                 if(ticket!=serial||closed)return;
                 if(verified!=null&&runtime!=null&&runtime.completed(offer.getGoal()))verified.run();
-                else done(message);
+                else if(verified==null && runtime!=null && runtime.completed(offer.getGoal())){
+                    var goal=offer.getGoal();
+                    var input=goal.getSearch();
+                    runtime=null;
+                    if(input!=null && !input.getDraft() && goal.getResultIndex()<0)
+                        verifiedSearch(input.getWords(),offer.searchSource(),message);
+                    else if(!goal.getLocalOnly() || goal.getResultIndex()>=0){
+                        var scope=offer.searchSource();
+                        if(scope==null)done(message);
+                        else continueAfterTurn(null,message,()->scope.same(PhoneAgentService.searchScope()));
+                    }else done(message);
+                }else done(message);
             }
         });
         if(runtime==null){done("Screen changed · ask again");return;}
@@ -1696,15 +1727,44 @@ final class WakeBuddy implements AutoCloseable {
         show(WakeFace.Phase.EXECUTING,"Navigating…");
         runtime.start();
     }
+    private boolean keepVerifiedSearch(String words,AgentRuntime.SearchScope source){
+        clearSearch();
+        if(source==null || !rememberLocally() || !acceptsRoute() || !WakeConversation.retainableQuery(words) ||
+            !recentSearch.verified(source,words,SystemClock.elapsedRealtime()))return false;
+        expiry.postDelayed(expireSearch,60_000L);
+        return true;
+    }
+    private void verifiedSearch(String words,AgentRuntime.SearchScope source,String message){
+        if(!keepVerifiedSearch(words,source)){done(message);return;}
+        conversation.forgetDestination();
+        continueAfterTurn(null,message,()->source.same(PhoneAgentService.searchScope()));
+    }
+    private void followVerifiedSearch(String words,long ticket){
+        var next=rememberLocally() && acceptsRoute()
+            ?recentSearch.take(words,PhoneAgentService.searchScope(),SystemClock.elapsedRealtime()):null;
+        clearSearch();
+        if(next==null){done("No recent verified search here · say the full request");return;}
+        var source=next.getSource();
+        if(next.getTransfer()!=null){
+            searchApp(next.getTransfer(),ticket,source);
+            return;
+        }
+        var offer=PhoneAgentService.runtimeOffer(next.getResult());
+        if(offer==null || !source.same(offer.searchSource())){done("Search screen changed");return;}
+        startRuntime(offer,ticket);
+    }
     private void searchApp(VoiceAppSearch input,long ticket){
+        searchApp(input,ticket,null);
+    }
+    private void searchApp(VoiceAppSearch input,long ticket,AgentRuntime.SearchScope source){
         ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();conversation.forgetDestination();
         if(!acceptsRoute()||!permitted()){done("Enable Phone Agent verification for app searches");return;}
         String foreground=input.getLaunch()==null?PhoneAgentService.searchForeground():null;
         int window=foreground==null?-1:PhoneAgentService.searchWindow(foreground);
         if(input.getLaunch()==null&&window<0){done("Open the app or name it in your search");return;}
-        resolveSearch(input,ticket,ArrowIslandSessions.stopEpoch(),foreground,window,null);
+        resolveSearch(input,ticket,ArrowIslandSessions.stopEpoch(),foreground,window,null,source);
     }
-    private void resolveSearch(VoiceAppSearch input,long ticket,long epoch,String foreground,int window,VoiceAppSearch.Plan reviewed){
+    private void resolveSearch(VoiceAppSearch input,long ticket,long epoch,String foreground,int window,VoiceAppSearch.Plan reviewed,AgentRuntime.SearchScope source){
         long start=SystemClock.elapsedRealtime();
         show(WakeFace.Phase.THINKING,"Checking search…");
         Runnable timeout=()->{if(ticket==serial&&!closed)done("Search lookup expired");};
@@ -1715,6 +1775,7 @@ final class WakeBuddy implements AutoCloseable {
                 if(ticket!=serial||closed)return;
                 ui.removeCallbacks(timeout);
                 if(!sequenceActive(epoch,start)||SystemClock.elapsedRealtime()-start>=4500||
+                    (source!=null && (!rememberLocally() || !source.same(PhoneAgentService.searchScope()))) ||
                     (foreground!=null&&PhoneAgentService.searchWindow(foreground)!=window)){done("Search scope changed");return;}
                 if(plan==null){done("No unique supported app found");return;}
                 DeviceInstalledApp app=plan.getTarget().getApp();
@@ -1722,7 +1783,7 @@ final class WakeBuddy implements AutoCloseable {
                     service.buddyPhase("Review search",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
                     String action=plan.getHandler()!=null?"Send search and check results":"Inspect Search locally · typing needs review";
                     routePrompt(app.getLabel()+" · "+app.getPackageName()+"\n“"+input.getWords()+"”\n"+action,
-                        ()->resolveSearch(input,ticket,epoch,foreground,window,plan));
+                        ()->resolveSearch(input,ticket,epoch,foreground,window,plan,source));
                     return;
                 }
                 if(!reviewed.claim(plan)){done("App or search handler changed");return;}
@@ -1762,14 +1823,19 @@ final class WakeBuddy implements AutoCloseable {
         }
         PhoneAgentService.AppSearch session=PhoneAgentService.beginAppSearch(plan,window,epoch);
         if(session==null){done("Search session unavailable");return;}
-        searchStep(plan,session,ticket,epoch);
+        searchStep(plan,session,ticket,epoch,window);
     }
-    private void searchStep(VoiceAppSearch.Plan plan,PhoneAgentService.AppSearch run,long ticket,long epoch){
+    private void searchStep(VoiceAppSearch.Plan plan,PhoneAgentService.AppSearch run,long ticket,long epoch,int window){
         if(ticket!=serial||closed)return;
         if(epoch!=ArrowIslandSessions.stopEpoch()||!permitted()||!acceptsRoute()){done("Search stopped");return;}
         switch(run.sample()){
-            case RESULTS: done("Matching search results visible");return;
-            case WAIT: ui.postDelayed(()->searchStep(plan,run,ticket,epoch),350);return;
+            case RESULTS:
+                var source=PhoneAgentService.searchScope();
+                if(source==null || source.getWindow()!=window || !source.getPkg().equals(plan.getTarget().getApp().getPackageName())){
+                    done("Search screen changed");return;
+                }
+                verifiedSearch(plan.getInput().getWords(),source,"Matching search results visible");return;
+            case WAIT: ui.postDelayed(()->searchStep(plan,run,ticket,epoch,window),350);return;
             default: run.close();done("Search sent · results unverified");
         }
     }

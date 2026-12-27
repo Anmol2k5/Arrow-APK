@@ -3022,6 +3022,7 @@ class PhoneAgentService : AccessibilityService() {
             private val created=owner.now()
             private val serial=++owner.readEpoch
             fun matches(expected:String,id:Int)=expected==pkg && id==window
+            fun searchSource()=searchScope()?.takeIf{matches(it.pkg,it.window) && stop==ArrowIslandSessions.stopEpoch()}
             private var used=false
             private val instructions=when(goal.mode){
                 AgentRuntime.Mode.SHOW->"Show Me · follow the blue ring. You tap."
@@ -3147,6 +3148,14 @@ class PhoneAgentService : AccessibilityService() {
             if(goal.ai && selected==null)return null
             RuntimeOffer(owner,goal,pkg,window,info.lastUpdateTime,ArrowIslandSessions.stopEpoch(),selected,owner.launchWindowRevision)
         }.getOrNull()
+        @JvmStatic @JvmName("searchScope")
+        internal fun searchScope():AgentRuntime.SearchScope? {
+            val owner=live ?: return null
+            val pkg=searchForeground() ?: return null
+            val window=searchWindow(pkg)
+            if(window<0 || owner!==live)return null
+            return AgentRuntime.SearchScope(pkg,window,owner.launchWindowRevision,ArrowIslandSessions.stopEpoch())
+        }
         @JvmStatic fun searchForeground():String?=runCatching {
             val owner=live ?: return null
             if(Build.VERSION.SDK_INT<33 || Looper.myLooper()!=Looper.getMainLooper() || !owner.allowed() || owner.plan!=null)return null

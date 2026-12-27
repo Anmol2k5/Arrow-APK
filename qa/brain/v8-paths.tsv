@@ -47,3 +47,12 @@ scan-answer	PhonePlanning	explainDocument	AgentDocument	answer	1
 scan-cancel	AgentScanActivity	cancelWork	PlanningHttp	cancel	1
 runtime-panel	AgentRuntime	@ktlambda:verify	AgentRuntime	revealed	1
 runtime-panel-target	AgentRuntime	revealed	AgentRuntime	control	1
+turn-follow	@BuddyRecognition	onResults	WakeBuddy	followVerifiedSearch	2
+turn-store	WakeBuddy	keepVerifiedSearch	AgentRuntime$SearchFollowUp	verified	1
+turn-claim	WakeBuddy	followVerifiedSearch	AgentRuntime$SearchFollowUp	take	1
+turn-result	WakeBuddy	followVerifiedSearch	WakeBuddy	startRuntime	1
+turn-transfer	WakeBuddy	followVerifiedSearch	WakeBuddy	searchApp	1
+turn-recheck	WakeBuddy	@lambda:resolveSearch	AgentRuntime$SearchScope	same	1
+turn-handler	WakeBuddy	searchStep	WakeBuddy	verifiedSearch	1
+turn-voice	WakeBuddy	verifiedSearch	WakeBuddy	continueAfterTurn	1
+turn-clear	WakeBuddy	forgetTask	WakeBuddy	clearSearch	1

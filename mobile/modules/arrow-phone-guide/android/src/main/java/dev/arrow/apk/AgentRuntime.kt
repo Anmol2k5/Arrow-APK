@@ -11,9 +11,47 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         TAP_HI("hi","नीले घेरे पर टैप करें।"), SCROLL_HI("hi","नीले घेरे में ऊपर स्वाइप करें।"),
         TAP_MIX("hi","Blue ring pe tap karo."), SCROLL_MIX("hi","Blue ring mein swipe up karo.")
     }
+    // A single verified search may qualify the next local utterance. No stored
+    // node, coordinate, permission to act, or provider-facing conversation log.
+    class SearchScope(val pkg:String,val window:Int,private val revision:Long,private val stop:Long) {
+        fun same(other:SearchScope?)=other!=null && window>=0 && pkg==other.pkg &&
+            window==other.window && revision==other.revision && stop==other.stop
+    }
+    class SearchFollowUp {
+        private class Entry(val source:SearchScope,val query:String,val at:Long)
+        private var entry:Entry?=null
+        class Request(val source:SearchScope,val result:Goal?,val transfer:VoiceAppSearch?)
+        fun clear(){entry=null}
+        fun verified(source:SearchScope,words:String,now:Long):Boolean {
+            clear()
+            if(now<0 || !source.same(source) || !P.allowedPackage(source.pkg) ||
+                words.length !in 2..64 || !P.permittedLabel(words) || !P.permittedQuery(words))return false
+            entry=Entry(source,words,now)
+            return true
+        }
+        fun take(words:String,current:SearchScope?,now:Long):Request? {
+            val last=entry ?: return null
+            clear()
+            if(now-last.at !in 0L until 60_000L || !last.source.same(current))return null
+            val phrase=normalize(words)
+            if(open.matches(phrase))return Request(last.source,Goal.resumeResult(last.query),null)
+            val app=destination(phrase) ?: return null
+            val input=VoiceAppSearch.parse("search $app for ${last.query}") ?: return null
+            if(input.launch!="open $app" || input.words!=last.query || input.draft)return null
+            return Request(last.source,null,input)
+        }
+        companion object {
+            private val open=Regex("""(?iu)(?:open (?:it|that|that result|the exact match)|(?:ise|isko|wahi) kholo|इसे खोलो|वही खोलो)""")
+            private val transfer=Regex("""(?iu)search (?:for )?(?:the same(?: thing)?|that|it) (?:in|on) (.+)""")
+            private val hindi=Regex("""(?iu)(.+?) (?:mein|me|में) (?:bhi wahi|wahi|वही|भी वही) (?:search karo|सर्च करो|खोजो)""")
+            private fun normalize(words:String)=words.trim().replaceFirst(Regex("""(?iu)^(?:now|ab|अब) +"""),"")
+            private fun destination(s:String)=(transfer.matchEntire(s) ?: hindi.matchEntire(s))?.groupValues?.get(1)
+            @JvmStatic fun requested(words:String)=normalize(words).let{open.matches(it) || destination(it)!=null}
+        }
+    }
     class Goal private constructor(val labels:List<String>,val ai:Boolean,val tabs:Set<Int>,val taps:Set<Int>,val search:VoiceAppSearch?=null,
         val searchIndex:Int=if(search==null)-1 else labels.lastIndex, val resultIndex:Int=-1, val intent:Boolean=false,
-        val mode:Mode=Mode.REVIEW,private val style:String="en") {
+        val mode:Mode=Mode.REVIEW,private val style:String="en",val expectedResult:String?=null) {
         fun cue(scroll:Boolean)=when(style){
             "hi"->if(scroll)Cue.SCROLL_HI else Cue.TAP_HI
             "mix"->if(scroll)Cue.SCROLL_MIX else Cue.TAP_MIX
@@ -30,6 +68,8 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             private val meaning=Regex("""(?iu)(?:in this app |here )?(?:i want to see|show me where to find|take me where i can see|help me find|mujhe dikhao|मुझे दिखाओ) (.+)""")
             private val result=Regex("""(?iu)(?:(?:open|select|tap) (?:the )?(?:matching|exact) result|matching result kholo|मिलता हुआ परिणाम खोलो)""")
             @JvmStatic fun resultRequest(text:String)=result.matches(text.trim())
+            internal fun resumeResult(query:String)=Goal(listOf("Matching result"),false,emptySet(),emptySet(),
+                resultIndex=0,expectedResult=query)
             @JvmStatic fun editor(input:VoiceAppSearch)=Goal(listOf(if(input.draft)"Type in Search" else "Search"),false,emptySet(),emptySet(),input)
             private val show=Regex("""(?iu)^(?:show me(?: where to find| how to)?|guide me(?: to)?|mujhe dikhao|मुझे दिखाओ) +""")
             private val run=Regex("""(?iu)^(?:do it for me|mere liye karo|मेरे लिए करो) *,? +""")
@@ -240,7 +280,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     private fun key(p:P.Page,c:Choice)=Attempt(next,c.step.verb,c.step.label,layout(p))
     private fun resultChoice(p:P.Page):Choice? {
         val field=p.nodes.singleOrNull{it.edit && it.kind==P.Role.SEARCH_FIELD && it.appOwnedId} ?: return null
-        val query=goal.search?.words ?: field.value ?: return null
+        val query=goal.expectedResult ?: goal.search?.words ?: field.value ?: return null
         if(query.length !in 2..64 || !P.permittedQuery(query) || !P.permittedLabel(query) ||
             field.value!=query || !P.searchField(listOf(field.id)))return null
         val bounds=AgentSearchResultCheck.handoffRow(p,query) ?: return null

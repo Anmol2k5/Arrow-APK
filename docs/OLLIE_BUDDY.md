@@ -33,3 +33,14 @@ Say **Scan and explain** or **Scan karke samjhao**, or tap **Screen help → Sca
 Arrow uses bundled OCR instead of uploading files to Sarvam Document AI. Only the reviewed text and explanation instructions go to the approved AI provider. Android camera and document providers have their own storage policies. Answers are displayed as text and cannot trigger Agent actions. Leaving the scanner, except for its picker or camera, discards the review. Stop cannot retract an upload already sent.
 
 Before release, test a rotated bill photo, a mixed-script PDF with a blank page, a locked PDF, an oversized file, camera permission denial, cancellation during OCR and upload, offline TTS, and both ChatGPT and API responses on a phone.
+
+## Follow up on a verified app search
+
+Use on-device recognition with **Keep talking** and **Verify launches and searches locally** enabled. In a supported app, search for an exact title. Once Buddy verifies the results, try one of these on the next voice turn.
+
+* **Open that result** or **isko kholo** — Buddy requires the original search field value and one unambiguous matching result. Review the named control. Buddy checks the detail heading after the tap.
+* **Search the same in Atlas** or **Atlas mein bhi wahi search karo** — replace Atlas with a uniquely named installed app. Check the destination and original words before approving. The app must support the search handoff or expose a supported search editor.
+
+This follow-up keeps the verified search phrase in memory for one turn, up to 60 seconds. A draft, failed search or standalone launch cannot create it. Stop, a changed window, a different command or disabling follow-up invalidates it. Other existing app-specific history features have their own retention rules. No model receives this follow-up query for navigation planning.
+
+For device testing, change the result title before reviewing, switch apps while the destination review is showing, and try an ambiguous result. Check that no stale tap or unapproved cross-app search occurs.

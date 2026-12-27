@@ -84,6 +84,9 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     override fun finish(message:String){check(result=="");result=message}
     fun run(words:String,connected:Boolean=false):Boolean {
         val goal=checkNotNull(Runtime.Goal.parse(words)){words}
+        return runGoal(goal,connected)
+    }
+    fun runGoal(goal:Runtime.Goal,connected:Boolean=false):Boolean {
         Runtime(goal,this,if(goal.ai || connected && !goal.localOnly)this else null).start()
         while(events.isNotEmpty()){
             val (at,step)=events.remove()
@@ -140,6 +143,37 @@ private fun continuationCases(){
     val item=button("Blue Lake",120).copy(path="r/1/0",row=0,column=0,visibleText="Blue Lake")
     val results=listOf(field,list,item)
     val title=heading("Blue Lake").copy(visibleText="Blue Lake")
+    val source=Runtime.SearchScope("io.example.unknown",33,7,10)
+    val recall=Runtime.SearchFollowUp()
+    fun record(){check(recall.verified(source,"Blue Lake",100))}
+    for(phrase in listOf("open it","now open that result","ab isko kholo","इसे खोलो")){
+        record()
+        check(Runtime.SearchFollowUp.requested(phrase))
+        val goal=checkNotNull(recall.take(phrase,source,101)?.result)
+        check(goal.localOnly && !goal.startsWithSearch && goal.expectedResult=="Blue Lake")
+        check(recall.take(phrase,source,102)==null)
+        val linked=World(results)
+        linked.outcome={linked.nodes=listOf(title)}
+        check(linked.runGoal(goal,true) && linked.taps==listOf("Blue Lake") && linked.prompts.isEmpty())
+        val swapped=World(listOf(field.copy(value="Other"),list,item.copy(labels=listOf("Other"),visibleText="Other")))
+        check(!swapped.runGoal(goal,true) && swapped.taps.isEmpty())
+    }
+    for(phrase in listOf("search the same in Atlas","search it on Atlas","Atlas mein bhi wahi search karo","Atlas में वही सर्च करो")){
+        record()
+        val transfer=checkNotNull(recall.take(phrase,source,130)?.transfer){phrase}
+        check(transfer.launch=="open Atlas" && transfer.words=="Blue Lake" && !transfer.draft)
+    }
+    for(scope in listOf(null,Runtime.SearchScope("io.example.other",33,7,10),Runtime.SearchScope(source.pkg,34,7,10),
+        Runtime.SearchScope(source.pkg,33,8,10),Runtime.SearchScope(source.pkg,33,7,11))){
+        record()
+        check(recall.take("open it",scope,120)==null && recall.take("open it",source,121)==null)
+    }
+    for(t in listOf(99L,60100L)){record();check(recall.take("open it",source,t)==null)}
+    record();recall.clear();check(recall.take("open it",source,110)==null)
+    for(text in listOf("open it then tap Pay","search it in Atlas then open Notes","open the first result")){
+        record();check(recall.take(text,source,120)==null)
+    }
+    println("Local verified search context, single-use result matching, app transfer and stale scope checks passed.")
     val chain="search Blue Lake then open the matching result then select Photos"
     val port=World(results)
     port.states.addAll(listOf(S.TYPE,S.SUBMIT,S.RESULTS))
