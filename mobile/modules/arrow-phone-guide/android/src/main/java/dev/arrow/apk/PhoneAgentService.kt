@@ -3010,6 +3010,7 @@ class PhoneAgentService : AccessibilityService() {
             return true
         }
         internal interface RuntimeUi {
+            fun display():Display?
             fun current():Boolean
             fun ask(prompt:String,accept:Runnable)
             fun status(message:String)
@@ -3022,7 +3023,12 @@ class PhoneAgentService : AccessibilityService() {
             private val serial=++owner.readEpoch
             fun matches(expected:String,id:Int)=expected==pkg && id==window
             private var used=false
-            val preview="$pkg · ${goal.summary}" + (if(goal.startsWithSearch)"\nInspect Search · review typing & actions" else "\nAuto-scroll & select named tabs") +
+            private val instructions=when(goal.mode){
+                AgentRuntime.Mode.SHOW->"Show Me · follow the blue ring. You tap."
+                AgentRuntime.Mode.DO->"Auto-scroll, select tabs & tap named public sections"
+                else->if(goal.startsWithSearch)"Inspect Search · review typing & actions" else "Auto-scroll & select named tabs"
+            }
+            val preview="$pkg · ${goal.summary}\n$instructions" +
                 (selection?.let{"\nShare goals + public routes with ${it.recipient} (${it.reviewModels}) · ≤3 calls"} ?: " · local")
             fun begin(ui:RuntimeUi):AgentRuntime? {
                 if(used || owner.now()-created !in 0L until 12_000L)return null
@@ -3031,6 +3037,8 @@ class PhoneAgentService : AccessibilityService() {
                 var disposed=false
                 var editing=false
                 var screenRevision=revision
+                val ring=PairingOutline(handler)
+                val speech=AgentGuideSpeech(handler)
                 val permit=owner.destinationMemory.writer()
                 val port=object:AgentRuntime.Port {
                     override fun hints()=if(owner.destinationMemory.accepts(permit))owner.runtimeHints else null
@@ -3057,6 +3065,30 @@ class PhoneAgentService : AccessibilityService() {
                         if(editing || goal.search!==input || !active())return null
                         editing=true
                         return AppSearch(owner,null,window,stop,serial,pkg,input,::active)
+                    }
+                    override fun hideSpotlight(){
+                        ring.clear()
+                        speech.close()
+                    }
+                    override fun spotlight(page:Policy.Page,index:Int,cue:AgentRuntime.Cue):Boolean {
+                        if(goal.mode!=AgentRuntime.Mode.SHOW || !active())return false
+                        val display=ui.display()?.takeIf{it.displayId==Display.DEFAULT_DISPLAY} ?: return false
+                        val node=page.nodes[page.targets[index].index]
+                        if(node.clippedAtWindow || !page.readable(node) || !node.enabled)return false
+                        val b=node.box
+                        hideSpotlight()
+                        val bounds=BluetoothObservationPolicy.Pixels(b.left,b.top,b.right,b.bottom)
+                        ring.show(owner,display,bounds,verb="spotlight",windowId=window){
+                            if(!active())false else {
+                                val raw=read()
+                                val fresh=if(raw==null)null else page.iconCaption?.let{Policy.navigationIcon(raw,it)} ?: raw
+                                fresh?.changeSince(page)==Policy.Change.STABLE && fresh.iconCaption==page.iconCaption
+                            }
+                        }
+                        if(!ring.showing())return false
+                        ui.status(cue.words)
+                        speech.speak(owner,cue,PhonePlanning.guideCue(selection,cue)){ring.showing() && active()}
+                        return true
                     }
                     override fun reviewSearch(prompt:String,accept:()->Unit){ui.ask(prompt,Runnable{accept()})}
                     override fun review(label:String,accept:()->Unit){ui.ask("Tap “$label”?",Runnable {accept()})}
@@ -3094,7 +3126,7 @@ class PhoneAgentService : AccessibilityService() {
                             handler.post{reply(result)}
                         }
                     }
-                    override fun clear(){disposed=true;handler.removeCallbacksAndMessages(null)}
+                    override fun clear(){disposed=true;hideSpotlight();handler.removeCallbacksAndMessages(null)}
                     override fun finish(message:String){ui.end(message)}
                 }
                 if(!port.active())return null

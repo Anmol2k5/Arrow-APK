@@ -68,7 +68,18 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
         outcome(step)
         return true
     }
-    override fun clear(){events.clear()}
+    var ring=false
+    val highlights=mutableListOf<String>()
+    var onHighlight:(String)->Unit={}
+    override fun spotlight(page:P.Page,index:Int,cue:Runtime.Cue):Boolean{
+        ring=true
+        val name=page.targets[index].label
+        highlights+=name
+        later(400){onHighlight(name)}
+        return true
+    }
+    override fun hideSpotlight(){ring=false}
+    override fun clear(){hideSpotlight();events.clear()}
     override fun finish(message:String){check(result=="");result=message}
     fun run(words:String,connected:Boolean=false):Boolean {
         val goal=checkNotNull(Runtime.Goal.parse(words)){words}
@@ -205,7 +216,39 @@ private fun continuationCases(){
     check(!abstain.run("go to Stone",true) && abstain.prompts.size==1 && abstain.taps.isEmpty())
     println("V9 automatic planner, alternate routes, result continuation, app sequence and stale query checks passed.")
 }
+private fun guideCases(){
+    val guide=World(listOf(button("Collections")))
+    guide.onHighlight={name->
+        guide.nodes=if(name=="Collections")listOf(heading(name),button("Photos",120)) else listOf(heading(name))
+    }
+    check(guide.run("show me Collections then Photos") && guide.taps.isEmpty() && guide.edits==0 &&
+        guide.highlights==listOf("Collections","Photos") && guide.reviews.isEmpty() && !guide.ring){guide.result}
+    val idle=World(listOf(button("Photos")))
+    check(!idle.run("Show me Photos") && idle.taps.isEmpty() && !idle.ring)
+    val wrong=World(listOf(button("Photos")))
+    wrong.onHighlight={wrong.nodes=listOf(heading("Different"))}
+    check(!wrong.run("Guide me to Photos") && !wrong.ring && wrong.taps.isEmpty())
+    val stopped=World(listOf(button("Photos")))
+    stopped.onHighlight={stopped.live=false}
+    check(!stopped.run("mujhe dikhao Photos") && !stopped.ring && stopped.taps.isEmpty())
+    check(Runtime.Goal.parse("मुझे दिखाओ Photos")!!.cue(false)==Runtime.Cue.TAP_HI)
+    check(Runtime.Goal.parse("mujhe dikhao Photos")!!.cue(true)==Runtime.Cue.SCROLL_MIX)
+    for(text in listOf("show me Delete","show me Photos then tap Pay","do it for me send money","show me Photos then type Lake in search box"))
+        check(Runtime.Goal.parse(text)==null){text}
+    val photo=button("Photos").copy(id="nav_photos",appOwnedId=true)
+    val direct=World(listOf(photo))
+    direct.outcome={direct.nodes=listOf(heading("Photos"))}
+    check(direct.run("do it for me, open Photos") && direct.taps==listOf("Photos") && direct.reviews.isEmpty())
+    val ambiguous=World(listOf(photo.copy(id="other")))
+    ambiguous.outcome={ambiguous.nodes=listOf(heading("Photos"))}
+    check(ambiguous.run("mere liye karo Photos") && ambiguous.reviews==listOf("Photos"))
+    val normal=World(listOf(photo))
+    normal.outcome={normal.nodes=listOf(heading("Photos"))}
+    check(normal.run("go to Photos") && normal.reviews==listOf("Photos"))
+    println("Buddy Show Me, manual progress, Stop, localized cues and scoped Do It checks passed.")
+}
 fun main(){
+    guideCases()
     continuationCases()
     searchCases()
     for(s in listOf("tap Delete","tap Buy","tap Pay","tap A then call Bob","tap OTP","select if ready","tap Next and send","tap A\nB","go to open https://example.com"))

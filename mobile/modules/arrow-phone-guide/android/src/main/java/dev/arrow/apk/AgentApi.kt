@@ -17,8 +17,11 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
             "Anthropic" to "https://api.anthropic.com/v1/messages",
             "Groq" to "https://api.groq.com/openai/v1/chat/completions",
             "OpenRouter" to "https://openrouter.ai/api/v1/chat/completions",
+            "Sarvam" to "https://api.sarvam.ai/v2/chat/completions",
             "DeepSeek" to "https://api.deepseek.com/chat/completions"
         )
+        const val SPEECH="https://api.sarvam.ai/speech-to-text"
+        const val VOICE="https://api.sarvam.ai/text-to-speech"
         const val CUSTOM="Custom HTTPS"
         private fun custom(origin:String):String {
             require(origin.length in 12..140 && origin.matches(Regex("https://[a-z0-9.-]+")))
@@ -43,10 +46,15 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
     }
     fun authorize(http:HttpsURLConnection) {
         require(http.url.toExternalForm()==endpoint && !http.instanceFollowRedirects)
-        if(vendor=="Anthropic"){
+        if(vendor=="Sarvam")http.setRequestProperty("api-subscription-key",secret)
+        else if(vendor=="Anthropic"){
             http.setRequestProperty("x-api-key",secret)
             http.setRequestProperty("anthropic-version","2023-06-01")
         } else http.setRequestProperty("Authorization","Bearer $secret")
+    }
+    fun authorizeGuide(http:HttpsURLConnection){
+        require(vendor=="Sarvam" && http.url.toExternalForm() in setOf(VOICE,SPEECH) && !http.instanceFollowRedirects)
+        http.setRequestProperty("api-subscription-key",secret)
     }
     // Share the exact account planner's policies for single, ordered and search responses.
     fun body(planning:String):String {
@@ -54,6 +62,7 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
         require(spec.getString("model")==model)
         val messages=JSONArray()
         val request=JSONObject().put("model",model).put("messages",messages)
+        if(vendor=="Sarvam")request.put("reasoning_effort",JSONObject.NULL)
         val instructions=spec.getString("instructions")
         if(vendor=="Anthropic")request.put("system",instructions)
         else messages.put(JSONObject().put("role","system").put("content",instructions))

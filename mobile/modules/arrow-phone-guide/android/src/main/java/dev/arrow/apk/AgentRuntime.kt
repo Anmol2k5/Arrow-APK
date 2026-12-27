@@ -5,8 +5,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class AgentRuntime(private val goal:Goal,private val port:Port,private val model:AgentBrain.AdaptiveModel?=null) {
+    enum class Mode { REVIEW, SHOW, DO }
+    enum class Cue(val language:String,val words:String) {
+        TAP("en","Tap the blue ring."), SCROLL("en","Swipe up inside the blue ring."),
+        TAP_HI("hi","नीले घेरे पर टैप करें।"), SCROLL_HI("hi","नीले घेरे में ऊपर स्वाइप करें।"),
+        TAP_MIX("hi","Blue ring pe tap karo."), SCROLL_MIX("hi","Blue ring mein swipe up karo.")
+    }
     class Goal private constructor(val labels:List<String>,val ai:Boolean,val tabs:Set<Int>,val taps:Set<Int>,val search:VoiceAppSearch?=null,
-        val searchIndex:Int=if(search==null)-1 else labels.lastIndex, val resultIndex:Int=-1, val intent:Boolean=false) {
+        val searchIndex:Int=if(search==null)-1 else labels.lastIndex, val resultIndex:Int=-1, val intent:Boolean=false,
+        val mode:Mode=Mode.REVIEW,private val style:String="en") {
+        fun cue(scroll:Boolean)=when(style){
+            "hi"->if(scroll)Cue.SCROLL_HI else Cue.TAP_HI
+            "mix"->if(scroll)Cue.SCROLL_MIX else Cue.TAP_MIX
+            else->if(scroll)Cue.SCROLL else Cue.TAP
+        }
         val summary=labels.mapIndexed { i,label -> if(i==searchIndex)"$label “${search?.words}”" else label }.joinToString(" → ")
         val localOnly get()=search!=null || resultIndex>=0
         val startsWithSearch get()=searchIndex==0
@@ -19,7 +31,31 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             private val result=Regex("""(?iu)(?:(?:open|select|tap) (?:the )?(?:matching|exact) result|matching result kholo|मिलता हुआ परिणाम खोलो)""")
             @JvmStatic fun resultRequest(text:String)=result.matches(text.trim())
             @JvmStatic fun editor(input:VoiceAppSearch)=Goal(listOf(if(input.draft)"Type in Search" else "Search"),false,emptySet(),emptySet(),input)
+            private val show=Regex("""(?iu)^(?:show me(?: where to find| how to)?|guide me(?: to)?|mujhe dikhao|मुझे दिखाओ) +""")
+            private val run=Regex("""(?iu)^(?:do it for me|mere liye karo|मेरे लिए करो) *,? +""")
+            @JvmStatic fun modeRequest(raw:String)=show.containsMatchIn(raw.trim()) || run.containsMatchIn(raw.trim())
             @JvmStatic fun parse(raw:String):Goal? {
+                if(raw.length !in 4..140 || !P.safeText(raw))return null
+                val s=raw.trim().trimEnd('.','।')
+                if(!modeRequest(s))return parseSteps(s)
+                val guide=show.containsMatchIn(s)
+                val body=(if(guide)show else run).replaceFirst(s,"")
+                val parts=body.split(split)
+                if(parts.size !in 1..6 || parts.any{it.isBlank() || modeRequest(it)})return null
+                val commands=parts.map{part->
+                    if(first.matches(part) || suffix.matches(part))part
+                    else "go to "+part.replaceFirst(Regex("""(?iu)^open +"""),"")
+                }
+                val steps=parseSteps(commands.joinToString(" then ")) ?: return null
+                if(steps.localOnly || steps.intent || steps.ai)return null
+                val style=when{
+                    s.any{it in 'ऀ'..'ॿ'}->"hi"
+                    Regex("""(?iu)\b(?:mujhe|dikhao|kholo|karo|phir|jao)\b""").containsMatchIn(s)->"mix"
+                    else->"en"
+                }
+                return Goal(steps.labels,false,steps.tabs,steps.taps,mode=if(guide)Mode.SHOW else Mode.DO,style=style)
+            }
+            private fun parseSteps(raw:String):Goal? {
                 if(raw.length !in 4..140 || !P.safeText(raw))return null
                 val s=raw.trim().trimEnd('.','।')
                 val ai=s.startsWith("use ai to ",true)
@@ -35,9 +71,9 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
                 val pick=parts.indexOfFirst(::resultRequest)
                 if(pick>=0){
                     if(ai || parts.count(::resultRequest)!=1)return null
-                    val prefix=if(pick==0)null else parse(parts.take(pick).joinToString(" then ")) ?: return null
+                    val prefix=if(pick==0)null else parseSteps(parts.take(pick).joinToString(" then ")) ?: return null
                     if(prefix!=null && (prefix.ai || prefix.search?.draft!=false))return null
-                    val suffix=if(pick==parts.lastIndex)null else parse(parts.drop(pick+1).joinToString(" then ")) ?: return null
+                    val suffix=if(pick==parts.lastIndex)null else parseSteps(parts.drop(pick+1).joinToString(" then ")) ?: return null
                     if(suffix!=null && (suffix.ai || suffix.localOnly || suffix.intent))return null
                     val labels=prefix?.labels.orEmpty()+"Matching result"+suffix?.labels.orEmpty()
                     fun shifted(indices:Set<Int>?)=indices.orEmpty().map{it+pick+1}
@@ -48,7 +84,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
                 if(input!=null){
                     if(ai)return null
                     if(parts.size==1)return editor(input)
-                    val firstSteps=parse(parts.dropLast(1).joinToString(" then ")) ?: return null
+                    val firstSteps=parseSteps(parts.dropLast(1).joinToString(" then ")) ?: return null
                     if(firstSteps.ai || firstSteps.search!=null || firstSteps.intent)return null
                     return Goal(firstSteps.labels+editor(input).labels,false,firstSteps.tabs,firstSteps.taps,input)
                 }
@@ -92,6 +128,8 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     interface Port {
         fun hints():Hints?=null
         fun endEditing(){}
+        fun spotlight(page:P.Page,index:Int,cue:Cue):Boolean=false
+        fun hideSpotlight(){}
         fun editor(input:VoiceAppSearch):Editor?
         fun reviewSearch(prompt:String,accept:()->Unit)
         fun now():Long
@@ -430,6 +468,14 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     private fun offer(page:P.Page,c:Choice,token:Int){
         val action=key(page,c)
         if(action in attempts)return finish("Repeated action stopped")
+        if(goal.mode==Mode.SHOW){
+            val fresh=read() ?: return finish("Screen changed")
+            if(fresh.changeSince(page)!=P.Change.STABLE || c !in choices(fresh))return retry()
+            val lease=++generation
+            if(!port.spotlight(fresh,c.index,goal.cue(c.step.verb=="forward")))return finish("Highlight unavailable")
+            attempts.add(action)
+            return verify(fresh,c,lease,null,0)
+        }
         fun dispatch(){
             if(!current(token))return
             val fresh=read() ?: return finish("Screen changed")
@@ -441,12 +487,19 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(!port.perform(fresh,c.index,c.step))return finish("Action unverified · check the app")
             verify(fresh,c,lease,null,0)
         }
-        if(c.auto)dispatch()
+        val node=page.nodes[page.targets[c.index].index]
+        val routine=goal.mode==Mode.DO && c.direct && c.step.verb=="tap" &&
+            page.iconCaption==null && node.appOwnedId && node.labels.size==1 &&
+            DevicePublicNavigation.goal(c.step.label) in setOf("Photos","Albums","Library","Videos","Explore","Music","Trending") &&
+            node.id.lowercase() in setOf(c.step.label.lowercase(),"nav_"+c.step.label.lowercase(),c.step.label.lowercase()+"_tab") &&
+            page.nodes.none{it.unsafe || it.edit || it.path.startsWith(node.path+"/")}
+        if(c.auto || routine)dispatch()
         else if(page.iconCaption==c.step.label)port.review("${c.step.label} · inferred from navigation ID",::dispatch)
         else port.review(c.step.label,::dispatch)
     }
     private fun verify(before:P.Page,c:Choice,token:Int,prior:P.Page?,count:Int){
-        if(count>=9)return finish("Could not verify · check the app")
+        val guide=goal.mode==Mode.SHOW
+        if(count>=(if(guide)45 else 9))return finish("Could not verify · check the app")
         port.later(320){
             if(!current(token))return@later
             val after=read() ?: return@later finish("Screen changed · check the app")
@@ -461,13 +514,18 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
                 } || at(after,c.step.label) && !at(before,c.step.label) ||
                     after.targets.any{it.label in DevicePublicNavigation.intermediate && !before.findText(it.label)}
             }
-            if(!proof && count==8 && !c.direct && !after.loading &&
+            if(guide && after.changeSince(before)!=P.Change.STABLE){
+                port.hideSpotlight()
+                if(!after.loading && !proof && prior==null)return@later finish("Screen changed · ask for a new guide")
+            }
+            if(!guide && !proof && count==8 && !c.direct && !after.loading &&
                 after.changeSince(before)==P.Change.STABLE && choices(after).isNotEmpty()){
                 history.add("Unchanged screen after ${c.step.verb} · use a different route")
                 return@later retry()
             }
             if(!proof || prior==null || after.time-prior.time<250 || after.changeSince(prior)!=P.Change.STABLE)
                 return@later verify(before,c,token,after.takeIf{proof},count+1)
+            if(guide)port.hideSpotlight()
             history.add(if(moved)"Scrolled down" else if(c.direct)"Requested step verified" else "Route changed")
             if(!c.direct && !moved && c.step.label in DevicePublicNavigation.intermediate && after.findText(wanted))
                 learned=routeKey(before)?.let{it to c.step.label}

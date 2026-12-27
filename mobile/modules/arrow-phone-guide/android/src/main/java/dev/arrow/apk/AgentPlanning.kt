@@ -26,6 +26,69 @@ internal open class PlanningHttp {
 
     fun infer(api:AgentApi,planning:String)=send(api.endpoint,api.body(planning),null,api,api::answer)
 
+    fun transcribe(api:AgentApi,wav:ByteArray):String{
+        require(api.vendor=="Sarvam" && wav.size in 3244..224044 &&
+            String(wav,0,4,Charsets.US_ASCII)=="RIFF" && String(wav,8,4,Charsets.US_ASCII)=="WAVE")
+        check(requestCurrent())
+        val http=URL(AgentApi.SPEECH).openConnection() as HttpsURLConnection
+        connection=http
+        try{
+            val boundary="arrow-"+java.util.UUID.randomUUID()
+            fun part(name:String,value:String)="--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n"
+            val head=(part("model","saaras:v4")+part("mode","codemix")+
+                "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"turn.wav\"\r\nContent-Type: audio/wav\r\n\r\n").toByteArray()
+            val end="\r\n--$boundary--\r\n".toByteArray()
+            http.instanceFollowRedirects=false
+            http.useCaches=false
+            http.connectTimeout=5000
+            http.readTimeout=10000
+            http.doOutput=true
+            http.setRequestProperty("Content-Type","multipart/form-data; boundary=$boundary")
+            api.authorizeGuide(http)
+            http.setFixedLengthStreamingMode(head.size+wav.size+end.size)
+            check(requestCurrent())
+            http.outputStream.use{check(requestCurrent());it.write(head);it.write(wav);it.write(end)}
+            check(requestCurrent() && http.responseCode==200)
+            val bytes=java.io.ByteArrayOutputStream()
+            http.inputStream.use{stream->
+                val buffer=ByteArray(2048)
+                while(true){
+                    val n=stream.read(buffer)
+                    if(n<0)break
+                    require(bytes.size()+n<=32768)
+                    bytes.write(buffer,0,n)
+                }
+            }
+            check(requestCurrent())
+            val result=P.strictObject(bytes.toString("UTF-8"))
+            require(!result.has("error"))
+            return (result.get("transcript") as String).trim().also{require(it.length in 1..140)}
+        }finally{http.disconnect();connection=null}
+    }
+
+    fun guideAudio(api:AgentApi,cue:AgentRuntime.Cue):ByteArray {
+        require(api.vendor=="Sarvam")
+        val body=org.json.JSONObject().put("model","bulbul:v4-flash").put("speaker","shubh_enhi_ads")
+            .put("language_code",if(cue.language=="hi")"hi-IN" else "en-IN")
+            .put("text",cue.words).put("output_audio_codec","wav").toString()
+        return send(AgentApi.VOICE,body,null,api){stream->
+            val bytes=java.io.ByteArrayOutputStream()
+            val buffer=ByteArray(4096)
+            while(true){
+                val n=stream.read(buffer)
+                if(n<0)break
+                require(bytes.size()+n<=512000)
+                bytes.write(buffer,0,n)
+            }
+            val audios=P.strictObject(bytes.toString("UTF-8")).getJSONArray("audios")
+            require(audios.length()==1)
+            java.util.Base64.getDecoder().decode(audios.getString(0)).also{
+                require(it.size in 44..384000 && String(it,0,4,Charsets.US_ASCII)=="RIFF" &&
+                    String(it,8,4,Charsets.US_ASCII)=="WAVE")
+            }
+        }
+    }
+
     private fun <T> send(endpoint:String,body:String?,session:P.Session?,api:AgentApi?,read:(InputStream)->T):T{
         require(api==null || session==null)
         check(requestCurrent())
@@ -41,7 +104,7 @@ internal open class PlanningHttp {
             http.connectTimeout=10000
             http.readTimeout=if(chat)45000 else 14000
             http.setRequestProperty("Accept",if(chat)"text/event-stream" else "application/json")
-            api?.authorize(http)
+            if(endpoint==AgentApi.VOICE)checkNotNull(api).authorizeGuide(http) else api?.authorize(http)
             if(session!=null){
                 require(endpoint==P.resource+"/models" || chat)
                 http.setRequestProperty("Authorization","Bearer "+session.access)
@@ -78,6 +141,7 @@ internal object PhonePlanning {
         @Volatile var api:AgentApi?=api
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
+        var cues=emptyMap<AgentRuntime.Cue,ByteArray>()
         fun valid() = api!=null || invocationIssue(grant)==null
     }
     internal fun invocationIssue(grant:P.Session?,nowSeconds:Long=System.currentTimeMillis()/1000):Int?=when{
@@ -99,6 +163,38 @@ internal object PhonePlanning {
         return Access(null,api.model,api).also{access=it}.selection
     }
     @Synchronized fun apiSelection()=access?.takeIf{it.api!=null}?.selection
+    @Synchronized fun guideCue(selection:NavigationSelection?,cue:AgentRuntime.Cue):ByteArray? =
+        access?.takeIf{it.selection===selection}?.cues?.get(cue)
+    @Synchronized fun forgetCues(){access?.cues=emptyMap()}
+    fun transcribeTurn(selection:NavigationSelection,call:PlanningHttp,wav:ByteArray):String {
+        val account=synchronized(this){checkNotNull(access?.takeIf{it.selection===selection})}
+        val api=synchronized(account){
+            val api=checkNotNull(account.api)
+            check(api.vendor=="Sarvam" && account.pending.add(call))
+            api
+        }
+        try {
+            return call.transcribe(api,wav).also{check(!call.closed && account.api===api)}
+        }finally{synchronized(account){account.pending.remove(call)}}
+    }
+    fun prepareCues(selection:NavigationSelection,call:PlanningHttp,epoch:Long){
+        val account=synchronized(this){checkNotNull(access?.takeIf{it.selection===selection})}
+        val api=synchronized(account){
+            val api=checkNotNull(account.api)
+            check(api.vendor=="Sarvam" && account.pending.add(call))
+            api
+        }
+        try {
+            val clips=AgentRuntime.Cue.values().associateWith {
+                check(!call.closed && ArrowIslandSessions.stopEpoch()==epoch && account.api===api)
+                call.guideAudio(api,it)
+            }
+            synchronized(this){
+                check(!call.closed && ArrowIslandSessions.stopEpoch()==epoch && access===account)
+                account.cues=clips
+            }
+        }finally{synchronized(account){account.pending.remove(call)}}
+    }
     @Synchronized fun disableApi(){
         val current=access ?: return
         if(current.api!=null)invalidate(current)

@@ -397,10 +397,12 @@ final class WakeBuddy implements AutoCloseable {
         WakeMic.releaseExternal(this);
     }
     private AgentRuntime runtime;
+    private AgentSarvamTurn sarvam;
     private AgentBrain pendingVoice;
     private AgentBrain.Model pendingDraft;
     private VoiceSearchDraft draftTicket;
     private void clearRead(){
+        if(sarvam!=null){sarvam.close();sarvam=null;}
         if(runtime!=null){runtime.cancel();runtime=null;}
         if(pendingVoice!=null){pendingVoice.cancel();pendingVoice=null;}
         if(pendingDraft!=null){pendingDraft.cancel();pendingDraft=null;}
@@ -1417,6 +1419,22 @@ final class WakeBuddy implements AutoCloseable {
                     String phrase=WakeCommand.normalize(wordsHeard);
                     String savedScene=direct!=null&&direct.skill==BuddySkillRouter.Skill.SAVED_SCENE?direct.input:null;
                     if(savedScene!=null){forgetTask();recentApp.clear();openScene(savedScene,ticket);return;}
+                    if(!topic&&("sarvam voice".equalsIgnoreCase(phrase)||"सर्वम वॉइस".equals(phrase))){
+                        offerSarvam(ticket);return;
+                    }
+                    if(!topic&&AgentRuntime.Goal.modeRequest(phrase)){
+                        if(provider!=null||privateMemory||!acceptsRoute()){
+                            done("Use on-device speech and enable Phone Agent verification");return;
+                        }
+                        var requested=AgentRuntime.Goal.parse(phrase);
+                        if(requested==null){
+                            var fallback=AgentBuddyScreen.parse(wordsHeard);
+                            if(fallback!=null){offerRead(fallback);return;}
+                        }
+                        var guided=requested==null?null:PhoneAgentService.runtimeOffer(requested);
+                        if(guided==null){done("Name a navigation control in the current app");return;}
+                        startRuntime(guided,ticket);return;
+                    }
                     if(!topic&&provider==null&&!privateMemory&&acceptsRoute()){
                         String[] clauses=BuddyRoute.launchClauses(phrase);
                         if(java.util.Arrays.stream(clauses).anyMatch(AgentRuntime.Goal::resultRequest)){
@@ -1595,6 +1613,51 @@ final class WakeBuddy implements AutoCloseable {
             speech.startListening(request);
         }catch(RuntimeException e){done("Speech unavailable");}
     }
+    private void offerSarvam(long ticket){
+        var selected=PhonePlanning.INSTANCE.apiSelection();
+        if(provider!=null||privateMemory||!acceptsRoute()||selected==null||!"Sarvam".equals(selected.getRecipient())){
+            done("Enable on-device Buddy, verification and Sarvam navigation first");return;
+        }
+        ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();
+        String source=PhoneAgentService.searchForeground();
+        int origin=source==null?-1:PhoneAgentService.searchWindow(source);
+        if(origin<0){done("Open one supported app first");return;}
+        final var turn=new AgentSarvamTurn(service,selected);
+        sarvam=turn;
+        service.buddyPhase("Review microphone",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+        routePrompt("Record one navigation command? Up to 7s. Review before sending to Sarvam.",()->{
+            if(!turn.valid()||PhoneAgentService.searchWindow(source)!=origin||!service.ordinaryAudio()||WakeService.muted(service)||!audioFocus(ticket)){
+                done("Voice unavailable");return;
+            }
+            show(WakeFace.Phase.PREPARING,"Getting ready…");
+            ui.postDelayed(()->{if(sarvam==turn)done("Recording expired");},9500);
+            turn.record(()->{
+                if(!permitted()||!service.checkHeadsets()){done("Mic stopped");return;}
+                service.buddyPhase("Speak now",ArrowIslandSessions.Phase.LISTENING);
+                show(WakeFace.Phase.LISTENING,"Speak now · one command");
+            },ok->{
+                if(sarvam!=turn||ticket!=serial||closed)return;
+                ui.removeCallbacksAndMessages(null);release();
+                if(!ok||!permitted()||!turn.valid()||!service.checkHeadsets()){done("No command recorded");return;}
+                service.buddyPhase("Review audio",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
+                routePrompt("Send this recording to Sarvam for transcription? API charges may apply.",()->{
+                    if(!turn.valid()||PhoneAgentService.searchWindow(source)!=origin){done("Voice expired");return;}
+                    service.buddyPhase("Transcribing",ArrowIslandSessions.Phase.THINKING);
+                    show(WakeFace.Phase.THINKING,"Transcribing…");
+                    ui.postDelayed(()->{if(sarvam==turn)done("Transcription timed out");},17000);
+                    turn.send(words->{
+                        if(sarvam!=turn||ticket!=serial||closed)return;
+                        if(!turn.valid()||!permitted()||!service.checkHeadsets()||!acceptsRoute()){done("Voice expired");return;}
+                        if(WakeConversation.stop(words)){WakeService.stopBuddyAndTasks(service);return;}
+                        var goal=AgentRuntime.Goal.parse(WakeCommand.normalize(words));
+                        var offer=goal==null?null:PhoneAgentService.runtimeOffer(goal);
+                        if(offer==null||!offer.matches(source,origin)){done("Try a navigation command in an open app");return;}
+                        startRuntime(offer,ticket);
+                    });
+                });
+            });
+        });
+    }
     private void startRuntime(PhoneAgentService.Companion.RuntimeOffer offer,long ticket){
         startRuntime(offer,ticket,null);
     }
@@ -1606,6 +1669,7 @@ final class WakeBuddy implements AutoCloseable {
     private void runRuntime(PhoneAgentService.Companion.RuntimeOffer offer,long ticket,Runnable verified){
         if(ticket!=serial||closed)return;
         runtime=offer.begin(new PhoneAgentService.Companion.RuntimeUi(){
+            public Display display(){return bar.getDisplay();}
             public boolean current(){return ticket==serial&&!closed&&permitted()&&acceptsRoute()&&service.checkHeadsets();}
             public void status(String message){show(WakeFace.Phase.EXECUTING,message);}
             public void ask(String prompt,Runnable accept){

@@ -16,6 +16,11 @@ private class Wire(url:URL):HttpsURLConnection(url){
     override fun getResponseCode()=code
     override fun getInputStream():java.io.InputStream {
         onReply()
+        if(url.toString()==AgentApi.SPEECH)return """{"transcript":"Show me Photos"}""".byteInputStream()
+        if(url.toString()==AgentApi.VOICE){
+            val clip=java.util.Base64.getEncoder().encodeToString(("RIFF0000WAVE"+"0".repeat(40)).toByteArray())
+            return """{"audios":["$clip"]}""".byteInputStream()
+        }
         val json=if(url.host=="api.anthropic.com")
             """{"role":"assistant","content":[{"type":"text","text":"{\"choice\":1}"}],"stop_reason":"end_turn"}"""
         else """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"choice\":1}"}}]}"""
@@ -93,6 +98,35 @@ fun main(){
         check(wire.url.toString()==config.endpoint && !wire.instanceFollowRedirects)
         check(wire.getRequestProperty("Content-Type")=="application/json")
         if(name=="Anthropic")check(wire.getRequestProperty("x-api-key")==token && wire.getRequestProperty("Authorization")==null)
+        else if(name=="Sarvam"){
+            check(config.endpoint=="https://api.sarvam.ai/v2/chat/completions")
+            check(wire.getRequestProperty("api-subscription-key")==token && wire.getRequestProperty("Authorization")==null)
+            check(JSONObject(wire.sent.toString("UTF-8")).has("reasoning_effort"))
+            check(PhonePlanning.guideCue(registration,AgentRuntime.Cue.TAP)==null)
+            PhonePlanning.prepareCues(registration,PlanningHttp(),ArrowIslandSessions.stopEpoch())
+            check(wires.size==count+7)
+            for((index,cue) in AgentRuntime.Cue.values().withIndex()){
+                val audio=wires[count+index+1]
+                check(audio.url.toString()==AgentApi.VOICE && audio.getRequestProperty("api-subscription-key")==token)
+                val body=JSONObject(audio.sent.toString("UTF-8"))
+                check(body.getString("text")==cue.words && !body.has("goal"))
+                check(PhonePlanning.guideCue(registration,cue)?.size==52)
+            }
+            PhonePlanning.forgetCues()
+            check(PhonePlanning.guideCue(registration,AgentRuntime.Cue.TAP)==null)
+            check(runCatching{PhonePlanning.prepareCues(registration,PlanningHttp().apply{cancel()},ArrowIslandSessions.stopEpoch())}.isFailure)
+            check(wires.size==count+7)
+            val sample=("RIFF0000WAVE"+"0".repeat(3300)).toByteArray()
+            check(PhonePlanning.transcribeTurn(registration,PlanningHttp(),sample)=="Show me Photos")
+            val stt=wires.last()
+            check(stt.url.toString()==AgentApi.SPEECH && !stt.instanceFollowRedirects &&
+                stt.getRequestProperty("api-subscription-key")==token)
+            val upload=stt.sent.toString("UTF-8")
+            check("saaras:v4" in upload && "codemix" in upload && "turn.wav" in upload &&
+                "ui_nodes" !in upload && token !in upload)
+            check(runCatching{PhonePlanning.transcribeTurn(registration,PlanningHttp().apply{cancel()},sample)}.isFailure)
+            check(wires.size==count+8)
+        }
         else check(wire.getRequestProperty("Authorization")=="Bearer $token")
         val body=wire.sent.toString("UTF-8")
         check(!body.contains(token) && !body.contains("private-target") && body.contains("Photos"))
@@ -154,5 +188,5 @@ fun main(){
     check(runCatching{probe.choose("Open Photos")}.isFailure && wires.size==before)
     check(B.parse(checkNotNull(PhonePlanning.apiProbe(active)).choose("Open Photos"),1)==1)
     PhonePlanning.disableApi()
-    println("Seven API planning routes verified with simulated HTTPS, no login, opt-in same-provider recovery, malformed responses and revocation.")
+    println("Eight API planning routes verified with simulated HTTPS, no login, opt-in same-provider recovery, malformed responses and revocation.")
 }

@@ -28,3 +28,14 @@ runtime-learn	AgentRuntime	advance	AgentRuntime$Hints	save	1
 runtime-provider-auto	PhoneAgentService$Companion	runtimeOffer	PhonePlanning	selection	1
 runtime-native-icon	AgentRuntime	read	AgentScreenPolicy	navigationIcon	1
 runtime-icon-recheck	AgentScreen	@ktlambda:perform	AgentScreenPolicy	navigationIcon	1
+buddy-mode	@BuddyRecognition	onResults	AgentRuntime$Goal	modeRequest	2
+buddy-show	AgentRuntime	offer	AgentRuntime$Port	spotlight	1
+buddy-ring	PhoneAgentService$Companion$RuntimeOffer$begin$port$1	spotlight	PairingOutline	show$default	1
+buddy-voice	PhoneAgentService$Companion$RuntimeOffer$begin$port$1	spotlight	AgentGuideSpeech	speak	1
+buddy-clear	PhoneAgentService$Companion$RuntimeOffer$begin$port$1	clear	PhoneAgentService$Companion$RuntimeOffer$begin$port$1	hideSpotlight	1
+buddy-sarvam	@BuddyRecognition	onResults	WakeBuddy	offerSarvam	2
+buddy-record	WakeBuddy	@lambda:offerSarvam	AgentSarvamTurn	record	1
+buddy-upload	WakeBuddy	@lambda:offerSarvam	AgentSarvamTurn	send	1
+buddy-sarvam-stop	WakeBuddy	clearRead	AgentSarvamTurn	close	1
+buddy-transcribe	PhonePlanning	transcribeTurn	PlanningHttp	transcribe	1
+buddy-cues	PhonePlanning	prepareCues	PlanningHttp	guideAudio	1

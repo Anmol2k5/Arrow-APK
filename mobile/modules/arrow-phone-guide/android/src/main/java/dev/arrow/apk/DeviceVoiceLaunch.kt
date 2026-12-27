@@ -176,7 +176,7 @@ internal class InstalledSequence private constructor(private val targets:List<De
     companion object {
         class Route(val launches:Array<String>,val goals:List<AgentRuntime.Goal>)
         @JvmStatic fun route(parts:Array<String>):Route? {
-            if(parts.size !in 2..9 || finalTab(parts)!=null)return null
+            if(parts.size !in 2..9 || parts.any{AgentRuntime.Goal.modeRequest(it)} || finalTab(parts)!=null)return null
             val launches=mutableListOf<String>()
             val goals=mutableListOf<AgentRuntime.Goal>()
             var i=0

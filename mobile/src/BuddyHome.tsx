@@ -172,6 +172,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         <Text style={{color:c.accent,fontWeight:'600'}}>Screen help</Text>
       </Pressable>
       {help&&<>
+        <Text style={[s.hint,{color:c.muted}]}>With on-device speech and local verification enabled, say “Show me Library then Photos” to follow the blue ring, or “Do it for me, go to Library” to review one navigation task.</Text>
         <Text style={[s.hint,{color:c.muted}]}>In a supported app, ask Buddy “Where is Search?” or “Describe this screen”. Tap the prompt to allow up to 10 seconds of on-device reading. For example: “Search kahan hai?” Tap the face to cancel.</Text>
         {guide&&<Pressable style={s.link} accessibilityRole="button" onPress={()=>{if(active&&AppState.currentState==='active')guide();}}>
           <Text style={{color:c.accent}}>Open Guide for a local control tour</Text>

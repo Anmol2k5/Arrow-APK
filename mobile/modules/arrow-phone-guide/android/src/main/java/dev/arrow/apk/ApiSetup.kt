@@ -79,7 +79,8 @@ internal object ApiSetup {
             panel.addView(this)
         }
         var probe:AgentBrain.Model?=null
-        fun closeProbe(){probe?.cancel();probe=null}
+        var audio:PlanningHttp?=null
+        fun closeProbe(){probe?.cancel();probe=null;audio?.cancel();audio=null}
         fun render(){
             panel.removeAllViews()
             panel.addView(status)
@@ -114,6 +115,32 @@ internal object ApiSetup {
                         }
                     }
                 }
+                if(active.recipient=="Sarvam"){
+                    note("Say “Sarvam voice” to Buddy for one navigation command. Tap to record, then approve before sending.")
+                    if(PhonePlanning.guideCue(active,AgentRuntime.Cue.TAP)!=null){
+                        button("Use offline guide voice"){PhonePlanning.forgetCues();render()}
+                    }else{
+                        note("Optional Bulbul voice for Show Me. Six billable requests send only fixed English, Hindi and Hinglish tap and scroll hints. Audio stays in memory until you disable it or restart.")
+                        button("Generate six Sarvam voice hints"){
+                            if(audio!=null || probe!=null)return@button
+                            val call=PlanningHttp()
+                            audio=call
+                            status.text="Preparing voice hints…"
+                            kotlin.concurrent.thread(isDaemon=true,name="Arrow guide audio"){
+                                val ok=runCatching{PhonePlanning.prepareCues(active,call,epoch)}.isSuccess
+                                a.runOnUiThread{
+                                    if(audio===call){
+                                        audio=null
+                                        if(current() && PhonePlanning.apiSelection()===active){
+                                            render()
+                                            status.text=if(ok)"Sarvam guide voice ready" else "Voice unavailable · offline hints remain active"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 button("Turn off API navigation"){closeProbe();PhonePlanning.disableApi();render()}
             }
             if(file(a).exists()){
@@ -134,6 +161,7 @@ internal object ApiSetup {
                 status.text=AgentApi.endpoints[vendor] ?: "Use a trusted HTTPS origin with its own dedicated key. Arrow appends /v1/chat/completions."
                 val origin=if(vendor==AgentApi.CUSTOM)field("https://your-server.example") else null
                 val model=field("Model ID")
+                if(vendor=="Sarvam")model.setText("sarvam-105b")
                 val recovery=field("Optional stronger model ID")
                 note("After a failed step or a return to an earlier screen, one planning request can use this model on the same provider. It may cost more.")
                 val secret=field("API key").apply{

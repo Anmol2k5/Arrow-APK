@@ -22,6 +22,7 @@ import kotlin.math.roundToInt
 /** One transient, non-interactive illustration. The Bluetooth inspector gets only its static border. */
 internal class PairingOutline(private val main: Handler) {
   private var remove: (() -> Unit)? = null
+  fun showing()=remove!=null
   private var last: AgentPointerMotion.Last? = null
   private val forget = Runnable { last = null }
   fun resetMotion() {
@@ -54,7 +55,8 @@ internal class PairingOutline(private val main: Handler) {
         android.graphics.Rect(bounds.left-pad,bounds.top-pad,bounds.right+pad,bounds.bottom+pad)
           .apply { if(!intersect(frame))return }
       }
-      val view = if (shape!=null && region!=null) {
+      val spotlight=verb=="spotlight"
+      val view = if(spotlight)AgentSpotlight(ui) else if (shape!=null && region!=null) {
         val target=android.graphics.Rect(bounds.left,bounds.top,bounds.right,bounds.bottom)
         target.offset(-region.left,-region.top)
         GuideInk(ui).also {
@@ -82,7 +84,7 @@ internal class PairingOutline(private val main: Handler) {
         y = viewport.top
         alpha = 0.65f
       }
-      val deadline = SystemClock.elapsedRealtime() + 3000L
+      val deadline = SystemClock.elapsedRealtime() + (if(spotlight)15000L else 3000L)
       val location = IntArray(2)
       val check = object : Runnable {
         override fun run() {
@@ -104,7 +106,7 @@ internal class PairingOutline(private val main: Handler) {
       }
       // The target already passed this guide's visibility/consent checks. Pass geometry
       // only, and only after adding this actual guide. The Buddy never queries another app.
-      if ((pointer || shape!=null) && stillCurrent())
+      if ((pointer || shape!=null || spotlight) && stillCurrent())
         WakeService.leaveGuideTargetVisible(display.displayId,bounds.left,bounds.top,bounds.right,bounds.bottom)
       resetMotion()
       if (movement!=null && windowId>=0) {
