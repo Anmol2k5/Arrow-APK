@@ -13,13 +13,16 @@ import java.util.*;
 public final class BoardActivity extends Activity {
     private final Handler timer=new Handler(Looper.getMainLooper());
     private Board board;
+    private RuntimeFieldBoard v12;
     private LinearLayout body;
     private final List<Runnable> pending=new ArrayList<Runnable>();
     public void onCreate(Bundle saved){
         super.onCreate(saved);
         board=new Board(BuildSeed.SEED);
         if ("dev.arrow.qa.holdout.LIVE_TABS".equals(getIntent().getAction())) renderTabs();
-        else render();
+        else if ("dev.arrow.qa.holdout.RUNTIME_V12".equals(getIntent().getAction())){
+            v12=new RuntimeFieldBoard(this,BuildSeed.SEED,getIntent().getIntExtra("variation",0));v12.open();
+        }else render();
     }
     /** Test-only public tabs. No account, saved state, IPC, network or private input.
      * Selection and number of activations are independent view state readable by the test oracle. */
@@ -96,5 +99,5 @@ public final class BoardActivity extends Activity {
     @Override public void onBackPressed(){
         if(board.surface()==Board.Surface.LIBRARY)super.onBackPressed();else{board.back();render();}
     }
-    @Override public void onDestroy(){for(Runnable r:pending)timer.removeCallbacks(r);pending.clear();super.onDestroy();}
+    @Override public void onDestroy(){if(v12!=null)v12.close();for(Runnable r:pending)timer.removeCallbacks(r);pending.clear();super.onDestroy();}
 }

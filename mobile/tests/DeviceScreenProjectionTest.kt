@@ -244,6 +244,46 @@ fun main(){
     expect(named(widget,first,ownerTab,donor.copy(tap=true))==null)
     expect(named(widget,first,ownerTab,donor,donor.copy(path="r/9"))==null)
     expect(named(widget,first,ownerTab,donor.copy(box=first.box))==null)
+    // Virtual controls on an unseen Compose strip. The click owner, the passive
+    // wrapper, and the actual visible text are separate accessibility nodes.
+    val bareA=sa.copy(labels=emptyList(),id="")
+    val bareB=sb.copy(labels=emptyList(),id="")
+    fun chain(n:P.Node,words:String):List<P.Node> {
+        val holder=P.Node(n.path+"/0","android.view.View","",n.box)
+        val textNode=P.Node(holder.path+"/0","android.view.View","",n.box.copy(left=n.box.left+2),
+            listOf(words),visibleText=words)
+        return listOf(holder,textNode)
+    }
+    val ac=chain(bareA,"Books")
+    val bc=chain(bareB,"Library")
+    fun split(a:P.Node=bareA,b:P.Node=bareB,kids:List<P.Node> =ac+bc,at:Long=15L)=
+        sem(strip,a,b,*kids.toTypedArray(),at=at)
+    val composed=split()
+    val passive=composed.elements.single { it.label=="Books" }
+    val actionable=composed.elements.single { it.label=="Library" }
+    expect(passive.selected && passive.publicTabMember && passive.actions.isEmpty())
+    expect(actionable.publicTabMember && actionable.actions==setOf("TAP") && actionable.clickable)
+    val composeTarget=checkNotNull(LaunchTab.target(composed,pkg,win,"library"))
+    expect(composeTarget.id==actionable.id)
+    val nextA=bareA.copy(selected=false,itemSelected=false,tap=true)
+    val nextB=bareB.copy(selected=true,itemSelected=true,tap=false)
+    expect(LaunchTab.alreadySelected(split(nextA,nextB,at=380),split(nextA,nextB,at=740),pkg,win,"library"))
+    val authoredKids=chain(bareB,"World Atlas")
+    val unseen=checkNotNull(named(strip,bareA,bareB,*(ac+authoredKids).toTypedArray()))
+    expect(unseen.elements.single{it.actions.isNotEmpty()}.label=="World Atlas")
+    expect(unseen.localTabShape==named(strip,nextA,nextB,*(ac+authoredKids).toTypedArray())?.localTabShape)
+    // Content-description-only, cross-owner, custom-action, look-alike class,
+    // competing or clipped virtual children cannot nominate an action.
+    val leaf=bc.last()
+    for(bad in listOf(leaf.copy(visibleText=null,description="Library"),leaf.copy(indirectAction=true),
+        leaf.copy(foreignResource=true),leaf.copy(role="com.untrusted.View"),leaf.copy(clippedAtWindow=true),
+        leaf.copy(visibleText="Other"),leaf.copy(box=bareA.box),leaf.copy(tap=true))){
+        val observation=split(kids=ac+bc.first()+bad)
+        expect(observation.elements.none{it.publicTabMember})
+        expect(LaunchTab.target(observation,pkg,win,"library")==null)
+    }
+    expect(split(kids=ac+bc+leaf.copy(path=bareB.path+"/1")).elements.none{it.publicTabMember})
+    expect(split(kids=ac+bc.first().copy(indirectAction=true)+leaf).elements.none{it.publicTabMember})
     val askedBefore=checkNotNull(named(strip,maps,atlas))
     val askedAfter=checkNotNull(named(strip,maps.copy(tap=true,selected=false,itemSelected=false),
         atlas.copy(tap=false,selected=true,itemSelected=true),at=39L,receipt="n-authored-fresh"))

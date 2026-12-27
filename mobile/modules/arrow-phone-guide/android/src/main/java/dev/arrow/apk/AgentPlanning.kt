@@ -24,7 +24,12 @@ internal open class PlanningHttp {
         return send(endpoint,body,session,null,read)
     }
 
-    fun infer(api:AgentApi,planning:String)=send(api.endpoint,api.body(planning),null,api,api::answer)
+    fun infer(api:AgentApi,planning:String,usage:AgentApi.Usage):String {
+        val body=api.body(planning)
+        check(requestCurrent())
+        usage.claim()
+        return send(api.endpoint,body,null,api){api.answer(it,usage)}
+    }
 
     private fun <T> send(endpoint:String,body:String?,session:P.Session?,api:AgentApi?,read:(InputStream)->T):T{
         require(api==null || session==null)
@@ -75,6 +80,7 @@ internal object PhonePlanning {
     }
     private class Access(grant:P.Session?,val model:String,api:AgentApi?=null) {
         val selection=NavigationSelection(model,api?.recipient ?: "OpenAI",api?.recovery?.model)
+        val usage=api?.usage()
         @Volatile var api:AgentApi?=api
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
@@ -99,6 +105,7 @@ internal object PhonePlanning {
         return Access(null,api.model,api).also{access=it}.selection
     }
     @Synchronized fun apiSelection()=access?.takeIf{it.api!=null}?.selection
+    @Synchronized fun apiUsage(selection:NavigationSelection)=access?.takeIf{it.api!=null && it.selection===selection}?.usage?.snapshot()
     @Synchronized fun disableApi(){
         val current=access ?: return
         if(current.api!=null)invalidate(current)
@@ -142,7 +149,7 @@ internal object PhonePlanning {
         private val call:PlanningHttp=object:PlanningHttp(){
             override fun requestCurrent()=!closed && epoch==ArrowIslandSessions.stopEpoch() && account.valid()
         }
-        override fun active() = !call.closed && account.valid()
+        override fun active() = !call.closed && account.valid() && epoch==ArrowIslandSessions.stopEpoch()
         override fun cancel() = call.cancel()
         override fun choose(prompt: String) = chooseStep(prompt,false)
         override fun chooseStep(prompt:String,recover:Boolean):String {
@@ -158,8 +165,10 @@ internal object PhonePlanning {
                     P.searchDraft(account.model,prompt)
                 }else P.planning(api?.model ?: account.model, prompt, milestones)
                 val answer = try {
-                    if(api!=null)call.infer(api,body)
+                    if(api!=null)call.infer(api,body,checkNotNull(account.usage))
                     else call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
+                } catch (e:AgentBrain.ProviderException) {
+                    throw e
                 } catch (e:Exception) {
                     // Never surface or retain remote error bodies, payloads or credentials.
                     throw AgentBrain.ProviderException(issue(e))

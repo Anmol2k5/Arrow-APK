@@ -390,6 +390,14 @@ public class BuddyTaskContextTest {
         var r=BuddyTaskContext.Readback.SearchKind.CURRENT;var prev=BuddyTaskContext.Readback.SearchKind.PREVIOUS;
         assert BuddyTaskContext.Readback.replayRequested("repeat my previous verified search")==prev;
         assert BuddyTaskContext.Readback.replayRequested("पिछली सर्च फिर करो")==prev;
+        for(String phrase:new String[]{"Actually, I meant my previous search","nahi, meri pichli search","नहीं, मेरी पिछली सर्च"})
+            {
+                assert BuddyTaskContext.Readback.replayRequested(phrase)==prev;
+                assert !BuddyTaskContext.correctionRequested(phrase);
+                var activeQuery=new BuddyTaskContext();
+                activeQuery.verified(WakeCommand.search(maps,"Coffee"),9,100,false);
+                assert activeQuery.correct(phrase,9,101)==null;
+            }
         assert BuddyTaskContext.Readback.replayRequested("previous search then send")==BuddyTaskContext.Readback.SearchKind.NONE;
         m.search(WakeCommand.search(maps,"Mumbai"),false,100);
         m.search(WakeCommand.search(maps,"Navi Mumbai"),false,102);
@@ -557,6 +565,39 @@ public class BuddyTaskContextTest {
         assert task.previousLaunch(88,1500).target==WakeCommand.Target.SPOTIFY;
         assert task.previousLaunch(88,1500).query.isEmpty(); // never silently replay the previous search
         assert task.resultQuery(WakeCommand.Target.MAPS,88,1501).equals("jazz");
+        for(String privatePhrase:new String[]{"look up one two three four please","yaad ek do teen chaar now","खोजो एक दो तीन चार आज","value one २ तीन 4 please"})
+            assert !WakeConversation.retainableQuery(privatePhrase):privatePhrase;
+        assert WakeConversation.retainableQuery("Track number one by the quartet");
+        for(String ref:new String[]{"Do the same in the other app","search it on the previous app","ab dusri app mein wahi search karo","दूसरी ऐप पर वही सर्च करो"}){
+            assert BuddyTaskContext.repeats(ref);
+            var proposed=task.forward(ref,1500);
+            assert proposed!=null&&proposed.target==WakeCommand.Target.SPOTIFY&&proposed.query.equals("jazz");
+            assert BuddyTaskContext.transfer(ref,maps)==null; // no inferred origin from speech alone
+        }
+        for(String ref:new String[]{"actually, I meant the other one","actually, the second result","nahi, mera matlab doosra wala"})
+            assert task.correct(ref,88,1500)==null:ref;
+        assert task.correct("actually, I meant Blue Danube",88,1500)!=null;
+        BuddyTaskContext unrelated=new BuddyTaskContext();unrelated.verified(maps,88,1450,false);
+        assert unrelated.forward("Do the same in the other app",1500)==null;
+        var evidence=new BuddyTaskContext();evidence.verifiedTransfer(maps,88,1450,WakeCommand.Target.SPOTIFY);
+        final String same="Do the same in the other app";
+        var firstReview=evidence.reviewTransfer(same,88,1500);
+        assert firstReview!=null&&firstReview.command.query.equals("jazz");
+        evidence.verifiedTransfer(WakeCommand.search(WakeCommand.Target.MAPS,"sunlight"),88,1501,WakeCommand.Target.SPOTIFY);
+        assert evidence.consumeTransfer(firstReview,WakeCommand.Target.MAPS,88,1502)==null; // identical window, changed query
+        var old=evidence.reviewTransfer(same,88,1510);var active=evidence.reviewTransfer(same,88,1511);
+        assert evidence.consumeTransfer(old,WakeCommand.Target.MAPS,88,1512)==null;
+        assert evidence.consumeTransfer(active,WakeCommand.Target.MAPS,88,1512).query.equals("sunlight");
+        assert evidence.consumeTransfer(active,WakeCommand.Target.MAPS,88,1513)==null; // duplicate consent
+        var stale=evidence.reviewTransfer(same,88,1520);
+        assert evidence.consumeTransfer(stale,WakeCommand.Target.MAPS,88,13520)==null;
+        var wrongWindow=evidence.reviewTransfer(same,88,1521);
+        assert evidence.consumeTransfer(wrongWindow,WakeCommand.Target.MAPS,89,1522)==null;
+        assert evidence.consumeTransfer(wrongWindow,WakeCommand.Target.MAPS,88,1523)==null;
+        var stopped=evidence.reviewTransfer(same,88,1530);evidence.clear();
+        assert evidence.consumeTransfer(stopped,WakeCommand.Target.MAPS,88,1531)==null;
+        assert task.forward("Do the same in the other app then send",1500)==null;
+        assert task.forward("Do the same in the other app",61450)==null;
         assert task.resultQuery(WakeCommand.Target.MAPS,88,61450)==null;
         assert task.previousLaunch(88,61450)==null;
         for(String phrase:new String[]{"go back to the previous application","return to the last app","pichli app kholo","पिछली ऐप पर वापस जाओ"})

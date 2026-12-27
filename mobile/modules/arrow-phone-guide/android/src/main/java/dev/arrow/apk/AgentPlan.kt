@@ -416,6 +416,27 @@ internal object AgentShortcutProof {
 /** A local replay template, not a stored action. Public tab tokens are a separately enabled
  * capability; no arbitrary observed labels, search words, element IDs or coordinates may enter it. */
 internal object VerifiedRoute {
+    data class Snapshot(val stamp:String,val routes:List<VerifiedRoute.Entry>){
+        val publicTabs get()=stamp.endsWith(":tabs")
+    }
+    /** Migration ordering matters: an existing encrypted record is authoritative even
+     * when opening it fails. Commit and independently read back sanitized data before
+     * discarding the old record. IO/key failure never silently creates a new enrollment. */
+    fun restore(readSealed:()->ByteArray?,readLegacy:()->ByteArray?,version:()->String,now:Long,
+                persist:(Snapshot)->Unit,eraseAll:()->Boolean,eraseLegacy:()->Unit):Snapshot? {
+        val encrypted=readSealed()
+        val plain=encrypted ?:readLegacy() ?:return null
+        val rows=try {require(plain.size in 1..512);plain.decodeToString(throwOnInvalidSequence=true).lines()}finally{plain.fill(0)}
+        val prefix=version();val stamp=rows.first()
+        if(!stamp.startsWith(prefix)||stamp.removePrefix(prefix).removeSuffix(":tabs").toLongOrNull()==null){
+            check(eraseAll()){"Could not remove obsolete workflow data"};return null
+        }
+        val result=Snapshot(stamp,VerifiedRoute.read(rows.drop(1),now,stamp.endsWith(":tabs")))
+        if(encrypted==null||rows.drop(1)!=result.routes.map{it.record()})persist(result)
+        eraseLegacy()
+        return result
+    }
+
     private const val lifetime=30L*24*60*60*1000
     private const val capacity=4
     private val tabs=mapOf("Videos" to 'V',"Library" to 'L',"Photos" to 'P',"Albums" to 'A',
@@ -452,19 +473,40 @@ internal object VerifiedRoute {
         return "$p $n"
     }
     fun validName(name:String)=nameKey(name)!=null
-    data class Entry(val shape:String,val created:Long,val name:String?=null) {
-        fun record()=if(name==null)"$shape:$created" else "$shape:$created:$name"
+    data class Entry(val shape:String,val created:Long,val name:String?=null,
+            val successes:Int=1,val misses:Int=0,val consecutiveMisses:Int=0) {
+        val suspended get()=consecutiveMisses>=2
+        // The initial V9-compatible record already represents one independently verified use.
+        fun record():String {
+            val old=if(name==null)"$shape:$created" else "$shape:$created:$name"
+            return if(successes==1&&misses==0&&consecutiveMisses==0)old
+                else "$shape:$created:${name.orEmpty()}:$successes:$misses:$consecutiveMisses"
+        }
+        fun outcome(success:Boolean,now:Long):Entry {
+            require(now>=created)
+            // Age large samples by halving both counters. The number is evidence, not
+            // a probability or guarantee of success on the next app layout.
+            val aging=successes+misses>=32
+            val good=if(aging)(successes+1)/2 else successes
+            val bad=if(aging)misses/2 else misses
+            return if(success)copy(created=now,successes=good+1,misses=bad,consecutiveMisses=0)
+                else copy(successes=good,misses=bad+1,consecutiveMisses=minOf(2,consecutiveMisses+1))
+        }
     }
     fun read(rows:List<String>,now:Long,publicTabs:Boolean=false):List<Entry> {
         if(rows.size>capacity)return emptyList()
         return rows.mapNotNull { row ->
             val fields=row.split(':')
-            if(fields.size !in 2..3)return@mapNotNull null
+            if(fields.size !in setOf(2,3,6))return@mapNotNull null
             val shape=fields[0]; val created=fields[1].toLongOrNull()
-            val name=fields.getOrNull(2)
+            val name=fields.getOrNull(2)?.takeUnless{fields.size==6&&it.isEmpty()}
+            val good=if(fields.size==6)fields[3].toIntOrNull() else 1
+            val bad=if(fields.size==6)fields[4].toIntOrNull() else 0
+            val streak=if(fields.size==6)fields[5].toIntOrNull() else 0
             if(!valid(shape,publicTabs) || created==null || created<=0 || created>now || now-created>=lifetime ||
-                (name!=null && !validName(name)))null
-            else Entry(shape,created,name)
+                (name!=null && !validName(name)) || good==null||bad==null||streak==null||
+                good !in 1..32||bad !in 0..31||good+bad>32||streak !in 0..minOf(2,bad))null
+            else Entry(shape,created,name,good,bad,streak)
         }.distinctBy{it.shape}
     }
     fun rename(routes:List<Entry>,shape:String,name:String?):List<Entry>? {
@@ -497,7 +539,7 @@ internal object VerifiedRoute {
     fun repair(routes:List<Entry>,from:String,to:String):List<Entry>? {
         if(from==to || routes.size !in 2..capacity)return null
         val before=routes.singleOrNull{it.shape==from} ?: return null
-        val after=routes.singleOrNull{it.shape==to} ?: return null
+        val after=routes.singleOrNull{it.shape==to && !it.suspended} ?: return null
         val name=before.name ?:return null
         if(!validName(name)||after.name!=null||routes.count{nameKey(it.name)==nameKey(name)}!=1)return null
         for(shape in listOf(from,to)){
@@ -508,6 +550,8 @@ internal object VerifiedRoute {
     }
     fun remember(routes:List<Entry>,shape:String,now:Long,publicTabs:Boolean=false):List<Entry> {
         require(valid(shape,publicTabs) && now>0)
-        return (listOf(Entry(shape,now,routes.singleOrNull{it.shape==shape}?.name))+routes.filter{it.shape!=shape}).take(capacity)
+        val existing=routes.singleOrNull{it.shape==shape}
+        val updated=if(existing!=null&&now>=existing.created)existing.outcome(true,now) else Entry(shape,now)
+        return (listOf(updated)+routes.filter{it.shape!=shape}).take(capacity)
     }
 }

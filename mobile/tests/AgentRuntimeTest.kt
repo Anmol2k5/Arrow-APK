@@ -8,6 +8,11 @@ private val frame=P.Box(0,0,900,1200)
 private fun button(label:String,y:Int=0)=P.Node("r/$y","android.widget.Button","item",P.Box(0,y,400,y+80),listOf(label),tap=true)
 private fun heading(label:String)=button(label).copy(tap=false,heading=true,role="android.widget.TextView")
 private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveModel {
+    val phases=mutableListOf<AgentBrain.Phase>()
+    var onPhase:(AgentBrain.Phase)->Unit={}
+    override fun phase(phase:AgentBrain.Phase){phases+=phase;onPhase(phase)}
+    lateinit var runtime:Runtime
+    lateinit var goal:Runtime.Goal
     var memory:Runtime.Hints?=null
     override fun hints()=memory
     var time=10L
@@ -71,8 +76,9 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     override fun clear(){events.clear()}
     override fun finish(message:String){check(result=="");result=message}
     fun run(words:String,connected:Boolean=false):Boolean {
-        val goal=checkNotNull(Runtime.Goal.parse(words)){words}
-        Runtime(goal,this,if(goal.ai || connected && !goal.localOnly)this else null).start()
+        goal=checkNotNull(Runtime.Goal.parse(words)){words}
+        runtime=Runtime(goal,this,if(goal.ai || connected && !goal.localOnly)this else null)
+        runtime.start()
         while(events.isNotEmpty()){
             val (at,step)=events.remove()
             time=at
@@ -205,7 +211,61 @@ private fun continuationCases(){
     check(!abstain.run("go to Stone",true) && abstain.prompts.size==1 && abstain.taps.isEmpty())
     println("V9 automatic planner, alternate routes, result continuation, app sequence and stale query checks passed.")
 }
+private fun milestoneCases(){
+    val start=listOf(heading("Landing"),button("Orbits",140))
+    for(words in listOf("If I'm on Landing, go to Orbits","agar Landing par hoon toh go to Orbits",
+        "अगर Landing पर हूँ तो Orbits पर जाओ")){
+        val w=World(start); w.outcome={w.nodes=listOf(heading("Orbits"))}
+        check(w.run(words) && w.taps==listOf("Orbits") && w.runtime.completed(w.goal))
+        check(w.runtime.verifiedMilestones()==listOf(Runtime.Milestone(0,Runtime.Proof.STABLE_DESTINATION)))
+        check(w.phases.last()==AgentBrain.Phase.COMPLETED && AgentBrain.Phase.VERIFYING in w.phases)
+    }
+    for(screen in listOf(listOf(button("Landing"),button("Orbits",140)),listOf(heading("Other"),button("Orbits",140)))){
+        val w=World(screen)
+        check(!w.run("If I'm on Landing, go to Orbits") && w.taps.isEmpty() &&
+            !w.runtime.completed(w.goal) && w.runtime.verifiedMilestones().isEmpty())
+    }
+    val swapped=World(start)
+    swapped.onReview={swapped.nodes=listOf(heading("Other"),button("Orbits",140))}
+    check(!swapped.run("If I'm on Landing, go to Orbits") && swapped.taps.isEmpty())
+    check(Runtime.Goal.parse("If I'm on Landing, search Blue Lake")==null)
+    for(next in listOf(listOf(button("Peony").copy(tap=false)),listOf(button("Peony").copy(enabled=false)),
+        listOf(button("Peony"),button("Peony",120)),listOf(button("Peony"),button("Juniper",12)))){
+        val w=World(listOf(button("Larch"))); w.outcome={w.nodes=next}
+        check(!w.run("tap Larch then tap Peony") && w.taps==listOf("Larch") && w.runtime.verifiedMilestones().isEmpty())
+    }
+    val chain=World(listOf(button("Larch"))); chain.outcome={step->
+        chain.nodes=if(step.label=="Larch")listOf(button("Peony")) else listOf(heading("Peony"))
+    }
+    check(chain.run("tap Larch then tap Peony") && chain.runtime.verifiedMilestones().map{it.proof}==
+        listOf(Runtime.Proof.NEW_CONTINUATION,Runtime.Proof.STABLE_DESTINATION))
+    val routes=listOf(button("Library"),button("Explore",120))
+    fun recovery(forged:Boolean):World=World(routes).apply{
+        outcome={step->nodes=when(step.label){
+            "Library"->listOf(heading("Library"),button("Back",100))
+            "Back"->if(forged)listOf(button("Library"),button("Explore",140)) else routes
+            "Explore"->listOf(button("Canyon"))
+            else->listOf(heading("Canyon"))
+        }}
+    }
+    val w=recovery(false)
+    check(w.run("go to Canyon",true) && w.taps==listOf("Library","Back","Explore","Canyon") &&
+        w.reviews.contains("Back · return to the previous screen") && AgentBrain.Phase.RECOVERING in w.phases){w.result+w.taps+w.reviews}
+    val forged=recovery(true)
+    check(!forged.run("go to Canyon",true) && forged.taps==listOf("Library","Back") && !forged.runtime.completed(forged.goal))
+    val stopped=World(listOf(button("Larch")))
+    stopped.onPhase={if(it==AgentBrain.Phase.EXECUTING)stopped.runtime.cancel()}
+    val g=checkNotNull(Runtime.Goal.parse("tap Larch"))
+    stopped.runtime=Runtime(g,stopped);stopped.runtime.start()
+    check(stopped.taps.isEmpty() && stopped.phases.last()==AgentBrain.Phase.CANCELLED && !stopped.runtime.completed(g))
+    // Waiting for OS-exposed loading is not a reasoning turn; repeated start cannot re-arm.
+    val busy=World(listOf(P.Node("p","android.widget.ProgressBar","loading",frame,announcesLoading=true)))
+    busy.later(8000){busy.nodes=listOf(heading("Larch"))}
+    check(busy.run("go to Larch") && busy.taps.isEmpty())
+    println("V12 runtime: guarded multilingual goals, typed verified milestones, dead-end return, loading and Stop checks passed.")
+}
 fun main(){
+    milestoneCases()
     continuationCases()
     searchCases()
     for(s in listOf("tap Delete","tap Buy","tap Pay","tap A then call Bob","tap OTP","select if ready","tap Next and send","tap A\nB","go to open https://example.com"))

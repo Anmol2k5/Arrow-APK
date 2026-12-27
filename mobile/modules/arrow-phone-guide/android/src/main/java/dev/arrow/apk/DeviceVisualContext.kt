@@ -86,15 +86,9 @@ internal object DeviceVisualContext {
         }
         val masks=DeviceVisualGuard.masks(before)
         val crop=mapping.region
-        val fp=AgentScreenPolicy.Box(0,0,mapping.width,mapping.height)
-        // Only supply complete child controls inside the crop to icon inference.
-        val nodes=first.nodes.mapNotNull{n->
-            val b=n.box
-            mapping.local(DeviceBounds(b.left,b.top,b.right,b.bottom))?.let {
-                n.copy(box=AgentScreenPolicy.Box(it.left,it.top,it.right,it.bottom))
-            }
-        }
-        val page=AgentScreenPolicy.Page(first.pkg,first.window,fp,nodes,first.time,first.context)
+        // Keep the complete original hierarchy and original physical coordinates.
+        // Removing controls outside a crop can turn two possible matches into one;
+        // projecting a rounded snapshot early loses ownership/geometry evidence.
         val captureStart=SystemClock.uptimeMillis()
         try {
             service.takeScreenshotOfWindow(first.window,service.mainExecutor,object:AccessibilityService.TakeScreenshotCallback {
@@ -113,11 +107,12 @@ internal object DeviceVisualContext {
                     })
                 }
                 override fun onSuccess(r:AccessibilityService.ScreenshotResult){
+                    val capturedAt=r.timestamp // do not retain the hardware buffer across model/OCR callbacks
                     var pixels:Bitmap?=null
                     try{
                         r.hardwareBuffer.use { buffer->
                             val b=before.bounds
-                            if(!fresh() || r.timestamp !in captureStart..SystemClock.uptimeMillis() || buffer.width!=b.right-b.left || buffer.height!=b.bottom-b.top)return@use
+                            if(!fresh() || !DeviceVisualGuard.captureFresh(captureStart,capturedAt,SystemClock.uptimeMillis()) || buffer.width!=b.right-b.left || buffer.height!=b.bottom-b.top)return@use
                             val hw=Bitmap.wrapHardwareBuffer(buffer,r.colorSpace) ?: return@use
                             try {
                                 // Software canvas cannot read a hardware bitmap. Use a temporary bounded
@@ -140,12 +135,14 @@ internal object DeviceVisualContext {
                             finish(result(DeviceStatus.STALE_OBSERVATION,"Window changed; discarded image."));return
                         }
                         // AgentVisualPerception owns bitmap release even on stale evidence or busy recognizer.
-                        AgentVisualPerception.locate(image,query,page,::fresh){e->
-                            if(!fresh()){finish(result(DeviceStatus.STALE_OBSERVATION,"Screen changed; discarded result."));return@locate}
+                        AgentVisualPerception.locate(image,query,first,mapping,::fresh){e->
+                            fun pixelsCurrent()=permitted() &&
+                                DeviceVisualGuard.captureFresh(captureStart,capturedAt,SystemClock.uptimeMillis())
+                            if(!fresh() || !pixelsCurrent()){finish(result(DeviceStatus.STALE_OBSERVATION,"Screen changed or capture expired; discarded result."));return@locate}
                             val hit=e.box()
                             val item=if(hit!=null && e.supported() && e.width()==mapping.width && e.height()==mapping.height)
                                 DeviceVisualGuard.candidate(before,mapping,DeviceBounds(hit.left(),hit.top(),hit.right(),hit.bottom())) else null
-                            val visible=DeviceVisualGuard.visibleCandidate(item,::permitted){ bounds->
+                            val visible=DeviceVisualGuard.visibleCandidate(item,::pixelsCurrent){ bounds->
                                 DeviceScreenObservation.hintIsUncovered(service,before.windowId,bounds)
                             }
                             if(visible==null)finish(result(DeviceStatus.TARGET_NOT_FOUND,"No unique, privacy-checked guide target."))

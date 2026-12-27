@@ -206,6 +206,8 @@ internal object AgentBuddyScreen {
                         "एक ही हिस्से में खोज फ़ील्ड और क्रमबद्ध सूची हैं। ये आपकी खोज के नतीजे हैं या नहीं, इसकी पुष्टि नहीं हुई।")
                     label!=null -> say("The visible controls suggest a ${label.first} screen.",
                         "दिख रहे नियंत्रणों के अनुसार यह ${label.second} स्क्रीन लगती है।")
+                    s.role==Policy.ScreenRole.EMPTY -> say("The app reports no results. I can't verify which search produced that state.",
+                        "ऐप कोई नतीजे नहीं दिखा रहा। यह किस खोज का नतीजा है, इसकी पुष्टि नहीं हुई।")
                     s.role==Policy.ScreenRole.LOADING -> say("The app marks this screen as loading.","ऐप लोडिंग दिखा रहा है।")
                     s.role==Policy.ScreenRole.LIST -> say("I can identify an indexed list, but not the type of page.",
                         "क्रमबद्ध सूची दिख रही है, पर पेज का प्रकार स्पष्ट नहीं है।")
@@ -381,12 +383,18 @@ internal object AgentBuddyScreen {
         if(page.context.multiWindow || page.context.keyboardVisible || page.loading || !Policy.allowedPackage(page.pkg) ||
             page.nodes.any { it.unsafe || it.kind in setOf(Policy.Role.DIALOG,Policy.Role.WEB_CONTENT,Policy.Role.OTHER_FIELD) })
             return emptyList()
-        return page.nodes.filter { n ->
+        val candidates=page.nodes.filter { n ->
             n.tap && n.enabled && n.kind==Policy.Role.BUTTON && n.labels.isEmpty() && n.guideOnlyName==null &&
                 ids[idKey(n.id)]==null && glyphName(n)==null && n.box.overlaps(page.frame) &&
                 page.nodes.none { child -> child.path.startsWith(n.path+"/") &&
                     (child.edit || child.tap || child.labels.isNotEmpty() || glyphName(child)!=null) }
-        }.takeIf { it.size in 1..12 }.orEmpty()
+        }
+        if(candidates.size !in 1..12 || candidates.any { n->
+            n.clippedAtWindow || n.foreignResource || n.indirectAction ||
+                !page.readable(n) || page.nodes.any{other->other!==n && other.box.overlaps(n.box) &&
+                    (other.tap || other.edit || other.checked!=null || other.indirectAction)}
+        })return emptyList()
+        return candidates
     }
 
     /** An affordance for a one-shot *review*, not an executable action list.
@@ -398,7 +406,8 @@ internal object AgentBuddyScreen {
                 it.kind==Policy.Role.WEB_CONTENT})return emptyList()
         val taps=page.nodes.filter{it.tap && it.enabled && it.box.overlaps(page.frame)}
         if(taps.size !in 1..12 || taps.any{n->!page.readable(n) || n.kind!=Policy.Role.BUTTON ||
-            n.role.substringAfterLast('.') !in setOf("Button","ImageButton") ||
+            n.role !in setOf("Button","ImageButton","android.widget.Button","android.widget.ImageButton","android.view.View") ||
+            n.clippedAtWindow || n.foreignResource || n.indirectAction ||
             taps.any{o->o!==n && (o.path.startsWith(n.path+"/") || o.box.overlaps(n.box))}})return emptyList()
         return taps
     }

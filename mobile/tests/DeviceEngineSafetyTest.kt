@@ -16,6 +16,10 @@ fun main() {
     fun fresh(old:DeviceObservation=o)=old.copy(id="fresh",createdAtMs=time,elements=old.elements.mapIndexed{i,e->e.copy(id="new-"+i)})
     fun approve(k:String,req:DeviceActionRequest=r,obs:DeviceObservation=fresh())=policy.approveFromNativeUser(k,req,obs)
     fun attempt(req:DeviceActionRequest,obs:DeviceObservation=o){start();expect(stage(req,obs)==null)}
+    attempt(r,o.copy(loading=true))
+    start();val loadingReview=checkNotNull(stage())
+    expect(!approve(loadingReview,r,fresh().copy(loading=true)))
+    policy.stop()
     expect(stage()==null)
     expect(!policy.startFromNativeUser("s","com.android.permissioncontroller"))
     expect(!policy.startFromNativeUser("s","com.example.bank"))

@@ -82,7 +82,7 @@ internal object DeviceActionVerifier {
         val old = safe(before); val fresh = safe(after)
         if ((old+fresh).any { it.role == "dialog" }) return result(DeviceStatus.BLOCKED,"Unexpected dialog; user review required")
         // A generic determinate progress bar (volume, seek, battery, etc.) is not a loading signal.
-        val loading = fresh.any { (it.role == "progress" || it.className == "android.widget.ProgressBar") &&
+        val loading = after.loading || fresh.any { (it.role == "progress" || it.className == "android.widget.ProgressBar") &&
             (it.label.equals("Loading",true) || it.description.equals("Loading",true)) }
         if (loading && request.type != DeviceActionType.READ_SCREEN)
             return result(if (executed) DeviceStatus.EXECUTED_UNVERIFIED else DeviceStatus.NO_CHANGE,

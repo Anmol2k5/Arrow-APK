@@ -197,7 +197,10 @@ internal object AgentScreen {
                 val guideOnly=if(guideActive!=null && !edit && !oversized && !longText &&
                     n.isEnabled && n.isClickable && rect.width()>1 && rect.height()>1)
                     AgentBuddyScreen.readOnlyName(raw,id) else null
-                val actions=n.actionList.map{it.id}
+                val actionList=n.actionList
+                val click=actionList.filter{it.id==Info.ACTION_CLICK}
+                val conflictingEffect=click.size>1 || click.any{!Policy.compatibleClickEffect(it.label,labels)}
+                val actions=actionList.map{it.id}
                 val usable=n.isEnabled && rect.width()>1 && rect.height()>1
                 val value=if(edit && !longText && Info.ACTION_SET_TEXT in actions) {
                     if(n.isShowingHintText || text.isEmpty())"" else text.takeIf(Policy::permittedQuery)
@@ -215,7 +218,7 @@ internal object AgentScreen {
                     forward=usable && Info.ACTION_SCROLL_FORWARD in actions,
                     backward=usable && Info.ACTION_SCROLL_BACKWARD in actions,
                     selected=n.isSelected,checked=if(n.isCheckable)n.isChecked else null,
-                    unsafe=oversized || longText || !usable || raw.size!=labels.size || raw.any { !Policy.permittedLabel(it.trim()) } ||
+                    unsafe=conflictingEffect || oversized || longText || !usable || raw.size!=labels.size || raw.any { !Policy.permittedLabel(it.trim()) } ||
                         (rawId.isNotBlank() && safeId.isEmpty()),
                     enabled=n.isEnabled,heading=n.isHeading,collection=collection,
                     row=item?.rowIndex?.takeIf{it in 0..9999 && item.rowSpan==1},
@@ -227,6 +230,10 @@ internal object AgentScreen {
                     itemSelected=item?.isSelected,
                     appOwnedId=id.isNotEmpty() && fullId.startsWith("$pkg:id/"),
                     clippedAtWindow=clippedAtWindow,
+                    indirectAction=n.isLongClickable || n.isContextClickable ||
+                        n.actionList.any { a -> a.id==Info.ACTION_LONG_CLICK ||
+                            a.id==Info.AccessibilityAction.ACTION_CONTEXT_CLICK.id ||
+                            (a.id ushr 24)==0x7f },
                     foreignResource=fullId.contains(':') && !fullId.startsWith("$pkg:id/") && !fullId.startsWith("android:id/"),
                     announcesLoading=klass=="android.widget.ProgressBar" &&
                         (Policy.loadingAnnouncement(n.stateDescription) || raw.any(Policy::loadingAnnouncement))))
@@ -247,10 +254,67 @@ internal object AgentScreen {
         val endFrame=Rect()
         end.window?.getBoundsInScreen(endFrame)
         if(end.windowId!=root.windowId || end.packageName?.toString()!=pkg || endFrame!=frame ||
-            context()!=windowContext || SystemClock.elapsedRealtime()-started>450) return null
+            context()!=windowContext || !valid()) return null
         val page=Policy.Page(pkg,root.windowId,frame.box(),nodes,SystemClock.elapsedRealtime(),windowContext)
         action?.invoke(page,refs)
         return page
+    }
+
+    /** Android's virtual IDs may be recycled by lists. A successful refresh() by
+     * itself isn't identity proof. Compare stable metadata, bounds, actual native
+     * affordances, parent and descendant-label witnesses before final authorization.
+     * No pixels, inferred coordinates, or retained node handles are action inputs. */
+    @Suppress("DEPRECATION")
+    private fun rebind(page:Policy.Page,refs:List<Info>,owner:Int,verb:String):Info? {
+        val witnesses=page.dispatchWitnesses(owner,verb) ?: return null
+        val started=SystemClock.elapsedRealtime()
+        fun live()=SystemClock.elapsedRealtime()-started in 0..220
+        val pairs=ArrayList<Pair<Int,Info>>(witnesses.size)
+        for(i in witnesses){
+            if(!live())return null
+            val old=refs.getOrNull(i) ?: return null
+            val n=Info.obtain(old)
+            if(!n.refresh() || n!=old || !n.isVisibleToUser || n.windowId!=page.window ||
+                n.packageName?.toString()!=page.pkg || n.isPassword ||
+                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive) ||
+                WindowInput.privateVariation(n.inputType))return null
+            val full=n.viewIdResourceName.orEmpty()
+            val klass=n.className?.toString().orEmpty()
+            if(WindowInput.privateIdentifier(full.substringAfterLast('/')) || Policy.sensitive(full) ||
+                AgentSafeTraversal.hostedWebClass(klass) || Policy.opaqueSurface(klass,full) ||
+                full!=old.viewIdResourceName.orEmpty() || klass!=old.className?.toString().orEmpty() ||
+                n.inputType!=old.inputType || n.isEnabled!=old.isEnabled || n.isEditable!=old.isEditable ||
+                n.isClickable!=old.isClickable || n.isCheckable!=old.isCheckable ||
+                n.isChecked!=old.isChecked || n.isSelected!=old.isSelected || n.isHeading!=old.isHeading ||
+                n.isScrollable!=old.isScrollable || n.isLongClickable!=old.isLongClickable ||
+                n.isContextClickable!=old.isContextClickable || n.childCount!=old.childCount ||
+                n.actionList.map{it.id}!=old.actionList.map{it.id} ||
+                Rect().also(n::getBoundsInScreen)!=Rect().also(old::getBoundsInScreen))return null
+            if(n.isEditable && (i!=owner || verb!="type" ||
+                !AgentSafeTraversal.publicEditor(full.substringAfterLast('/'),n.hintText)))return null
+            pairs+=i to n
+        }
+        // Metadata preflight above must succeed for every witness before examining
+        // any of the already-authorized public captions. Never copy an editor value:
+        // only an independently verified empty search box can receive this edit.
+        fun same(a:CharSequence?,b:CharSequence?):Boolean =
+            (a?.length ?: 0)<=80 && (b?.length ?: 0)<=80 &&
+                a?.toString().orEmpty()==b?.toString().orEmpty()
+        for((i,n) in pairs){
+            if(!live())return null
+            val old=refs[i]
+            val effects=n.actionList.filter{it.id==Info.ACTION_CLICK}
+            val prior=old.actionList.filter{it.id==Info.ACTION_CLICK}
+            if(effects.size>1 || prior.size!=effects.size ||
+                effects.indices.any{!same(effects[it].label,prior[it].label)} ||
+                !same(n.hintText,old.hintText) || !same(n.contentDescription,old.contentDescription) ||
+                (if(n.isEditable) !(n.isShowingHintText || n.text.isNullOrEmpty()) else !same(n.text,old.text)))
+                return null
+            val parentPath=page.nodes[i].path.substringBeforeLast('/',"")
+            val expected=pairs.firstOrNull{page.nodes[it.first].path==parentPath}
+            if(expected!=null && n.getParent(0)!=expected.second)return null
+        }
+        return pairs.singleOrNull{it.first==owner}?.second?.takeIf{live()}
     }
 
     fun perform(source:()->Info?,before:Policy.Page,index:Int,step:AgentStep,
@@ -259,9 +323,14 @@ internal object AgentScreen {
         scan(source,before.pkg,context,strictResourceOwner=strictResourceOwner){raw,refs->
             val fresh=before.iconCaption?.let{ Policy.navigationIcon(raw,it) } ?: raw
             if(Policy.authorized(before,fresh,index,step.verb,step.text) &&
-                fresh.resolveLabel(step.verb,step.label)==index && stillValid()){
+                fresh.resolveLabel(step.verb,step.label)==index){
                 val target=fresh.targets[index]
-                val node=refs[target.index]
+                val node=try{rebind(raw,refs,target.index,step.verb)}catch(_:SecurityException){null}
+                    catch(_:IllegalStateException){null} ?: return@scan
+                val root=source() ?: return@scan
+                if(root.packageName?.toString()!=raw.pkg || root.windowId!=raw.window ||
+                    Rect().also{root.window?.getBoundsInScreen(it)}.box()!=raw.frame ||
+                    context()!=raw.context || SystemClock.elapsedRealtime()-raw.time !in 0..350 || !stillValid())return@scan
                 accepted=when(step.verb){
                     "tap" -> node.performAction(Info.ACTION_CLICK)
                     "forward" -> node.performAction(Info.ACTION_SCROLL_FORWARD)

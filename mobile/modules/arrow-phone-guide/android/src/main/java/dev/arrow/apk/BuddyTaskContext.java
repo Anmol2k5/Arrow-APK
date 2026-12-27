@@ -556,7 +556,9 @@ final class BuddyTaskContext {
             String s=WakeCommand.normalize(phrase).toLowerCase(java.util.Locale.ROOT);
             return switch(s){
                 case "repeat search","repeat my verified search","repeat my last verified search","same search","phir se","फिर से","phir se search karo","फिर से सर्च करो" -> SearchKind.CURRENT;
-                case "previous search","repeat my previous search","repeat my previous verified search","pichli search","pichli search phir karo",
+                case "previous search","repeat my previous search","repeat my previous verified search",
+                    "actually i meant my previous search","actually, i meant my previous search","no, use my previous search",
+                    "nahi, meri pichli search","नहीं, मेरी पिछली सर्च","pichli search","pichli search phir karo",
                     "पिछली सर्च","पिछली सर्च फिर करो" -> SearchKind.PREVIOUS;
                 default -> SearchKind.NONE;
             };
@@ -682,12 +684,15 @@ final class BuddyTaskContext {
     private static final Pattern CORRECTION=Pattern.compile("(?iu)(?:(?:actually(?:[, ]+i meant)?|no[, ]+i meant|i meant|nahi[, ]+(?:mera matlab|maine kaha)|मेरा मतलब(?: था)?)\\s*[, :]+)(.{1,100})");
     private long correctionTicket;
     static boolean correctionRequested(String phrase){String p=WakeCommand.normalize(phrase);
-        return CORRECTION.matcher(p).matches()&&revisedDestination(p)==null;}
+        return CORRECTION.matcher(p).matches()&&revisedDestination(p)==null&&Readback.replayRequested(p)==Readback.SearchKind.NONE;}
     Correction correct(String phrase,int currentWindow,long now){
         long ticket=++correctionTicket; // a new correction supersedes even a pending invalid correction
         Matcher m=CORRECTION.matcher(WakeCommand.normalize(phrase));
-        if(!matches(currentWindow,now)||!m.matches())return null;
+        if(!matches(currentWindow,now)||!m.matches()||Readback.replayRequested(phrase)!=Readback.SearchKind.NONE)return null;
         String q=m.group(1).trim();
+        // A deictic correction is a reference, not new literal search words. An
+        // upstream result resolver can ground the ordinal, otherwise clarify.
+        if(q.matches("(?iu)(?:(?:the |that )?(?:other|first|second|previous|last|next)(?: one| result| video)?|it|that|this|something else|somewhere else|(?:pehla|pahla|dusra|doosra|pichla|doosri|dusri) (?:wala|wali)|(?:पहला|दूसरा|दूसरी|पिछला|पिछली) (?:वाला|वाली))"))return null;
         if(BuddyRoute.compound(q)||WakeCommand.resolve(q,null,false)!=null||WakeConversation.stop(q)||WakeConversation.pauseInput(q)||
             q.matches("(?iu).*(?:^| )(?:send|pay|delete|call|open|share|grant|buy|then|खोलो|भेजो|मिटाओ)(?: |$).*"))return null;
         WakeCommand r=WakeCommand.search(search.target,q);
@@ -798,11 +803,43 @@ final class BuddyTaskContext {
         if(!m.matches())return null;
         return m.group(1)!=null?m.group(1):m.group(2)!=null?m.group(2):m.group(3);
     }
+    // An unnamed destination is never the last app the device happened to display.
+    // Only the origin of this verified cross-app search is eligible; a first search,
+    // a manual app switch or an unrelated two-app history supplies no destination.
+    private static final Pattern OTHER_APP=Pattern.compile("(?iu)(?:(?:do (?:the )?same|(?:search|find) (?:for )?(?:it|that|the same(?: thing)?)) (?:in|on) (?:the )?(?:other|previous) app|(?:ab )?(?:doosri|dusri|pichli) app (?:mein|pe|par) wahi (?:search karo|dhundo)|(?:अब )?(?:दूसरी|पिछली) ऐप (?:में|पर) वही (?:सर्च करो|खोजो))");
     static boolean repeats(String phrase){
-        return validSpeech(phrase)&&(SAME.matcher(phrase).matches()||revisedDestination(phrase)!=null);
+        return validSpeech(phrase)&&(OTHER_APP.matcher(phrase).matches()||SAME.matcher(phrase).matches()||revisedDestination(phrase)!=null);
     }
     WakeCommand forward(String phrase,long now){
-        return fresh(now)?transfer(phrase,search):null;
+        if(!fresh(now)||!validSpeech(phrase))return null;
+        if(OTHER_APP.matcher(phrase).matches())return previous==null?null:WakeCommand.search(previous,search.query);
+        return transfer(phrase,search);
+    }
+    /** Single-use disclosure proposal. The user is shown the exact words/destination
+     * before this ticket is consumed alongside the native window-departure fence. */
+    static final class TransferReview {
+        final WakeCommand command;
+        private final BuddyTaskContext owner;
+        private final long at,generation,serial;
+        private final int window;
+        private boolean spent;
+        private TransferReview(BuddyTaskContext owner,WakeCommand command,long at,long generation,long serial,int window){
+            this.owner=owner;this.command=command;this.at=at;this.generation=generation;this.serial=serial;this.window=window;
+        }
+    }
+    private long transferSerial;
+    TransferReview reviewTransfer(String phrase,int observedWindow,long now){
+        long serial=++transferSerial;
+        if(!matches(observedWindow,now))return null;
+        WakeCommand cmd=forward(phrase,now);
+        return cmd==null?null:new TransferReview(this,cmd,now,generation,serial,observedWindow);
+    }
+    WakeCommand consumeTransfer(TransferReview r,WakeCommand.Target liveApp,int liveWindow,long now){
+        if(r==null||r.owner!=this||r.spent)return null;
+        r.spent=true;
+        if(r.serial!=transferSerial||r.generation!=generation||now<r.at||now-r.at>=12_000L||
+            liveWindow!=r.window||!matches(liveWindow,now)||search.target!=liveApp)return null;
+        return r.command;
     }
     static WakeCommand transfer(String phrase,WakeCommand previous){
         if(!validSpeech(phrase))return null;

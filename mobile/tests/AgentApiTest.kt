@@ -17,8 +17,8 @@ private class Wire(url:URL):HttpsURLConnection(url){
     override fun getInputStream():java.io.InputStream {
         onReply()
         val json=if(url.host=="api.anthropic.com")
-            """{"role":"assistant","content":[{"type":"text","text":"{\"choice\":1}"}],"stop_reason":"end_turn"}"""
-        else """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"choice\":1}"}}]}"""
+            """{"role":"assistant","content":[{"type":"text","text":"{\"choice\":1}"}],"stop_reason":"end_turn","usage":{"input_tokens":13,"output_tokens":4}}"""
+        else """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"choice\":1}"}}],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}"""
         return json.byteInputStream()
     }
     override fun connect(){}
@@ -154,5 +154,39 @@ fun main(){
     check(runCatching{probe.choose("Open Photos")}.isFailure && wires.size==before)
     check(B.parse(checkNotNull(PhonePlanning.apiProbe(active)).choose("Open Photos"),1)==1)
     PhonePlanning.disableApi()
+    // A new native runtime/brain does not reset the activation ceiling. A failed
+    // transport counts and one recovery model cannot evade the same budget.
+    status=200;beforeReply={}
+    val limited=AgentApi("OpenAI","fast",token,recoveryModel="strong",requestLimit=2)
+    val scope=PhonePlanning.activate(limited)
+    val opened=wires.size
+    check(checkNotNull(PhonePlanning.brain(ExampleDevice(),scope)).turn("Open Photos")==B.Result.COMPLETE)
+    val firstUsage=checkNotNull(PhonePlanning.apiUsage(scope))
+    check(firstUsage.attempts==1 && firstUsage.remaining==1 && firstUsage.measured==1 && firstUsage.inputTokens==12L && firstUsage.outputTokens==3L)
+    status=429
+    check(checkNotNull(PhonePlanning.brain(ExampleDevice(),scope)).turn("Open Photos")!=B.Result.COMPLETE)
+    check(wires.size==opened+2 && PhonePlanning.apiUsage(scope)?.remaining==0)
+    status=200
+    val blocked=ExampleDevice()
+    val exhausted=checkNotNull(PhonePlanning.brain(blocked,scope))
+    check(exhausted.turn("Open Photos")!=B.Result.COMPLETE && exhausted.lastProviderIssue==B.ProviderIssue.BUDGET)
+    check(blocked.sent==0 && wires.size==opened+2)
+    val renewal=PhonePlanning.activate(limited)
+    check(PhonePlanning.apiUsage(scope)==null && PhonePlanning.apiUsage(renewal)?.remaining==2 && !exhausted.active())
+    val probe2=checkNotNull(PhonePlanning.apiProbe(renewal))
+    check(B.parse(probe2.choose("Open Photos"),1)==1 && PhonePlanning.apiUsage(renewal)?.remaining==1)
+    PhonePlanning.disableApi()
+    val localBudget=limited.usage()
+    localBudget.claim()
+    val badUsage="""{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"choice\":1}"}}],"usage":{"prompt_tokens":-1,"completion_tokens":3,"total_tokens":2}}"""
+    check(B.parse(limited.answer(badUsage.byteInputStream(),localBudget),1)==1)
+    check(localBudget.snapshot().finished==1 && localBudget.snapshot().measured==0)
+    val anthropic=AgentApi("Anthropic","fixture-model",token)
+    val anthropicBudget=anthropic.usage();anthropicBudget.claim()
+    val usageReply="""{"role":"assistant","content":[{"type":"text","text":"{\"choice\":1}"}],"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":2}}"""
+    check(B.parse(anthropic.answer(usageReply.byteInputStream(),anthropicBudget),1)==1)
+    check(anthropicBudget.snapshot().inputTokens==7L && anthropicBudget.snapshot().outputTokens==2L)
+    for(n in listOf(0,61,-1))check(runCatching{AgentApi("OpenAI","model",token,requestLimit=n)}.isFailure)
+    println("V12 activation budget: successful/failed attempts, no silent reset, renewal, probe, invalid and typed usage metadata passed.")
     println("Seven API planning routes verified with simulated HTTPS, no login, opt-in same-provider recovery, malformed responses and revocation.")
 }

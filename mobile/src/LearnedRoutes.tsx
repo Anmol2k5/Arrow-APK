@@ -70,6 +70,7 @@ export function LearnedRoutes({pkg,canDraft,onDraft}:{pkg:string;canDraft:boolea
       if(shape){
         if(fresh.revision!==state?.revision||!fresh.routes.includes(shape)){setNote('This shortcut changed. Review the refreshed list and try again.');return;}
         const steps=draftRoute(pkg,fresh,shape,query);
+        if(fresh.evidence?.[shape]?.paused){setNote('Paused after repeated missing landmarks. Demonstrate this route again or review a different route.');return;}
         if(!steps){setNote('Enter fresh, non-sensitive search words without numbers or links.');return;}
         setQuery('');onDraft(steps);
       }
@@ -105,7 +106,8 @@ export function LearnedRoutes({pkg,canDraft,onDraft}:{pkg:string;canDraft:boolea
         style={{borderWidth:1,borderColor:c.border,padding:12,borderRadius:12,color:c.text}} placeholderTextColor={c.muted}/>}
       {state.routes.map((shape,i)=><View key={shape} style={{gap:4}}>
         <Text style={{color:c.text}}>{i+1}. {state.names[shape]?state.names[shape]+': ':''}{routeTitle(shape)}</Text>
-        {canDraft&&<TeachButton label={'Draft shortcut '+(i+1)} onPress={()=>void update(undefined,shape)} disabled={busy||!state.revision||(shape.includes('Q')&&!query.trim())}/>}
+        {state.evidence?.[shape]&&<Text style={{color:c.muted}}>{state.evidence[shape].paused?'Paused; demonstrate again or choose a verified alternative. ':' '}{state.evidence[shape].verified} verified · {state.evidence[shape].missed} missing landmark(s) in recent evidence</Text>}
+        {canDraft&&<TeachButton label={'Draft shortcut '+(i+1)} onPress={()=>void update(undefined,shape)} disabled={busy||!state.revision||state.evidence?.[shape]?.paused||(shape.includes('Q')&&!query.trim())}/>}
         {naming===shape?<View style={{gap:4}}>
           <Text style={{color:c.muted}}>Choose two words: Morning, Evening, Daily, Quick, Weekend, Project or My; then Study, Music, Browse, Research, Search, Review, Routine or Practice. Hindi pairs work too, for example सुबह संगीत, दैनिक पढ़ाई or शाम अभ्यास. Only this nickname is saved; either language can recall it.</Text>
           <TextInput accessibilityLabel="Shortcut nickname" placeholder="Daily Study" value={name} onChangeText={setName}

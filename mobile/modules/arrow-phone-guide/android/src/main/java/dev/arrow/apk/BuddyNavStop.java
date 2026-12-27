@@ -12,9 +12,26 @@ final class BuddyNavStop {
     }
     void ready(long now,long id,long stop){if(current(now,id,stop))ready=true;}
     boolean finish(String words,long now,long id,long stop){
+        return finishInput(words,now,id,stop,false).kind==Kind.STOP;
+    }
+    enum Kind { IGNORE,STOP,HOLD,CORRECT }
+    record Input(Kind kind,String replacement) {}
+    private static final Input IGNORE=new Input(Kind.IGNORE,""),STOP=new Input(Kind.STOP,""),HOLD=new Input(Kind.HOLD,"");
+    private static final java.util.regex.Pattern REPLACE=java.util.regex.Pattern.compile(
+            "(?iu)^(?:actually|no[,]? instead|nahi|nahin|नहीं)[ ,]+(.{3,95})$");
+    /** One FINAL utterance, from a visible on-device mic. With separate consent, a
+     * correction can nominate a replacement review; this type never authorizes input. */
+    Input finishInput(String raw,long now,long id,long stop,boolean corrections){
         boolean authorized=current(now,id,stop)&&ready;
         close();
-        return authorized&&(WakeConversation.stop(words)||WakeCommand.cancelled(words)||BuddySession.cancelWord(words));
+        if(!authorized)return IGNORE;
+        if(WakeConversation.stop(raw)||WakeCommand.cancelled(raw)||BuddySession.cancelWord(raw))return STOP;
+        if(!corrections)return IGNORE;
+        if(WakeConversation.waitHere(raw)||WakeConversation.pauseInput(raw))return HOLD;
+        String words=WakeCommand.normalize(raw);
+        var match=REPLACE.matcher(words);
+        if(!match.matches())return IGNORE;
+        return new Input(Kind.CORRECT,match.group(1).trim());
     }
     void close(){live=false;ready=false;}
 }

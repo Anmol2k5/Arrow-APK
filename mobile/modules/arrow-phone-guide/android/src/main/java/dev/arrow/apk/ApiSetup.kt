@@ -47,7 +47,7 @@ internal object ApiSetup {
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,b.copyOfRange(0,12)))
         val data=JSONObject(String(cipher.doFinal(b,12,b.size-12),Charsets.UTF_8))
-        return AgentApi(data.getString("provider"),data.getString("model"),data.getString("key"),data.getString("origin"),data.optString("recovery",""))
+        return AgentApi(data.getString("provider"),data.getString("model"),data.getString("key"),data.getString("origin"),data.optString("recovery",""),data.optInt("requestLimit",24))
     }
     fun show(a:Activity,finished:()->Unit):AlertDialog {
         check(a.hasWindowFocus() && !a.isFinishing && !a.isDestroyed)
@@ -86,7 +86,7 @@ internal object ApiSetup {
             val active=PhonePlanning.apiSelection()
             val saved=if(file(a).exists())runCatching{load(a)}.getOrNull() else null
             status.text=when {
-                active!=null -> "Active for phone navigation · ${active.recipient} / ${active.reviewModels}"
+                active!=null -> "Active for phone navigation · ${active.recipient} / ${active.reviewModels}\n${PhonePlanning.apiUsage(active)?.summary().orEmpty()}"
                 PhonePlanning.selection()!=null -> "Turn off ChatGPT navigation before enabling an API key."
                 else -> "No API key active. Each AI goal requires your review. Provider charges may apply."
             }
@@ -109,7 +109,7 @@ internal object ApiSetup {
                         a.runOnUiThread{
                             if(probe===model){
                                 closeProbe()
-                                if(current() && PhonePlanning.apiSelection()===active)status.text=result
+                                if(current() && PhonePlanning.apiSelection()===active)status.text=result+"\n"+PhonePlanning.apiUsage(active)?.summary().orEmpty()
                             }
                         }
                     }
@@ -136,6 +136,8 @@ internal object ApiSetup {
                 val model=field("Model ID")
                 val recovery=field("Optional stronger model ID")
                 note("After a failed step or a return to an earlier screen, one planning request can use this model on the same provider. It may cost more.")
+                val limit=field("Request attempts per activation (1–60)").apply{inputType=InputType.TYPE_CLASS_NUMBER;setText("24")}
+                note("Both model routes and test requests share the selected request ceiling. Failed attempts also count. Reported token counts are not a price estimate. Disable and explicitly enable again to renew.")
                 val secret=field("API key").apply{
                     inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 }
@@ -146,9 +148,9 @@ internal object ApiSetup {
                     val host=origin?.text?.toString()?.trim().orEmpty()
                     val name=model.text.toString().trim()
                     val token=secret.text.toString().trim()
-                    val api=AgentApi(vendor,name,token,host,recovery.text.toString().trim())
+                    val api=AgentApi(vendor,name,token,host,recovery.text.toString().trim(),limit.text.toString().toInt())
                     if(remember.isChecked)save(a,JSONObject().put("provider",vendor).put("model",name)
-                        .put("recovery",api.recovery?.model.orEmpty()).put("origin",host).put("key",token))
+                        .put("recovery",api.recovery?.model.orEmpty()).put("origin",host).put("key",token).put("requestLimit",api.requestLimit))
                     secret.text.clear()
                     PhonePlanning.activate(api)
                     dialog.dismiss()

@@ -2,6 +2,14 @@ package dev.arrow.apk
 import dev.arrow.apk.AgentScreenPolicy as P
 
 fun main(){
+    for(effect in listOf(null,"","Tap","क्लिक","Browse"))
+        check(P.compatibleClickEffect(effect,listOf("Browse")))
+    for(effect in listOf("Delete","Approve transfer","Send","Proceed","Open a link","Browse\u200d","B".repeat(81)))
+        check(!P.compatibleClickEffect(effect,listOf("Browse")))
+    check(!P.compatibleClickEffect("Browse",listOf("Browse","Buy")))
+    check(!P.compatibleClickEffect("Forward",listOf("Forward")))
+    v12RefreshWitnesses()
+    v12ReportedEmptyScene()
     v4StructuralGuide()
     v4UnknownFormAdmission()
     v4LegacyCaptionTargets()
@@ -66,13 +74,15 @@ fun main(){
     check(guide.answer(page(blankIcon,namedIcon),iconQuestion)?.box==namedIcon.box)
     check(guide.fallback(page(blankIcon,namedIcon),iconQuestion)==null)
     check(guide.fallback(page(blankIcon,namedIcon,namedIcon.copy(path="r/2")),iconQuestion)==null)
-    for(blocked in listOf(page(blankIcon.copy(enabled=false)),page(blankIcon.copy(unsafe=true)),
+    for(blocked in listOf(page(blankIcon.copy(clippedAtWindow=true)),page(blankIcon.copy(indirectAction=true)),
+        page(blankIcon.copy(foreignResource=true)),page(blankIcon,button.copy(path="r/6",box=blankIcon.box)),
+        page(blankIcon.copy(enabled=false)),page(blankIcon.copy(unsafe=true)),
         page(blankIcon.copy(id="camera_button")),page(blankIcon,field.copy(path="r/0/0")),
         page(blankIcon,button.copy(path="r/0/1")),page(blankIcon,scroll.copy(role="WebView",forward=false)),
         P.Page(anonymous.pkg,1,box,anonymous.nodes,10,P.WindowContext(keyboard=box)),
         P.Page(anonymous.pkg,1,box,anonymous.nodes,10,P.WindowContext(multiWindow=true)),
         page(*(0..12).map { blankIcon.copy(path="r/$it") }.toTypedArray()))){
-        check(guide.fallback(blocked,iconQuestion)==null)
+        check(guide.fallback(blocked,iconQuestion)==null) { "Unexpected Guide: ${blocked.nodes}" }
     }
     val overview=checkNotNull(guide.parse("Is screen pe kya hai?"))
     val find=checkNotNull(guide.parse("Where is Browse books?"))
@@ -849,4 +859,43 @@ private fun v4LegacyCaptionTargets(){
     // Direct labels don't borrow child identity.
     check(page(parent.copy(labels=listOf("Browse exhibits"))).targets.single().label=="Browse exhibits")
     println("V4 legacy and projected semantic-action paths both reject ungrounded inherited captions")
+}
+
+/** A public empty-state marker is useful for recovery guidance, never query completion. */
+private fun v12ReportedEmptyScene(){
+    val frame=P.Box(0,0,500,800)
+    val root=P.Node("r","android.widget.FrameLayout","",frame)
+    val empty=root.copy(path="r/0",id="empty_state",appOwnedId=true)
+    val caption=P.Node("r/0/0","android.view.View","",P.Box(40,400,300,440),
+        labels=listOf("No matches found"),visibleText="No matches found")
+    fun seen(vararg ns:P.Node)=P.Page("org.unfamiliar.catalog",8,frame,listOf(root,*ns),10)
+    val p=seen(empty,caption)
+    check(p.scene.role==P.ScreenRole.EMPTY && P.Basis.EMPTY_STATUS in p.scene.evidence && p.targets.isEmpty())
+    // The heading is app content, not permission to announce query completion.
+    for(c in listOf(caption.copy(visibleText=null),caption.copy(tap=true),caption.copy(indirectAction=true),
+        caption.copy(path="r/1/0"),caption.copy(foreignResource=true),caption.copy(clippedAtWindow=true),
+        caption.copy(labels=listOf("No matches found","Open Maps"))))
+        check(seen(empty,c).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty.copy(appOwnedId=false),caption).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty,caption,root.copy(path="r/4",row=0)).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty,caption,root.copy(path="r/5",role="android.widget.ProgressBar")).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty,caption.copy(labels=listOf("कोई परिणाम नहीं मिला"),visibleText="कोई परिणाम नहीं मिला")).scene.role==P.ScreenRole.EMPTY)
+}
+
+private fun v12RefreshWitnesses(){
+    val b=P.Box(0,0,300,300);val root=P.Node("r","android.widget.FrameLayout","",b)
+    val owner=root.copy(path="r/0",tap=true)
+    val wrap=root.copy(path="r/0/0")
+    val text=root.copy(path="r/0/0/0",labels=listOf("Library"),visibleText="Library",role="android.widget.TextView")
+    val unrelated=root.copy(path="r/1")
+    fun page(vararg ns:P.Node)=P.Page("io.unknown.demo",4,b,ns.toList(),500L)
+    val p=page(root,owner,wrap,text,unrelated)
+    check(p.dispatchWitnesses(1,"tap")==listOf(0,1,2,3))
+    check(p.dispatchWitnesses(1,"forward")==listOf(0,1))
+    check(p.dispatchWitnesses(1,"shell")==null)
+    check(page(root,owner,wrap,text.copy(foreignResource=true)).dispatchWitnesses(1,"tap")==null)
+    check(page(root.copy(unsafe=true),owner).dispatchWitnesses(1,"tap")==null)
+    check(page(root,owner,wrap,wrap).dispatchWitnesses(1,"tap")==null)
+    val many=(0..30).map{root.copy(path="r/0/$it")}
+    check(page(root,owner,*many.toTypedArray()).dispatchWitnesses(1,"tap")==null)
 }
