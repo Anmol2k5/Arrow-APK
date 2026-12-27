@@ -21,7 +21,8 @@ final class WakeBuddy implements AutoCloseable {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final TextView chip;
     private final LinearLayout bar,menu;
-    private final TextView floatModel;
+    private final TextView floatModel,timeline;
+    private final BuddyTurnLog turns=new BuddyTurnLog();
     private final WakeFace face;
     private final WakeDock dock;
     // Private until the Phone Agent owner agrees to a shared adapter.
@@ -162,6 +163,7 @@ final class WakeBuddy implements AutoCloseable {
         if(!closed&&resume!=null)done("Phone Agent interrupted · no further action");
     }
     void forgetSessionReferences(boolean makePrivate){
+        turns.clear();
         forgetHistory();forgetTask();recentApp.clear();conversation.forgetDestination();
         BuddyShortcutShelf.forgetPending();
         if(makePrivate)privateMemory=true;
@@ -273,6 +275,26 @@ final class WakeBuddy implements AutoCloseable {
         menu.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         LinearLayout top=new LinearLayout(overlay),bottom=new LinearLayout(overlay);
         menu.addView(top);menu.addView(bottom);
+        LinearLayout quick=new LinearLayout(overlay);
+        menu.addView(quick);
+        timeline=new TextView(overlay);
+        timeline.setTextSize(13);
+        timeline.setTextColor(0xffe8e0ff);
+        timeline.setVisibility(View.GONE);
+        menu.addView(timeline);
+        menuItem(quick,"Scan",()->{
+            if(closed || !menu.isShown() || WakeService.locked(service))return;
+            owner.exitBuddyControls(false,true);
+            if(closed)return;
+            try{service.startActivity(new Intent(service,AgentScanActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}
+            catch(RuntimeException unavailable){idle("Open Scan in Screen help");}
+        });
+        menuItem(quick,"Recent",()->{
+            if(closed || !menu.isShown() || WakeService.locked(service))return;
+            timeline.setText(turns.recent(SystemClock.elapsedRealtime()));
+            timeline.setVisibility(timeline.isShown()?View.GONE:View.VISIBLE);
+        });
+        menuItem(quick,"Clear",()->{turns.clear();timeline.setText("");timeline.setVisibility(View.GONE);});
         menuItem(top,"Talk",()->owner.exitBuddyControls(true,false));
         menuItem(top,"Resume",owner::resumeBuddyControls);
         floatModel=menuItem(top,"Float 3D",()->{
@@ -345,7 +367,7 @@ final class WakeBuddy implements AutoCloseable {
         BuddySceneCue.cancel();
     }
     void resumed(){session.resume();}
-    void hideControls(){ui.removeCallbacksAndMessages(null);menu.setVisibility(View.GONE);}
+    void hideControls(){timeline.setText("");timeline.setVisibility(View.GONE);ui.removeCallbacksAndMessages(null);menu.setVisibility(View.GONE);}
     private void moveAside(){
         if(!closed&&menu.isShown()&&bar.isAttachedToWindow()&&!WakeService.locked(service)&&dock.moveSide())
             face.announceForAccessibility("Buddy moved to the other side");
@@ -1364,6 +1386,7 @@ final class WakeBuddy implements AutoCloseable {
                     if(!turn.result(serial)||!service.checkHeadsets())return;
                     ArrayList<String> words=data==null?null:data.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     String wordsHeard=words==null||words.isEmpty()?null:words.get(0);
+                    cues.heard(wordsHeard);
                     if(WakeConversation.stop(wordsHeard)){WakeService.stopBuddyAndTasks(service);return;}
                     if(WakeConversation.pauseInput(wordsHeard)){
                         // Local explicit mic pause even if a media player has started;
@@ -1674,6 +1697,7 @@ final class WakeBuddy implements AutoCloseable {
                     turn.send(words->{
                         if(sarvam!=turn||ticket!=serial||closed)return;
                         if(!turn.valid()||!permitted()||!service.checkHeadsets()||!acceptsRoute()){done("Voice expired");return;}
+                        cues.heard(words);
                         if(WakeConversation.stop(words)){WakeService.stopBuddyAndTasks(service);return;}
                         var goal=AgentRuntime.Goal.parse(WakeCommand.normalize(words));
                         var offer=goal==null?null:PhoneAgentService.runtimeOffer(goal);
@@ -1719,7 +1743,10 @@ final class WakeBuddy implements AutoCloseable {
                         if(scope==null)done(message);
                         else continueAfterTurn(null,message,()->scope.same(PhoneAgentService.searchScope()));
                     }else done(message);
-                }else done(message);
+                }else {
+                    recordOutcome(BuddyTurnLog.Outcome.STOPPED);
+                    done(message);
+                }
             }
         });
         if(runtime==null){done("Screen changed · ask again");return;}
@@ -1734,8 +1761,15 @@ final class WakeBuddy implements AutoCloseable {
         expiry.postDelayed(expireSearch,60_000L);
         return true;
     }
+    private void recordOutcome(BuddyTurnLog.Outcome outcome){
+        if(!privateMemory && provider==null)turns.record(outcome,SystemClock.elapsedRealtime());
+    }
     private void verifiedSearch(String words,AgentRuntime.SearchScope source,String message){
-        if(!keepVerifiedSearch(words,source)){done(message);return;}
+        if(!keepVerifiedSearch(words,source)){
+            recordOutcome(BuddyTurnLog.Outcome.SEARCH);
+            if(!followUp && !WakeService.handsFreeEnabled() && !mediaPlaying())cues.result(BuddyTurnLog.Outcome.SEARCH);
+            done(message);return;
+        }
         conversation.forgetDestination();
         continueAfterTurn(null,message,()->source.same(PhoneAgentService.searchScope()));
     }
@@ -2385,9 +2419,14 @@ final class WakeBuddy implements AutoCloseable {
         if(privateMemory){forgetHistory();forgetTask();recentApp.clear();conversation.forgetDestination();command=null;}
         boolean verified=proof!=null||result.endsWith(" is open")||result.equals("YouTube results found")||result.equals("Spotify results found")||result.equals("Maps results found")||result.equals("Google Maps results found")||result.equals("Plan verified");
         if(!session.update(session.id,voiceTurn,BuddySession.State.SUCCESS)){done("Task ended");return;}
-        if(command!=null&&!followUp&&!WakeService.handsFreeEnabled()&&!mediaPlaying()
-                && command.target!=WakeCommand.Target.CAMERA && (verified||result.contains("sent")))
-            cues.result(verified);
+        if(verified || result.contains("sent")){
+            BuddyTurnLog.Outcome event=!verified?BuddyTurnLog.Outcome.SENT:
+                result.endsWith(" is open")?BuddyTurnLog.Outcome.OPEN:
+                result.contains("results")?BuddyTurnLog.Outcome.SEARCH:BuddyTurnLog.Outcome.ROUTE;
+            recordOutcome(event);
+            if(!followUp&&!WakeService.handsFreeEnabled()&&!mediaPlaying() &&
+                (command==null || command.target!=WakeCommand.Target.CAMERA))cues.result(event);
+        }
         if(provider!=null||!followUp||!service.canContinueListening()||!conversation.advance(command,SystemClock.elapsedRealtime())){
             done(result);return;
         }
@@ -2406,6 +2445,7 @@ final class WakeBuddy implements AutoCloseable {
         },1300);
     }
     @Override public void close(){
+        turns.clear();
         forgetHistory();
         BuddyOrganizerDraft.clear();BuddySkillRouter.clear();BuddyScenePip.clear();BuddyScene.clear();BuddySceneCue.cancel();
         if(closed)return;

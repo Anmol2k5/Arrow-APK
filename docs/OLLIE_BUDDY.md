@@ -44,3 +44,15 @@ Use on-device recognition with **Keep talking** and **Verify launches and search
 This follow-up keeps the verified search phrase in memory for one turn, up to 60 seconds. A draft, failed search or standalone launch cannot create it. Stop, a changed window, a different command or disabling follow-up invalidates it. Other existing app-specific history features have their own retention rules. No model receives this follow-up query for navigation planning.
 
 For device testing, change the result title before reviewing, switch apps while the destination review is showing, and try an ambiguous result. Check that no stale tap or unapproved cross-app search occurs.
+
+## Icon guidance and recovery
+
+When a navigation control lacks a label, Buddy can use an unambiguous app-owned icon identifier or one contained image child for a manual blue-ring guide. If a named target is missing and the planner abstains, Buddy can offer a separately approved local visual lookup on Android 14+. Each step has one visual attempt. Check the highlighted control before tapping. Neither a screenshot match nor an icon hint counts as success. Arrow checks the destination again before continuing. A late first sign of progress gets a short additional verification interval without another tap.
+
+## Buddy controls and speech
+
+Hold the floating face to pause the current turn. **Scan** opens the scanner and leaves listening paused. **Recent** displays up to four status entries from the last three minutes. **Clear** erases those entries. The list uses fixed descriptions rather than app names, search phrases, document text or transcripts. It lives in memory and is cleared with the session or a request to forget context.
+
+In Buddy speech preferences, **Auto** and **Hinglish** request English/Hindi switching on supported Android 14+ recognizers. Install both offline packs. Optional spoken status replies use installed offline voices. Response language uses script and common Hinglish words as hints, with English or Hindi available as manual overrides. Spoken completion cues are suppressed during continuous listening, hands-free wake and media playback.
+
+Scan & Explain suggests a language from the OCR text. You can change it before sending. It can show key points, a suggested next step and a separate spoken summary. Amount and due-date cards require unique verbatim lines from your reviewed text. The model can still misinterpret a line, so check the original. Suggestions are displayed only.

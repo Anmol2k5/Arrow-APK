@@ -394,18 +394,8 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         val screen=layout(page)
         val returned=cameBack(screen,screens)
         screens.add(screen)
-        if(options.isEmpty()){
-            if(!visualUsed && !page.findText(wanted) && AgentBuddyScreen.iconNodes(page).isNotEmpty()){
-                visualUsed=true
-                port.locate(page,wanted){found->
-                    if(current(token)){
-                        if(found)watchManual(++generation,0) else finish("No verified visual match")
-                    }
-                }
-                return
-            }
-            return finish("No unique safe route to $wanted")
-        }
+        if(options.isEmpty() || !options.first().direct && AgentBuddyScreen.iconGuide(page,wanted)!=null)
+            return guideOrStop(page,token,"No unique safe route to $wanted")
         if(!options.first().direct && attempts.isEmpty()){
             val hint=routeKey(page)?.let{port.hints()?.take(it,port.now())}
             options.singleOrNull{it.step.label==hint}?.let{return offer(page,it,token)}
@@ -474,6 +464,21 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             }
         }
     }
+    private fun guideOrStop(page:P.Page,token:Int,reason:String){
+        if(!current(token))return
+        if(visualUsed || goal.intent || goal.localOnly || page.findText(wanted) ||
+            AgentBuddyScreen.iconGuide(page,wanted)==null && AgentBuddyScreen.iconNodes(page).isEmpty())
+            return finish(reason)
+        val fresh=read() ?: return finish("Screen unavailable")
+        if(fresh.changeSince(page)!=P.Change.STABLE)return retry()
+        visualUsed=true
+        val lease=++generation
+        port.locate(fresh,wanted){found->
+            if(current(lease)){
+                if(found)watchManual(++generation,0) else finish("No verified visual match")
+            }
+        }
+    }
     private fun watchManual(token:Int,count:Int){
         if(count>=20)return finish("No verified selection")
         port.later(450){
@@ -483,7 +488,10 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
                 port.later(300){
                     if(current(token)){
                         val fresh=read()
-                        if(fresh!=null && fresh.changeSince(p)==P.Change.STABLE && at(fresh,wanted))advance()
+                        if(fresh!=null && fresh.changeSince(p)==P.Change.STABLE && at(fresh,wanted)){
+                            port.hideSpotlight()
+                            advance()
+                        }
                         else watchManual(token,count+1)
                     }
                 }
@@ -517,7 +525,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
                 else if(n==-1 && !rescued && calls<3 && options.all{it.step.label.isBlank() ||
                     DeviceScreenProjection.isPublicCaption(it.step.label.lowercase())} && read()?.changeSince(page)==P.Change.STABLE)
                     plan(page,options,++generation,true)
-                else finish("No confident route")
+                else guideOrStop(page,token,"No confident route")
             }
         }
     }
@@ -567,7 +575,8 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     }
     private fun verify(before:P.Page,c:Choice,token:Int,prior:P.Page?,count:Int,rejected:Boolean=false){
         val guide=goal.mode==Mode.SHOW
-        if(count>=(if(guide)45 else 9))return finish("Could not verify · check the app")
+        if(count>=(if(guide)45 else 9) && prior==null)return finish("Could not verify · check the app")
+        if(count>=(if(guide)47 else 11))return finish("Could not verify · check the app")
         port.later(320){
             if(!current(token))return@later
             val after=read() ?: return@later finish("Screen changed · check the app")
@@ -609,6 +618,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     }
     private fun advance(){
         panel=null
+        visualUsed=false
         if(++next==goal.labels.size){
             learned?.let{(key,label)->port.hints()?.save(key,label,port.now())}
             finish("Verified · "+(nominated ?: goal.labels.last()))

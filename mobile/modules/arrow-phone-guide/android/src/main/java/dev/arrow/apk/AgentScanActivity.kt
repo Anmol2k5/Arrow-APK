@@ -143,7 +143,7 @@ class AgentScanActivity:Activity(){
             }
         }
     }
-    private fun review(text:String){
+    private fun review(text:String,langHint:String=AgentDocument.suggestedLanguage(text),modeHint:String=AgentDocument.focuses.first()){
         reset()
         label("Check the text and remove private details. OCR can misread numbers.")
         val editor=EditText(this).apply{
@@ -155,8 +155,8 @@ class AgentScanActivity:Activity(){
             gravity=Gravity.TOP
             panel.addView(this,LinearLayout.LayoutParams(-1,dp(190)))
         }
-        val language=options(AgentDocument.languages)
-        val focus=options(AgentDocument.focuses)
+        val language=options(AgentDocument.languages).apply{setSelection(AgentDocument.languages.indexOf(langHint))}
+        val focus=options(AgentDocument.focuses).apply{setSelection(AgentDocument.focuses.indexOf(modeHint))}
         status=label("",14)
         button("Explain"){
             val selected=PhonePlanning.selection()
@@ -192,20 +192,25 @@ class AgentScanActivity:Activity(){
                 if(!current(id))return@post
                 cancelWork()
                 if(answer==null || PhonePlanning.selection()!==selected){
-                    review(text)
+                    review(text,language,focus)
                     status.text="Explanation unavailable. Check your connection or provider."
                 }else{
                     reset()
-                    label(answer,19)
+                    label(answer.summary,19)
+                    val hindi=language=="Hindi"
+                    answer.amount?.let{label(if(hindi)"राशि" else "Amount",14);label(it,19)}
+                    answer.due?.let{label(if(hindi)"अंतिम तारीख" else "Due date",14);label(it,19)}
+                    answer.points.forEach{label("• $it")}
+                    answer.next?.let{label(if(hindi)"अगला कदम" else "Suggested next step",14);label(it)}
                     status=label("AI can make mistakes. Check the original before acting.",14)
                     button("Read aloud"){
                         voice?.close()
                         val lease=generation
-                        voice=AgentTutorVoice(main).also{it.speak(this,answer,if(language=="Hindi")"hi" else "en",
+                        voice=AgentTutorVoice(main).also{it.speak(this,answer.spoken,if(language=="Hindi")"hi" else "en",
                             {current(lease)},{status.text="Offline voice unavailable."})}
                     }
                     button("Stop reading"){voice?.close()}
-                    button("Review text"){cancelWork();review(text)}
+                    button("Review text"){cancelWork();review(text,language,focus)}
                     button("New scan"){home()}
                     button("Close"){finish()}
                 }

@@ -3098,7 +3098,20 @@ class PhoneAgentService : AccessibilityService() {
                         ui.ask("Send these labels once to $recipient?\n"+labels.joinToString(" · "),Runnable {accept()})
                     }
                     override fun locate(page:Policy.Page,label:String,reply:(Boolean)->Unit){
-                        if(Build.VERSION.SDK_INT<34 || !active())return reply(false)
+                        fun mark(box:Policy.Box){
+                            val display=ui.display()?.takeIf{it.displayId==Display.DEFAULT_DISPLAY} ?: return reply(false)
+                            val area=BluetoothObservationPolicy.Pixels(box.left,box.top,box.right,box.bottom)
+                            hideSpotlight()
+                            ring.show(owner,display,area,verb="spotlight",windowId=window){
+                                active() && read()?.changeSince(page)==Policy.Change.STABLE
+                            }
+                            if(!ring.showing())return reply(false)
+                            ui.status("Possible $label · ${AgentGuidePosition.describe(box,page.frame)}. Check the blue ring.")
+                            reply(true)
+                        }
+                        if(!active())return reply(false)
+                        AgentBuddyScreen.iconGuide(page,label)?.let{return mark(it)}
+                        if(Build.VERSION.SDK_INT<34)return reply(false)
                         ui.ask("Locate “$label” using one local screenshot? No upload or tap.",Runnable {
                             val fresh=read()
                             if(fresh==null || fresh.changeSince(page)!=Policy.Change.STABLE)return@Runnable reply(false)
@@ -3111,9 +3124,7 @@ class PhoneAgentService : AccessibilityService() {
                                     hit.source!="local_visual_guide" || hit.enabled || hit.actions.isNotEmpty() ||
                                     read()?.changeSince(fresh)!=Policy.Change.STABLE)return@readApproved reply(false)
                                 val b=hit.bounds
-                                val position=AgentGuidePosition.describe(Policy.Box(b.left,b.top,b.right,b.bottom),fresh.frame)
-                                ui.status("Possible $label · $position. Tap it yourself to continue.")
-                                reply(true)
+                                mark(Policy.Box(b.left,b.top,b.right,b.bottom))
                             }
                         })
                     }

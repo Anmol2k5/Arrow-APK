@@ -379,6 +379,21 @@ fun main(){
     changedLabels.onShare={changedLabels.window++}
     check(!changedLabels.run("use AI to select Stone") && changedLabels.prompts.isEmpty())
     val icon=button("Unknown").copy(labels=emptyList(),id="")
+    val glyph=icon.copy(id="ic_home",appOwnedId=true)
+    val guidePage=P.Page("io.example.unknown",33,frame,listOf(glyph),100)
+    check(AgentBuddyScreen.iconGuide(guidePage,"Home")==glyph.box)
+    check(AgentBuddyScreen.iconGuide(guidePage,"Library")==null)
+    check(AgentBuddyScreen.iconGuide(P.Page(guidePage.pkg,33,frame,listOf(glyph.copy(appOwnedId=false)),100),"Home")==null)
+    val manual=World(listOf(glyph,button("Menu",100)))
+    manual.onLocate={manual.nodes=if(manual.captures==1)listOf(heading("Home"),icon.copy(path="r/1",box=P.Box(0,110,80,190))) else listOf(heading("Orbit"))}
+    check(manual.run("go to Home then go to Orbit") && manual.captures==2 && manual.taps.isEmpty()){manual.result}
+    val fallback=World(listOf(icon,button("Menu",100))).apply{choice=0}
+    fallback.onLocate={fallback.nodes=listOf(heading("Orbit"))}
+    check(fallback.run("go to Orbit",true) && fallback.captures==1 && fallback.taps.isEmpty())
+    val slow=World(listOf(button("Orbit")))
+    slow.outcome={slow.later(2720){slow.nodes=listOf(heading("Orbit"))}}
+    check(slow.run("go to Orbit") && slow.taps==listOf("Orbit"))
+    println("Icon guides, planner abstention, multi-step manual checks and late proof passed.")
     val visual=World(listOf(icon))
     visual.onLocate={visual.nodes=listOf(heading("Orbit"))}
     check(visual.run("select Orbit") && visual.captures==1 && visual.taps.isEmpty())

@@ -15,6 +15,10 @@ final class BuddyPreferences {
     int timeout(){return BuddySession.timeout(prefs.getInt("turnSeconds",12));}
     boolean navigationStop(){return prefs.getBoolean("navigationStopMic",false);}
     boolean spoken(){return prefs.getBoolean("spokenStatus",false);}
+    boolean automatic(){
+        String mode=prefs.getString("buddyLocale","auto");
+        return "auto".equals(mode)||"mixed".equals(mode);
+    }
     String language(){
         String code=prefs.getString("buddyLocale","auto");
         if ("mixed".equals(code)) return "en-IN";
@@ -24,8 +28,9 @@ final class BuddyPreferences {
     }
     void configure(Intent intent, boolean local){
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE,language());
-        if (local && Build.VERSION.SDK_INT>=34 && "mixed".equals(prefs.getString("buddyLocale","auto"))){
+        if (local && Build.VERSION.SDK_INT>=34 && automatic()){
             ArrayList<String> pair=new ArrayList<>(Arrays.asList("en-IN","hi-IN"));
+            if(!pair.contains(language()))pair.add(language());
             intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION,true)
                 .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,pair)
                 .putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
@@ -35,12 +40,12 @@ final class BuddyPreferences {
     void addTo(LinearLayout parent){
         Context context=parent.getContext();
         TextView label=new TextView(context);
-        label.setText("Buddy speech · Hinglish uses automatic switching where supported on Android 14+, otherwise English (India). Install both offline languages.");
+        label.setText("Buddy speech · Auto and Hinglish switch languages on supported Android 14+ devices. Install both offline languages.");
         parent.addView(label);
         RadioGroup group=new RadioGroup(context);
         parent.addView(group);
         String[] tags={"auto","en-IN","hi-IN","mixed"};
-        String[] labels={"Device default","English (India)","हिन्दी","Hinglish"};
+        String[] labels={"Auto · English / हिन्दी","English (India)","हिन्दी","Hinglish"};
         for(int i=0;i<tags.length;i++){
             String tag=tags[i];
             RadioButton button=new RadioButton(context);

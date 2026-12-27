@@ -56,3 +56,10 @@ turn-recheck	WakeBuddy	@lambda:resolveSearch	AgentRuntime$SearchScope	same	1
 turn-handler	WakeBuddy	searchStep	WakeBuddy	verifiedSearch	1
 turn-voice	WakeBuddy	verifiedSearch	WakeBuddy	continueAfterTurn	1
 turn-clear	WakeBuddy	forgetTask	WakeBuddy	clearSearch	1
+runtime-icon-guide	AgentRuntime	guideOrStop	AgentRuntime$Port	locate	1
+runtime-icon-fallback	AgentRuntime	@ktlambda:plan	AgentRuntime	guideOrStop	1
+runtime-guide-identity	AgentBuddyScreen	iconGuide	AgentBuddyScreen	inferredIcon	1
+buddy-detect	@BuddyRecognition	onResults	BuddyCues	heard	2
+buddy-reply	WakeBuddy	continueAfterTurn	BuddyCues	result	1
+buddy-activity	WakeBuddy	recordOutcome	BuddyTurnLog	record	1
+buddy-summary	AgentDocument	answer	AgentDocument$Report	<init>	1

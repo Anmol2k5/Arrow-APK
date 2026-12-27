@@ -377,6 +377,18 @@ internal object AgentBuddyScreen {
     }
 
     // Keep this decision in the local guide. No inferred shape is ever an executable target.
+    // This box is only for a non-interactive guide. Never synthesize a tap target.
+    fun iconGuide(page:Policy.Page,label:String):Policy.Box? {
+        val key=category(clean(label)) ?: return null
+        if(page.nodes.any{it.unsafe || it.edit || it.foreignResource} || page.findText(label))return null
+        val bounds=answer(page,Question(clean(label)))?.box ?: return null
+        val node=page.nodes.singleOrNull{it.tap && it.box==bounds} ?: return null
+        if(!page.readable(node) || node.selected || node.checked!=null || node.row!=null ||
+            page.nodes.any{it!==node && it.tap && it.box.overlaps(bounds)})return null
+        val children=page.nodes.filter{it.path.startsWith(node.path+"/")}
+        return bounds.takeIf{inferredIcon(node,children)==key}
+    }
+
     fun iconNodes(page:Policy.Page):List<Policy.Node> {
         if(page.context.multiWindow || page.context.keyboardVisible || page.loading || !Policy.allowedPackage(page.pkg) ||
             page.nodes.any { it.unsafe || it.kind in setOf(Policy.Role.DIALOG,Policy.Role.WEB_CONTENT,Policy.Role.OTHER_FIELD) })
