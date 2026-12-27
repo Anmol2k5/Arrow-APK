@@ -6,7 +6,7 @@ import {hydrateBuddyMusic} from './buddyPreferredMusic';
 import {useArrowTheme} from './arrowTheme';
 
 type Status={accessHint?:string;backgroundRestricted?:boolean;supported:boolean;speech:boolean;systemSpeech?:boolean;usingSystemSpeech?:boolean;running:boolean;state:string;message?:string;handsFree?:boolean;followUp?:boolean;canVerify?:boolean;videoTopics?:boolean;screenReady?:boolean};
-type Bridge={setBuddyVideoTopics?(enabled:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
+type Bridge={openScanExplain?():Promise<void>;setBuddyVideoTopics?(enabled:boolean):Promise<boolean>;openBuddySystemSpeechSetup?(verify:boolean):Promise<string>;openAgentSettings():Promise<void>;setBuddyFollowUp(enabled:boolean):Promise<boolean>;buddyStatus():Promise<Status>;startBuddy(verify:boolean,followUp:boolean):Promise<string>;startBuddySession?(verify:boolean,followUp:boolean,handsFree:boolean):Promise<string>;stopWake():Promise<void>;openAssistantWakeSettings():Promise<void>};
 const bridge=Platform.OS==='android'?requireOptionalNativeModule<Bridge>('ArrowPhoneGuide'):null;
 
 export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{active:boolean;voice:()=>void;tools:boolean;toggle:()=>void;guide?:()=>void;optionsRequest?:number}){
@@ -172,6 +172,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         <Text style={{color:c.accent,fontWeight:'600'}}>Screen help</Text>
       </Pressable>
       {help&&<>
+        {bridge?.openScanExplain&&<Pressable style={s.link} accessibilityRole="button" onPress={()=>{if(active&&AppState.currentState==='active')void bridge?.openScanExplain?.().catch(()=>setError("Could not open the scanner."));}}><Text style={{color:c.accent}}>Scan &amp; Explain</Text></Pressable>}
         <Text style={[s.hint,{color:c.muted}]}>With on-device speech and local verification enabled, say “Show me Library then Photos” to follow the blue ring, or “Do it for me, go to Library” to review one navigation task.</Text>
         <Text style={[s.hint,{color:c.muted}]}>In a supported app, ask Buddy “Where is Search?” or “Describe this screen”. Tap the prompt to allow up to 10 seconds of on-device reading. For example: “Search kahan hai?” Tap the face to cancel.</Text>
         {guide&&<Pressable style={s.link} accessibilityRole="button" onPress={()=>{if(active&&AppState.currentState==='active')guide();}}>

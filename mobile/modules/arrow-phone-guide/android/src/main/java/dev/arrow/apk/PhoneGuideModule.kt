@@ -350,6 +350,10 @@ class PhoneGuideModule : Module() {
     AsyncFunction("forgetVerifiedAgentShortcut") { pkg:String ->
       PhoneAgentService.forgetVerifiedShortcut(requireLaunchActivity(),pkg)
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openScanExplain") {
+      val activity=requireLaunchActivity()
+      activity.startActivity(Intent(activity,AgentScanActivity::class.java))
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("openAgentSettings") {
       val activity=requireLaunchActivity()
       check(PhoneAgentService.available(activity))

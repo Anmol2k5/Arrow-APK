@@ -1417,6 +1417,12 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     if(direct!=null&&direct.skill==BuddySkillRouter.Skill.ORGANIZER){reviewOrganizer(wordsHeard,ticket);return;}
                     String phrase=WakeCommand.normalize(wordsHeard);
+                    if(!topic && AgentDocument.requested(phrase)){
+                        forgetTask();recentApp.clear();service.holdAutomaticInput();
+                        try{service.startActivity(new Intent(service,AgentScanActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));done("Scan and explain");}
+                        catch(Exception unavailable){done("Open Scan and Explain in Screen help");}
+                        return;
+                    }
                     String savedScene=direct!=null&&direct.skill==BuddySkillRouter.Skill.SAVED_SCENE?direct.input:null;
                     if(savedScene!=null){forgetTask();recentApp.clear();openScene(savedScene,ticket);return;}
                     if(!topic&&("sarvam voice".equalsIgnoreCase(phrase)||"सर्वम वॉइस".equals(phrase))){

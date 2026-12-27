@@ -39,3 +39,9 @@ buddy-upload	WakeBuddy	@lambda:offerSarvam	AgentSarvamTurn	send	1
 buddy-sarvam-stop	WakeBuddy	clearRead	AgentSarvamTurn	close	1
 buddy-transcribe	PhonePlanning	transcribeTurn	PlanningHttp	transcribe	1
 buddy-cues	PhonePlanning	prepareCues	PlanningHttp	guideAudio	1
+scan-voice	@BuddyRecognition	onResults	AgentDocument	requested	2
+scan-explain	AgentScanActivity	@ktlambda:explain	PhonePlanning	explainDocument	1
+scan-provider	PhonePlanning	explainDocument	PlanningHttp	infer	1
+scan-account	PhonePlanning	explainDocument	PlanningHttp	request	1
+scan-answer	PhonePlanning	explainDocument	AgentDocument	answer	1
+scan-cancel	AgentScanActivity	cancelWork	PlanningHttp	cancel	1

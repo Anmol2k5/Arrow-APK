@@ -19,4 +19,17 @@ Choose Sarvam in navigation API setup with your own key. API charges may apply. 
 
 Verify touch-through and ring alignment at different font sizes, with animation disabled and after rotation. Stop during recording, before sending and during playback. Decline audio upload and check for zero transcription calls. Switch apps while awaiting a transcript and confirm no tap occurs. Check a real provider response and an invalid key separately. Test a duplicate target and an unexpected screen, and confirm that neither produces false success.
 
-The spotlight adapts [Ollie](https://github.com/NikhilRaikwar/ollie)'s SpotlightView. Its MIT notice ships in Android assets under licenses/voice-ollie.txt. This integration uses Arrow's runtime. It does not include Ollie's proxy or document scanner.
+The spotlight adapts [Ollie](https://github.com/NikhilRaikwar/ollie)'s SpotlightView. Its MIT notice ships in Android assets under licenses/voice-ollie.txt. This integration uses Arrow's runtime. It does not use Ollie's proxy.
+
+## Scan & Explain
+
+Say **Scan and explain** or **Scan karke samjhao**, or tap **Screen help → Scan & Explain**. Use an Android 9+ build with bundled OCR. Connect ChatGPT or configure an API provider (including Sarvam) before opening the scanner for AI explanations.
+
+1. Select Hindi / Devanagari if required. Take a photo or pick a single image or PDF. The limits are 10 MiB, eight PDF pages and 8,000 recognized characters.
+2. Check the OCR against the original. Remove private details and correct errors. A missing page or an unreadable field can change the meaning.
+3. Choose English, Hindi or Hinglish, then simple explanation, dates and amounts, next steps or spoken summary. Tap Explain and check the recipient before Send once.
+4. Read the result or tap Read aloud for an installed offline voice. Review text lets you choose another focus. Each new explanation requires a new approval.
+
+Arrow uses bundled OCR instead of uploading files to Sarvam Document AI. Only the reviewed text and explanation instructions go to the approved AI provider. Android camera and document providers have their own storage policies. Answers are displayed as text and cannot trigger Agent actions. Leaving the scanner, except for its picker or camera, discards the review. Stop cannot retract an upload already sent.
+
+Before release, test a rotated bill photo, a mixed-script PDF with a blank page, a locked PDF, an oversized file, camera permission denial, cancellation during OCR and upload, offline TTS, and both ChatGPT and API responses on a phone.

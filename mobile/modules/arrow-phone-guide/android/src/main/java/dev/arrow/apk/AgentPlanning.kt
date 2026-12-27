@@ -166,6 +166,17 @@ internal object PhonePlanning {
     @Synchronized fun guideCue(selection:NavigationSelection?,cue:AgentRuntime.Cue):ByteArray? =
         access?.takeIf{it.selection===selection}?.cues?.get(cue)
     @Synchronized fun forgetCues(){access?.cues=emptyMap()}
+    fun explainDocument(selected:NavigationSelection,call:PlanningHttp,text:String,language:String,focus:String):String {
+        val body=AgentDocument.body(selected.model,text,language,focus)
+        val account=synchronized(this){checkNotNull(access?.takeIf{it.selection===selected})}
+        synchronized(account){check(account.valid() && !call.closed && account.pending.add(call))}
+        try {
+            val raw=account.api?.let{call.infer(it,body)}
+                ?: call.request(P.resource+"/responses",body,checkNotNull(account.grant),P::answer)
+            check(!call.closed && selection()===selected)
+            return AgentDocument.answer(raw)
+        }finally{synchronized(account){account.pending.remove(call)}}
+    }
     fun transcribeTurn(selection:NavigationSelection,call:PlanningHttp,wav:ByteArray):String {
         val account=synchronized(this){checkNotNull(access?.takeIf{it.selection===selection})}
         val api=synchronized(account){

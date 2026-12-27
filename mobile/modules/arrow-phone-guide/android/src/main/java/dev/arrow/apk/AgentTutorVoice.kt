@@ -27,7 +27,7 @@ internal class AgentTutorVoice(private val main:Handler) {
             if(current())onUnavailable()
         }
         if(language !in setOf("en","hi") || !WakeMic.claimExternal(this)){fail();return}
-        main.postDelayed(expiry,10_000L)
+        main.postDelayed(expiry,if(hint.length>100)100_000L else 10_000L)
         try{
             engine=TextToSpeech(context.applicationContext){status->
                 main.post {
