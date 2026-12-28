@@ -63,3 +63,7 @@ buddy-detect	@BuddyRecognition	onResults	BuddyCues	heard	2
 buddy-reply	WakeBuddy	continueAfterTurn	BuddyCues	result	1
 buddy-activity	WakeBuddy	recordOutcome	BuddyTurnLog	record	1
 buddy-summary	AgentDocument	answer	AgentDocument$Report	<init>	1
+navigation-app-miss	WakeBuddy	@lambda:lookupApp	DeviceVoiceLaunch	noLauncherMatch	1
+navigation-local-fallback	WakeBuddy	@lambda:lookupApp	AgentRuntime$Goal	afterLauncherMiss	1
+navigation-group-check	AgentRuntime	control	AgentRuntime	grouped	1
+navigation-group-proof	AgentRuntime	@ktlambda:verify	AgentRuntime	grouped	1

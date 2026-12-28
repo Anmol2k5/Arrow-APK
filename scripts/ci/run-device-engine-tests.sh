@@ -36,6 +36,7 @@ done 2>&1 | tee "$report/device-engine-native.log"
 # CPU/JVM synthetic screens, not real app, speech or live inference execution.
 java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" \
   dev.arrow.apk.HeldOutNavigationKt >"$report/v4-heldout.tsv"
+java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" dev.arrow.apk.HeldOutNavigationKt --runtime-novel | tee "$report/buddy-new-destinations.log"
 python3 qa/brain-v4/summarize.py "$report/v4-heldout.tsv" | tee "$report/v4-heldout-summary.json"
 java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" \
   dev.arrow.apk.HeldOutProposalsKt | tee "$report/v4-heldout-proposals.log"

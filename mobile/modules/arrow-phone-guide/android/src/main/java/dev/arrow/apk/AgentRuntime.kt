@@ -51,14 +51,14 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     }
     class Goal private constructor(val labels:List<String>,val ai:Boolean,val tabs:Set<Int>,val taps:Set<Int>,val search:VoiceAppSearch?=null,
         val searchIndex:Int=if(search==null)-1 else labels.lastIndex, val resultIndex:Int=-1, val intent:Boolean=false,
-        val mode:Mode=Mode.REVIEW,private val style:String="en",val expectedResult:String?=null) {
+        val mode:Mode=Mode.REVIEW,private val style:String="en",val expectedResult:String?=null,val visibleOnly:Boolean=false) {
         fun cue(scroll:Boolean)=when(style){
             "hi"->if(scroll)Cue.SCROLL_HI else Cue.TAP_HI
             "mix"->if(scroll)Cue.SCROLL_MIX else Cue.TAP_MIX
             else->if(scroll)Cue.SCROLL else Cue.TAP
         }
         val summary=labels.mapIndexed { i,label -> if(i==searchIndex)"$label “${search?.words}”" else label }.joinToString(" → ")
-        val localOnly get()=search!=null || resultIndex>=0
+        val localOnly get()=visibleOnly || search!=null || resultIndex>=0
         val startsWithSearch get()=searchIndex==0
         companion object {
             private val first=Regex("""(?iu)(?:please )?(?:navigate to|go to|take me to|switch to|select|tap(?: on)?|open(?: the)?(?= .+ (?:tab|button)$)) (.+)""")
@@ -73,6 +73,14 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             @JvmStatic fun editor(input:VoiceAppSearch)=Goal(listOf(if(input.draft)"Type in Search" else "Search"),false,emptySet(),emptySet(),input)
             private val show=Regex("""(?iu)^(?:show me(?: where to find| how to)?|guide me(?: to)?|mujhe dikhao|मुझे दिखाओ) +""")
             private val run=Regex("""(?iu)^(?:do it for me|mere liye karo|मेरे लिए करो) *,? +""")
+            // Only after the launcher confirms there are zero matching installed apps.
+            @JvmStatic fun afterLauncherMiss(raw:String):Goal? {
+                val name=DeviceVoiceLaunch.query(raw) ?: return null
+                if(name.endsWith(" app",true) || name.endsWith(" ऐप") ||
+                    !LocalTabWords.eligibleLabel(name) || !BuddyVoiceChoice.eligible(name) ||
+                    unsafe.containsMatchIn(name) || !P.permittedLabel(name))return null
+                return Goal(listOf(name),false,emptySet(),emptySet(),visibleOnly=true)
+            }
             @JvmStatic fun modeRequest(raw:String)=show.containsMatchIn(raw.trim()) || run.containsMatchIn(raw.trim())
             @JvmStatic fun parse(raw:String):Goal? {
                 if(raw.length !in 4..140 || !P.safeText(raw))return null
@@ -244,13 +252,32 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         if(origin==null)initial=p
         return if(goal.localOnly || p.loading)p else P.navigationIcon(p,wanted)
     }
+    // Some apps expose a repeated group of buttons without TabWidget semantics.
+    // This is a review-only fallback. Never treat it as a structural tab grant.
+    private fun grouped(p:P.Page,node:P.Node):List<String>? {
+        val parent=node.path.substringBeforeLast('/',"")
+        if(parent.isEmpty() || node.id.isBlank() || p.nodes.any{it.edit || it.unsafe || it.foreignResource ||
+            it.tabSemantic || it.role=="android.widget.TabWidget" || it.checked!=null})return null
+        val peers=p.nodes.filter{it.path.substringBeforeLast('/',"")==parent && it.tap}
+        if(peers.size !in 2..12 || node !in peers || peers.count{it.selected}>1)return null
+        val names=mutableSetOf<String>()
+        for(n in peers){
+            val name=n.labels.singleOrNull() ?: return null
+            if(n.kind!=P.Role.BUTTON || n.id!=node.id || n.role!=node.role || !p.readable(n) ||
+                !n.enabled || n.row!=null || n.column!=null || n.clippedAtWindow || !P.permittedLabel(name) ||
+                !names.add(name.lowercase()) || p.nodes.any{other->other!==n &&
+                    (other.path.startsWith(n.path+"/") || other.tap && other.box.overlaps(n.box))})return null
+        }
+        return listOf(parent,node.id,node.role)+names.sorted()
+    }
     private fun at(p:P.Page,label:String):Boolean {
         val node=p.nodes.singleOrNull{n->n.labels.any{it.equals(label,true)}} ?: return false
         if(next in goal.tabs && label.equals(wanted,true)){
             val local=LocalTabWords.reviewed(label,"local",p.pkg,p.window,0,0,p.time)
             val o=if(local==null)DeviceScreenProjection.snapshot(p)
                 else DeviceScreenProjection.snapshotAuthoredTab(p,emptyMap(),false,"local",local)
-            return o?.elements?.singleOrNull{it.label.equals(label,true) && it.publicTabMember}?.selected==true
+            return o?.elements?.singleOrNull{it.label.equals(label,true) && it.publicTabMember}?.selected==true ||
+                node.selected && grouped(p,node)!=null
         }
         return p.readable(node) && node.enabled && !node.clippedAtWindow && node.checked==null &&
             (node.heading || node.selected && node.kind==P.Role.BUTTON)
@@ -270,8 +297,8 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             !P.permittedLabel(t.label) || n.id.isNotBlank() && !P.permittedLabel(n.id) ||
             p.resolveLabel("tap",t.label)!=index || p.nodes.count{it.labels.any{v->v.equals(t.label,true)}}!=1 ||
             p.nodes.any { it!==n && (it.tap || it.edit || it.checked!=null) && it.box.overlaps(n.box) })return null
-        val auto=direct && nominated==null && structural(p,t)
-        if(direct && next in goal.tabs && !auto)return null
+        val auto=direct && !goal.visibleOnly && nominated==null && structural(p,t)
+        if(direct && next in goal.tabs && !auto && grouped(p,n)==null)return null
         return Choice(index,AgentStep("tap",t.label,""),direct,auto)
     }
     private fun layout(p:P.Page)=p.targets.map{it.verbs.joinToString()+"/"+it.label.lowercase()}.sorted() +
@@ -324,6 +351,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(p.changeSince(snapshot)==P.Change.STABLE)
                 return candidates.filter{key(p,it) !in attempts && control(p,it.index,false)==it}
         }
+        if(goal.visibleOnly)return emptyList()
         val list=p.nodes.singleOrNull{it.scrollable}
         val scroll=p.resolveLabel("forward","")?.takeIf { list!=null && p.readable(list) && list===p.nodes[p.targets[it].index] &&
             list.collection!=P.CollectionAxis.HORIZONTAL && list.kind==P.Role.LIST && !list.tap && !list.edit &&
@@ -569,7 +597,9 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             DevicePublicNavigation.goal(c.step.label) in setOf("Photos","Albums","Library","Videos","Explore","Music","Trending") &&
             node.id.lowercase() in setOf(c.step.label.lowercase(),"nav_"+c.step.label.lowercase(),c.step.label.lowercase()+"_tab") &&
             page.nodes.none{it.unsafe || it.edit || it.path.startsWith(node.path+"/")}
-        if(c.auto || routine)dispatch()
+        if(c.direct && next in goal.tabs && !c.auto)
+            port.review("${c.step.label} · button, tab role unavailable",::dispatch)
+        else if(c.auto || routine)dispatch()
         else if(page.iconCaption==c.step.label)port.review("${c.step.label} · inferred from navigation ID",::dispatch)
         else port.review(c.step.label,::dispatch)
     }
@@ -588,6 +618,11 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             val proof=!rejected && after.revision>before.revision && !after.loading && after.time>before.time && when {
                 next==goal.resultIndex->detail(after,c.step.label)
                 moved->P.verified(before,after,c.index,"forward","")
+                c.direct && next in goal.tabs && !c.auto->{
+                    val priorGroup=grouped(before,before.nodes[before.targets[c.index].index])
+                    val selected=after.nodes.singleOrNull{it.selected && it.labels.singleOrNull()?.equals(wanted,true)==true}
+                    priorGroup!=null && selected!=null && grouped(after,selected)==priorGroup && at(after,wanted)
+                }
                 c.direct->at(after,wanted) || label!=null && !before.findText(label) && after.findText(label)
                 else->after.findText(wanted) || newControls.isNotEmpty() || goal.intent && after.targets.any{
                     "tap" in it.verbs && !before.findText(it.label) && P.permittedLabel(it.label)

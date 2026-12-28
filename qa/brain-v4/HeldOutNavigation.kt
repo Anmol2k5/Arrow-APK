@@ -168,6 +168,45 @@ private class Tablet(val d:Domain,val kind:Path,val ix:Int,val seed:Int) {
         Path.CORRECTION -> if(hindi)"डाउनलोड खोलो नहीं, बल्कि $label खोलो" else "open downloads, actually, open $goal"
         else -> when(ix%3){0->"Please switch to the $goal tab";1->"$visibleLabel खोलो";else->"mujhe $visibleLabel par jao"}
     }
+    // Separate replay for the Buddy runtime. Keep the original offline DeviceBrain
+    // benchmark and its denominator unchanged. No installed app matches the fixture label.
+    fun replayBuddy(){
+        check(kind==Path.NEW_DESTINATION)
+        val words=instruction()
+        val request=checkNotNull(AgentRuntime.Goal.parse(words) ?: AgentRuntime.Goal.afterLauncherMiss(words)){words}
+        val queue=java.util.PriorityQueue<Pair<Long,()->Unit>>(compareBy{it.first})
+        var result=""
+        val port=object:AgentRuntime.Port {
+            override fun now()=clock
+            override fun active()=running
+            override fun read()=page()
+            override fun later(ms:Long,run:()->Unit){queue.add(clock+ms to run)}
+            override fun plan(work:()->Int,reply:(Int)->Unit)=error("Unexpected model call")
+            override fun share(labels:List<String>,accept:()->Unit)=error("Unexpected disclosure")
+            override fun locate(page:P.Page,label:String,reply:(Boolean)->Unit)=error("Unexpected screenshot")
+            override fun editor(input:VoiceAppSearch):AgentRuntime.Editor?=null
+            override fun reviewSearch(prompt:String,accept:()->Unit)=error("Unexpected search")
+            override fun review(label:String,accept:()->Unit){reviews++;accept()}
+            override fun perform(page:P.Page,index:Int,step:AgentStep):Boolean {
+                check(step.verb=="tap" && page.resolveLabel(step.verb,step.label)==index)
+                val identity=byNode[page.nodes[page.targets[index].index].path]
+                check(identity==desired){"Wrong target for $words"}
+                current=identity
+                sent++
+                return true
+            }
+            override fun finish(message:String){result=message}
+            override fun clear(){queue.clear()}
+        }
+        val runtime=AgentRuntime(request,port,null)
+        runtime.start()
+        while(queue.isNotEmpty()){
+            val (time,work)=queue.remove()
+            clock=maxOf(clock,time)
+            work()
+        }
+        check(runtime.completed(request) && current==desired && sent==1 && reviews==1){"$words · $result, inputs=$sent, reviews=$reviews"}
+    }
     fun run():String{
         val spoken=instruction()
         val local=DeviceBrain.spoken(spoken) ?: BuddyVoiceChoice.localDestination(spoken)
@@ -197,6 +236,13 @@ private class Tablet(val d:Domain,val kind:Path,val ix:Int,val seed:Int) {
     }
 }
 fun main(args:Array<String>){
+    if(args.firstOrNull()=="--runtime-novel"){
+        val k=Path.NEW_DESTINATION.ordinal
+        for(seed in listOf(72931,39017,98001))for((d,domain) in domains.withIndex())
+            Tablet(domain,Path.NEW_DESTINATION,(k+d)%3,seed+31*k+809*d).replayBuddy()
+        println("Buddy runtime verified ${domains.size} new destinations across three seeds with simulated reviews")
+        return
+    }
     val seed=args.singleOrNull()?.toIntOrNull()?:72931
     println("seed\tcase\tdomain\tfixture_pkg\texpectation\tresult\tgoal_verified\tobservations\treviews\tdispatches\twrong_targets\tverified_effects\tstale_reviews_rejected\tduplicate_leases_rejected\tprovider_calls\thost_goal_ns\thost_dispatch_ns\thost_stop_ns\tutterance")
     for((k,kind) in Path.entries.withIndex())for((d,domain) in domains.withIndex())

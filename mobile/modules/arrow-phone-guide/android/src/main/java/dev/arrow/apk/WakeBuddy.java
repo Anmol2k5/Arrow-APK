@@ -1987,18 +1987,30 @@ final class WakeBuddy implements AutoCloseable {
     private void lookupApp(long ticket,String phrase,DeviceVoiceLaunch.Review review,boolean guide){
         long started=SystemClock.elapsedRealtime();
         final long lookupEpoch=ArrowIslandSessions.stopEpoch();
+        var origin=review==null && !guide && provider==null && !privateMemory && acceptsRoute()
+            ?PhoneAgentService.searchScope():null;
         show(WakeFace.Phase.THINKING,review==null?"Finding app…":"Checking app…");
         Runnable timeout=()->{if(ticket==serial&&!closed)done("App lookup timed out");};
         ui.postDelayed(timeout,4000);
         new Thread(()->{
             DeviceVoiceLaunch.Target target=DeviceVoiceLaunch.resolve(service,phrase);
+            var local=target==null && origin!=null && DeviceVoiceLaunch.noLauncherMatch(service,phrase)
+                ?AgentRuntime.Goal.afterLauncherMiss(phrase):null;
             ui.post(()->{
                 if(ticket!=serial||closed)return;
                 ui.removeCallbacks(timeout);
                 long now=SystemClock.elapsedRealtime();
                 if(lookupEpoch!=ArrowIslandSessions.stopEpoch()||now-started>=4000||!permitted()||!conversation.active(now)){done("Cancelled");return;}
                 if(review==null){
-                    if(target==null){done("No unique match · say the full app name");return;}
+                    if(target==null){
+                        if(local!=null && acceptsRoute() && !privateMemory && origin.same(PhoneAgentService.searchScope())){
+                            var candidate=PhoneAgentService.runtimeOffer(local);
+                            if(candidate!=null && origin.same(candidate.searchSource())){
+                                startRuntime(candidate,ticket);return;
+                            }
+                        }
+                        done("No unique match · say the full app name");return;
+                    }
                     DeviceInstalledApp app=target.getApp();
                     DeviceVoiceLaunch.Review offer=new DeviceVoiceLaunch.Review(target);
                     service.buddyPhase("Review app",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);

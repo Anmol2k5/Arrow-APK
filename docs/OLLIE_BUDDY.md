@@ -56,3 +56,11 @@ Hold the floating face to pause the current turn. **Scan** opens the scanner and
 In Buddy speech preferences, **Auto** and **Hinglish** request English/Hindi switching on supported Android 14+ recognizers. Install both offline packs. Optional spoken status replies use installed offline voices. Response language uses script and common Hinglish words as hints, with English or Hindi available as manual overrides. Spoken completion cues are suppressed during continuous listening, hands-free wake and media playback.
 
 Scan & Explain suggests a language from the OCR text. You can change it before sending. It can show key points, a suggested next step and a separate spoken summary. Amount and due-date cards require unique verbatim lines from your reviewed text. The model can still misinterpret a line, so check the original. Suggestions are displayed only.
+
+## Unfamiliar destinations
+
+In a supported third-party app, try **Switch to the Quartz tab** with a real tab name. If the app exposes its navigation as a repeated group of buttons without Android tab metadata, Buddy can offer a separate button review. It checks for a unique safe label and verifies that the selected button belongs to the same group on two fresh observations. This path does not enable automatic tapping of ordinary buttons.
+
+For **Quartz खोलो** or **Open Quartz**, launcher resolution takes precedence. With on-device speech and verification enabled, a zero-match launcher lookup can offer an exact visible control in the current app. Ambiguous installed apps do not qualify. This fallback stays local, requires review, and cannot explore menus or scroll to find the control.
+
+The device-engine test script writes two distinct reports. The original DeviceBrain benchmark remains in v4-heldout-summary.json. The separate buddy-new-destinations.log replays its unfamiliar destinations in AgentRuntime with simulated approvals, a simulated launcher miss and fresh fixture screens. It does not test the Android launcher, microphone or physical input.

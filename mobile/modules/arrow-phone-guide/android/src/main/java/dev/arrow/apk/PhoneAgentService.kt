@@ -3027,7 +3027,11 @@ class PhoneAgentService : AccessibilityService() {
             private val instructions=when(goal.mode){
                 AgentRuntime.Mode.SHOW->"Show Me · follow the blue ring. You tap."
                 AgentRuntime.Mode.DO->"Auto-scroll, select tabs & tap named public sections"
-                else->if(goal.startsWithSearch)"Inspect Search · review typing & actions" else "Auto-scroll & select named tabs"
+                else->when{
+                    goal.visibleOnly->"No matching app · review a visible button here?"
+                    goal.startsWithSearch->"Inspect Search · review typing & actions"
+                    else->"Auto-scroll & select named tabs"
+                }
             }
             val preview="$pkg · ${goal.summary}\n$instructions" +
                 (selection?.let{"\nShare goals + public routes with ${it.recipient} (${it.reviewModels}) · ≤3 calls"} ?: " · local")
@@ -3155,6 +3159,11 @@ class PhoneAgentService : AccessibilityService() {
             val app=info.applicationInfo ?: return null
             if(window<0 || pkg==owner.packageName || !DeviceActionPolicy.allowedPackage(pkg) ||
                 app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0)return null
+            if(goal.visibleOnly){
+                val page=AgentScreen.scan(owner,pkg,strictResourceOwner=true) ?: return null
+                if(page.window!=window || page.loading || page.dialogVisible || page.nodes.any{it.unsafe || it.edit} ||
+                    page.resolveLabel("tap",goal.labels.single())==null)return null
+            }
             val selected=if(goal.localOnly)null else PhonePlanning.selection()
             if(goal.ai && selected==null)return null
             RuntimeOffer(owner,goal,pkg,window,info.lastUpdateTime,ArrowIslandSessions.stopEpoch(),selected,owner.launchWindowRevision)

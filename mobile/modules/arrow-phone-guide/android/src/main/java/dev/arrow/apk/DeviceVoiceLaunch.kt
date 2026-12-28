@@ -121,6 +121,12 @@ internal object DeviceVoiceLaunch {
         }
     }
 
+    @JvmStatic fun noLauncherMatch(context:Context,spoken:String):Boolean=runCatching {
+        val label=query(spoken) ?: return false
+        val apps=visibleLauncherNames(context){it!=context.packageName}
+        apps.isNotEmpty() && namedMatches(apps,label).isEmpty()
+    }.getOrDefault(false)
+
     // Run on a worker both before review and again after a deliberate tap.
     @JvmStatic fun resolve(context: Context, spoken: String): Target? = runCatching {
         val label = query(spoken) ?: return null

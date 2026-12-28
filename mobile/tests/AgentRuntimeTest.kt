@@ -315,7 +315,38 @@ private fun guideCases(){
     check(normal.run("go to Photos") && normal.reviews==listOf("Photos"))
     println("Buddy Show Me, manual progress, Stop, localized cues and scoped Do It checks passed.")
 }
+private fun unknownDestinations(){
+    fun group()=World(listOf(button("Marbles"),button("Quartz",100),button("Granite",200)))
+    val request="switch to the Quartz tab"
+    val ok=group()
+    ok.outcome={ok.nodes=ok.nodes.map{it.copy(selected=it.labels.single()=="Quartz")}}
+    check(ok.run(request) && ok.reviews.size==1 && ok.taps==listOf("Quartz"))
+    val wrong=group()
+    wrong.outcome={wrong.nodes=wrong.nodes.map{it.copy(selected=it.labels.single()=="Granite")}}
+    check(!wrong.run(request) && wrong.taps.size==1)
+    val replaced=group()
+    replaced.outcome={replaced.nodes=listOf(button("Quartz").copy(selected=true),button("Other",100))}
+    check(!replaced.run(request))
+    val rebound=group()
+    rebound.outcome={rebound.nodes=rebound.nodes.map{it.copy(id="newgroup",selected=it.labels.single()=="Quartz")}}
+    check(!rebound.run(request))
+    for(other in listOf(button("Quartz"),button("Delete"),button("Other").copy(id="different"),
+        button("Other").copy(unsafe=true),button("Other").copy(checked=true))){
+        val blocked=World(listOf(other,button("Quartz",100)))
+        check(!blocked.run(request) && blocked.taps.isEmpty())
+    }
+    val missing=checkNotNull(Runtime.Goal.afterLauncherMiss("Quartz kholo"))
+    val indirect=World(listOf(button("Menu")))
+    check(!indirect.runGoal(missing,true) && indirect.taps.isEmpty() && indirect.prompts.isEmpty())
+    for(unsafe in listOf("open Delete","open passwords","open Quartz then open Notes","open Settings","open Quartz app"))
+        check(Runtime.Goal.afterLauncherMiss(unsafe)==null)
+    val stale=group()
+    stale.onReview={stale.window++}
+    check(!stale.run(request) && stale.taps.isEmpty())
+    println("Reviewed button groups, swapped peers, stale windows and launcher-miss boundaries passed")
+}
 fun main(){
+    unknownDestinations()
     guideCases()
     continuationCases()
     searchCases()
