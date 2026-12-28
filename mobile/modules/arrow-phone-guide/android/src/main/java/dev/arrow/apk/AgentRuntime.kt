@@ -430,7 +430,9 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         }
         if(goal.intent && !options.first().direct && model==null)return finish("Name a visible control or connect a planner")
         if(options.first().direct || model==null){
-            val c=options.firstOrNull{it.auto} ?: options.singleOrNull() ?: return finish("Several routes · name the next control")
+            val c=options.firstOrNull{it.auto} ?: options.singleOrNull()
+                ?: options.singleOrNull{it.step.label in setOf("Menu","Open menu","More options")}
+                ?: return finish("Several routes · name the next control")
             return offer(page,c,token)
         }
         val extra=options.map{it.step.label}.filter{it.isNotBlank() && !DeviceScreenProjection.isPublicCaption(it.lowercase())}
@@ -584,7 +586,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             inputs++
             val accepted=port.perform(fresh,c.index,c.step)
             if(!accepted){
-                if(c.direct || model==null)return finish("Action unverified · check the app")
+                if(c.direct)return finish("Action unverified · check the app")
                 // A failed callback is not proof that the app did nothing. Observe
                 // the same screen for the full verification interval before replanning.
                 return verify(fresh,c,lease,null,0,rejected=true)

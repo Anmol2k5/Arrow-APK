@@ -8,6 +8,12 @@ On Android 13 or newer, enable Arrow's Accessibility service, overlay and microp
 
 These modes support up to six navigation steps within the active app. They do not grant blanket permission to type, submit forms, share screen contents or act in another app.
 
+## Navigating across apps
+
+Try **Open Atlas then go to Cobalt then open Lantern then select Orbit**, substituting your own installed apps and destinations. Review the package names and destinations together. With local planning, that review covers scrolling and selecting structurally verified named tabs. Buddy checks the foreground app and waits for evidence of each destination before opening the next app. A configured online planner still requires a separate review in each app. Search, explicit taps and uncertain controls retain their own checks.
+
+If several offline routes are available, Buddy can suggest a single menu entry for review. When Android rejects an intermediate action, Buddy watches for delayed changes before trying a different route. Stop, a changed screen during recovery or an ambiguous menu ends the attempt. A rejected final tap is never retried automatically.
+
 ## Optional Sarvam API
 
 Choose Sarvam in navigation API setup with your own key. API charges may apply. Navigation planning, command transcription and voice hints are separate operations.

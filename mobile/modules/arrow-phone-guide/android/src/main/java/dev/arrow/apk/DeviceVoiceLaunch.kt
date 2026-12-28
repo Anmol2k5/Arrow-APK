@@ -147,6 +147,15 @@ internal class InstalledSequence private constructor(private val targets:List<De
     private var ended=false
     private var pendingGoal:AgentRuntime.Goal?=null
     fun goal(i:Int)=goals.getOrNull(i)
+    private var covered=false
+    private fun routine(step:AgentRuntime.Goal)=step.mode==AgentRuntime.Mode.REVIEW &&
+        !step.ai && !step.intent && !step.localOnly && step.taps.isEmpty()
+    fun consumeNavigation(i:Int,step:AgentRuntime.Goal,local:Boolean):Boolean {
+        if(covered || !local || pendingGoal!==step || goals.getOrNull(i)!==step ||
+            next!=i+1 || !routine(step))return false
+        covered=true
+        return true
+    }
     fun settle(i:Int,run:AgentRuntime):Boolean {
         val step=pendingGoal ?: return false
         if(next!=i+1 || goals.getOrNull(i)!==step || !run.completed(step))return false
@@ -155,7 +164,8 @@ internal class InstalledSequence private constructor(private val targets:List<De
     }
     fun preview()=if(goals.isNotEmpty())targets.indices.joinToString("\n"){
         targets[it].app.packageName+" → "+goals[it].summary
-    }+"\nOpen in order · review each app" else targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+
+    }+(if(goals.any(::routine))"\nOpen in order · local auto-scroll & named tabs. Review other actions and AI separately."
+        else "\nOpen in order · review each app") else targets.joinToString("\n"){it.app.label+" · "+it.app.packageName}+
         (tab?.let{"\nThen inspect “$it” locally. Tap separately to select."} ?: "\nTap to open in order")
     fun size()=targets.size
     fun target(i:Int)=targets[i]
@@ -174,6 +184,7 @@ internal class InstalledSequence private constructor(private val targets:List<De
             return false
         }
         awaiting=false
+        covered=false
         pendingGoal=goal(i)
         next++
         ended=next==targets.size

@@ -67,3 +67,7 @@ navigation-app-miss	WakeBuddy	@lambda:lookupApp	DeviceVoiceLaunch	noLauncherMatc
 navigation-local-fallback	WakeBuddy	@lambda:lookupApp	AgentRuntime$Goal	afterLauncherMiss	1
 navigation-group-check	AgentRuntime	control	AgentRuntime	grouped	1
 navigation-group-proof	AgentRuntime	@ktlambda:verify	AgentRuntime	grouped	1
+runtime-sequence-local	WakeBuddy	verifyInstalled	PhoneAgentService$Companion$RuntimeOffer	localNavigation	1
+runtime-sequence-scope	WakeBuddy	verifyInstalled	InstalledSequence	consumeNavigation	1
+runtime-sequence-direct	WakeBuddy	verifyInstalled	WakeBuddy	runRuntime	1
+runtime-sequence-review	WakeBuddy	verifyInstalled	WakeBuddy	startRuntime	1

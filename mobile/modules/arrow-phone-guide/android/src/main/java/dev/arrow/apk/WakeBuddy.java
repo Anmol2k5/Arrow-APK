@@ -1947,7 +1947,7 @@ final class WakeBuddy implements AutoCloseable {
         if(plan.goal(i)!=null){
             var offer=PhoneAgentService.runtimeOffer(plan.goal(i));
             if(offer==null||!offer.matches(pkg,window)){done("App or planner unavailable");return;}
-            startRuntime(offer,ticket,()->{
+            Runnable onVerified=()->{
                 if(epoch!=ArrowIslandSessions.stopEpoch()||!permitted()||!acceptsRoute()||
                     DeviceVoiceLaunch.installedIdentity(service,target,true)==null||
                     PhoneAgentService.buddyForegroundWindow(pkg)!=window||!plan.settle(i,runtime)){
@@ -1955,7 +1955,13 @@ final class WakeBuddy implements AutoCloseable {
                 }
                 if(i+1==plan.size()){done("Verified all "+plan.size()+" navigation goals");return;}
                 launchInstalled(parts,plan,i+1,ticket,epoch,SystemClock.elapsedRealtime(),window);
-            });
+            };
+            if(plan.consumeNavigation(i,offer.getGoal(),offer.localNavigation())){
+                if(!sequenceActive(epoch,start)||DeviceVoiceLaunch.installedIdentity(service,target,true)==null){
+                    done("App changed · workflow stopped");return;
+                }
+                runRuntime(offer,ticket,onVerified);
+            }else startRuntime(offer,ticket,onVerified);
             return;
         }
         if(i+1<plan.size()){launchInstalled(parts,plan,i+1,ticket,epoch,start,window);return;}

@@ -3022,6 +3022,7 @@ class PhoneAgentService : AccessibilityService() {
             private val created=owner.now()
             private val serial=++owner.readEpoch
             fun matches(expected:String,id:Int)=expected==pkg && id==window
+            fun localNavigation()=selection==null
             fun searchSource()=searchScope()?.takeIf{matches(it.pkg,it.window) && stop==ArrowIslandSessions.stopEpoch()}
             private var used=false
             private val instructions=when(goal.mode){

@@ -223,6 +223,24 @@ private fun continuationCases(){
     check(nested.taps==listOf("Menu","Collections","Favorites","Stone") && nested.reviews==nested.taps)
     check(nested.disclosures==listOf(listOf("Collections"),listOf("Favorites")))
     check(nested.prompts.none{"Personal Notes" in it} && "Collections" !in nested.prompts.last())
+    fun offline()=World(listOf(button("Explore"),button("Menu",100))).apply{
+        rejectFirst=true
+        outcome={step->when(step.label){
+            "Explore"->nodes=listOf(button("Stone"))
+            "Stone"->nodes=listOf(heading("Stone"))
+        }}
+    }
+    val local=offline()
+    check(local.run("go to Stone") && local.taps==listOf("Menu","Explore","Stone") &&
+        local.reviews==local.taps && local.prompts.isEmpty()){local.result+local.taps}
+    val cancelled=offline()
+    cancelled.later(1500){cancelled.live=false}
+    check(!cancelled.run("go to Stone") && cancelled.taps==listOf("Menu"))
+    val shifted=offline()
+    shifted.later(3000){shifted.nodes=listOf(button("Explore"))}
+    check(!shifted.run("go to Stone") && shifted.taps==listOf("Menu"))
+    val unsure=World(listOf(button("Menu"),button("Open menu",100)))
+    check(!unsure.run("go to Stone") && unsure.taps.isEmpty())
     val refused=World(listOf(button("Collections"),button("Favorites",100)))
     refused.rejectFirst=true
     refused.outcome={step->if(step.label=="Favorites")refused.nodes=listOf(button("Stone"))
@@ -361,6 +379,11 @@ fun main(){
     val journey=sequence()
     check(journey.claim(0,a)!=null && journey.verified(0,a,33,33))
     val pending=checkNotNull(journey.goal(0))
+    check("local auto-scroll" in journey.preview())
+    check(!journey.consumeNavigation(0,pending,false))
+    check(!journey.consumeNavigation(1,pending,true))
+    check(!journey.consumeNavigation(0,checkNotNull(Runtime.Goal.parse("go to Cobalt")),true))
+    check(journey.consumeNavigation(0,pending,true) && !journey.consumeNavigation(0,pending,true))
     val port=World(listOf(heading("Cobalt")))
     val first=Runtime(pending,port)
     check(!journey.settle(0,first))
@@ -372,6 +395,15 @@ fun main(){
     check(!journey.settle(1,first) && journey.settle(0,first) && !journey.settle(0,first))
     check(journey.claim(1,b)!=null && journey.verified(1,b,52,52))
     check(!journey.settle(1,first))
+    check(!journey.consumeNavigation(1,checkNotNull(journey.goal(1)),true))
+    for(words in listOf("search Blue Lake","tap Orchid","use AI to go to Orbit","help me find exhibits","select Orbit")){
+        val chain=checkNotNull(InstalledSequence.route(arrayOf("Open Atlas",words))){words}
+        val single=checkNotNull(InstalledSequence.prepareRoute(listOf(a),chain))
+        val goal=checkNotNull(single.goal(0))
+        check(!single.consumeNavigation(0,goal,true))
+        check(single.claim(0,a)!=null && single.verified(0,a,42,42))
+        check(single.consumeNavigation(0,goal,true)==(words=="select Orbit")){words}
+    }
     val early=sequence()
     check(early.claim(0,a)!=null && early.verified(0,a,33,33) && early.claim(1,b)==null)
     check(InstalledSequence.route(arrayOf("open Atlas","tap Pay","open Lantern","select Arc"))==null)
