@@ -14,6 +14,10 @@ Try **Open Atlas then go to Cobalt then open Lantern then select Orbit**, substi
 
 If several offline routes are available, Buddy can suggest a single menu entry for review. When Android rejects an intermediate action, Buddy watches for delayed changes before trying a different route. Stop, a changed screen during recovery or an ambiguous menu ends the attempt. A rejected final tap is never retried automatically.
 
+After a reviewed menu opens, Buddy can suggest up to two unfamiliar intermediate buttons per offline task. Each panel must reveal just one eligible new button. Check the suggested label against your goal before tapping to approve. Buddy checks the screen again before acting. Several new buttons, a sensitive control or a missing destination can leave the task unfinished.
+
+When an online planner responds, Buddy compares the current screen with the one used for that request. If the controls changed, Buddy discards the old answer and looks again within the same three-call limit. A different app or window ends the task. Unfamiliar labels require renewed sharing approval on the new screen.
+
 ## Optional Sarvam API
 
 Choose Sarvam in navigation API setup with your own key. API charges may apply. Navigation planning, command transcription and voice hints are separate operations.

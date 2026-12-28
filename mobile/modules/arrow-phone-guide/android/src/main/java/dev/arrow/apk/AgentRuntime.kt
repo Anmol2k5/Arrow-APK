@@ -331,8 +331,9 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     // Only the verified new panel can supply these candidates. A persistent toolbar
     // must not hide newly revealed routes or get selected a second time.
     private var panel:Pair<P.Page,List<Choice>>?=null
+    private var localDetours=0
     private fun revealed(before:P.Page,after:P.Page):List<Choice>{
-        if(model==null || goal.localOnly || after.nodes.any{it.unsafe || it.edit} ||
+        if(goal.localOnly || after.nodes.any{it.unsafe || it.edit} ||
             after.findText(wanted) || after.loading)return emptyList()
         val visible=after.targets.indices.mapNotNull { i->
             val t=after.targets[i]
@@ -340,6 +341,18 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if("tap" !in t.verbs || before.findText(t.label) ||
                 !public && (!LocalTabWords.eligibleLabel(t.label) || guideLabel(t.label)==null))null
             else control(after,i,false)
+        }
+        if(model==null){
+            // A new panel can contain unrelated actions. Only suggest a single
+            // newly exposed button, never the last survivor of filtering a list.
+            if(goal.mode==Mode.SHOW || localDetours>=2 || visible.size!=1)return emptyList()
+            val candidate=after.nodes[after.targets[visible.single().index].index]
+            val added=after.nodes.singleOrNull{n->n.tap && before.nodes.none{
+                it.tap && it.path==n.path && it.labels==n.labels && it.id==n.id
+            }}
+            if(added!==candidate || candidate.labels.size!=1 || candidate.row!=null ||
+                candidate.column!=null || candidate.scrollable || after.iconCaption!=null ||
+                !LocalTabWords.eligibleLabel(visible.single().step.label))return emptyList()
         }
         return visible.takeIf{it.size<=5}.orEmpty()
     }
@@ -544,16 +557,22 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             } catch(_:Exception){0}
         }) response@{n->
             if(current(token)){
+                // The model may have been thinking through a screen transition.
+                // Discard even a refusal or a network error from an obsolete page.
+                val now=read() ?: return@response finish("Screen unavailable or private")
+                if(now.changeSince(page)!=P.Change.STABLE){
+                    history.add("Screen changed while planning · no action sent")
+                    return@response retry()
+                }
                 val c=options.getOrNull(n-1)
                 if(c!=null && goal.intent && c.step.verb=="tap" &&
                     DevicePublicNavigation.meaning(c.step.label) !in setOf("Menu","More options")){
-                    if(read()?.changeSince(page)!=P.Change.STABLE)return@response retry()
                     nominated=c.step.label
                     val chosen=control(page,c.index,true) ?: return@response finish("Destination unavailable")
                     offer(page,chosen.copy(auto=false),++generation)
                 } else if(c!=null)offer(page,c,token)
                 else if(n==-1 && !rescued && calls<3 && options.all{it.step.label.isBlank() ||
-                    DeviceScreenProjection.isPublicCaption(it.step.label.lowercase())} && read()?.changeSince(page)==P.Change.STABLE)
+                    DeviceScreenProjection.isPublicCaption(it.step.label.lowercase())})
                     plan(page,options,++generation,true)
                 else guideOrStop(page,token,"No confident route")
             }
@@ -576,6 +595,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             attempts.add(action)
             return verify(fresh,c,lease,null,0)
         }
+        val detour=model==null && !c.direct && panel?.second?.contains(c)==true
         fun dispatch(){
             if(!current(token))return
             val fresh=read() ?: return finish("Screen changed")
@@ -584,6 +604,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(!current(token) || !attempts.add(action))return
             val lease=++generation
             inputs++
+            if(detour)localDetours++
             val accepted=port.perform(fresh,c.index,c.step)
             if(!accepted){
                 if(c.direct)return finish("Action unverified · check the app")
@@ -599,7 +620,8 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             DevicePublicNavigation.goal(c.step.label) in setOf("Photos","Albums","Library","Videos","Explore","Music","Trending") &&
             node.id.lowercase() in setOf(c.step.label.lowercase(),"nav_"+c.step.label.lowercase(),c.step.label.lowercase()+"_tab") &&
             page.nodes.none{it.unsafe || it.edit || it.path.startsWith(node.path+"/")}
-        if(c.direct && next in goal.tabs && !c.auto)
+        if(detour)port.review("${c.step.label} · possible route to $wanted",::dispatch)
+        else if(c.direct && next in goal.tabs && !c.auto)
             port.review("${c.step.label} · button, tab role unavailable",::dispatch)
         else if(c.auto || routine)dispatch()
         else if(page.iconCaption==c.step.label)port.review("${c.step.label} · inferred from navigation ID",::dispatch)

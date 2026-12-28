@@ -363,7 +363,61 @@ private fun unknownDestinations(){
     check(!stale.run(request) && stale.taps.isEmpty())
     println("Reviewed button groups, swapped peers, stale windows and launcher-miss boundaries passed")
 }
+private fun replanningCases(){
+    // Provider replies refer to the old index even when a new control takes its place.
+    for(answer in listOf(0,1,-1)){
+        val changed=World(listOf(button("Menu")))
+        changed.onModel={
+            if(changed.prompts.size==1){
+                changed.nodes=listOf(button("Collections"))
+                if(answer<0)throw AgentBrain.ProviderException(AgentBrain.ProviderIssue.NETWORK)
+                changed.choice=answer
+            }else changed.choice=1
+        }
+        changed.outcome={step->changed.nodes=if(step.label=="Collections")listOf(button("Stone")) else listOf(heading("Stone"))}
+        check(changed.run("go to Stone",true)){changed.result+changed.prompts}
+        check(changed.reviews==listOf("Collections","Stone") && changed.taps==changed.reviews)
+        check(changed.disclosures==listOf(listOf("Collections")) && changed.recoveries==listOf(false,true))
+        check("Menu" !in changed.prompts.last())
+    }
+    val switched=World(listOf(button("Menu")))
+    switched.onModel={switched.window++}
+    check(!switched.run("go to Stone",true) && switched.reviews.isEmpty() && switched.taps.isEmpty())
+    val moving=World(listOf(button("Menu")))
+    moving.onModel={moving.nodes=listOf(button(if(moving.prompts.size%2==1)"Explore" else "Menu"))}
+    check(!moving.run("go to Stone",true) && moving.prompts.size==3 && moving.reviews.isEmpty())
+    fun panels()=World(listOf(button("Menu"))).apply{
+        outcome={step->nodes=when(step.label){
+            "Menu"->nodes+button("Collections",100)
+            "Collections"->listOf(button("Favorites"))
+            "Favorites"->listOf(button("Stone"))
+            else->listOf(heading("Stone"))
+        }}
+    }
+    val local=panels()
+    check(local.run("go to Stone")){local.result+local.taps}
+    check(local.taps==listOf("Menu","Collections","Favorites","Stone"))
+    check(local.reviews==listOf("Menu","Collections · possible route to Stone","Favorites · possible route to Stone","Stone"))
+    check(local.prompts.isEmpty() && local.disclosures.isEmpty())
+    val cancelled=panels()
+    cancelled.onReview={if(cancelled.reviews.size==2)cancelled.live=false}
+    check(!cancelled.run("go to Stone") && cancelled.taps==listOf("Menu"))
+    val deep=panels()
+    val nextPanel=deep.outcome
+    deep.outcome={if(it.label=="Favorites")deep.nodes=listOf(button("Planets")) else nextPanel(it)}
+    check(!deep.run("go to Stone") && deep.taps==listOf("Menu","Collections","Favorites"))
+    for(newPanel in listOf(listOf(button("Collections"),button("Delete",100)),
+        listOf(button("Collections"),button("Favorites",100)),listOf(button("Account")),
+        listOf(button("Collections").copy(row=1)),listOf(button("Collections").copy(checked=false)))){
+        val ambiguous=panels()
+        ambiguous.outcome={ambiguous.nodes=newPanel}
+        check(!ambiguous.run("go to Stone") && ambiguous.taps==listOf("Menu")){ambiguous.taps}
+    }
+    println("Fresh planner replies, bounded offline detours, ambiguous panels and cancellation passed")
+}
+
 fun main(){
+    replanningCases()
     unknownDestinations()
     guideCases()
     continuationCases()
