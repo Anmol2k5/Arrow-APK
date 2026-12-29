@@ -12,8 +12,13 @@ const speaker={addListener:()=>({remove(){}}),stopRequest:async()=>{},speak:text
 let sealed=null,noteReads=0,noteWrites=0,delayRead=null;
 const secureStore={WHEN_UNLOCKED_THIS_DEVICE_ONLY:0,async getItemAsync(){noteReads++;return delayRead?await delayRead():sealed;},
  async setItemAsync(_key,v){noteWrites++;sealed=v;},async deleteItemAsync(){noteWrites++;sealed=null;}};
+let accountFail=null,reviewedPrompt=null,accountCalls=0,accountStops=[],accountResponse=null,accountPending=null;
+const plan={available:async()=>true,login:async()=>['fixture-text'],clear:async()=>{},async reviewSkillMatch(model,prompt){
+ assert.equal(model,'fixture-text');reviewedPrompt=prompt;return 'skill:test-handle';
+},async sendSkillMatch(handle){assert.equal(handle,'skill:test-handle');accountCalls++;if(accountFail)throw accountFail;return accountPending?await accountPending:accountResponse;},
+async cancelSkillMatch(h){accountStops.push(h);}};
 const load=Module._load;Module._load=function(r,...a){if(r==='react')return React;if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
- if(r==='react-native')return rn;if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowPhoneGuide'?{takeBuddySkillDraft:async input=>{reads++;if(input!==key)return null;key=null;return {skill:'drawing.review',topic:'car'}}}:name==='ArrowDrawingBoard'?sketchModule:name==='ArrowLocalAssistantVoice'?speaker:null,requireNativeView:()=>'SceneCanvas'};if(r==='expo-audio')return{};if(r==='expo-secure-store')return secureStore;if(r==='expo/fetch'){sent++;if(mockInk)return {fetch:mockInk};throw Error('Unexpected network fetch');}return load.call(this,r,...a);};
+ if(r==='react-native')return rn;if(r==='expo')return{requireOptionalNativeModule:name=>name==='ArrowChatGptPlan'?plan:name==='ArrowPhoneGuide'?{takeBuddySkillDraft:async input=>{reads++;if(input!==key)return null;key=null;return {skill:'drawing.review',topic:'car'}}}:name==='ArrowDrawingBoard'?sketchModule:name==='ArrowLocalAssistantVoice'?speaker:null,requireNativeView:()=>'SceneCanvas'};if(r==='expo-audio')return{};if(r==='expo-secure-store')return secureStore;if(r==='expo/fetch'){sent++;if(mockInk)return {fetch:mockInk};throw Error('Unexpected network fetch');}return load.call(this,r,...a);};
 const {BuddySkillWorkspace:C,takeBuddySkillDraft}=require(root+'/mobile/src/BuddySkillWorkspace.tsx');
 const {stopCurrentIslandActivity}=require(root+'/mobile/src/assistantStop.ts');
 const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
@@ -51,6 +56,35 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
  await R.act(async()=>ui.unmount());await mount({skill:'teaching.excerpt',topic:'current-en'});await tap('Choose the current supplied subtitle');
  await tap('Discard transcript');await fillCue('Teaching relay HTTPS address','https://fixture.example/v1/chat');await fillCue('Teaching relay access token','r'+'ab'.repeat(16));await tap('Review lesson request');assert.ok(allText(ui.root).includes('Select a timed subtitle first'));
  assert.equal(sent,0);await R.act(async()=>ui.unmount());
+ // Mounted actual Buddy excerpt receipt → local review on explicitly kept cues.
+ // Closing/discarding/replacing the transcript drops the volatile sheet. A sheet
+ // is never attached to the single-cue external request and cannot claim a Board.
+ const localTranscript='00:10.000 --> 00:12.000\nLight enters the sample.\n\n00:15.000 --> 00:17.000\nThe detector measures intensity.';
+ const clickFor=label=>buttons().find(b=>allText(b)===label).props.onPress;
+ await mount({skill:'teaching.excerpt',topic:'current-en'});await tap('Choose the current supplied subtitle');
+ await fillCue('Timed subtitle excerpt',localTranscript);await fillCue('Observed video time','0:11');await tap('Read matching cue locally');
+ const oldPick=clickFor('Use only this cue in lesson draft');
+ await tap('Keep this cue for local recall');await tap('Next supplied cue');await tap('Keep this cue for local recall');
+ await tap('Study 2 kept cues offline');assert.equal(ui.root.findAllByType('TextInput').length,0);
+ await R.act(async()=>oldPick());assert.ok(allText(ui.root).includes('Local subtitle study'));
+ await tap('Next kept cue');assert.ok(allText(ui.root).includes('3 s between the kept cues'));
+ await tap('Test my recall of this cue');await tap('0:10.000 – 0:12.000');assert.ok(allText(ui.root).includes('Not that cue.'));
+ await tap('Back to cue timeline');await tap('Test my recall of this cue');await tap('0:15.000 – 0:17.000');assert.ok(allText(ui.root).includes('Correct.'));
+ await tap('Close local study');await tap('Forget this kept cue');assert.ok(allText(ui.root).includes('Study 1 kept cue offline'));
+ await fillCue('Timed subtitle excerpt','00:10.000 --> 00:12.000\nReplacement only.');
+ assert.ok(!allText(ui.root).includes('Study 1 kept cue offline'));assert.ok(!allText(ui.root).includes('detector'));
+ await tap('Read matching cue locally');await tap('Keep this cue for local recall');await tap('Study 1 kept cue offline');
+ const staleFromStudy=clickFor('Close local study');await R.act(async()=>{stopCurrentIslandActivity();staleFromStudy();});
+ assert.ok(!allText(ui.root).includes('Replacement only'));assert.equal(sent,0);assert.equal(claims,4);await R.act(async()=>ui.unmount());
+ console.log('Buddy video context: reviewed local cue timeline, timestamps/unknown gap, graded recall, stale callbacks and Stop; no network, document write, video capture or player claim.');
+ // Separately reviewed existing model route: only one selected cue may appear in
+ // the review even if a different one was kept locally for recall. No send.
+ await mount({skill:'teaching.excerpt',topic:'current-en'});await tap('Choose the current supplied subtitle');
+ await fillCue('Timed subtitle excerpt',localTranscript);await fillCue('Observed video time','0:11');await tap('Read matching cue locally');
+ await tap('Keep this cue for local recall');await tap('Next supplied cue');await tap('Use only this cue in lesson draft');
+ await fillCue('Teaching relay HTTPS address','https://fixture.example/v1/chat');await fillCue('Teaching relay access token','r'+'ab'.repeat(16));
+ await tap('Review lesson request');assert.ok(allText(ui.root).includes('The detector measures intensity.'));
+ assert.ok(!allText(ui.root).includes('Light enters the sample.'));assert.equal(sent,0);await R.act(async()=>ui.unmount());
  // Blur with AppState still "active" (Android window focus lost) and a
  // parent receipt invalidated in the same turn both win over a queued click.
  await mount(first);let buttonAfterBlur=buttons().find(b=>allText(b)==='Open editable sketch offline').props.onPress;
@@ -136,7 +170,86 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
  await tap('Review sketch request');assert.equal(failureCalls,2);
  await tap('Send reviewed sketch request');assert.ok(allText(ui.root).includes('relay denied access'));assert.ok(!allText(ui.root).includes('private denied'));
  assert.equal(claims,4);assert.equal(failureCalls,3);mockInk=null;await R.act(async()=>ui.unmount());
+ // Explicitly review a named concept in an authorized cue. The eventual local
+ // board has independently authored example settings, not private transcript text.
+ await mount({skill:'teaching.excerpt',topic:'current-en'});await tap('Choose the current supplied subtitle');
+ await fillCue('Timed subtitle excerpt','00:01.000 --> 00:04.000\nOur private lab label mentions projectile motion.');
+ await fillCue('Observed video time','0:02');await tap('Read matching cue locally');await tap('Use only this cue in lesson draft');
+ assert.ok(allText(ui.root).includes('not measurements from the video'));assert.ok(allText(ui.root).includes('Launch speed'));
+ const beforeSent=sent,beforeClaims=claims;const openExample=clickFor('Open offline example: Projectile motion');
+ await R.act(async()=>{openExample();openExample();});assert.equal(claims,beforeClaims+1);assert.equal(sent,beforeSent);
+ assert.ok(ui.root.findByType('SceneCanvas'));assert.ok(allText(ui.root).includes('Separate example:'));assert.ok(!allText(ui.root).includes('private lab label'));
+ await R.act(async()=>ui.unmount());
+ console.log('Reviewed mention → existing parameterized offline lesson + real BoardSession; distinct example title, single-use document transition, zero model calls.');
  console.log('Actual reviewed skill/goal product: typed fixed HTTP failures; no silent provider switch, dispatch, drawing or lesson from failure.');
+ // V4 unseen voice goal -> real workspace -> reviewed, bounded semantic nomination
+ // -> independent local artifact construction. Only relay transport is simulated.
+ const match={skill:'skill.match',topic:'Could a sketch show a car here?'};
+ let matches=0,netBefore=sent,readsBefore=noteReads;const matchClaims=claims;assert.equal(matchClaims,beforeClaims+1);
+ await mount(match);
+ assert.equal(sent,netBefore);assert.equal(noteReads,readsBefore);
+ await tap('Ask a model to suggest a tool');
+ await fillCue('Skill relay HTTPS address','https://fixture.example');
+ await fillCue('Skill relay access token','r'+'ab'.repeat(16));
+ await tap('Review tool suggestion request');assert.equal(sent,netBefore);
+ const stale=press('Send this skill-matching request once');
+ await tap('Edit without sending');await R.act(async()=>stale());assert.equal(sent,netBefore);
+ await tap('Review tool suggestion request');
+ mockInk=async(_url,opts)=>{
+   matches++;const req=JSON.parse(opts.body);
+   assert.equal(req.messages.length,1);assert.ok(req.messages[0].content.includes(match.topic));
+   assert.ok(!req.messages[0].content.includes('organizer.find-note'));
+   const line=JSON.stringify({type:'delta',text:JSON.stringify({v:1,tool:'drawing.review',subject:'car'})});
+   return new Response(line+'\n{"type":"done"}\n',{headers:{'Content-Type':'application/x-ndjson'}});
+ };
+ const commitSuggestion=press('Send this skill-matching request once');
+ await R.act(async()=>{await Promise.all([commitSuggestion(),commitSuggestion()]);});
+ assert.equal(matches,1);assert.ok(allText(ui.root).includes('Proposed tool: Editable sketch'));
+ assert.equal(claims,matchClaims);await tap('Open this tool for review');assert.equal(claims,matchClaims);
+ await tap('Open editable sketch offline');assert.ok(ui.root.findByType('SceneCanvas'));
+ assert.equal(claims,matchClaims+1);assert.equal(noteReads,readsBefore);await R.act(async()=>ui.unmount());
+ await mount(match);await fillCue('Skill request or subject','isotope');
+ await tap('Local note lookup');assert.equal(noteReads,readsBefore);await tap('Open this tool for review');
+ assert.equal(noteReads,readsBefore);assert.ok(allText(ui.root).includes('Search saved notes once locally'));
+ await R.act(async()=>ui.unmount());
+ // Stop aborts an outstanding request without letting its later success open any tool.
+ await mount(match);await tap('Ask a model to suggest a tool');
+ await fillCue('Skill relay HTTPS address','https://fixture.example');
+ await fillCue('Skill relay access token','r'+'ab'.repeat(16));await tap('Review tool suggestion request');
+ let releaseMatch,msig;
+ mockInk=(_url,opts)=>{msig=opts.signal;return new Promise(res=>releaseMatch=res);};
+ const sendMatch=press('Send this skill-matching request once');
+ await R.act(async()=>{sendMatch();});assert.ok(msig&&!msig.aborted);
+ await R.act(async()=>{stopCurrentIslandActivity();assert.ok(msig.aborted);
+   releaseMatch(new Response('{"type":"done"}\n',{headers:{'Content-Type':'application/x-ndjson'}}));});
+ assert.equal(claims,matchClaims+1);assert.ok(!allText(ui.root).includes('Proposed tool:'));
+ await R.act(async()=>ui.unmount());mockInk=null;
+ console.log('V4 reviewed semantic nomination reaches an editable offline sketch; note chooser cannot read on mount; duplicate, edit, Stop and late callback checked.');
+ // Enter through the real signed-in Settings panel. Mock only the existing
+ // provider account/HTTP boundary (no real user account or provider requests).
+ const {ChatGptPlanPanel:Account}=require(root+'/mobile/src/ChatGptPlanPanel.tsx');
+ async function accountGoal(){
+   await R.act(async()=>{ui=R.create(React.createElement(Account,{active:true}));});
+   await tap('ChatGPT plan · experimental');await tap('Continue with ChatGPT');
+   await tap('Choose an Arrow skill with this model');
+   await fillCue('Skill request or subject','What kind of picture would illustrate parallel circuit please?');
+   await tap('Ask a model to suggest a tool');
+   assert.ok(!input('Skill relay HTTPS address'));await tap('Review tool suggestion request');
+   assert.ok(allText(ui.root).includes('OpenAI via your signed-in session · fixture-text'));
+ }
+ await accountGoal();assert.equal(accountCalls,0);assert.ok(reviewedPrompt.includes('parallel circuit'));
+ accountResponse=JSON.stringify({v:1,tool:'teaching.review',subject:'parallel circuit'});
+ await tap('Send this skill-matching request once');assert.equal(accountCalls,1);
+ await tap('Open this tool for review');await tap('Open interactive lesson offline');
+ assert.ok(ui.root.findByType('SceneCanvas'));await R.act(async()=>ui.unmount());
+ await accountGoal();let settle;accountPending=new Promise(r=>settle=r);const old=press('Send this skill-matching request once');
+ await R.act(async()=>old());assert.equal(accountCalls,2);
+ await R.act(async()=>{stopCurrentIslandActivity();settle(accountResponse);});assert.ok(accountStops.includes('skill:test-handle'));
+ assert.ok(!allText(ui.root).includes('Proposed tool:'));await R.act(async()=>ui.unmount());accountPending=null;
+ await accountGoal();accountFail={code:'PLAN_LIMIT',message:'private payload'};
+ await tap('Send this skill-matching request once');assert.equal(accountCalls,3);assert.ok(allText(ui.root).includes('Request limit reached.'));
+ assert.ok(!allText(ui.root).includes('private payload'));accountFail=null;await R.act(async()=>ui.unmount());
+ console.log('Eligible signed-in account panel -> explicit one-use skill consent -> reviewed suggestion -> real lesson editor. Late account response after Stop suppressed; native account mocked.');
  console.log('Goal composer: single-use offline preview, emergency Stop wins over captured callbacks and aborts in-flight mock, no stale model draft.');
  console.log('Mounted genuine Buddy sketch, whiteboard and provider review: exact consented input, editable geometry, teaching progress; zero live model calls or writes. Native transport mocked.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

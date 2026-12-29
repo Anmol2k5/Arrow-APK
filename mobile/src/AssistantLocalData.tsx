@@ -160,7 +160,7 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
         music.end();music=undefined;
         // The canonical write completed. If the settings panel left, the old
         // native lease stays revoked; the next explicit Buddy start may read again.
-        if (next.preferences.musicApp && revision===epoch.current && isForeground())
+        if ((next.preferences.musicApp||next.preferences.language||next.preferences.responseStyle) && revision===epoch.current && isForeground())
           await hydrateBuddyMusic(isForeground);
       }
       if (revision === epoch.current && isForeground()) {
@@ -259,7 +259,7 @@ export function AssistantLocalData({ active, section = 'both', defaultOpen = fal
             )} />
             {section !== 'activity' && <>
             <Text accessibilityRole="header" style={styles.label}>Preferred language and response style</Text>
-            <Text style={styles.body}>Save only from these fixed choices. Preferences are visible here and are not added to outbound requests.</Text>
+            <Text style={styles.body}>Save only from these fixed choices. Preferences stay on this phone. Buddy uses language and response style for local navigation recaps, not to change the microphone.</Text>
             <Action disabled={busy} title={state.memoryEnabled ? 'Turn off memory and erase preferences and cards' : 'Enable saved preferences'} onPress={() => {
               if (state.memoryEnabled) confirm('Turn off memory?', 'This erases saved preferences, memory cards and the local organizer and cancels its alerts.', 'Turn off and clear',
                 { kind: 'memory', enabled: false }, 'Saved preferences were cleared.');

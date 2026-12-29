@@ -224,7 +224,7 @@ export function PhoneAgentPanel({active,initialSteps,requested,onAppPicked,disco
     </View>:<>
       {app&&<View style={s.group}><Text style={title}>{app.label}</Text><Text selectable style={body}>{app.packageName}</Text></View>}
       {review?<View style={s.group}>
-        <Text style={body}>Open {review.app.label} and inspect its visible controls locally. This does not share screen content or approve a tap. In the overlay choose AI navigation, review what OpenAI receives for this goal, then approve or decline each proposed tap.</Text>
+        <Text style={body}>Open {review.app.label} and inspect its visible controls locally. This does not share screen content or approve a tap. In the overlay choose AI navigation, review what the selected provider receives for this goal, then approve or decline each proposed tap.</Text>
         {button('Start reviewed discovery',()=>void run('start',review),true)}
         {button('Cancel discovery review',cancelReview)}
       </View>:<>

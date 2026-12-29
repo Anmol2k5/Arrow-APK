@@ -145,17 +145,17 @@ export function decodeScenePlan(raw:string,request:ReturnType<typeof planSceneRe
 export class SceneGeneration {
   private epoch=0;private provider:SceneProvider|null=null;
   stop(){this.epoch++;const p=this.provider;this.provider=null;p?.stop();}
-  async run(provider:SceneProvider,input:PlanInput,stillOwns:()=>boolean):Promise<PlanResult>{
+  async run(provider:SceneProvider,input:PlanInput,stillOwns:()=>boolean,maxAttempts:1|2=2):Promise<PlanResult>{
     if(this.provider)throw Error('A scene request is already running.');
     const request=planSceneRequest(input);const ticket=++this.epoch;
     const check=()=>{if(ticket!==this.epoch||!stillOwns())throw Error('Scene request stopped.');};
     check();this.provider=provider;
     try{
       let prompt=request.prompt;
-      for(let attempt=0;attempt<2;attempt++){
+      for(let attempt=0;attempt<maxAttempts;attempt++){
         check();const raw=await provider.ask(prompt);check();
         try{return decodeScenePlan(raw,request);}
-        catch {if(attempt===1)throw Error('Invalid reply. Your previous scene was kept.');
+        catch {if(attempt+1>=maxAttempts)throw Error('Invalid reply. Your previous scene was kept.');
           // One bounded repair, no echo of arbitrary provider text, no retry of transport errors.
           prompt=request.prompt+'\nThe previous reply failed validation. Use fewer parts, valid IDs, unique refs, and the exact JSON schema.';
         }

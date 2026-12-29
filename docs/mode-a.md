@@ -1,8 +1,9 @@
 # Mode A on Android 14
 
 The ARM64 Overlay build defaults to Mode A. Stop Buddy and use **Voice options →
-Mode A** to change it. Off restores V3 routing, including its optional reviewed
-ChatGPT requests. This branch does not include the separate Gemini key setup.
+Mode A** to change it. Off selects V12 navigation. Start Buddy again after changing modes.
+For AI planning, configure your provider in Arrow. Check the requested
+app and action before approving. Stop ends the active task.
 Mode A interprets final text locally. A selected Android speech provider may
 transcribe online. Apps receive their own search queries.
 
@@ -27,7 +28,8 @@ transcribe online. Apps receive their own search queries.
    fail. Arrow never guesses coordinates.
 6. Focus one empty approved Search field. Say “Type Italian restaurants”.
    Inspect the exact text. Cancel once, repeat and approve. Submission is
-   separate and requires a verified owned field. Private fields, arbitrary
+   separate. In Maps or Spotify say “Submit search” within 30 seconds of
+   verified typing and approve the matching field. Private fields, arbitrary
    chat dictation and sending are outside Mode A.
 7. Say “Cancel” during a new listening turn while the manual review is open.
    Confirm no action was sent. Use the visible Stop control at any time.

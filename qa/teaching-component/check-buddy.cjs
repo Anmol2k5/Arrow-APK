@@ -63,6 +63,7 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    assert.equal(follow().props.accessibilityState.checked,false);
    await press('Stop');assert.equal(stops,1);
    await press("Mode A · One step at a time · On");assert.equal(status.manualVoice,false);
+   assert(ui.root.findAllByType("Text").some(t=>t.children.join("").includes("V12 navigation")), "Show the active V12 mode");
    await press("Mode A · One step at a time · Off");assert.equal(status.manualVoice,true);assert.equal(starts,1);
    await press('Keep talking · Off');
    await press('Hands-free · Off');

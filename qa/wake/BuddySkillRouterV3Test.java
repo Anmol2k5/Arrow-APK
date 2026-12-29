@@ -26,7 +26,29 @@ public final class BuddySkillRouterV3Test{
       assert BuddySkillRouter.direct(phrase,true)==null:phrase;
     }
     assert BuddySkillRouter.direct("Find my note about calculus",false)==null;
+    String unseen="Could a visual help with comet trails?";
+    var match=BuddySkillRouter.match(unseen,true,false);
+    assert match.skill==BuddySkillRouter.Skill.MATCH && match.input.equals(unseen);
+    assert BuddySkillRouter.match(unseen,false,false)==null;
+    assert BuddySkillRouter.match(unseen,true,true)==null;
+    for(String unsafe:new String[]{"my bank account","forward email","example.net","delete the drawing","use OTP 12345","send my password","x\u202Eyz"})
+      assert BuddySkillRouter.match(unsafe,true,false)==null:unsafe;
+    // A registered model cannot plan without a screen scope. In this situation
+    // only genuinely creative-looking requests may offer the local review.
+    for(String subject:new String[]{"Could a visual help with comet trails?", "Maybe an illustration of fluid dynamics?",
+        "Mujhe refraction ka ek diagram chahiye", "क्या प्रकाश का आरेख मिल सकता है?", "A 3d representation of a fruit"}) {
+      var alternative=BuddySkillRouter.matchCreativeAlternative(subject,true,false);
+      assert alternative!=null && alternative.skill==BuddySkillRouter.Skill.MATCH && alternative.input.equals(subject):subject;
+      assert BuddySkillRouter.matchCreativeAlternative(subject,false,false)==null:subject;
+      assert BuddySkillRouter.matchCreativeAlternative(subject,true,true)==null:subject;
+    }
+    for(String subject:new String[]{"Acme Video", "Graph", "Diagram", "Graph Editor", "Do not make a diagram", "Can we go somewhere?", "Open my diagram", "Find a graph in Files",
+        "Search diagrams on YouTube", "WhatsApp kholo", "Mujhe diagram wali app kholo", "Sketch app chalao",
+        "गैलरी में चित्र खोजो", "Draw a diagram then upload it", "Need an account diagram", "Need a password graph"}) {
+      assert BuddySkillRouter.matchCreativeAlternative(subject,true,false)==null:subject;
+    }
     var k="0123456789abcdef0123456789abcdef";
+    assert BuddySkillRouter.stage(match,0,1,k).equals(k) && BuddySkillRouter.take(k,1,1,true)==match;
     assert BuddySkillRouter.stage(note,0,1,k).equals(k) && BuddySkillRouter.take(k,1,1,true)==note;
     assert BuddySkillRouter.stage(prior,0,1,k).equals(k) && BuddySkillRouter.take(k,1,1,true)==prior;
     assert BuddySkillRouter.stage(draw,100,1,k).equals(k);

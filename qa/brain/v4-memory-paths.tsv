@@ -1,0 +1,9 @@
+# label, source class, source method, destination class, destination method, max direct call depth
+voice-status	WakeBuddy	routeTask	BuddyTaskContext$TaskLedger	answer	1
+voice-pending-task	WakeBuddy	routeTask	BuddyTaskContext	pendingRecap	1
+voice-entity-review	WakeBuddy	routeTask	BuddyTaskContext$Readback	reviewEntity	1
+voice-entity-consume	WakeBuddy	@lambda:routeTask	BuddyTaskContext$Readback	consumeEntity	1
+voice-window-fence	WakeBuddy	routeTask	PhoneAgentService	reviewBuddyMemoryWindow	3
+navigation-memory-begin	PhoneAgentService	startNavigation	WakeService	beginNavigationMemory	2
+wake-service-memory-open	WakeService	beginNavigationMemory	WakeBuddy	beginTaskReceipt	2
+voice-recap-preferences	WakeBuddy	routeTask	BuddyTaskContext$MusicPreference	presentation	2

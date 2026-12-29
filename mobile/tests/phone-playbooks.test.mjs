@@ -98,3 +98,26 @@ test('workflow repair only proposes already proved unnamed public-tab alternativ
  assert.deepEqual(repairAlternatives(valid,'MA'),[]);assert.deepEqual(repairAlternatives({...valid,publicTabs:false},'VL'),[]);
  assert.deepEqual(repairAlternatives({...valid,routes:['VL','AA','QF','VL']},'VL'),[]);
 });
+
+test('targeted learned-route edits require the exact native-reviewed snapshot',async()=>{
+ const {reviewedRouteMutation}=await import('../src/learnedRouteCore.ts');
+ const revision='a'.repeat(64),view=learnedState({enabled:true,publicTabs:true,routes:['VL'],names:{},revision});
+ assert.equal(view.revision,revision);
+ assert.equal(reviewedRouteMutation(view,'delete:VL'),'review:'+revision+':delete:VL');
+ assert.equal(reviewedRouteMutation(view,'name:VL:Daily Study'),'review:'+revision+':name:VL:Daily Study');
+ for(const op of ['delete:AL','clearAll','name:VL:unreviewable','name:VL:Morning Study:extra'])assert.equal(reviewedRouteMutation(view,op),null);
+ assert.equal(reviewedRouteMutation({...view,revision:undefined},'delete:VL'),null);
+ assert.equal(learnedState({...view,revision:'not-sha256'}),null);
+});
+
+
+test('unreliable route is visible for repair or deletion, but not available to draft or as a repair target',()=>{
+  const evidence={VL:{verified:2,missed:2,paused:true},LV:{verified:1,missed:0,paused:false}};
+  const s={enabled:true,publicTabs:true,routes:['VL','LV'],names:{VL:'Morning Study'},evidence};
+  assert.equal(learnedState(s).evidence.VL.paused,true);
+  assert.equal(draftRoute(packageName,s,'VL',''),null);
+  assert.ok(draftRoute(packageName,s,'LV',''));
+  assert.deepEqual(repairAlternatives(s,'VL'),['LV']);
+  assert.deepEqual(repairAlternatives({...s,names:{LV:'Morning Study'}},'LV'),[]);
+  assert.equal(learnedState({...s,evidence:{VL:{verified:1,missed:0,paused:true}}}),null);
+});

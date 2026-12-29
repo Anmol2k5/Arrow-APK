@@ -180,9 +180,7 @@ public final class UniversalSurface extends FrameLayout implements TextureView.S
     private void focus(String id){
         if(model==null)return;
         if(id.isEmpty()){orbit.frame(model.center[0],model.center[1],model.center[2],model.radius,!reduce);return;}
-        UniversalPrepared.Node n=model.byId.get(id);if(n==null||!n.shown)return;
-        double radius=Math.sqrt(n.s[0]*n.s[0]+n.s[1]*n.s[1]+n.s[2]*n.s[2])*.65;
-        orbit.frame(n.world[12],n.world[13],n.world[14],Math.max(model.radius*.045,radius),!reduce);
+        model.frameComponent(orbit,id,!reduce);
     }
     private boolean visibleStage(){return !disposed && isAttachedToWindow() && isShown() && getWindowVisibility()==VISIBLE;}
     private String gpuSupportFailure(){

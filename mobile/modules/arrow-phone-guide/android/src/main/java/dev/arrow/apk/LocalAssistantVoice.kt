@@ -44,6 +44,7 @@ class LocalAssistantVoice : Module() {
     var audioClaim = false
     var sceneTurn = false
     var privateNote = false
+    var phoneGoal = false
   }
 
   override fun definition() = ModuleDefinition {
@@ -57,10 +58,40 @@ class LocalAssistantVoice : Module() {
       activity.startActivity(Intent(activity, RealtimeVoiceActivity::class.java))
     }.runOnQueue(Queues.MAIN)
 
+    // Only the foreground goal composer holding this random owner can import approved text.
+    // Its public speech remains a draft: no app selection, provider request or action is implied.
+    AsyncFunction("openRealtimeGoal") {
+      val a=appContext.currentActivity ?: error("Open Arrow first.")
+      check(Build.VERSION.SDK_INT>=33 && inForeground(a) && active==null) { "Stop other voice input first." }
+      val id=java.util.UUID.randomUUID().toString().replace("-","")
+      ReviewedVoiceGoal.LOCAL.open(id,ArrowIslandSessions.stopEpoch(),android.os.SystemClock.elapsedRealtime())
+      try { a.startActivity(Intent(a,RealtimeVoiceActivity::class.java).putExtra("draftOwner",id)) }
+      catch(e:RuntimeException){ReviewedVoiceGoal.LOCAL.drop(id);throw e}
+      main.postDelayed({ReviewedVoiceGoal.LOCAL.drop(id)},ReviewedVoiceGoal.OWNER_MS)
+      id
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("takeRealtimeGoal") { id:String ->
+      val a=appContext.currentActivity
+      if(a==null || !inForeground(a)) null
+      else ReviewedVoiceGoal.LOCAL.take(id,ArrowIslandSessions.stopEpoch(),android.os.SystemClock.elapsedRealtime())
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("discardRealtimeGoal") { id:String -> ReviewedVoiceGoal.LOCAL.drop(id) }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("dictate") { locale: String, id: Int, promise: Promise ->
       startDictation(locale, id, promise)
     }.runOnQueue(Queues.MAIN)
 
+    // Reuses the bounded device-only lane, never a global/network speech recognizer.
+    AsyncFunction("dictatePhoneGoal") { id: Int, promise: Promise ->
+      val a=appContext.currentActivity
+      if(a==null||id !in 2_000_000_001..2_010_000_000||active!=null||!noteWakeIdle()){
+        promise.reject("VOICE_BUSY","Finish other voice input first.",null)
+      }else{
+        val prefs=BuddyPreferences(a)
+        val language=if(prefs.language().startsWith("hi")) "hi-IN" else "en-IN"
+        startDictation(language,id,promise,silenceMs=1600,privateNote=true,phoneGoal=true)
+      }
+    }.runOnQueue(Queues.MAIN)
     // Scene follow-ups never preempt a chat, lesson or another scene's active request.
     AsyncFunction("dictateScene") { locale: String, id: Int, promise: Promise ->
       if (active != null) promise.reject("VOICE_BUSY", "Another Arrow voice operation is active.", null)
@@ -272,7 +303,7 @@ class LocalAssistantVoice : Module() {
       activity.getSystemService(android.media.AudioManager::class.java)?.mode == android.media.AudioManager.MODE_NORMAL
   }.getOrDefault(false)
 
-  private fun startDictation(tag: String, id: Int, promise: Promise, silenceMs: Int? = null, sceneTurn: Boolean = false, privateNote: Boolean = false) {
+  private fun startDictation(tag: String, id: Int, promise: Promise, silenceMs: Int? = null, sceneTurn: Boolean = false, privateNote: Boolean = false, phoneGoal: Boolean = false) {
     val activity = initialCheck(tag, promise) ?: return
     if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       promise.reject("VOICE_MIC_PERMISSION", "Allow microphone access for dictation, or type your message.", null)
@@ -289,10 +320,12 @@ class LocalAssistantVoice : Module() {
     val work = begin(promise, activity, id, 22_000L) ?: return
     work.sceneTurn = sceneTurn
     work.privateNote = privateNote
+    work.phoneGoal = phoneGoal
     if (!claimAudio(work, ArrowIslandSessions.Phase.LISTENING)) return
     val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+      if(phoneGoal)BuddyPreferences(activity).configure(this,true)
       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !privateNote)
       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -341,10 +374,13 @@ class LocalAssistantVoice : Module() {
         override fun onResults(results: Bundle?) {
           if (active !== work) return
           if (work.privateNote && (!work.listening || !work.ready || !noteAudioAvailable(activity))) {
-            fail(work, "VOICE_UNAVAILABLE", "Microphone did not become ready. No note added.")
+            fail(work, "VOICE_UNAVAILABLE", if(work.phoneGoal) "Microphone did not become ready. No goal added." else "Microphone did not become ready. No note added.")
             return
           }
           val transcript = transcript(results)
+          if(work.phoneGoal && !ReviewedVoiceGoal.safe(transcript)){
+            fail(work,"VOICE_UNSAFE","Use a short non-private goal, or type instead.");return
+          }
           if (transcript.isEmpty()) fail(work, "VOICE_NO_MATCH", "No clear speech was heard. Try again or type.")
           else succeed(work, transcript)
         }
@@ -357,11 +393,12 @@ class LocalAssistantVoice : Module() {
             return
           }
           if (work.privateNote && !noteAudioAvailable(activity)) {
-            fail(work, "VOICE_BUSY", "Microphone unavailable. No note added.")
+            fail(work, "VOICE_BUSY", if(work.phoneGoal) "Microphone unavailable. No goal added." else "Microphone unavailable. No note added.")
             return
           }
+          val requestedTag=request.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE) ?: tag
           val installed = recognitionSupport.installedOnDeviceLanguages.any {
-            Locale.forLanguageTag(it.replace('_', '-')).toLanguageTag().equals(tag, ignoreCase = true)
+            Locale.forLanguageTag(it.replace('_', '-')).toLanguageTag().equals(requestedTag, ignoreCase = true)
           }
           if (!installed) {
             fail(work, "VOICE_NO_LANGUAGE", "Install the selected offline dictation language in Android, or type your message.")

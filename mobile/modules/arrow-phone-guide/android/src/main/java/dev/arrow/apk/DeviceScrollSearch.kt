@@ -24,6 +24,7 @@ internal class DeviceScrollSearch private constructor(
     private var pending:DeviceActionRequest?=null
     private var pendingScope:ListKey?=null
     private var pinnedList:ListKey?=null
+    private var focusedScope:ListKey?=null
     private val seen=mutableSetOf<String>()
     private val samples=mutableSetOf<String>()
     private var last=-1L
@@ -40,9 +41,7 @@ internal class DeviceScrollSearch private constructor(
         if(!current(now) || r.sessionId!=session || r.actionId!=req.actionId)return false
         pending=null
         // A successful dispatch or changed display is not a safe basis for another scroll.
-        if(!r.verified || !r.executed || r.status!=DeviceStatus.VERIFIED || r.beforeObservationId!=req.observationId ||
-            r.afterObservationId.isNullOrBlank() || r.afterObservationId==r.beforeObservationId ||
-            "scoped_content_moved_in_requested_direction" !in r.evidence || "confirmed_on_second_sample" !in r.evidence){
+        if(!confirmedScroll(req,r)){
             stop("Scroll was not independently verified. Check the app before retrying.");return false
         }
         confirmedScrolls++;pinnedList=pendingScope;pendingScope=null
@@ -54,7 +53,19 @@ internal class DeviceScrollSearch private constructor(
             samples.size>14)return stop("The window, permission or observation changed. No further scroll.")
         if(pending!=null)return stop("An earlier scroll is still unresolved.")
         last=o.createdAtMs
-        val publicMatches=o.elements.filter {DevicePublicNavigation.goal(it.label)==goal}
+        // A split pane can already contain the requested label in its stationary sidebar.
+        // Never call that discovery in the focused results pane or silently switch lists.
+        val multi = o.elements.count { it.scrollable }>1
+        val ownerList = if(multi) focusedList(o) ?: return stop("Focus one list and review again.") else null
+        if(ownerList!=null) {
+            val key=keyOf(ownerList)
+            if(focusedScope!=null && focusedScope!=key || pinnedList!=null && pinnedList!=key)
+                return stop("The focused scrolling list changed.")
+            focusedScope=key
+        } else if(focusedScope!=null)return stop("The focused list layout changed.")
+        val by=o.elements.associateBy { it.id }
+        val publicMatches=o.elements.filter {DevicePublicNavigation.goal(it.label)==goal &&
+            (ownerList==null || nearestList(it,by)?.id==ownerList.id)}
         if(publicMatches.isNotEmpty()){
             val n=publicMatches.singleOrNull()?.takeIf{ DevicePublicNavigation.eligible(it,goal) && contained(o.bounds,it.bounds) }
                 ?: return stop("More than one or no actionable match. Choose the control yourself.")
@@ -66,29 +77,128 @@ internal class DeviceScrollSearch private constructor(
         if(firstAt>=0)return stop("The matching control disappeared. Review the changed screen.")
         if(confirmedScrolls>=3 || !seen.add(o.fingerprint))return stop("Reached the scroll limit or a repeated layout.")
         val list=listFor(o,direction) ?: return stop("No unique scrolling list with two verifiable rows. Navigate manually.")
-        val key=ListKey(list.role,list.resourceId,list.className,list.bounds)
+        val key=keyOf(list)
         if(pinnedList!=null && pinnedList!=key)return stop("The reviewed list changed.")
         val req=request(session,o,direction,list)
         pending=req;pendingScope=key
         return Step.Review(req)
     }
+    /** A short-lived local *choice*, never authority to scroll. Selecting a pane
+     * resolves its semantic identity again and creates a normal one-use native review.
+     * We retain only redacted identities/geometry and a blinded layout fingerprint. */
+    class PaneChoice private constructor(
+        private val owner:String, private val scope:Scope, private val fingerprint:String,
+        private val source:String, private val at:Long, private val direction:DeviceActionType,
+        private val keys:List<ListKey>, val labels:List<String>
+    ) {
+        private var spent=false
+        @Synchronized fun choose(index:Int,currentOwner:String?,fresh:DeviceObservation?,now:Long):DeviceActionRequest?{
+            if(spent)return null
+            spent=true
+            val wanted=keys.getOrNull(index) ?: return null
+            val o=fresh ?: return null
+            if(currentOwner!=owner || now-at !in 0L until 8_000L || o.createdAtMs<=at ||
+                now-o.createdAtMs !in 0L..750L || o.id==source || !safe(o) ||
+                scope(o)!=scope || o.fingerprint!=fingerprint)return null
+            val candidates=eligiblePanes(o,direction)
+            if(candidates.map(::keyOf)!=keys)return null
+            val n=candidates.singleOrNull{keyOf(it)==wanted} ?: return null
+            return request(owner,o,direction,n)
+        }
+        companion object {
+            fun offer(owner:String?,o:DeviceObservation?,direction:DeviceActionType,now:Long):PaneChoice?{
+                if(owner.isNullOrBlank() || o==null || !safe(o) || now-o.createdAtMs !in 0L..750L ||
+                    direction !in singleDirections ||
+                    o.elements.count{it.scrollable} !in 2..4)return null
+                val panes=eligiblePanes(o,direction)
+                if(panes.isEmpty())return null
+                fun third(lo:Int,hi:Int,min:Int,max:Int):Int{
+                    val extent=max.toLong()-min
+                    return (((lo.toLong()-min+hi.toLong()-min)*3)/(2*extent)).toInt().coerceIn(0,2)
+                }
+                val labels=panes.map{n->
+                    val x=third(n.bounds.left,n.bounds.right,o.bounds.left,o.bounds.right)
+                    val y=third(n.bounds.top,n.bounds.bottom,o.bounds.top,o.bounds.bottom)
+                    val position=listOf("upper","middle","lower")[y]+" "+listOf("left","center","right")[x]
+                    n.resourceId.replace('_',' ')+" · "+position
+                }
+                if(labels.distinct().size!=labels.size)return null
+                return PaneChoice(owner,scope(o),o.fingerprint,o.id,o.createdAtMs,direction,panes.map(::keyOf),labels)
+            }
+        }
+    }
     companion object {
         private fun contained(a:DeviceBounds,b:DeviceBounds)=a.valid && b.valid && b.left>=a.left && b.right<=a.right &&
             b.top>=a.top && b.bottom<=a.bottom
-        private fun listFor(o:DeviceObservation,direction:DeviceActionType):DeviceElement? =
-            o.elements.filter{it.scrollable}.singleOrNull()?.takeIf {
-                it.visible && it.enabled && !it.editable && !it.clickable && it.checked==null && it.role=="list" &&
-                it.resourceId.isNotBlank() && it.className.isNotBlank() && it.className!="android.widget.HorizontalScrollView" &&
-                contained(o.bounds,it.bounds) && direction.name in it.actions && DeviceActionVerifier.canTrackVerticalRows(o,it)
+        private fun keyOf(n:DeviceElement)=ListKey(n.role,n.resourceId,n.className,n.bounds)
+        // A single native input-focus owner + a reciprocal, bounded, visible parent chain
+        // identifies the innermost scroll container. Keyboard/search focus is deliberately
+        // excluded. Never infer active pane from screen coordinates, target size or order.
+        private fun nearestList(leaf:DeviceElement,by:Map<String,DeviceElement>):DeviceElement?{
+            var n=leaf
+            val seen=HashSet<String>()
+            while(seen.size<32 && seen.add(n.id)){
+                if(!n.visible || !n.enabled || n.sensitive || n.editable || !n.bounds.valid ||
+                    n.source!="accessibility")return null
+                if(n.scrollable)return n
+                val parent=by[n.parentId] ?: return null
+                if(parent.childIds.count{it==n.id}!=1 || !contained(parent.bounds,n.bounds))return null
+                n=parent
             }
+            return null
+        }
+        private fun focusedList(o:DeviceObservation):DeviceElement?{
+            val focused=o.elements.singleOrNull{it.focused} ?: return null
+            val closest=nearestList(focused,o.elements.associateBy{it.id}) ?: return null
+            // The existing independent verifier identifies the list across observations
+            // via class/role/resource ID, not the (ephemeral) index or focus position.
+            if(o.elements.count{it.scrollable && it.role==closest.role && it.resourceId==closest.resourceId &&
+                    it.className==closest.className}!=1)return null
+            return closest
+        }
+        private fun listFor(o:DeviceObservation,direction:DeviceActionType):DeviceElement? {
+            val lists=o.elements.filter{it.scrollable}
+            val selected=lists.singleOrNull() ?: focusedList(o) ?: return null
+            return selected.takeIf { eligibleList(o,it,direction) }
+        }
+        private fun eligiblePanes(o:DeviceObservation,direction:DeviceActionType):List<DeviceElement> =
+            o.elements.filter { n->n.scrollable && eligibleList(o,n,direction) &&
+                n.resourceId.length in 1..64 && AgentScreenPolicy.resourceId(n.resourceId)==n.resourceId &&
+                o.elements.count{other->other.role==n.role && other.scrollable &&
+                    other.className==n.className && other.resourceId==n.resourceId}==1 }
+        private fun eligibleList(o:DeviceObservation,it:DeviceElement,direction:DeviceActionType):Boolean =
+                it.visible && it.enabled && !it.editable && !it.clickable && it.checked==null && it.role=="list" &&
+                it.resourceId.isNotBlank() && it.className.isNotBlank() &&
+                contained(o.bounds,it.bounds) && direction.name in it.actions &&
+                if(direction in horizontalDirections)DeviceActionVerifier.canTrackHorizontalItems(o,it)
+                else it.className!="android.widget.HorizontalScrollView" && DeviceActionVerifier.canTrackVerticalRows(o,it)
         private fun request(session:String,o:DeviceObservation,direction:DeviceActionType,list:DeviceElement)=
             DeviceActionRequest(sessionId=session,actionId=UUID.randomUUID().toString(),observationId=o.id,
                 targetPackage=o.packageName,type=direction,targetElementId=list.id,timeoutMs=4000)
         fun single(session:String?,o:DeviceObservation?,direction:DeviceActionType,now:Long):DeviceActionRequest? {
             if(session.isNullOrBlank() || o==null || !safe(o) || now-o.createdAtMs !in 0L..750L ||
-                direction !in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD))return null
+                direction !in singleDirections)return null
             return listFor(o,direction)?.let{request(session,o,direction,it)}
         }
+        private val horizontalDirections=setOf(DeviceActionType.SCROLL_LEFT,DeviceActionType.SCROLL_RIGHT)
+        private val singleDirections=horizontalDirections+setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD)
+        /** Horizontal input means a reviewed semantic carousel step, not a raw
+         * finger swipe that could dismiss an item or trigger a contextual action. */
+        fun spokenDirection(input:String):DeviceActionType? {
+            singleDirection(input)?.let{return it}
+            if(input.length !in 5..64 || input.any{it.isISOControl()||it.category==CharCategory.FORMAT})return null
+            val line=input.trim().lowercase(Locale.ROOT).trimEnd('.','!','।').replace(Regex(" +")," ")
+            val m=Regex("""(?:please )?(?:scroll (?:(?:the )?carousel )?(left|right)|(?:(?:carousel|कैरोसेल) )?(left|right|बाएँ|दाएँ|बाएं|दाएं) (?:scroll karo|स्क्रॉल करो))""").matchEntire(line) ?: return null
+            return if(m.groupValues[1]+m.groupValues[2] in setOf("left","बाएँ","बाएं"))DeviceActionType.SCROLL_LEFT else DeviceActionType.SCROLL_RIGHT
+        }
+        /** A current voice result must come from the exact reviewed request,
+         * strict native directional proof and a second independent sample. */
+        fun confirmedScroll(request:DeviceActionRequest,result:DeviceActionResult):Boolean =
+            request.type in singleDirections && result.sessionId==request.sessionId && result.actionId==request.actionId &&
+                result.status==DeviceStatus.VERIFIED && result.executed && result.verified &&
+                !request.observationId.isNullOrBlank() && result.beforeObservationId==request.observationId &&
+                !result.afterObservationId.isNullOrBlank() && result.afterObservationId!=request.observationId &&
+                "scoped_content_moved_in_requested_direction" in result.evidence && "confirmed_on_second_sample" in result.evidence
         fun singleDirection(input:String):DeviceActionType? {
             if(input.length !in 4..60 || input.any{it.isISOControl()||it.category==CharCategory.FORMAT})return null
             val s=input.trim().lowercase(Locale.ROOT).trimEnd('.','!','।').replace(Regex(" +")," ")

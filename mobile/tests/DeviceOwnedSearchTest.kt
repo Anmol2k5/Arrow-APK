@@ -5,6 +5,7 @@ import dev.arrow.apk.AgentScreenPolicy as P
 fun main(){
     var cases=0
     fun expect(v:Boolean,why:String=""){check(v){"Owned search assertion ${cases+1}: $why"};cases++}
+    genericTyping()
     val pkg="com.spotify.music"
     val frame=P.Box(0,0,400,800)
     val n=P.Node("r/0","android.widget.EditText","search_input",P.Box(0,20,300,90),listOf("Search"),edit=true,value="Mumbai")
@@ -94,6 +95,36 @@ fun main(){
     fun submittedObservation(id:String="n-submit",p:P.Page=submitPage(),metadata:Map<Int,DeviceScreenProjection.Extra> =extras)=
         checkNotNull(DeviceScreenProjection.snapshot(p,metadata,true,id))
     val before= submittedObservation()
+    val reader="org.example.reader"
+    fun readerReceipt(node:P.Node=ownedNode)=DeviceOwnedSearch.verified("s",page(listOf(node),reader),"Mumbai",5,1050,submitOnly=true)
+    val readerPage=P.Page(reader,4,frame,listOf(ownedNode),1080,ime)
+    val readerFrame=submittedObservation(p=readerPage)
+    val actions=readerFrame.elements.single().actions
+    expect("SUBMIT_SEARCH" in actions && "CLEAR_TEXT" !in actions && "REPLACE_TEXT" !in actions)
+    expect(readerReceipt(n)==null && readerReceipt(ownedNode.copy(id="query"))==null)
+    expect(readerReceipt(ownedNode.copy(value="Delhi"))==null)
+    val readerGrant=checkNotNull(readerReceipt())
+    expect(readerGrant.proposal("s",5,readerFrame,"Delhi",1100)==null)
+    expect(readerGrant.submitProposal("s",6,readerFrame,1100)==null)
+    expect(readerGrant.submitProposal("s",5,before,1100)==null)
+    val enter=checkNotNull(readerGrant.submitProposal("s",5,readerFrame,1100))
+    var readerTime=900L
+    val readerPolicy=DeviceActionPolicy{readerTime}
+    expect(readerPolicy.startFromNativeUser("s",reader))
+    readerTime=1100
+    expect(readerPolicy.stage(enter,readerFrame).ticket==null)
+    val readerTicket=checkNotNull(readerPolicy.stage(enter,readerFrame,readerGrant,5).ticket)
+    val nextReader=submittedObservation("n-reader-next",P.Page(reader,4,frame,listOf(ownedNode),1110,ime))
+    readerTime=1120
+    expect(readerPolicy.approveFromNativeUser(readerTicket,enter,nextReader))
+    val readerLease=checkNotNull(readerPolicy.consume(readerTicket,enter,nextReader))
+    expect(readerGrant.claim(enter,5,4,1120) && !readerGrant.claim(enter,5,4,1121))
+    var count=0
+    val readerResult=DeviceActionExecutor.checked(enter,readerFrame,{readerTime},{readerPolicy.isCurrent(readerLease)},true){_,go->
+        go(DeviceActionExecutor.NativeOperation{count++;true})
+    }
+    expect(readerResult.executed && !readerResult.verified && count==1)
+    readerPolicy.finish(readerLease)
     val nativeField=before.elements.single()
     expect("SUBMIT_SEARCH" in nativeField.actions)
     expect(receipt().submitProposal("s",5,before,1100)==null,"original typed field must be app-owned to submit")
@@ -148,6 +179,10 @@ fun main(){
         listOf("Mumbai museum"),visibleText="Mumbai museum")
     fun resultPage(at:Long=1210,parts:List<P.Node> =listOf(ownedNode,results,row,title),ctx:P.WindowContext=ime.copy(keyboard=null))=
         P.Page(pkg,4,frame,parts,at,ctx)
+    val unknown=P.Page("org.example.reader",4,frame,listOf(ownedNode,results,row,title),1210,ime.copy(keyboard=null))
+    expect(!AgentSearchResultCheck.matchesOne(unknown,"Mumbai"))
+    expect(AgentSearchResultCheck.handoffRow(unknown,"Mumbai")==row.box)
+    expect(AgentSearchResultCheck.handoffRow(unknown,"Delhi")==null)
     expect(AgentSearchResultCheck.matchesOne(resultPage(),"Mumbai"))
     for(bad in listOf(resultPage(parts=listOf(ownedNode,results,row,title.copy(visibleText="Mumbaiya"))),
         resultPage(parts=listOf(ownedNode,results,row.copy(unsafe=true),title)),
@@ -196,4 +231,42 @@ fun main(){
     expect(!DeviceScreenObservation.singleLineSearchInput(android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE))
     expect(!DeviceScreenObservation.singleLineSearchInput(android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD))
     println("Owned search correction and separately reviewed submission: $cases native assertions passed")
+}
+
+private fun genericTyping(){
+    val pkg="org.example.atlas"
+    val goal=checkNotNull(VoiceAppSearch.parse("Open Atlas and type Red Pandas in the Search box"))
+    var now=100L
+    val policy=DeviceActionPolicy{now}
+    check(policy.startFromNativeUser("local",pkg))
+    fun read(at:Long)=checkNotNull(DeviceScreenProjection.snapshot(P.Page(pkg,4,P.Box(0,0,400,800),
+        listOf(P.Node("r/0","android.widget.EditText","search_input",P.Box(10,30,350,110),
+            listOf("Search"),edit=true,value="",appOwnedId=true)),at),detailed=true))
+    val first=read(110)
+    now=120
+    val req=checkNotNull(goal.request("local",first,true))
+    val ticket=checkNotNull(policy.stage(req,first).ticket)
+    val fresh=read(150)
+    now=160
+    check(policy.approveFromNativeUser(ticket,req,fresh))
+    val lease=checkNotNull(policy.consume(ticket,req,fresh))
+    var inputs=0
+    val receipt=DeviceActionExecutor.checked(req,first,{now},{policy.isCurrent(lease)},false){_,send->
+        val native=DeviceActionExecutor.NativeOperation{inputs++;true}
+        val sent=send(native)
+        check(!send(native))
+        sent
+    }
+    policy.finish(lease)
+    check(receipt.executed && !receipt.verified && inputs==1 && policy.consume(ticket,req,fresh)==null)
+    fun poll(value:String,stop:Boolean=false)=DeviceActionVerifier.Poll(req,first,true,now,{stop},
+        matchesText={frame,id,text->frame.elements.single().id==id && text==value})
+    val verified=poll("Red Pandas")
+    check(verified.sample(read(220),225)==null)
+    val result=checkNotNull(verified.sample(read(540),545))
+    check(result.verified && "approved_field_value_matches" in result.evidence && "confirmed_on_second_sample" in result.evidence)
+    val wrong=poll("Red Panda")
+    check(wrong.sample(read(220),225)?.verified!=true && wrong.sample(read(540),545)?.verified!=true)
+    check(poll("Red Pandas",true).sample(read(540),545)?.status==DeviceStatus.CANCELLED)
+    println("Unmapped app typing: single dispatch, exact text, stable proof, wrong value and Stop passed")
 }

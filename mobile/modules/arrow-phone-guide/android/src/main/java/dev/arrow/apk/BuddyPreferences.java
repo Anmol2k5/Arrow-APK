@@ -13,6 +13,9 @@ final class BuddyPreferences {
     BuddyPreferences(Context context){ prefs=context.getSharedPreferences("wake-local",0); }
 
     int timeout(){return BuddySession.timeout(prefs.getInt("turnSeconds",12));}
+    boolean navigationStop(){return prefs.getBoolean("navigationStopMic",false);}
+    boolean navigationCorrections(){return navigationStop()&&prefs.getBoolean("navigationCorrectionMic",false);}
+    boolean longerConversation(){return prefs.getBoolean("longerLocalConversation",false);}
     boolean spoken(){return prefs.getBoolean("spokenStatus",false);}
     String language(){
         String code=prefs.getString("buddyLocale","auto");
@@ -61,11 +64,30 @@ final class BuddyPreferences {
             button.setChecked(timeout()==seconds*1000);
             button.setOnCheckedChangeListener((v,on)->{if(on)prefs.edit().putInt("turnSeconds",seconds).apply();});
         }
+        CheckBox more=new CheckBox(context);
+        more.setText("Longer local Keep talking: up to 16 turns or 8 minutes. Silence or Stop ends the conversation. Applies to new sessions; off by default.");
+        more.setChecked(longerConversation());
+        more.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("longerLocalConversation",on).apply());
+        parent.addView(more);
         CheckBox voice=new CheckBox(context);
         voice.setText("Speak brief status cues offline (next start)");
         voice.setChecked(spoken());
         voice.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("spokenStatus",on).apply());
         parent.addView(voice);
+        CheckBox interrupt=new CheckBox(context);
+        interrupt.setText("During a reviewed Buddy navigation, listen on this phone for Stop for up to 8 seconds. Stop only unless corrections below are also enabled. Off by default.");
+        interrupt.setChecked(navigationStop());
+        parent.addView(interrupt);
+        CheckBox correction=new CheckBox(context);
+        correction.setText("Also understand Wait or “Actually, go to …” in that same short local window. A new destination needs a fresh tap to approve. Off by default.");
+        correction.setChecked(navigationCorrections());correction.setEnabled(navigationStop());
+        correction.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("navigationCorrectionMic",on).apply());
+        interrupt.setOnCheckedChangeListener((v,on)->{
+            prefs.edit().putBoolean("navigationStopMic",on).apply();
+            if(!on)correction.setChecked(false);
+            correction.setEnabled(on);
+        });
+        parent.addView(correction);
         TextView recovery=new TextView(context);
         recovery.setText("Mic blocked? Close Camera or other recorders, enable Android microphone access and Arrow’s microphone permission, then reopen Arrow and tap Start.");
         parent.addView(recovery);

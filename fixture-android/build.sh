@@ -21,7 +21,12 @@ java -m jdk.compiler/com.sun.tools.javac.Main -source 8 -target 8 -bootclasspath
     -d "$tmp/classes" "$here/$sourceDir"/*.java
 (cd "$tmp/classes" && zip -qr "$tmp/classes.jar" .)
 "$tools/d8" --min-api 24 --lib "$platform" --output "$tmp/dex" "$tmp/classes.jar"
-"$tools/aapt2" link -o "$tmp/unsigned.apk" -I "$platform" --manifest "$here/AndroidManifest.xml"
+resources=()
+if [[ -d "$here/res" ]]; then
+    "$tools/aapt2" compile --dir "$here/res" -o "$tmp/resources.zip"
+    resources+=("$tmp/resources.zip")
+fi
+"$tools/aapt2" link -o "$tmp/unsigned.apk" -I "$platform" --manifest "$here/AndroidManifest.xml" "${resources[@]}"
 (cd "$tmp/dex" && zip -q "$tmp/unsigned.apk" classes.dex)
 "$tools/zipalign" -f 4 "$tmp/unsigned.apk" "$tmp/aligned.apk"
 # Uses the public Android development signing convention only; never accept release credentials.

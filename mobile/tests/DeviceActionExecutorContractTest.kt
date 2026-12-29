@@ -17,14 +17,14 @@ fun main() {
     var cases = 0
     fun run(r:DeviceActionRequest=tap,p:DeviceObservation=page,ack:Boolean=true,
             beforeVisit:()->Unit={},repeat:Boolean=false,staleTarget:Boolean=false,
-            rejected:DeviceStatus?=null,throws:Boolean=false):DeviceActionResult {
+            rejected:DeviceStatus?=null,throws:Boolean=false,obscured:Boolean=false):DeviceActionResult {
         seen=0;sent=0
         return DeviceActionExecutor.checked(r,p,{now},{scope}) { element, offer ->
             check(element.id==r.targetElementId)
             seen++
             beforeVisit()
             if(staleTarget)false else {
-                val operation=DeviceActionExecutor.NativeOperation(rejected){sent++; if(throws)throw IllegalStateException();ack}
+                val operation=DeviceActionExecutor.NativeOperation(rejected,obscured){sent++; if(throws)throw IllegalStateException();ack}
                 val v=offer(operation)
                 if(repeat)check(!offer(operation))
                 v
@@ -39,6 +39,15 @@ fun main() {
         check(res.executed == (status == DeviceStatus.EXECUTED_UNVERIFIED))
         check(res.actionId.isNotEmpty() && res.afterObservationId==null && res.evidence.isEmpty())
     }
+    val covered=run(obscured=true)
+    expect(DeviceStatus.BLOCKED,0,covered)
+    check("overlaps" in covered.reason && !covered.executed && !covered.retryable)
+    check(DeviceScreenObservation.coverage(frame,listOf(DeviceBounds(20,20,30,30)))==DeviceScreenObservation.Coverage.OBSCURED)
+    check(DeviceScreenObservation.coverage(frame,listOf(DeviceBounds(300,0,410,500)))==DeviceScreenObservation.Coverage.CLEAR)
+    check(DeviceScreenObservation.coverage(frame,listOf(DeviceBounds(12,25,12,25)))==DeviceScreenObservation.Coverage.UNKNOWN)
+    check(DeviceScreenObservation.coverage(frame,List(40){DeviceBounds(20,20,30,30)})==DeviceScreenObservation.Coverage.UNKNOWN)
+    // A quantified cover does not outrank cancellation or turn a refusal into a click.
+    expect(DeviceStatus.CANCELLED,0,run(obscured=true,beforeVisit={scope=false}));scope=true
     expect(DeviceStatus.EXECUTED_UNVERIFIED,1,run(repeat=true))
     expect(DeviceStatus.FAILED,1,run(ack=false))
     expect(DeviceStatus.FAILED,1,run(throws=true))
@@ -101,5 +110,14 @@ fun main() {
     check(held(imeWindow));check(!held(null));check(!held(imeWindow,8))
     check(!held(imeWindow.copy(keyboard=null)));check(!held(imeWindow.copy(rotation=2)));check(!held(imeWindow.copy(multiWindow=true)))
     check(!held(imeWindow.copy(screenWidth=500)));check(!held(imeWindow.copy(screenHeight=null)))
+    val editor=DeviceActionExecutor.EditorAnchor(pkg,7,"$pkg:id/search_box","android.widget.EditText",frame,1,true)
+    check(DeviceActionExecutor.sameEditor(editor,editor,pkg,7));cases++
+    for(changed in listOf(editor.copy(owner=null),editor.copy(window=8),editor.copy(resource=null),
+        editor.copy(klass="Other"),editor.copy(box=DeviceBounds(1,0,300,500)),editor.copy(inputType=129),
+        editor.copy(focused=false))){
+        check(!DeviceActionExecutor.sameEditor(editor,changed,pkg,7));cases++
+    }
+    check(!DeviceActionExecutor.sameEditor(editor,editor,"other.app",7));cases++
+    check(!DeviceActionExecutor.sameEditor(editor,editor,pkg,8));cases++
     println("Reviewed device executor: $cases production-gate cases passed (native callback fixture, not a device)")
 }

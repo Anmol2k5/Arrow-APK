@@ -1,8 +1,11 @@
-import {useLayoutEffect,useRef,useState} from 'react';
+import {useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {AppState,Platform,Text,View} from 'react-native';
 import {requireOptionalNativeModule} from 'expo';
 import {validateSkillDraft,localSkillProduct,type SkillDraft} from './buddySkillCore';
+import type {SkillAccount} from './skillMatch';
+import {BuddySkillMatch} from './BuddySkillMatch';
 import {BuddyNoteLookup} from './BuddyNoteLookup';
+import {UniversalCanvas,universalCanvasAvailable} from './UniversalCanvas';
 import {SketchSession} from './SketchStudio';
 import {BoardSession} from './TeachingWhiteboard';
 import {TeachingRequestPanel} from './TeachingRequestPanel';
@@ -20,8 +23,10 @@ export async function takeBuddySkillDraft(key:string){
 }
 /** Dedicated owner; never replaces an existing open document. No model call on
  * mount or local compile. Only the existing explicit send UI may contact a relay. */
-export function BuddySkillWorkspace({draft,active,close,onDocument,ownsDraft}:{draft:SkillDraft;active:boolean;close():void;onDocument?():void;ownsDraft?():boolean}){
-  const {colors:c}=useArrowTheme(),[mode,setMode]=useState<'review'|'model'|'sketch'|'lesson'>('review');
+export function BuddySkillWorkspace({draft:incoming,active,close,onDocument,ownsDraft,account}:{account?:SkillAccount;draft:SkillDraft;active:boolean;close():void;onDocument?():void;ownsDraft?():boolean}){
+  const [choice,setChoice]=useState<SkillDraft|null>(null);
+  const draft=choice??incoming;
+  const {colors:c}=useArrowTheme(),[mode,setMode]=useState<'review'|'model'|'sketch'|'lesson'|'scene3d'>('review');
   const [scene,setScene]=useState<DrawingScene>(),[lesson,setLesson]=useState<TeachingLesson>();
   const [kind,setKind]=useState<'diagram'|'ai'>('diagram'),[error,setError]=useState('');
   const fg=useRef(active);fg.current=active;
@@ -42,9 +47,19 @@ export function BuddySkillWorkspace({draft,active,close,onDocument,ownsDraft}:{d
   const claimDocument=()=>{if(!owns()||document.current)return false;document.current=true;onDocument?.();return true;};
   const draw=draft.skill==='drawing.review',excerpt=draft.skill==='teaching.excerpt';
   const previous=excerpt&&draft.topic.startsWith('previous-'),hindi=excerpt&&draft.topic.endsWith('-hi');
-  const [local]=useState(()=>{try{return localSkillProduct(draft);}catch{return null;}});
+  const local=useMemo(()=>{try{return localSkillProduct(draft);}catch{return null;}},[draft]);
   if(cancelled)return <View><Text style={{color:c.muted}}>Skill request stopped. No further requests or changes will come from this review.</Text><TeachButton label="Close stopped request" onPress={dismiss}/></View>;
+  if(draft.skill==='skill.match')return <BuddySkillMatch account={account} initial={draft.topic} owns={owns} close={dismiss} open={d=>{const checked=validateSkillDraft(d);if(owns()&&checked&&checked.skill!=='skill.match')setChoice(checked);}}/>;
   if(draft.skill==='organizer.find-note')return <BuddyNoteLookup query={draft.topic} owns={owns} close={dismiss}/>;
+  if(draft.skill==='scene.review'){
+    if(mode==='scene3d'&&document.current&&universalCanvasAvailable)return <UniversalCanvas request={'skill|'+draft.topic} active={active} close={dismiss}/>;
+    return <View style={{gap:10,padding:12}}>
+      <Text accessibilityRole="header" style={{color:c.text}}>Review 3D subject</Text><Text selectable style={{color:c.text}}>{draft.topic}</Text>
+      <Text style={{color:c.muted}}>{universalCanvasAvailable?'Opens the local 3D editor and its project shelf. Supported subjects can be built offline. Other subjects need a separate model review. Nothing has been opened, saved or sent yet.':'The installed app does not contain the required 3D renderer.'}</Text>
+      {universalCanvasAvailable&&<TeachButton label="Open editable 3D workspace" disabled={!active} onPress={()=>{if(universalCanvasAvailable&&claimDocument())setMode('scene3d');}}/>}
+      <TeachButton label="Dismiss skill request" onPress={dismiss}/>
+    </View>;
+  }
   if(mode==='sketch'&&scene)return <SketchSession active={active} initialScene={scene} onClose={dismiss}/>;
   if(mode==='lesson'&&lesson)return <BoardSession active={active} initial={lesson} origin={kind} locale={hindi?'hi-IN':'en-IN'} onClose={dismiss}/>;
   if(mode==='model')return draw?<SketchGenerationPanel active={active} initialPrompt={draft.topic} ownsDraft={()=>owns()&&!document.current}

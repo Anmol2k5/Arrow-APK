@@ -20,11 +20,13 @@ export function workflowNameKey(input:string):string|null{
   const [p,n]=clean.split(' ');const pi=HI_PREFIX.indexOf(p),ni=HI_PURPOSE.indexOf(n);
   return pi>=0&&ni>=0?PREFIX[pi]+' '+PURPOSE[ni]:clean;
 }
-export type LearningState={enabled:boolean;publicTabs:boolean;routes:string[];names:Record<string,string>};
+type RouteEvidence={verified:number;missed:number;paused:boolean};
+export type LearningState={enabled:boolean;publicTabs:boolean;revision?:string;routes:string[];names:Record<string,string>;evidence?:Record<string,RouteEvidence>};
 
 export function learnedState(value:unknown):LearningState|null{
   if(!value||typeof value!=='object')return null;
-  const {enabled,routes,publicTabs=false,names={}}=value as Record<string,unknown>;
+  const {enabled,routes,publicTabs=false,names={},revision,evidence}=value as Record<string,unknown>;
+  if(revision!==undefined&&(typeof revision!=='string'||! /^[a-f0-9]{64}$/.test(revision)))return null;
   if(typeof enabled!=='boolean'||typeof publicTabs!=='boolean'||!Array.isArray(routes)||routes.length>4||
     (!enabled&&(routes.length||publicTabs)))return null;
   if(!routes.every(shape=>typeof shape==='string'&&shape.length>=2&&shape.length<=6&&
@@ -33,7 +35,11 @@ export function learnedState(value:unknown):LearningState|null{
   if(!names || typeof names!=='object'||Array.isArray(names)||
     !Object.entries(names).every(([shape,n])=>routes.includes(shape)&&typeof n==='string'&&n===shortcutName(n))||
     new Set(Object.values(names).map(n=>workflowNameKey(String(n)))).size!==Object.values(names).length)return null;
-  return new Set(routes).size===routes.length?{enabled,publicTabs,routes:routes.slice(),names:{...names} as Record<string,string>}:null;
+  if(evidence!==undefined && (!evidence||typeof evidence!=='object'||Array.isArray(evidence)||
+    !Object.entries(evidence).every(([shape,v])=>routes.includes(shape)&&v&&typeof v==='object'&&
+      Number.isInteger(v.verified)&&v.verified>=1&&v.verified<=32&&Number.isInteger(v.missed)&&v.missed>=0&&
+      v.missed+v.verified<=32&&typeof v.paused==='boolean'&&(!v.paused||v.missed>=2))))return null;
+  return new Set(routes).size===routes.length?{enabled,publicTabs,...(typeof revision==='string'?{revision}:{}),routes:routes.slice(),names:{...names} as Record<string,string>,...(evidence?{evidence:evidence as Record<string,RouteEvidence>}:{})}:null;
 }
 
 /** Only an already verified second, unnamed public-tab route can become the new
@@ -41,7 +47,7 @@ export function learnedState(value:unknown):LearningState|null{
 export function repairAlternatives(state:LearningState,shape:string):string[]{
   const valid=(v:string)=>v.length>=2&&[...v].every((c,i)=>Object.hasOwn(PUBLIC_TABS,c)&&v[i-1]!==c);
   if(!state.enabled||!state.publicTabs||!state.routes.includes(shape)||!state.names[shape]||!valid(shape))return [];
-  return state.routes.filter(v=>v!==shape&&!state.names[v]&&valid(v));
+  return state.routes.filter(v=>v!==shape&&!state.names[v]&&!state.evidence?.[v]?.paused&&valid(v));
 }
 export function routeTitle(shape:string){
   return [...shape].map(code=>code==='F'?'Scroll forward':code==='B'?'Scroll back':code==='Q'?'Search':
@@ -50,7 +56,8 @@ export function routeTitle(shape:string){
 
 // A template never contains the words and never carries Android action authority.
 export function draftRoute(pkg:string,state:unknown,shape:string,query:string):readonly AgentStep[]|null{
-  if(!playbookFor(pkg)||!learnedState(state)?.routes.includes(shape))return null;
+  const parsed=learnedState(state);
+  if(!playbookFor(pkg)||!parsed?.routes.includes(shape)||parsed.evidence?.[shape]?.paused)return null;
   const steps:AgentStep[]=[];
   for(const code of shape){
     const step=code==='Q'?previewShortcut(pkg,'search',query)?.[0]
@@ -60,4 +67,12 @@ export function draftRoute(pkg:string,state:unknown,shape:string,query:string):r
     steps.push(step);
   }
   return Object.freeze(steps);
+}
+
+/** Targeted alias and deletion operations require the exact opaque native snapshot. */
+export function reviewedRouteMutation(state:LearningState,operation:string):string|null{
+  if(!state.enabled||!state.revision||! /^[a-f0-9]{64}$/.test(state.revision))return null;
+  const match=/^(delete):([A-Z]{2,6})$|^(name):([A-Z]{2,6}):(.*)$/u.exec(operation);
+  if(!match||!state.routes.includes(match[2]||match[4])||match[3]&&match[5]!==''&&shortcutName(match[5])!==match[5])return null;
+  return 'review:'+state.revision+':'+operation;
 }

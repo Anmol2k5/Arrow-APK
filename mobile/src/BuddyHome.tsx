@@ -125,7 +125,9 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         {running||other?'Stop':!supported?'Open voice controls':info.speech?'Start':'Set up speech'}
       </Text>
     </Pressable>
-    {supported&&info?.manualVoice&&<Text style={[s.hint,{color:c.accent}]}>Mode A · Local commands · No AI key needed</Text>}
+    {supported&&typeof info?.manualVoice==='boolean'&&<Text style={[s.hint,{color:c.accent}]}>
+      {info.manualVoice?'Mode A · Local commands · No AI key needed':'V12 navigation · Reviewed tasks'}
+    </Text>}
     {options&&supported&&!!bridge?.setManualVoice&&!running&&!other&&!starting&&
       <Pressable accessibilityRole="switch" accessibilityState={{checked:!!info?.manualVoice}} disabled={busy} style={s.link}
         onPress={async()=>{
@@ -136,7 +138,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
           finally{lock.current=false;setBusy(false);}
         }}>
         <Text style={{color:c.accent,fontWeight:'600'}}>Mode A · One step at a time · {info?.manualVoice?'On':'Off'}</Text>
-        <Text style={[s.hint,{color:c.muted}]}>Open an app or search. For taps, scrolling, Back and typing in Search, start reviewed discovery in Phone Agent. Turn off for V3 workflows.</Text>
+        <Text style={[s.hint,{color:c.muted}]}>{info?.manualVoice?'Turn off for V12 navigation. For taps and typing, start reviewed discovery in Phone Agent.':'Turn on for local, one-step commands. AI planning uses your configured provider.'}</Text>
       </Pressable>}
     {options&&supported&&!!info?.backgroundRestricted&&
       <Text style={[s.hint,{color:c.muted}]}>Android restricts background activity. Check Arrow → App info → Battery usage if Buddy stops when switching apps.</Text>}
@@ -171,7 +173,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       <Pressable accessibilityRole="switch" accessibilityState={{checked:nextTurn}} disabled={busy}
         onPress={()=>setNextTurn(!nextTurn)} style={s.link}>
         <Text style={{color:c.accent}}>Keep talking · {nextTurn?'On':'Off'}</Text>
-        {nextTurn&&<Text style={[s.hint,{color:c.muted}]}>Up to 6 turns or 3 minutes. Silence ends the conversation. Say “Stop” to turn Buddy off.</Text>}
+        {nextTurn&&<Text style={[s.hint,{color:c.muted}]}>Normally up to 6 turns or 3 minutes. For longer on-device conversations, enable the option in Buddy speech settings. Silence ends the conversation. Say “Stop” to turn Buddy off.</Text>}
       </Pressable>
     </>}
     {options&&running&&!info.usingSystemSpeech&&<Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.followUp}}

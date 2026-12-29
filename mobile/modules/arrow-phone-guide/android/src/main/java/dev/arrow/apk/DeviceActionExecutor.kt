@@ -20,7 +20,7 @@ internal object DeviceActionExecutor {
         DeviceActionType.PAUSE_MEDIA)
 
     /** A native target can reject before dispatch, or offer exactly one reviewed Android call. */
-    internal data class NativeOperation(val refusal: DeviceStatus? = null, val send: (() -> Boolean)? = null)
+    internal data class NativeOperation(val refusal: DeviceStatus? = null, val obscured:Boolean=false, val send: (() -> Boolean)? = null)
     internal fun checked(request: DeviceActionRequest, before: DeviceObservation, now: () -> Long,
                          stillValid: () -> Boolean, ownedSearch:Boolean=false,
                          resolve: (DeviceElement, (NativeOperation) -> Boolean) -> Boolean): DeviceActionResult {
@@ -80,6 +80,7 @@ internal object DeviceActionExecutor {
                     !stillValid() -> result(DeviceStatus.CANCELLED, "Review cancelled before dispatch.")
                     timedOut() -> result(DeviceStatus.TIMEOUT, "Action deadline expired before dispatch.")
                     stale() -> result(DeviceStatus.STALE_OBSERVATION, "Screen review expired before dispatch.")
+                    op.obscured -> result(DeviceStatus.BLOCKED, "Another window overlaps the reviewed control. No input was sent. Use the app manually, or uncover the control and review it again.")
                     op.refusal != null || op.send == null -> result(op.refusal ?: DeviceStatus.BLOCKED, "Target no longer supports that reviewed action.")
                     else -> {
                         // Never retry a negative/exceptional native acknowledgement: it is not evidence of no effect.
@@ -148,7 +149,7 @@ internal object DeviceActionExecutor {
         context.keyboardVisible==before.keyboardVisible &&
         (type!=DeviceActionType.DISMISS_KEYBOARD || context.keyboardVisible)
 
-    fun execute(service: AccessibilityService, request: DeviceActionRequest, before: DeviceObservation,ownedSearch:Boolean=false,
+    fun execute(service: AccessibilityService, request: DeviceActionRequest, before: DeviceObservation,ownedSearch:Boolean=false, beforeTap:(()->Boolean)?=null,
                 stillValid: () -> Boolean): DeviceActionResult {
         if (Build.VERSION.SDK_INT < 33)
             return DeviceActionResult(request.sessionId, request.actionId, DeviceStatus.UNSUPPORTED,
@@ -170,18 +171,45 @@ internal object DeviceActionExecutor {
         val frozen = request.copy(arguments = request.arguments.toMap())
         return checked(frozen, before, SystemClock::elapsedRealtime, stillValid,ownedSearch) { element, complete ->
             val nativeType = if (type == DeviceActionType.PLAY_MEDIA || type == DeviceActionType.PAUSE_MEDIA) DeviceActionType.TAP else type
-            DeviceScreenObservation.withFreshTarget(service, frozen.targetPackage, before, element.id, nativeType, stillValid) { n ->
-                complete(operation(n, frozen, before.windowId))
+            DeviceScreenObservation.withFreshTarget(service, frozen.targetPackage, before, element.id, nativeType, stillValid,
+                onObscured={complete(NativeOperation(refusal=DeviceStatus.BLOCKED,obscured=true));Unit}) { n ->
+                if(beforeTap!=null && (type!=DeviceActionType.TAP || !beforeTap() || !stillValid()))
+                    complete(NativeOperation(refusal=DeviceStatus.STALE_OBSERVATION))
+                else complete(operation(n, frozen, before.windowId))
             }
         }
     }
 
     internal fun exactWords(value:CharSequence?,expected:String)=value!=null && expected.isNotEmpty() &&
         value.length==expected.length && expected.indices.all{value[it]==expected[it]}
+    /** Only metadata is retained for the final Android editor refresh. Do not
+     * cache or log an editable value. A changed private editor is rejected
+     * without inspecting its content. This is not an atomic OS edit lock. */
+    internal data class EditorAnchor(val owner:String?,val window:Int,val resource:String?,val klass:String?,
+        val box:DeviceBounds,val inputType:Int,val focused:Boolean)
+    internal fun sameEditor(old:EditorAnchor,new:EditorAnchor,targetPackage:String,window:Int):Boolean =
+        old==new && old.owner==targetPackage && old.window==window && old.box.valid && !old.klass.isNullOrBlank()
+    private fun editorAnchor(n:Info):EditorAnchor{
+        val box=android.graphics.Rect().also(n::getBoundsInScreen)
+        return EditorAnchor(n.packageName?.toString(),n.windowId,n.viewIdResourceName,n.className?.toString(),
+            DeviceBounds(box.left,box.top,box.right,box.bottom),n.inputType,n.isFocused)
+    }
     private fun operation(n: Info, r: DeviceActionRequest, window: Int): NativeOperation {
         if (n.windowId != window || n.packageName?.toString() != r.targetPackage || !n.isEnabled || !n.isVisibleToUser ||
             n.isPassword || (Build.VERSION.SDK_INT >= 34 && n.isAccessibilityDataSensitive))
             return NativeOperation(DeviceStatus.BLOCKED)
+        // The tree scan may have taken hundreds of ms. In particular do not
+        // use a stale empty snapshot to overwrite text a person just entered.
+        // Refresh the exact node first; a replacement, focus/geometry change or
+        // newly restricted field fails closed before even comparing text.
+        if(r.type==DeviceActionType.TYPE_TEXT || DeviceOwnedSearch.requiresGrant(r.type)){
+            val original=editorAnchor(n)
+            if(!n.refresh() || !sameEditor(original,editorAnchor(n),r.targetPackage,window))
+                return NativeOperation(DeviceStatus.STALE_OBSERVATION)
+            if(!n.isEnabled || !n.isEditable || !n.isVisibleToUser || n.isPassword ||
+                (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive))
+                return NativeOperation(DeviceStatus.BLOCKED)
+        }
         val id = when (r.type) {
             DeviceActionType.TAP, DeviceActionType.PLAY_MEDIA, DeviceActionType.PAUSE_MEDIA -> {
                 if (!n.isClickable || n.isCheckable || n.isEditable) return NativeOperation(DeviceStatus.BLOCKED)
@@ -211,7 +239,7 @@ internal object DeviceActionExecutor {
                 // No global Enter, custom keyboard, arbitrary form action or multiline.
                 // Re-read the exact owned value and Android's focused field action.
                 if(!n.isEditable || !n.isFocused || !DeviceScreenObservation.singleLineSearchInput(n.inputType) ||
-                    n.viewIdResourceName!="${r.targetPackage}:id/$fieldId" || !DeviceOwnedSearch.eligibleId(r.targetPackage,fieldId) ||
+                    n.viewIdResourceName!="${r.targetPackage}:id/$fieldId" || !DeviceOwnedSearch.submitId(r.targetPackage,fieldId) ||
                     !DeviceOwnedSearch.validArguments(r) || n.isShowingHintText || !exactWords(n.text,previous))
                     return NativeOperation(DeviceStatus.STALE_OBSERVATION)
                 Info.AccessibilityAction.ACTION_IME_ENTER.id

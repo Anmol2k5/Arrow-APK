@@ -52,6 +52,28 @@ internal object AgentBuddyScreen {
         "download" to "Download","download_button" to "Download","download_icon" to "Download","action_download" to "Download"
     )
     private fun idKey(id:String)=id.replace(Regex("(?<=[a-z0-9])(?=[A-Z])"),"_").lowercase(Locale.ROOT)
+    // Local guide evidence only. A decorative child can identify its clickable parent
+    // only when it is the sole contained glyph, with an app-owned, exact semantic ID.
+    private val glyphId=Regex("""(?:ic|icon|btn|action|nav)_(search|home|back|settings|profile|camera|refresh|library|filters|menu|play|pause)(?:_24dp)?""")
+    private fun glyphName(node:Policy.Node):String? {
+        if(!node.appOwnedId || node.foreignResource || node.clippedAtWindow || node.unsafe ||
+            !node.enabled || node.checked!=null || node.edit || node.labels.isNotEmpty())return null
+        val id=idKey(node.id)
+        return ids[id] ?: glyphId
+            .matchEntire(id)?.groupValues?.get(1)?.let(::category)
+    }
+    private fun inferredIcon(node:Policy.Node,children:List<Policy.Node>):String? {
+        if(node.kind!=Policy.Role.BUTTON || node.foreignResource || node.clippedAtWindow ||
+            node.unsafe || node.checked!=null || node.labels.isNotEmpty())return null
+        if(children.isEmpty())return glyphName(node)
+        val child=children.singleOrNull() ?: return null
+        if(child.tap || child.role.substringAfterLast('.')!="ImageView" ||
+            child.box.left>=child.box.right || child.box.top>=child.box.bottom || child.box.left<node.box.left || child.box.right>node.box.right ||
+            child.box.top<node.box.top || child.box.bottom>node.box.bottom)return null
+        val name=glyphName(child) ?: return null
+        val parent=ids[idKey(node.id)] ?: glyphName(node)
+        return name.takeIf{parent==null || parent==it}
+    }
     // Download is safe to locate but not safe to dispatch as a task tap.
     fun readOnlyName(raw:List<String>,id:String):String? {
         val name="Download"
@@ -59,9 +81,9 @@ internal object AgentBuddyScreen {
         return name.takeIf { (id.isEmpty() || ids[idKey(id)]==name) &&
             raw.all { Policy.clean(it.trim())!=null && category(clean(it))==name } }
     }
-    enum class Detail { VISIBLE_RESULT,VISIBLE_VIDEO,LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT, SCREEN_KIND, PREVIOUS_TAB, NEXT_TAB, BELOW_SELECTED }
+    enum class Detail { HEADING_BUTTON, HEADING_SEARCH, VISIBLE_RESULT,VISIBLE_VIDEO,LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT, SCREEN_KIND, PREVIOUS_TAB, NEXT_TAB, BELOW_SELECTED }
     data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null,
-                        val detail:Detail?=null,val hindi:Boolean=false,val ordinal:Int?=null)
+                        val detail:Detail?=null,val hindi:Boolean=false,val ordinal:Int?=null,val headingName:String?=null)
     // Commands are user input only, never read from the observed screen.
     private val detailQuestions=buildMap<String,Pair<Detail,Boolean>> {
         fun phrases(type:Detail,hindi:Boolean,vararg inputs:String) { for(i in inputs)put(i,type to hindi) }
@@ -130,6 +152,16 @@ internal object AgentBuddyScreen {
         val nodes=page.nodes.filter { page.readable(it) && it.enabled && it.box.overlaps(page.frame) }
         fun say(en:String,hi:String,box:Policy.Box?=null)=Answer(if(q.hindi)hi else en,box)
         return when(type) {
+            Detail.HEADING_BUTTON,Detail.HEADING_SEARCH -> {
+                val relation=if(type==Detail.HEADING_BUTTON)Policy.HeadingRelation.BUTTON_BESIDE else Policy.HeadingRelation.SEARCH_BELOW
+                val hit=page.atHeading(relation,q.headingName)?.let(page::element)
+                if(hit==null)say("I couldn't identify one matching control and heading in the same section. Nothing marked.",
+                    "एक ही हिस्से में शीर्षक और उससे जुड़ा एक स्पष्ट नियंत्रण नहीं मिला। निशान नहीं लगाया।")
+                else if(type==Detail.HEADING_BUTTON)say("This is the button beside the heading. Its function isn't verified. Nothing pressed.",
+                    "शीर्षक के पास यह बटन है। इसका काम सत्यापित नहीं है। बटन नहीं दबाया।",hit.region)
+                else say("This is the reported search field below the heading. Nothing entered.",
+                    "शीर्षक के नीचे यह खोज फ़ील्ड है। कुछ नहीं लिखा गया।",hit.region)
+            }
             Detail.VISIBLE_RESULT,Detail.VISIBLE_VIDEO -> {
                 val pos=q.ordinal
                 val hit=pos?.let{page.visibleRow(it,type==Detail.VISIBLE_VIDEO)}?.let(page::element)
@@ -170,8 +202,12 @@ internal object AgentBuddyScreen {
                     else -> null
                 }
                 when {
+                    s.role==Policy.ScreenRole.SEARCHABLE_LIST -> say("A search field and an indexed list are in the same section. I can't tell whether these are results for your query.",
+                        "एक ही हिस्से में खोज फ़ील्ड और क्रमबद्ध सूची हैं। ये आपकी खोज के नतीजे हैं या नहीं, इसकी पुष्टि नहीं हुई।")
                     label!=null -> say("The visible controls suggest a ${label.first} screen.",
                         "दिख रहे नियंत्रणों के अनुसार यह ${label.second} स्क्रीन लगती है।")
+                    s.role==Policy.ScreenRole.EMPTY -> say("The app reports no results. I can't verify which search produced that state.",
+                        "ऐप कोई नतीजे नहीं दिखा रहा। यह किस खोज का नतीजा है, इसकी पुष्टि नहीं हुई।")
                     s.role==Policy.ScreenRole.LOADING -> say("The app marks this screen as loading.","ऐप लोडिंग दिखा रहा है।")
                     s.role==Policy.ScreenRole.LIST -> say("I can identify an indexed list, but not the type of page.",
                         "क्रमबद्ध सूची दिख रही है, पर पेज का प्रकार स्पष्ट नहीं है।")
@@ -347,12 +383,18 @@ internal object AgentBuddyScreen {
         if(page.context.multiWindow || page.context.keyboardVisible || page.loading || !Policy.allowedPackage(page.pkg) ||
             page.nodes.any { it.unsafe || it.kind in setOf(Policy.Role.DIALOG,Policy.Role.WEB_CONTENT,Policy.Role.OTHER_FIELD) })
             return emptyList()
-        return page.nodes.filter { n ->
+        val candidates=page.nodes.filter { n ->
             n.tap && n.enabled && n.kind==Policy.Role.BUTTON && n.labels.isEmpty() && n.guideOnlyName==null &&
-                ids[idKey(n.id)]==null && n.box.overlaps(page.frame) &&
+                ids[idKey(n.id)]==null && glyphName(n)==null && n.box.overlaps(page.frame) &&
                 page.nodes.none { child -> child.path.startsWith(n.path+"/") &&
-                    (child.edit || child.tap || child.labels.isNotEmpty()) }
-        }.takeIf { it.size in 1..12 }.orEmpty()
+                    (child.edit || child.tap || child.labels.isNotEmpty() || glyphName(child)!=null) }
+        }
+        if(candidates.size !in 1..12 || candidates.any { n->
+            n.clippedAtWindow || n.foreignResource || n.indirectAction ||
+                !page.readable(n) || page.nodes.any{other->other!==n && other.box.overlaps(n.box) &&
+                    (other.tap || other.edit || other.checked!=null || other.indirectAction)}
+        })return emptyList()
+        return candidates
     }
 
     /** An affordance for a one-shot *review*, not an executable action list.
@@ -364,7 +406,8 @@ internal object AgentBuddyScreen {
                 it.kind==Policy.Role.WEB_CONTENT})return emptyList()
         val taps=page.nodes.filter{it.tap && it.enabled && it.box.overlaps(page.frame)}
         if(taps.size !in 1..12 || taps.any{n->!page.readable(n) || n.kind!=Policy.Role.BUTTON ||
-            n.role.substringAfterLast('.') !in setOf("Button","ImageButton") ||
+            n.role !in setOf("Button","ImageButton","android.widget.Button","android.widget.ImageButton","android.view.View") ||
+            n.clippedAtWindow || n.foreignResource || n.indirectAction ||
             taps.any{o->o!==n && (o.path.startsWith(n.path+"/") || o.box.overlaps(n.box))}})return emptyList()
         return taps
     }
@@ -382,14 +425,26 @@ internal object AgentBuddyScreen {
         return name
     }
 
+    // Only owner's spoken locator is parsed. The optional heading name is matched
+    // locally, never sent to a provider, spoken back, logged or used as an action.
+    private val headingLocator=Regex("""(?:where(?: is|'s)|show me|point to|locate) (?:the )?(?:(button) (?:beside|next to)|(search (?:field|box)) (?:below|under)) (?:the )?(?:title|heading)(?: (.+))?""")
+    private val headingLocatorHi=Regex("""(?:शीर्षक|हेडिंग|heading|title) (?:के|ke) (?:(पास|paas) (?:वाला |wala )?(?:बटन|button)|(नीचे|neeche) (?:का |वाला |wala )?(?:खोज फ़ील्ड|सर्च बॉक्स|search box))(?: (?:कहाँ है|कहां है|kahan hai|kaha hai|दिखाओ|dikhao))""")
     @JvmStatic fun parse(raw:String?):Question? {
         if(raw==null || raw.length>120 || raw.any { it.isISOControl() })return null
         val text=clean(raw).trimEnd('.','?','!','।').replaceFirst(Regex("^(hey arrow|हे एरो)[, ]+"),"")
+        headingLocator.matchEntire(text)?.let { match->
+            val name=match.groupValues[3].takeIf(String::isNotEmpty)
+            if(name!=null && (guideLabel(name)!=name || !Policy.permittedLabel(name)))return null
+            return Question(null,detail=if(match.groupValues[1].isNotEmpty())Detail.HEADING_BUTTON else Detail.HEADING_SEARCH,headingName=name)
+        }
+        headingLocatorHi.matchEntire(text)?.let { match->
+            return Question(null,detail=if(match.groupValues[1].isNotEmpty())Detail.HEADING_BUTTON else Detail.HEADING_SEARCH,hindi=true)
+        }
         if(text in setOf("where is the blue button","point to the blue button","blue button kahan hai",
             "नीला बटन कहाँ है","नीले बटन की जगह दिखाओ"))return Question("Blue button",
             hindi=text.contains("kahan") || text.any{it.code in 0x0900..0x097f})
         detailQuestions[text]?.let { return Question(null,detail=it.first,hindi=it.second) }
-        if(text in overview)return Question(null)
+        if(text in overview)return Question(null,hindi=text.any{it.code in 0x0900..0x097f} || text.startsWith("is screen") || text.startsWith("screen pe"))
         val scoped=text.removePrefix("is screen par ").removePrefix("is screen pe ").removePrefix("इस स्क्रीन पर ")
         val locator=scoped.replaceFirst(Regex("^find (?!the )(?=.+ (?:icon|आइकन)$)"),"find the ")
         val mark=parseMark(locator.removeSuffix(" button"),::guideLabel)
@@ -427,6 +482,12 @@ internal object AgentBuddyScreen {
 
     fun answer(page:Policy.Page,question:Question):Answer? {
         if(!Policy.allowedPackage(page.pkg) || page.context.multiWindow || page.context.keyboardVisible)return null
+        page.webOutline?.let { w->
+            if(page.nodes.isNotEmpty() || question.target!=null || question.detail!=null)return null
+            return Answer(if(question.hindi)
+                "एम्बेडेड वेब क्षेत्र: ${w.headings} शीर्षक, ${w.buttons} बटन, ${w.scrollAreas} स्क्रॉल क्षेत्र। पेज का टेक्स्ट नहीं पढ़ा।"
+                else "Embedded web area: ${w.headings} headings, ${w.buttons} buttons, ${w.scrollAreas} scroll regions exposed. Page text was not read.")
+        }
         if(page.dialogVisible)return if(question.target!=null)null else Answer(if(question.hindi)
             "ऐप में संवाद खुला है। उसके विकल्प खुद जाँचें।" else "An app dialog is open. Review it yourself before continuing.")
         if(page.nodes.any { it.edit && it.kind!=Policy.Role.SEARCH_FIELD })return null
@@ -452,7 +513,11 @@ internal object AgentBuddyScreen {
                 val evidence=(node.labels+descendants.flatMap { it.labels }).map(::clean).distinct()
                 val labels=evidence.filter { l-> key?.let { category(l)==it } ?: (l==wanted) }
                 val known=evidence.mapNotNull(::category).distinct()
-                val idName=ids[idKey(node.id)]
+                val inferred=inferredIcon(node,descendants)?.takeUnless {
+                    page.nodes.any { parent->parent.tap && node.path.startsWith(parent.path+"/") }
+                }
+                val idName=ids[idKey(node.id)] ?: inferred
+                if(descendants.any{glyphName(it)?.let{hint->hint!=key}==true})return@mapNotNull null
                 // A name and role that disagree with the ID do not justify guessing.
                 val readOnly=key!=null && node.guideOnlyName==key && descendants.isEmpty()
                 val exact=labels.isNotEmpty() && evidence.all { it in labels } &&

@@ -13,6 +13,9 @@ type PlanBridge={
   available():Promise<boolean>;
   login(change:boolean):Promise<string[]>;
   navigation?(model:string):Promise<boolean>;
+  reviewSkillMatch?(model:string,prompt:string):Promise<string|null>;
+  sendSkillMatch?(id:string):Promise<string>;
+  cancelSkillMatch?(id:string):Promise<unknown>;
   askConversation(model:string,history:string):Promise<string>;
   ask(model:string,question:string):Promise<string>;
   stop():Promise<void>;
@@ -30,7 +33,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
   const [navigation,setNavigation]=useState(false),[grant,setGrant]=useState<GrantReview|null>(null);
   const grantReview=useRef<GrantReview|null>(null);
   function dismissGrantReview(){grantReview.current=null;setGrant(null);}
-  const [talk,setTalk]=useState(false);
+  const [talk,setTalk]=useState(false),[skill,setSkill]=useState(false);
   const revision=useRef(0),pending=useRef(false);
   useEffect(()=>{
     let alive=true;
@@ -38,7 +41,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
     return ()=>{alive=false;revision.current++;void plan?.clear().catch(()=>{});};
   },[]);
   useEffect(()=>{
-    if(!active)dismissGrantReview();
+    if(!active){dismissGrantReview();setSkill(false);}
   },[active]);
   useEffect(()=>{
     const blur=AppState.addEventListener('blur',dismissGrantReview);
@@ -53,7 +56,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
   if(!plan||!enabled)return null;
   const model=models[selected];
   function clear(){
-    dismissGrantReview();setNavigation(false);setTalk(false);setModels([]);setSelected(0);setNote('');setChange(false);
+    dismissGrantReview();setNavigation(false);setTalk(false);setSkill(false);setModels([]);setSelected(0);setNote('');setChange(false);
   }
   async function run(op:'login'|'logout'){
     if(!plan||pending.current||AppState.currentState!=='active')return;
@@ -83,7 +86,7 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
       const enabled=await plan.navigation(navigation?'':model);
       if(id===revision.current){setNavigation(enabled);if(!enabled)setNote(navigation?'AI navigation is off. Use Stop in the overlay to end any local phone session.':'Model access was not enabled. Sign in again.');}
     }catch{
-      if(id===revision.current)setNote('Navigation unavailable. Sign in again.');
+      if(id===revision.current)setNote('Turn off API navigation first or reconnect ChatGPT.');
     }finally{
       if(id===revision.current){pending.current=false;setBusy('');}
     }
@@ -93,6 +96,14 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
     if(busy==='login'){clear();void plan?.clear().catch(()=>{});}
     else void plan?.stop().catch(()=>{});
     setNote('Stopped.');
+  }
+  // The account panel remains mounted as the exact session owner. A skill read
+  // never borrows the independent navigation or 3D authorization.
+  if(skill&&model&&active&&plan.reviewSkillMatch&&plan.sendSkillMatch&&plan.cancelSkillMatch){
+    // Don't instantiate the native drawing/lesson surfaces merely to sign in.
+    const {BuddySkillWorkspace}=require('./BuddySkillWorkspace') as typeof import('./BuddySkillWorkspace');
+    return <BuddySkillWorkspace active={active} draft={{skill:'skill.match',topic:''}} close={()=>setSkill(false)}
+      account={{model,review:(m,p)=>plan.reviewSkillMatch!(m,p),send:k=>plan.sendSkillMatch!(k),cancel:k=>plan.cancelSkillMatch!(k)}}/>;
   }
   if(talk&&model)return <HandsFree active={active} relay={null} beforeStart={()=>{setNote('');}}
     planChat={{model,askConversation:(name,history)=>plan.askConversation(name,history),
@@ -126,6 +137,8 @@ export function ChatGptPlanPanel({active}:{active:boolean}){
           <HandsFree active={active} relay={null} beforeStart={()=>setNote('')}/>
         </>}
       </>}
+      {!navigation&&plan.reviewSkillMatch&&plan.sendSkillMatch&&plan.cancelSkillMatch&&
+        <TeachButton label="Choose an Arrow skill with this model" disabled={!!busy} onPress={()=>{if(active&&!pending.current)setSkill(true);}}/>}
       {!navigation&&Number(Platform.Version)>=33&&typeof plan.askConversation==='function'&&
         <TeachButton label="Talk to ChatGPT" disabled={!!busy} onPress={()=>setTalk(true)}/>}
       <TeachButton label="Sign out" disabled={!!busy} onPress={()=>void run('logout')}/>

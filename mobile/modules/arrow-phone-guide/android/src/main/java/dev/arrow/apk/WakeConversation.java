@@ -8,6 +8,9 @@ import java.util.regex.Pattern;
 final class WakeConversation {
     static final int MAX_TURNS = 6;
     static final long WINDOW_MS = 180_000;
+    static final int EXTENDED_TURNS = 16;
+    static final long EXTENDED_MS = 480_000;
+    private boolean extended;
     private long started = -1;
     private int turns;
     private WakeCommand last;
@@ -34,18 +37,28 @@ final class WakeConversation {
     }
 
     void start(long now) {
+        start(now,false);
+    }
+
+    /** Extended local sessions are explicitly requested before the first voice turn.
+     * Neither a later preference change nor speech in an old session can extend its lease. */
+    void start(long now, boolean extendedOptIn) {
         clear();
+        extended=extendedOptIn;
         started = now;
     }
 
+    void restrictToDefault(){extended=false;}
+
     void clear() {
+        extended=false;
         started = -1;
         turns = 0;
         forgetDestination();
     }
 
     boolean active(long now) {
-        return started >= 0 && now >= started && now - started < WINDOW_MS;
+        return started >= 0 && now >= started && turns < (extended?EXTENDED_TURNS:MAX_TURNS) && now - started < (extended?EXTENDED_MS:WINDOW_MS);
     }
 
     boolean following() { return turns != 0; }
@@ -59,15 +72,30 @@ final class WakeConversation {
 
     boolean advance(WakeCommand sent, long now) {
         if (!active(now) || (sent != null && sent.target == WakeCommand.Target.CAMERA)
-                || ++turns >= MAX_TURNS) {
+                || ++turns >= (extended?EXTENDED_TURNS:MAX_TURNS)) {
             clear();
             return false;
         }
-        if (sent != null) {
+        if (sent != null && !sent.query.isEmpty() && !retainableQuery(sent.query)) {
+            forgetDestination(); // Do not keep PIN-shaped spoken values as request history.
+        } else if (sent != null) {
             earlier = !sent.query.isEmpty() && last != null && last.target == sent.target ? last.query : "";
             last = sent;
         }
         return true;
+    }
+
+    // Existing command validation rejects explicitly labelled credentials; memory also
+    // conservatively drops standalone PIN-shaped values (including Unicode digits).
+    private static final String DIGIT_TOKEN="(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|shunya|ek|do|teen|char|chaar|paanch|panch|chhah|chhe|saat|aath|nau|शून्य|एक|दो|तीन|चार|पाँच|पांच|छह|सात|आठ|नौ|[\\p{Nd}])";
+    private static final Pattern SPOKEN_DIGITS=Pattern.compile("(?iu)(?:"+DIGIT_TOKEN+"(?:[ -]+|$)){3,12}");
+    // Streaming ASR often wraps a code in filler words. Never retain a sequence
+    // of four digit tokens just because it wasn't the *entire* search phrase.
+    private static final Pattern EMBEDDED_DIGITS=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}])"+
+        DIGIT_TOKEN+"(?:[ -]+"+DIGIT_TOKEN+"){3}(?![\\p{L}\\p{M}\\p{N}])");
+    static boolean retainableQuery(String value){
+        return value!=null&&value.length()<=100&&!SPOKEN_DIGITS.matcher(value).matches()&&!EMBEDDED_DIGITS.matcher(value).find()&&!value.matches("[\\p{Nd} -]+")&&
+            WakeCommand.search(WakeCommand.Target.YOUTUBE,value)!=null;
     }
 
     private static String normalize(String raw) {
@@ -88,6 +116,13 @@ final class WakeConversation {
     // or playback pause. No spoken command can rearm automatic listening.
     static boolean pauseInput(String raw) {
         return normalize(raw).matches("(?:please )?(?:pause listening|pause the microphone|pause microphone|pause the mic|pause mic|mic pause karo|mic ko pause karo|sunna pause karo|माइक पॉज़ करो|माइक पॉज करो|माइक को पॉज़ करो|सुनना रोक दो)");
+    }
+
+    // A request to wait suspends the local input session. It is never permission
+    // to pause someone else's media, dismiss a dialog, restart a task or record again.
+    static boolean waitHere(String raw){
+        String words=normalize(raw).replaceFirst("^(?:arrow|ऐरो|एरो)[, ]+","");
+        return words.matches("(?:please )?(?:wait|wait a moment|hold on|pause this task|thoda ruko|ek minute ruko|थोड़ा रुको|एक मिनट रुको)");
     }
 
     String answer(String raw) {

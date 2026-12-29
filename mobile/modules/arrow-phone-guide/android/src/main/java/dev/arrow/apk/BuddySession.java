@@ -79,6 +79,24 @@ final class BuddySession {
         return review;
     }
 
+    /** This one-use receipt grants no device action and never renews a task/session. */
+    static final class MicContinuation {
+        private final long created;
+        private String fingerprint;
+        MicContinuation(long created,String fingerprint){this.created=created;this.fingerprint=fingerprint;}
+        boolean consume(long now,java.util.function.Supplier<String> readPublicWindow){
+            String expected=fingerprint;
+            fingerprint=null;
+            if(created<0 || now<created || now-created>=3500 || expected==null || expected.isEmpty() ||
+                    readPublicWindow==null)return false; // Dead lease cannot even request a second screen read.
+            try{return expected.equals(readPublicWindow.get());}
+            catch(RuntimeException revoked){return false;}
+        }
+    }
+
+    Review currentReview(){return ownsReview(review)?review:null;}
+    boolean waitingForReview(){return state==State.AWAITING_CONFIRMATION;}
+
     boolean ownsReview(Review offered){
         return !paused&&!closing&&state==State.AWAITING_CONFIRMATION&&offered!=null&&
             review==offered&&offered.turn==turn;
@@ -151,6 +169,9 @@ final class BuddySession {
 
     /** Transport backoff alone is not microphone authorization. A reported competing
      * microphone or audio-focus owner requires a fresh tap even before any transcript. */
+    static boolean micNeedsUser(int code){
+        return code==3 || code==8 || code==9 || code==11; // AUDIO, BUSY, PERMISSION, SERVER_DISCONNECTED
+    }
     static int recognizerRetry(int attempt,boolean local,boolean speechOrReady,int error){
         return error==11&&!speechOrReady?retry(attempt,local,false,error):-1;
     }

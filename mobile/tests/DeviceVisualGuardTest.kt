@@ -16,6 +16,16 @@ fun main(){
     check(candidate.bounds==el.bounds && candidate.source=="local_visual_guide" && candidate.actions.isEmpty())
     check(!candidate.enabled && !candidate.clickable && !candidate.editable && !candidate.scrollable)
     check(candidate.id=="obs:guide:1" && candidate.label=="Visual guide 1")
+    check(DeviceVisualGuard.visibleCandidate(candidate,{true}){it==el.bounds}===candidate)
+    check(DeviceVisualGuard.visibleCandidate(candidate,{true}){false}==null)
+    var live=true
+    check(DeviceVisualGuard.visibleCandidate(candidate,{live}){live=false;true}==null)
+    check(DeviceVisualGuard.visibleCandidate(candidate.copy(actions=setOf("TAP")),{true}){true}==null)
+    check(DeviceVisualGuard.visibleCandidate(candidate.copy(enabled=true),{true}){true}==null)
+    val privateTab=checkNotNull(LocalTabWords.reviewed("North", "s",scope,o.windowId,1,2,99))
+    check(DeviceVisualGuard.frame(r,o.copy(localTabWords=privateTab),105)==null)
+    check(DeviceVisualGuard.frame(r,o.copy(localTabShape="X"),105)==null)
+    check(DeviceVisualGuard.candidate(o.copy(localTabWords=privateTab),frame,DeviceBounds(4,8,36,20))==null)
     listOf(o.copy(protected=true),o.copy(keyboardVisible=true),o.copy(multiWindow=true),
         o.copy(id="old"),o.copy(elements=emptyList()),o.copy(elements=listOf(el.copy(sensitive=true))),
         o.copy(elements=listOf(el.copy(editable=true))),o.copy(elements=listOf(el.copy(windowId=10))),
@@ -40,6 +50,27 @@ fun main(){
         val a=DeviceBounds(10+i,30+i,25+i,47+i)
         val b=checkNotNull(full.screen(checkNotNull(full.local(a))))
         check(b.left<=a.left && b.top<=a.top && b.right>=a.right && b.bottom>=a.bottom)
+    }
+    check(DeviceVisualGuard.captureFresh(10,20,2020))
+    check(!DeviceVisualGuard.captureFresh(10,20,2021))
+    check(!DeviceVisualGuard.captureFresh(21,20,20))
+    check(!DeviceVisualGuard.captureFresh(10,21,20))
+    // Real screens are commonly downsampled to <=1024px; a window-sized lookup
+    // must not assume bitmap pixels are original screen pixels. Every classifier
+    // patch round-trips *inside* its own control even with offsets and rotations.
+    for(rotation in 0..3){
+        for(maxSide in listOf(512,719,1024)){
+            val area=DeviceBounds(110,130,810,1117)
+            val mapping=checkNotNull(DeviceVisualGuard.frame(r.copy(crop=area,maximumSide=maxSide),o.copy(rotation=rotation),105))
+            for(i in 0..37){
+                val n=AgentScreenPolicy.Box(170+i,430+i,264+i,524+i)
+                val patch=checkNotNull(mapping.sample(n,mapping.width,mapping.height))
+                val actual=checkNotNull(mapping.screen(patch))
+                check(actual.left>=n.left && actual.top>=n.top && actual.right<=n.right && actual.bottom<=n.bottom)
+                check(mapping.sample(n,mapping.width-1,mapping.height)==null)
+            }
+            check(mapping.sample(AgentScreenPolicy.Box(102,155,143,205),mapping.width,mapping.height)==null)
+        }
     }
     println("DeviceVisualGuard: fresh scope, privacy, bounded crop, mapping and inert evidence passed")
 }

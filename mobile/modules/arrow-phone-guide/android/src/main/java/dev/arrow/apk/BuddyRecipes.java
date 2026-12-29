@@ -98,14 +98,21 @@ final class BuddyRecipes {
         }
     }
     static final class Learning {
-        private long until=-1;private Entry pending;
-        void arm(long now){clear();until=now+120_000;}
-        void clear(){until=-1;pending=null;}
-        boolean armed(long now){return now>=0&&now<until&&pending==null;}
+        private long started=-1;private Entry pending;
+        void arm(long now){clear();if(now>=0)started=now;}
+        void clear(){started=-1;pending=null;}
+        private boolean live(long now){
+            if(started<0||now<started||now-started>=120_000){clear();return false;}
+            return true;
+        }
+        boolean armed(long now){return live(now)&&pending==null;}
         void verified(WakeCommand c,long now,long wall){
             if(c==null||!armed(now)||wall<=0||command(c.target.name(),c.query)==null)return;
-            pending=new Entry("pending",c,wall,false);until=now+120_000;
+            if(!c.query.isEmpty()&&!WakeConversation.retainableQuery(c.query)){
+                clear();return; // Do not let a private search or its successor become a learned shortcut.
+            }
+            pending=new Entry("pending",c,wall,false);started=now;
         }
-        Entry pending(long now){if(now>=until||now<0)clear();return pending;}
+        Entry pending(long now){return live(now)?pending:null;}
     }
 }

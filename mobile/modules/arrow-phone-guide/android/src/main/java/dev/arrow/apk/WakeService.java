@@ -192,9 +192,20 @@ public final class WakeService extends Service {
  }
  // The Settings owner is deleting/disabling its personal memory. Revocation must
  // not depend on a focused activity or temporarily unavailable overlay permissions.
+ // Main-thread only. No global copy of the history or of the Buddy instance.
+ static BuddyTaskContext.TaskLedger.Writer beginNavigationMemory(){
+   WakeService s=live;return s!=null&&s.buddy!=null?s.buddy.beginTaskReceipt():null;
+ }
  static void forgetReviewedTitle(){WakeService s=live;if(s!=null&&s.buddy!=null)s.buddy.forgetReviewedTitle();}
  static void revokeBuddyPersonalMemory(){
-   WakeService s=live;if(s!=null && s.buddy!=null)s.buddy.forgetSessionReferences(true);
+   WakeService s=live;if(s==null||s.buddy==null)return;
+   // Settings invokes this on the main queue. Fence queued wake detections/recognizer
+   // callbacks before destroying the recorder and clearing the displayed review.
+   ++s.generation;s.holdAutomaticInput();
+   synchronized(s.io){if(s.mic!=null){s.mic.close();s.mic=null;}}
+   s.buddy.revokePersonalMemory();
+   s.lastMessage="Memory off · task stopped";
+   s.returnToIdle(); // InputHold is held: no automatic wake recorder, ASR or task restart.
  }
  static boolean videoTopicsEnabled(){return buddyActive() && live.buddy.videoTopics;}
  static boolean setVideoTopics(Activity a,boolean enabled){
