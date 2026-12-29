@@ -140,7 +140,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       </Pressable>}
     {options&&supported&&!!info?.backgroundRestricted&&
       <Text style={[s.hint,{color:c.muted}]}>Android restricts background activity. Check Arrow → App info → Battery usage if Buddy stops when switching apps.</Text>}
-    {options&&running&&bridge?.setBuddyVideoTopics&&(info.screenReady||info.videoTopics)&&
+    {options&&running&&!info.manualVoice&&bridge?.setBuddyVideoTopics&&(info.screenReady||info.videoTopics)&&
       <Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.videoTopics}} disabled={busy}
         onPress={()=>void toggleFollowUp(true)} style={s.link}>
         <Text style={[s.hint,{color:c.text}]}>YouTube titles for 3D · {info.videoTopics?'On':'Off'}</Text>
@@ -155,7 +155,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       {info.canVerify?<Pressable accessibilityRole="switch" accessibilityState={{checked:verify}} disabled={busy}
         onPress={()=>setVerify(!verify)} style={s.link}>
         <Text style={[s.hint,{color:c.accent}]}>Verify launches and searches locally · {verify?'On':'Off'}</Text>
-        {verify&&<Text style={[s.hint,{color:c.muted}]}>Check the app after launch and before a follow-up search. Check results in approved YouTube, Spotify and Maps sequences. Checks stay on this phone. Say “Run plan, open Chrome then open Maps” for a 5-second countdown. Tap to cancel.</Text>}
+        {verify&&<Text style={[s.hint,{color:c.muted}]}>{info?.manualVoice?'Check the foreground app before a follow-up search. Say “Open Chrome”, then “Search Italian restaurants near me” on your next turn.':'Check the app after launch and before a follow-up search. Check results in approved YouTube, Spotify and Maps sequences. Checks stay on this phone. Say “Run plan, open Chrome then open Maps” for a 5-second countdown. Tap to cancel.'}</Text>}
       </Pressable>:<Text style={[s.hint,{color:c.muted}]}>Launch verification is unavailable. You can still open apps. Screen help explains setup.</Text>}
     </>}
     {supported&&(info?.speech||optionsRequest)&&!other&&!starting&&<Pressable accessibilityRole="button"
@@ -185,7 +185,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         <Text style={{color:c.accent,fontWeight:'600'}}>Screen help</Text>
       </Pressable>
       {help&&<>
-        <Text style={[s.hint,{color:c.muted}]}>In a supported app, ask Buddy “Where is Search?” or “Describe this screen”. Tap the prompt to allow up to 10 seconds of on-device reading. For example: “Search kahan hai?” Tap the face to cancel.</Text>
+        <Text style={[s.hint,{color:c.muted}]}>{info?.manualVoice?'Start reviewed discovery in Phone Agent for the current app. Try “Tap Reviews”, “Scroll down” or “Go back”. Check each highlighted target before approval. Only empty supported Search fields accept typing.':'In a supported app, ask Buddy “Where is Search?” or “Describe this screen”. Tap the prompt to allow up to 10 seconds of on-device reading. For example: “Search kahan hai?” Tap the face to cancel.'}</Text>
         {guide&&<Pressable style={s.link} accessibilityRole="button" onPress={()=>{if(active&&AppState.currentState==='active')guide();}}>
           <Text style={{color:c.accent}}>Open Guide for a local control tour</Text>
           <Text style={[s.hint,{color:c.muted}]}>Choose a supported app, start Guide, then select “Explore visible controls locally”. The 45-second tour points and explains; it does not tap.</Text>

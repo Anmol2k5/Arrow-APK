@@ -67,6 +67,8 @@ const C=require(root+'/mobile/src/BuddyHome.tsx').BuddyHome;
    await press('Keep talking · Off');
    await press('Hands-free · Off');
    await press('Verify launches and searches locally · Off');
+   assert(!ui.root.findAllByType("Text").some(t=>t.children.join("").includes("Run plan")), "Mode A cannot run plans");
+   assert(ui.root.findAllByType("Text").some(t=>t.children.join("").includes("Tap Reviews")));
    await press('Start');assert.equal(starts,2);
    await press('Stop');
    await press('Start');assert.equal(starts,3);
