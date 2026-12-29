@@ -10,6 +10,10 @@ fun main() {
     for(bad in listOf(response.replace("STOP","SAFETY"),response.replace(":2}",":999}"),"{}")){
         check(runCatching { BuddyGemini.response(bad) }.isFailure)
     }
+    check(BuddyDraft.matches("Hey Arrow, please WhatsApp draft Meet at five!"))
+    check(BuddyDraft.body("Hey Arrow, please WhatsApp draft Meet at five!")=="Meet at five!")
+    check(BuddyDraft.matches("WhatsApp draft:") && BuddyDraft.body("WhatsApp draft:")==null)
+    check(BuddyDraft.matches("Please WhatsApp draft password 7890") && BuddyDraft.body("Please WhatsApp draft password 7890")==null)
     check(BuddyDraft.body("WhatsApp draft I will be late!")=="I will be late!")
     check(BuddyDraft.body("WhatsApp draft password 7890")==null)
     check(BuddyDraft.body("send to Rahul")==null)

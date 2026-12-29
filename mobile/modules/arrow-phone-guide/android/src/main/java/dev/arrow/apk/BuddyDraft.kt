@@ -1,11 +1,17 @@
 package dev.arrow.apk
 
-/** Local-only dictation. Do not infer a contact or treat spoken content as app instructions. */
+/** Recognize the intent separately so incomplete or rejected drafts never become navigation prompts. */
 internal object BuddyDraft {
-    private val pattern = Regex("""(?i)^(?:draft (?:a )?whats ?app (?:message|text)|whats ?app draft|व्हाट्सऐप ड्राफ्ट)[,: ]+(.+)$""")
-    @JvmStatic fun matches(text:String) = pattern.matches(text)
+    private val prefix = Regex(
+        """(?i)^(?:(?:hey +arrow|हे +एरो|हे +ऐरो)[,: ]+)?(?:please[,: ]+)?(?:draft +(?:a +)?whats *app +(?:message|text)|whats *app +draft|व्हाट्सऐप +ड्राफ्ट)(?=$|[,: .!?।])"""
+    )
+    @JvmStatic fun matches(text:String) = prefix.containsMatchIn(text)
     @JvmStatic fun body(text:String):String? {
-        val raw = pattern.matchEntire(text)?.groupValues?.get(1)?.trim() ?: return null
-        return AgentScreenPolicy.clean(raw)
+        val intent = prefix.find(text) ?: return null
+        val rest = text.substring(intent.range.last + 1)
+        if (rest.firstOrNull() !in listOf(' ', ',', ':')) return null
+        val body = rest.trimStart(' ', ',', ':').trimEnd()
+        if (body.none { it.isLetterOrDigit() }) return null
+        return AgentScreenPolicy.clean(body)
     }
 }

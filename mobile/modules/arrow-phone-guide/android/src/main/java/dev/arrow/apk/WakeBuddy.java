@@ -560,7 +560,7 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     if(BuddySession.cancelWord(wordsHeard)||WakeCommand.cancelled(wordsHeard)){recentApp.clear();done("Cancelled");return;}
                     if(!session.submit(voiceTurn,wordsHeard)){done("No speech heard");return;}
-                    if(!topic && BuddyDraft.matches(wordsHeard.trim())){
+                    if(BuddyDraft.matches(wordsHeard.trim())){
                         recentApp.clear();
                         offerDraft(wordsHeard.trim(),ticket);return;
                     }
