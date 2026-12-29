@@ -104,11 +104,12 @@ class PhoneAgentService : AccessibilityService() {
     private var ownedSearch:DeviceOwnedSearch?=null
     private var ownedHandler:SearchHandler?=null
     private fun forgetOwned(){ownedSearch?.clear();ownedSearch=null;ownedHandler=null}
-    private fun rememberEntry(run:AgentPlan,observed:Policy.Page,typedByUs:Boolean=false){
-        if(typedByUs && !guideOnly && run.done && run.steps.lastOrNull()?.verb=="type"){
+    private fun rememberEntry(run:AgentPlan,observed:Policy.Page,typedText:String?=null){
+        val entry=run.verifiedEntry(typedText)
+        if(entry!=null && !guideOnly){
             forgetOwned()
             val handler=searchHandler()
-            val receipt=if(handler!=null)DeviceOwnedSearch.verified(deviceEngine.session(),observed,run.steps.last().text,windowRevision,now()) else null
+            val receipt=if(handler!=null)DeviceOwnedSearch.verified(deviceEngine.session(),observed,entry,windowRevision,now()) else null
             ownedHandler=handler?.takeIf{receipt!=null}
             ownedSearch=receipt
             if(receipt!=null)main.postDelayed({if(ownedSearch===receipt)forgetOwned()},30_000L)
@@ -1159,7 +1160,9 @@ class PhoneAgentService : AccessibilityService() {
                 AgentActionProof.Result.UNRESOLVED -> end("Could not verify the result")
                 AgentActionProof.Result.VERIFIED, AgentActionProof.Result.NAVIGATION_CHANGE -> {
                     val observedOnly=result==AgentActionProof.Result.NAVIGATION_CHANGE
-                    val typedByUs=engineProof?.request?.type==DeviceActionType.TYPE_TEXT && engineEvidence?.verified==true
+                    val typedText=engineProof?.request?.takeIf {
+                        it.type==DeviceActionType.TYPE_TEXT && engineEvidence?.verified==true
+                    }?.arguments?.get("text")
                     inFlight=false
                     engineProof=null
                     if(observedOnly) {
@@ -1176,7 +1179,7 @@ class PhoneAgentService : AccessibilityService() {
                         if(advance)run.markNavigationOnlyGoal()
                     } else count++
                     run.observe(true,advance)
-                    if(advance && !observedOnly && after!=null)rememberEntry(run,after,typedByUs)
+                    if(advance && !observedOnly && after!=null)rememberEntry(run,after,typedText)
                     if(proof.exposedSearchEntry && after!=null)run.observedSearchEntry(after)
                     if(advance)routeHistory.clear()
                     detours=if(advance)0 else detours+1
@@ -1874,7 +1877,8 @@ class PhoneAgentService : AccessibilityService() {
         val run=plan ?: return false
         val session=deviceEngine.session() ?: return false
         val epoch=windowRevision
-        fun inScope()=plan===run && run.done && navigation==null && scrollSearch==null && demonstration==null &&
+        // Discovery can only submit its own verified text, never edit an unrelated field.
+        fun inScope()=plan===run && (run.done || (submit && assistDiscoveryActive() && journey==null)) && navigation==null && scrollSearch==null && demonstration==null &&
             ownedSearch===grant && windowRevision==epoch && deviceEngine.session()==session &&
             !guideOnly && !paused && panel?.isShown==true && allowed() && now()<deadline
         if(inFlight || pendingDeviceOffer!=null || !inScope() || searchHandler()!=handler)return false
@@ -2070,7 +2074,12 @@ class PhoneAgentService : AccessibilityService() {
         @JvmStatic fun proposeNavigation(phrase: String,localVoice:Boolean): Boolean {
             val service = live ?: return false
             if (Looper.myLooper()!=Looper.getMainLooper()) return false
-            if(localVoice && DeviceOwnedSearch.submitRequested(phrase))return service.reviewOwnedEdit(submit=true)
+            if(localVoice && DeviceOwnedSearch.submitRequested(phrase)){
+                if(service.manualCard==service.generation)return false
+                val shown=service.reviewOwnedEdit(submit=true)
+                if(shown)service.manualCard=service.generation
+                return shown
+            }
             if(localVoice)DeviceOwnedSearch.correction(phrase)?.let { if(service.reviewOwnedEdit(it))return true }
             DeviceBrain.replacement(phrase)?.let { return service.replaceChoosingNavigation(it) }
             if (!service.canNavigate()) return false

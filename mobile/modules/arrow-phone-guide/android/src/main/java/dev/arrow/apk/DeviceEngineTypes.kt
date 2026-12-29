@@ -147,7 +147,7 @@ internal class DeviceOwnedSearch private constructor(
             }
         }
         @JvmStatic fun submitRequested(utterance:String)=utterance.trim().lowercase(java.util.Locale.ROOT) in
-            setOf("submit my search","submit my last search","submit this search","mera search submit karo",
+            setOf("submit search","submit my search","submit my last search","submit this search","mera search submit karo",
                 "meri search submit karo","मेरी खोज सबमिट करो","यह खोज सबमिट करो")
         fun verified(session:String?,p:AgentScreenPolicy.Page,requested:String,epoch:Long,now:Long):DeviceOwnedSearch?{
             if(session.isNullOrBlank() || epoch<0 || p.pkg !in apps || p.window<0 || p.context.multiWindow || p.loading ||

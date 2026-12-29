@@ -2,6 +2,11 @@ package dev.arrow.apk
 
 fun main(){
   val first=AgentStep("type","Search","blue bird")
+  val voiceDiscovery=AgentPlan(emptyList())
+  check(voiceDiscovery.verifiedEntry("blue bird")=="blue bird")
+  check(voiceDiscovery.verifiedEntry(null)==null)
+  check(voiceDiscovery.verifiedEntry("otp 123456")==null)
+  check(AgentPlan(listOf(first)).verifiedEntry("blue bird")==null)
   val next=AgentStep("tap","Results","")
   check(first.matches("search",listOf("type")) && !first.matches("search",listOf("tap")))
   check(!next.matches("Results now",listOf("tap")))

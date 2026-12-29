@@ -99,6 +99,7 @@ fun main(){
     expect(receipt().submitProposal("s",5,before,1100)==null,"original typed field must be app-owned to submit")
     expect(submittedObservation(p=submitPage(nodes=listOf(ownedNode.copy(appOwnedId=false))))
         .elements.single().actions.none{it=="SUBMIT_SEARCH"})
+    expect(DeviceOwnedSearch.submitRequested("Submit search"))
     expect(DeviceOwnedSearch.submitRequested("Submit my search") && DeviceOwnedSearch.submitRequested("मेरी खोज सबमिट करो"))
     for(bad in listOf("send this message","press enter on the form","submit my search and buy it","submit password"))
         expect(!DeviceOwnedSearch.submitRequested(bad))

@@ -27,6 +27,11 @@ internal class AgentPlan(val steps:List<AgentStep>) {
     private set
   val current get() = steps.getOrNull(index)
   val done get() = steps.isNotEmpty() && index==steps.size
+  // Called only with the engine-verified TYPE_TEXT payload. Discovery has no plan rows.
+  fun verifiedEntry(text:String?):String? = text?.takeIf {
+    AgentScreenPolicy.permittedQuery(it) &&
+      (steps.isEmpty() || (done && steps.last().verb=="type" && steps.last().text==it))
+  }
   // Only verified goal steps can yield an inert parameterized shortcut.
   private var observedOnlyGoal = false
   private data class OpenedEntry(val app:String,val window:Int,val frame:AgentScreenPolicy.Box,val at:Long,val step:Int)
