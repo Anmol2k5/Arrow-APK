@@ -2,6 +2,9 @@ package dev.arrow.apk;
 
 public class ManualVoiceStepTest {
     public static void main(String[] args){
+        for(String chain:new String[]{"Tap Reviews and go back","Search coffee and select the first result","Tap Search, then, type tea","Chrome kholo aur Maps kholo","Tap Home और फिर टाइप करो"})
+            assert ManualVoiceStep.parse(chain).kind==ManualVoiceStep.Kind.INVALID : chain;
+        assert ManualVoiceStep.parse("Search food and drink").kind==ManualVoiceStep.Kind.ROUTE;
         assert ManualVoiceStep.parse("Type Dr. A.").value.equals("Dr. A.");
         assert ManualVoiceStep.parse("Type Who is there?").value.equals("Who is there?");
         assert ManualVoiceStep.parse("Hey Arrow, please type Hello,  world!").value.equals("Hello,  world!");
