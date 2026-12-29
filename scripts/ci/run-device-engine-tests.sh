@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+report="$(realpath -m "${1:?Pass a report directory}")"
+mkdir -p "$report"
+cd "$root"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+android="${ARROW_DEVICE_ANDROID_JAR:-${ANDROID_HOME:-}/platforms/android-37/android.jar}"
+test -f "$android"
+if [[ -n "${ARROW_DEVICE_KOTLINC:-}" ]]; then
+  k="$ARROW_DEVICE_KOTLINC"
+else
+  bash scripts/ci/fetch-locked-test-tool.sh 1adb6f1a5845ba0aa5a59e412e44c8e405236b957de1a9683619f1dca3b16932 "$work/kotlin.zip" \
+    'https://github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip' \
+    'https://cache-redirector.jetbrains.com/github.com/JetBrains/kotlin/releases/download/v2.2.0/kotlin-compiler-2.2.0.zip'
+  unzip -q "$work/kotlin.zip" -d "$work"
+  k="$work/kotlinc/bin/kotlinc"
+fi
+# Android's public android.jar has throwing stubs; run org.json assertions against the
+# same pinned Android JSON implementation used by run-arrow-tests, not platform stubs.
+json_path=com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar
+bash scripts/ci/fetch-locked-test-tool.sh dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79 "$work/android-json.jar" \
+  "https://maven-central.storage-download.googleapis.com/maven2/$json_path" "https://repo.maven.apache.org/maven2/$json_path"
+native=mobile/modules/arrow-phone-guide/android/src/main/java/dev/arrow/apk
+"$k" -jvm-target 17 -cp "$work/android-json.jar:$android" -include-runtime -d "$work/device-tests.jar" \
+  "$native"/{AgentPlan,AgentScreenPolicy,AgentScreen,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentRoute,AgentRouteClient,AgentBrain,AgentPlanning,ChatGptProtocol,DeviceEngineTypes,DeviceScreenProjection,DeviceScreenObservation,DeviceActionExecutor,DeviceActionPolicy,DeviceActionVerifier,DeviceAppTools,DeviceIntentReview,DeviceVisualGuard}.kt \
+  mobile/tests/{DeviceScreenProjectionTest,DeviceActionExecutorContractTest,DeviceAppToolsTest,DeviceActionVerifierTest,DeviceEngineSafetyTest,DeviceEngineSafetyIntegratedTest,DeviceVisualGuardTest,PhonePlanningConsentTest}.kt
+for t in DeviceScreenProjectionTest DeviceActionExecutorContractTest DeviceAppToolsTest DeviceActionVerifierTest DeviceEngineSafetyTest DeviceEngineSafetyIntegratedTest DeviceVisualGuardTest PhonePlanningConsentTest; do
+  java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android" "dev.arrow.apk.${t}Kt"
+done 2>&1 | tee "$report/device-engine-native.log"

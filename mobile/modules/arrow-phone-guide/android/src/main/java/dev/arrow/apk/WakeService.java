@@ -13,7 +13,7 @@ public final class WakeService extends Service {
  private final Object io=new Object();private WakeMic mic;private ArrowIslandSessions.Lease island;
  private volatile WakeHandoff.Window window;private WakeAcoustic.Model model;private int sensitivity,lastStart;
  private WakeBuddy buddy;
- private boolean wakePaused;
+ private boolean wakePaused,restoreFollowUp;
  private static ComponentName pendingProvider;
  private ComponentName speechProvider;
  static boolean usingSystemSpeech(){return buddyActive()&&live.speechProvider!=null;}
@@ -58,11 +58,20 @@ public final class WakeService extends Service {
    buddyPhase("Buddy controls · microphone idle",ArrowIslandSessions.Phase.PAUSED);
    return true;
  }
+ void resumeBuddyControls(){
+   if(live!=this||buddy==null||!"controls".equals(status)||locked(this)||!allowed(this))return;
+   if(wakePaused)buddy.setFollowUp(restoreFollowUp);
+   wakePaused=false;
+   exitBuddyControls(!window.handsFree,false);
+ }
  void exitBuddyControls(boolean talk,boolean pause){
    if(live!=this||buddy==null||!"controls".equals(status))return;
    if(locked(this)||!allowed(this)||!ArrowShortcutOverlayService.allowed(this)){finish("off");return;}
    buddy.hideControls();lastMessage="";
-   if(pause){wakePaused=true;buddy.setFollowUp(false);lastMessage="Paused";}
+   if(pause){
+     if(!wakePaused)restoreFollowUp=buddy.followUp;
+     wakePaused=true;buddy.setFollowUp(false);lastMessage="Paused";
+   }else if(!wakePaused||talk)buddy.resumed();
    if(talk){status="ready";tapToSpeak();}else returnToIdle();
  }
  boolean commandActive(WakeBuddy who){return live==this&&buddy==who&&"command".equals(status);}
@@ -108,9 +117,12 @@ public final class WakeService extends Service {
    return startBuddy(a,verify,followUp,false);
  }
  static synchronized boolean startBuddy(Activity a,boolean verify,boolean followUp,boolean handsFree){
+   return startLocalBuddy(a,verify,followUp,handsFree,false);
+ }
+ static synchronized boolean startLocalBuddy(Activity a,boolean verify,boolean followUp,boolean handsFree,boolean immediate){
    if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
        ||a.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false)||live!=null)return false;
-   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp,handsFree));
+   return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp,handsFree,immediate));
  }
  public static String state(){return status;}
  static String durationLabel(){
@@ -127,11 +139,20 @@ public final class WakeService extends Service {
  }
  private static synchronized void revoke(){owner.clear();leaseTicket=0;pending=null;pendingProvider=null;handoff.clear();}
  static boolean visible(Activity a){return a!=null&&a.hasWindowFocus()&&!a.isFinishing()&&!a.isDestroyed();}
- static boolean allowed(Context c){
-   if(Build.VERSION.SDK_INT<33||c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED||c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return false;
-   NotificationManager m=c.getSystemService(NotificationManager.class);if(m==null||!m.areNotificationsEnabled())return false;
-   NotificationChannel ch=m.getNotificationChannel(CHANNEL);return ch==null||ch.getImportance()!=NotificationManager.IMPORTANCE_NONE;
+ static boolean muted(Context c){
+   android.media.AudioManager audio=c.getSystemService(android.media.AudioManager.class);
+   return audio!=null && audio.isMicrophoneMute();
  }
+ static BuddyAccess access(Context c){
+   boolean permissions=Build.VERSION.SDK_INT>=33 &&
+     c.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED &&
+     c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED;
+   NotificationManager m=c.getSystemService(NotificationManager.class);
+   NotificationChannel ch=m==null?null:m.getNotificationChannel(CHANNEL);
+   return BuddyAccess.check(permissions,m!=null&&m.areNotificationsEnabled(),
+       ch==null||ch.getImportance()!=NotificationManager.IMPORTANCE_NONE,muted(c));
+ }
+ static boolean allowed(Context c){return access(c)==BuddyAccess.READY;}
  static synchronized boolean start(Activity a,boolean continuous){
    return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),continuous));
  }
@@ -231,6 +252,13 @@ public final class WakeService extends Service {
        // Show a clickable idle Buddy before acquiring any speech input. Tap is
        // the user activation; an enrolled wake listener is a separate opt-in.
        returnToIdle();
+       if(window.immediate && live==this && buddy!=null){
+         WakeBuddy owner=buddy;
+         long startGeneration=generation;
+         main.post(()->{
+           if(owner==buddy && live==this && startGeneration==generation && "ready".equals(status))tapToSpeak();
+         });
+       }
      }else beginListening();
    }catch(Exception e){finish("error");}return START_NOT_STICKY;
  }
@@ -300,7 +328,7 @@ public final class WakeService extends Service {
  private void closeMic(){generation++;if(buddy!=null){buddy.close();buddy=null;}synchronized(io){if(mic!=null){mic.close();mic=null;}}}
  private void pause(){finish("paused");}
  private void finish(String next){revoke();closeMic();status=next;main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}live=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(lastStart);}
- @Override public void onDestroy(){closeMic();if(live==this)live=null;if(!"error".equals(status)&&!"paused".equals(status))status="off";revoke();main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}super.onDestroy();}
+ @Override public void onDestroy(){BuddyPlanning.clear();closeMic();if(live==this)live=null;if(!"error".equals(status)&&!"paused".equals(status))status="off";revoke();main.removeCallbacksAndMessages(null);if(island!=null){island.close();island=null;}super.onDestroy();}
  @Override public void onTaskRemoved(Intent root){if(window==null||!window.buddy)finish("off");super.onTaskRemoved(root);}
  private void updateNotice(String s){try{getSystemService(NotificationManager.class).notify(NOTICE,notification(s));}catch(RuntimeException e){finish("error");}}
  private Notification notification(String line){

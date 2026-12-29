@@ -13,6 +13,26 @@ final class WakeConversation {
     private WakeCommand last;
     private String earlier = "";
 
+    /** One destination hint across manual mic turns. Never retain query text or a screen. */
+    static final class RecentApp {
+        private WakeCommand.Target target;
+        private long sent;
+        void clear() { target = null; }
+        void dispatched(WakeCommand command, long now) {
+            target = WakeCommand.searchable(command.target) ? command.target : null;
+            sent = now;
+        }
+        WakeCommand takeSearch(String raw, long now) {
+            WakeCommand.Target previous = target;
+            clear();
+            if (previous == null || sent < 0 || now < sent || now - sent >= 60_000) return null;
+            // Explicit app requests and non-search phrases belong to normal routing.
+            if (!WakeCommand.isSearchPhrase(raw) || WakeCommand.resolve(raw, null, false) != null) return null;
+            WakeCommand result = WakeCommand.resolve(raw, previous, false);
+            return result != null && result.target == previous && !result.query.isEmpty() ? result : null;
+        }
+    }
+
     void start(long now) {
         clear();
         started = now;

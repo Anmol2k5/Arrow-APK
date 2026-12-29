@@ -56,13 +56,26 @@ final class BuddyRoute {
             text.append("Check visible results locally\n");
         return text.append(voiceRun?"Starts in 5s · tap to cancel":"Tap to run · face cancels").toString();
     }
+    // Explicit destinations, a reviewed saved shortcut or Arrow's visible YouTube topic
+    // prompt do not depend on conversational memory. Do not treat a query narrowed with
+    // "now in Hindi", "same search" or "previous search" as an explicit destination.
+    static boolean usesSearchContext(WakeCommand selected,String heard,boolean topic,boolean saved){
+        return selected!=null && !selected.query.isEmpty() && !topic && !saved &&
+            WakeCommand.resolve(heard,null,false)==null;
+    }
+    enum SearchGate { EXPLICIT, REVIEW, CURRENT_WINDOW, CANCEL }
+    static SearchGate searchGate(boolean contextual,boolean verification,int window){
+        if(!contextual)return SearchGate.EXPLICIT;
+        if(!verification)return SearchGate.REVIEW;
+        return window>=0?SearchGate.CURRENT_WINDOW:SearchGate.CANCEL;
+    }
     enum Outcome { WAIT, RECHECK, VERIFIED, UNVERIFIED, END }
     /** One dispatch, bounded re-observation. No retry can resend the intent. */
     static final class Watch {
         final WakeCommand command;
         private final long sent;
         private int window=-1;
-        private long stableSince;
+        private long stableSince, resultSince=-1;
         private boolean retried,ended;
         Watch(WakeCommand command,long sent){this.command=command;this.sent=sent;}
         Outcome sample(long now,int id,boolean result){
@@ -70,13 +83,15 @@ final class BuddyRoute {
             if(now-sent>=5500&&!retried || window>=0 && window!=id){
                 if(retried){ended=true;return Outcome.END;}
                 retried=true;
-                window=-1;
+                window=-1; resultSince=-1;
                 return Outcome.RECHECK;
             }
             if(id<0)return Outcome.WAIT;
-            if(window!=id){window=id;stableSince=now;return Outcome.WAIT;}
+            if(window!=id){window=id;stableSince=now;resultSince=result?now:-1;return Outcome.WAIT;}
+            if(!result)resultSince=-1;
+            else if(resultSince<0)resultSince=now;
             if(now-stableSince<500)return Outcome.WAIT;
-            if(command.query.isEmpty()||command.target!=WakeCommand.Target.CHROME&&result){
+            if(command.query.isEmpty()||command.target!=WakeCommand.Target.CHROME&&resultSince>=0&&now-resultSince>=300){
                 ended=true;return Outcome.VERIFIED;
             }
             if(command.target==WakeCommand.Target.CHROME){ended=true;return Outcome.UNVERIFIED;}

@@ -1,0 +1,39 @@
+package dev.arrow.apk
+
+import org.json.JSONObject
+
+/** Host-JVM ownership test of real registration, replacement, revocation and brain creation.
+ * No provider requests, credentials, Android UI or mocked provider success. */
+fun main() {
+    fun account(seconds: Int = 3600) = ChatGptProtocol.Session("fixture",
+        JSONObject().put("access_token","unused-fixture").put("scope",ChatGptProtocol.plan)
+            .put("expires_in",seconds).put("token_type","Bearer"))
+    val device = object : AgentBrain.Device {
+        override fun observe(session:String,goal:String):AgentBrain.Frame? = error("Unexpected observation")
+        override fun execute(request:AgentBrain.Request):AgentBrain.Receipt = error("Unexpected dispatch")
+        override fun goalMet(goal:String,latest:AgentBrain.Receipt,observation:String):Boolean = false
+        override fun cancel(session:String) {}
+    }
+    val first = account()
+    PhonePlanning.register(first,"Example")
+    val offered = checkNotNull(PhonePlanning.selection())
+    val firstBrain = checkNotNull(PhonePlanning.brain(device,offered))
+    check(firstBrain.active() && offered.model=="Example")
+    // A second reviewed login can choose the very same visible model name.
+    val next = account()
+    PhonePlanning.register(next,"Example")
+    check(!firstBrain.active() && PhonePlanning.brain(device,offered)==null)
+    val fresh = checkNotNull(PhonePlanning.selection())
+    check(fresh !== offered)
+    PhonePlanning.revoke(first)
+    check(PhonePlanning.brain(device,fresh)?.active()==true)
+    // Display metadata alone must never recreate an approved generation.
+    check(PhonePlanning.brain(device,PhonePlanning.NavigationSelection("Example"))==null)
+    PhonePlanning.revoke(next)
+    check(PhonePlanning.selection()==null && PhonePlanning.brain(device,fresh)==null)
+    val expiring = account(1)
+    PhonePlanning.register(expiring,"Example")
+    check(PhonePlanning.selection()==null && PhonePlanning.selectedModel()==null)
+    PhonePlanning.revoke(expiring)
+    println("Navigation consent stays bound to the exact reviewed provider registration.")
+}

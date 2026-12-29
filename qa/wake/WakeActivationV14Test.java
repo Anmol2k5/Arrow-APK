@@ -6,6 +6,9 @@ final class WakeActivationV14Test {
     public static void main(String[] args){
         WakeHandoff.Window tap=new WakeHandoff.Window(0,true,true,false,true,false);
         yes(tap.followUp&&!tap.requiresWakeModel());
+        yes(!tap.immediate);
+        yes(new WakeHandoff.Window(0,true,true,false,true,false,true).immediate);
+        yes(!new WakeHandoff.Window(0,true,true,false,true,true,true).immediate);
         yes(new WakeHandoff.Window(0,true,true,false,false,true).requiresWakeModel());
         yes(new WakeHandoff.Window(0,true).requiresWakeModel());
         yes(WakeHandoff.canTap("ready",true,true,true));

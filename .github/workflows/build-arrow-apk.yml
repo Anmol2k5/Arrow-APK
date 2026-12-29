@@ -16,7 +16,7 @@ on:
         default: false
   # Initial feature-branch run needs no change to the default branch.
   push:
-    branches: [codex/arrow-complete]
+    branches: [codex/arrow-complete, feature/device-engine, integration/brain-device]
 
 permissions:
   contents: read
@@ -95,6 +95,10 @@ jobs:
           PATH="$(pg_config --bindir):$PATH" bash qa/account/run-postgres.sh 2>&1 | tee "$REPORT_DIR/postgres-account.log"
       - name: Install Android native toolchain
         run: bash scripts/ci/setup-arrow-android.sh 2>&1 | tee "$REPORT_DIR/android-sdk.log"
+      - name: Device Engine native contract and policy regressions
+        env:
+          ARROW_TEST_TOOL_CACHE: ${{ runner.temp }}/arrow-public-test-tools
+        run: bash scripts/ci/run-device-engine-tests.sh "$REPORT_DIR"
       - name: Prebuild Android and confirm native autolinking
         working-directory: mobile
         run: |

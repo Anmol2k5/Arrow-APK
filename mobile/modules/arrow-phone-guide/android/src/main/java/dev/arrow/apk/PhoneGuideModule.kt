@@ -39,6 +39,7 @@ class PhoneGuideModule : Module() {
     if (Looper.myLooper() === Looper.getMainLooper()) work() else launchHandler.post { work() }
   }
   private val emergencyStopListener = Runnable {
+    DeviceIntentReview.cancel()
     sendEvent("onAssistantEmergencyStop", mapOf("epoch" to ArrowIslandSessions.stopEpoch().toDouble()))
   }
   private var launchTicket: AppLaunchTicket? = null
@@ -171,10 +172,11 @@ class PhoneGuideModule : Module() {
       voiceLaunch.confirm(appContext.currentActivity, token)
     }.runOnQueue(Queues.MAIN)
     OnActivityEntersBackground { onMain { voiceLaunch.stop() } }
-    OnActivityDestroys { onMain { PhoneAgentService.stop(); voiceLaunch.clear() } }
+    OnActivityDestroys { onMain { DeviceIntentReview.cancel();PhoneAgentService.stop(); voiceLaunch.clear() } }
     OnDestroy {
       onMain {
         ArrowIslandSessions.removeStopListener(emergencyStopListener)
+        DeviceIntentReview.cancel()
         pairedMic?.let(::releasePairedMic)
         voiceLaunch.destroy()
       }
@@ -193,6 +195,27 @@ class PhoneGuideModule : Module() {
     AsyncFunction("agentStatus") {
       PhoneAgentService.status(checkNotNull(appContext.reactContext))
     }.runOnQueue(Queues.MAIN)
+    // Foreground native review only. No screen observation/approval token is exported to JS.
+    AsyncFunction("deviceEngineCapabilities") {
+      PhoneAgentService.deviceEngineCapabilities(checkNotNull(appContext.reactContext)).map {
+        mapOf("name" to it.name,"supported" to it.supported,"reason" to it.reason)
+      }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("pickDeviceApplication") { query:String, promise:expo.modules.kotlin.Promise ->
+      DeviceIntentReview.pickApp(requireLaunchActivity(),query){ choice ->
+        promise.resolve(choice?.let{mapOf("label" to it.label,"packageName" to it.packageName,"component" to it.component)})
+      }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("reviewDeviceIntent") { type:String,pkg:String,args:Map<String,String>,promise:expo.modules.kotlin.Promise ->
+      val a=requireLaunchActivity()
+      DeviceIntentReview.review(a,type,pkg,args){ result ->
+        promise.resolve(mapOf("status" to result.status.name,"executed" to result.executed,"verified" to result.verified,"reason" to result.reason))
+      }
+    }.runOnQueue(Queues.MAIN)
+    OnActivityResult { activity,payload ->
+      onMain { DeviceIntentReview.onActivityResult(activity,payload.requestCode,payload.resultCode,payload.data) }
+    }
+
     AsyncFunction("reviewJoyride") { joyride.review(requireLaunchActivity()) }.runOnQueue(Queues.MAIN)
     AsyncFunction("openJoyride") { ticket:String ->
       joyride.open(requireLaunchActivity(),ticket)
@@ -232,6 +255,7 @@ class PhoneGuideModule : Module() {
       PhoneAgentService.begin(activity,voiceLaunch.takeAgentTarget(activity,id),steps,mode)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopAgent") {
+      DeviceIntentReview.cancel()
       PhoneAgentService.stop()
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("reviewAppSequence") { rows:List<String> ->
@@ -246,10 +270,20 @@ class PhoneGuideModule : Module() {
       val supported=Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(c)
       mapOf("supported" to supported,"running" to WakeService.buddyActive(),"state" to WakeService.state(),"message" to WakeService.buddyMessage(),"followUp" to WakeService.followUpEnabled(),"handsFree" to WakeService.handsFreeEnabled(),
         "screenReady" to PhoneAgentService.buddyConnected(),
+        "accessHint" to (if(supported) WakeService.access(c).message else ""),
+        "backgroundRestricted" to (supported && c.getSystemService(android.app.ActivityManager::class.java)?.isBackgroundRestricted==true),
         "canVerify" to (supported && PhoneAgentService.buddyConnected()),
         "systemSpeech" to (supported && BuddySpeechProvider.choices(c).isNotEmpty()),
         "usingSystemSpeech" to WakeService.usingSystemSpeech(),
         "speech" to (supported && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c)))
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("openBuddyNavigationSetup") { verify:Boolean, followUp:Boolean, handsFree:Boolean ->
+      val a=requireLaunchActivity()
+      check(Build.VERSION.SDK_INT>=33 && ArrowShortcutOverlayService.available(a))
+      a.startActivity(Intent(a,WakeSetupActivity::class.java).putExtra("buddy",true)
+        .putExtra("verifySearch",verify).putExtra("followUp",followUp).putExtra("handsFree",handsFree)
+        .putExtra("navigationSetup",true))
+      true
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("openBuddySystemSpeechSetup") { verify:Boolean ->
       val a=requireLaunchActivity()

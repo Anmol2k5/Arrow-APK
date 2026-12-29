@@ -94,3 +94,13 @@ parser from `src/main/kotlin/dev/freedive/GuideMarks.kt` and the path geometry
 and animation in `src/main/kotlin/dev/freedive/GuideInk.kt`. The local files are
 `AgentGuideLabels.kt` and `AgentGuideInk.kt`. Arrow omits practice drawings and
 uses a round pen tip. The full MIT notice ships in the Android assets linked above.
+
+## Voice Buddy references
+
+Source review for the voice capsule. License texts and the upstream ClosePaw
+notice are included in `mobile/modules/arrow-phone-guide/android/src/main/assets/licenses/voice-*`.
+
+- [Freedive](https://github.com/LarryWg/freedive/tree/cb670de257fc8ce84e62dd7118159d6c2af85426), MIT, © 2026 Larry Wang. BuddySession adapts the main-thread bounded stage approach in src/control/kotlin/dev/freedive/FollowUpVoice.kt to session IDs and stale-turn rejection.
+- [ClosePaw](https://github.com/imoonkey/closepaw/tree/75dae26), Apache-2.0, © 2026 ClosePaw Authors. Reviewed VoiceInputController.kt and adapted its distinction between successful signals and failed starts. Arrow never promotes partial speech to a command.
+- [TryWani](https://github.com/TryWani/trywani/tree/8699544), MIT, © 2026 The Wani contributors. Reviewed BargeIn.kt for echo handling. Arrow separates capture from playback.
+- [OpenClicky](https://github.com/prasanthsasikumar/openclicky/tree/3893bf7), MIT, © 2026 Prasanth Sasikumar and OpenClicky contributors. Reviewed linux/openclicky_linux/island.py for compact status and stop affordances. No artwork or audio imported.

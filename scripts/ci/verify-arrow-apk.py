@@ -10,6 +10,7 @@ from apk_feature_profile import validate_nano_manifest
 from apk_overlay_profile import validate_overlay_manifest
 from apk_wake_profile import validate_wake_manifest
 from apk_secret_guard import verify_no_obvious_secrets
+from apk_fixture_isolation import verify_fixture_isolation
 
 apk, manifest, inspector, *flags = sys.argv[1:]
 mode = flags[0] if flags else 'base'
@@ -137,6 +138,7 @@ with zipfile.ZipFile(apk) as archive:
             elf = lib.read(20)
         assert elf[:6] == b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20], 'little') == {'arm64-v8a': 183, 'x86_64': 62}[abi], name
     dex = [archive.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)]
+    verify_fixture_isolation(dex, abi)
     for marker in (
         b'Ldev/arrow/apk/PhoneGuideModule;',
         b'Ldev/arrow/apk/drawing/ArrowDrawingBoardModule;',

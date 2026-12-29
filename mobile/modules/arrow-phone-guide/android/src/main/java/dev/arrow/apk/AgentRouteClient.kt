@@ -8,8 +8,17 @@ import java.net.URI
 import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.thread
 
+internal interface NavigationPlanner {
+    val endpoint: String
+    val provider: String
+    val remaining: Int
+    val previewEveryRequest: Boolean get() = false
+    fun cancel()
+    fun ask(route: AgentRoute, done: (AgentPlanner.Proposal?) -> Unit)
+}
+
 /** Bound to a single Assist plan. Never persist the token, follow redirects or log the response. */
-internal class AgentRouteClient(val endpoint:String, private val token:String, val provider:String) {
+internal class AgentRouteClient(override val endpoint:String, private val token:String, override val provider:String) : NavigationPlanner {
     private val url=URI(endpoint).also {
         require(endpoint.length<=2048 && it.scheme=="https" && it.host!=null && it.rawUserInfo==null &&
             it.rawPath=="/v1/chat" && it.rawQuery==null && it.rawFragment==null)
@@ -18,14 +27,14 @@ internal class AgentRouteClient(val endpoint:String, private val token:String, v
     }.toURL()
     private val main=Handler(Looper.getMainLooper())
     @Volatile private var active:HttpsURLConnection?=null
-    var remaining=6
+    override var remaining=6
         private set
-    fun cancel(){
+    override fun cancel(){
         val old=active ?: return
         active=null
         thread(isDaemon=true){runCatching{old.disconnect()}}
     }
-    fun ask(route:AgentRoute,done:(AgentPlanner.Proposal?)->Unit) {
+    override fun ask(route:AgentRoute,done:(AgentPlanner.Proposal?)->Unit) {
         check(remaining>0 && active==null)
         remaining--
         val c=url.openConnection() as HttpsURLConnection

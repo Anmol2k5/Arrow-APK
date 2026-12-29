@@ -84,6 +84,11 @@ final class WakeCommand {
         new SearchGrammar(Target.MAPS),new SearchGrammar(Target.SPOTIFY)};
     private static final Pattern FOLLOW_PREFIX=pattern(SEARCH+"(?: for)? (.+)");
     private static final Pattern FOLLOW_SUFFIX=pattern("(.+?) "+SEARCH+"(?: "+DO+")?");
+    static boolean isSearchPhrase(String raw){
+        String text=normalize(raw).replaceFirst("(?iu)^(?:now|ab|अब) +","");
+        if(pattern("(?:repeat|same|last|previous|pichli) search|पिछली सर्च").matcher(text).matches())return false;
+        return FOLLOW_PREFIX.matcher(text).matches() || FOLLOW_SUFFIX.matcher(text).matches();
+    }
     static WakeCommand resolve(String text,Target previous,boolean topic){
         String v=normalize(text);
         if(v.isEmpty()||cancelled(v)||WakeConversation.stop(v))return null;

@@ -1,0 +1,73 @@
+package dev.arrow.apk;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.speech.RecognizerIntent;
+import android.content.Intent;
+import android.widget.*;
+import java.util.*;
+
+final class BuddyPreferences {
+    private final SharedPreferences prefs;
+    BuddyPreferences(Context context){ prefs=context.getSharedPreferences("wake-local",0); }
+
+    int timeout(){return BuddySession.timeout(prefs.getInt("turnSeconds",12));}
+    boolean spoken(){return prefs.getBoolean("spokenStatus",false);}
+    String language(){
+        String code=prefs.getString("buddyLocale","auto");
+        if ("mixed".equals(code)) return "en-IN";
+        if (!"auto".equals(code)) return code;
+        Locale device=Locale.getDefault();
+        return "hi".equals(device.getLanguage())?"hi-IN":"en".equals(device.getLanguage())?device.toLanguageTag():"en-US";
+    }
+    void configure(Intent intent, boolean local){
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE,language());
+        if (local && Build.VERSION.SDK_INT>=34 && "mixed".equals(prefs.getString("buddyLocale","auto"))){
+            ArrayList<String> pair=new ArrayList<>(Arrays.asList("en-IN","hi-IN"));
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION,true)
+                .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,pair)
+                .putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,RecognizerIntent.LANGUAGE_SWITCH_BALANCED)
+                .putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,pair);
+        }
+    }
+    void addTo(LinearLayout parent){
+        Context context=parent.getContext();
+        TextView label=new TextView(context);
+        label.setText("Buddy speech · Hinglish uses automatic switching where supported on Android 14+, otherwise English (India). Install both offline languages.");
+        parent.addView(label);
+        RadioGroup group=new RadioGroup(context);
+        parent.addView(group);
+        String[] tags={"auto","en-IN","hi-IN","mixed"};
+        String[] labels={"Device default","English (India)","हिन्दी","Hinglish"};
+        for(int i=0;i<tags.length;i++){
+            String tag=tags[i];
+            RadioButton button=new RadioButton(context);
+            button.setText(labels[i]);
+            group.addView(button);
+            button.setChecked(tag.equals(prefs.getString("buddyLocale","auto")));
+            button.setOnCheckedChangeListener((v,on)->{if(on)prefs.edit().putString("buddyLocale",tag).apply();});
+        }
+        TextView hint=new TextView(context);
+        hint.setText("Listening limit per turn · silence can end a turn sooner");
+        parent.addView(hint);
+        RadioGroup limits=new RadioGroup(context);
+        limits.setOrientation(RadioGroup.HORIZONTAL);
+        parent.addView(limits);
+        for(int seconds:new int[]{8,12,20}){
+            RadioButton button=new RadioButton(context);
+            button.setText(seconds+" s");
+            limits.addView(button);
+            button.setChecked(timeout()==seconds*1000);
+            button.setOnCheckedChangeListener((v,on)->{if(on)prefs.edit().putInt("turnSeconds",seconds).apply();});
+        }
+        CheckBox voice=new CheckBox(context);
+        voice.setText("Speak brief status cues offline (next start)");
+        voice.setChecked(spoken());
+        voice.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("spokenStatus",on).apply());
+        parent.addView(voice);
+        TextView recovery=new TextView(context);
+        recovery.setText("Mic blocked? Close Camera or other recorders, enable Android microphone access and Arrow’s microphone permission, then reopen Arrow and tap Start.");
+        parent.addView(recovery);
+    }
+}
