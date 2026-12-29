@@ -9,12 +9,19 @@ final class ManualVoiceStep {
     final Kind kind;
     final String value;
     private ManualVoiceStep(Kind kind,String value){this.kind=kind;this.value=value;}
-    private static final Pattern ACTION=Pattern.compile("(?iu)^(tap|click|press|type|टैप|लिखो) +(.+)$");
+    private static final Pattern DICTATE=Pattern.compile("(?iu)^(?:(?:hey +arrow|हे +एरो)[, ]+)?(?:please +)?(?:type|लिखो) +(.+)$");
+    private static final Pattern ACTION=Pattern.compile("(?iu)^(tap|click|press|टैप) +(.+)$");
     private static final Pattern ROW=Pattern.compile("(?iu)^(?:open|tap|click|select) (?:on )?(?:the )?(first|second|third|1st|2nd|3rd) (result|video)$");
     private static final Pattern CHAIN=Pattern.compile("(?iu)(?:^|[ ,])(?:then|फिर|phir|and (?:open|tap|click|send|type|scroll|press|search)) ");
     static ManualVoiceStep parse(String raw){
         String s=WakeCommand.normalize(raw);
         if(s.isBlank() || CHAIN.matcher(s).find())return new ManualVoiceStep(Kind.INVALID,"");
+        // Validate the entire input above, but do not normalize the reviewed payload.
+        Matcher dictation=DICTATE.matcher(raw.trim());
+        if(dictation.matches()){
+            String value=dictation.group(1);
+            return value.length()<=80?new ManualVoiceStep(Kind.TYPE,value):new ManualVoiceStep(Kind.INVALID,"");
+        }
         String lower=s.toLowerCase(Locale.ROOT);
         switch(lower){
             case "back": case "go back": case "go back one screen": case "wapas jao": case "वापस जाओ":
@@ -32,9 +39,8 @@ final class ManualVoiceStep {
         }
         Matcher action=ACTION.matcher(s);
         if(action.matches()){
-            boolean type=action.group(1).matches("(?iu)type|लिखो");
-            String v=type?action.group(2):action.group(2).replaceFirst("(?iu)^on +","");
-            return new ManualVoiceStep(v.isBlank()||v.length()>80?Kind.INVALID:type?Kind.TYPE:Kind.TAP,v);
+            String v=action.group(2).replaceFirst("(?iu)^on +","");
+            return new ManualVoiceStep(v.isBlank()||v.length()>80?Kind.INVALID:Kind.TAP,v);
         }
         return new ManualVoiceStep(Kind.ROUTE,s);
     }

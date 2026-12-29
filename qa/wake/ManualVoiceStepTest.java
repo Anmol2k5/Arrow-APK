@@ -2,6 +2,10 @@ package dev.arrow.apk;
 
 public class ManualVoiceStepTest {
     public static void main(String[] args){
+        assert ManualVoiceStep.parse("Type Dr. A.").value.equals("Dr. A.");
+        assert ManualVoiceStep.parse("Type Who is there?").value.equals("Who is there?");
+        assert ManualVoiceStep.parse("Hey Arrow, please type Hello,  world!").value.equals("Hello,  world!");
+        assert ManualVoiceStep.parse("लिखो नमस्ते।").value.equals("नमस्ते।");
         for(int n=0;n<100;n++){
             WakeConversation.RecentApp app=new WakeConversation.RecentApp();
             WakeCommand chrome=WakeCommand.resolve("Open Chrome",null,false);
