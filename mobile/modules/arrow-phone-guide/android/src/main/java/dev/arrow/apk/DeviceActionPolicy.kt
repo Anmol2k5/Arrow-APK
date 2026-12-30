@@ -105,6 +105,8 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
     private fun reason(r:DeviceActionRequest,o:DeviceObservation,t:Long,initial:Boolean):Decision? {
         if(session!=r.sessionId)return deny("No active native session",DeviceStatus.CANCELLED)
         if(r.schemaVersion!=DEVICE_ENGINE_VERSION || !id.matches(r.actionId) || r.timeoutMs !in 1..30_000)return deny("Invalid request")
+        if(o.loading && r.type !in setOf(DeviceActionType.READ_SCREEN,DeviceActionType.WAIT_ELEMENT,DeviceActionType.WAIT_SCREEN))
+            return deny("App is loading; wait for a fresh review",DeviceStatus.STALE_OBSERVATION)
         if(r.targetPackage!=pkg || o.packageName!=pkg)return deny("Foreground application changed",DeviceStatus.APP_CHANGED)
         if((o.localTabWords==null)!=(o.localTabShape==null))return deny("Invalid local tab projection")
         o.localTabWords?.let{authored->
@@ -171,6 +173,18 @@ internal class DeviceActionPolicy(private val clockMs: () -> Long) {
         if(p.approvedAt!=null || !matches(p,ticket,request,observation,t)){pending=null;return false}
         p.approvedAt=t
         return true
+    }
+    /** Separate from a user click. Can only approve a request a local, explicitly enrolled
+     * seek owns, and only once. Real fresh page equality + native policy still apply. */
+    @Synchronized fun approveBoundedScroll(ticket:String,request:DeviceActionRequest,fresh:DeviceObservation,
+        before:DeviceObservation,seek:DeviceScrollSearch):Boolean {
+        val t=now()?:return false
+        val p=pending?:return false
+        if(p.approvedAt!=null || !matches(p,ticket,request,fresh,t) || before.id!=request.observationId ||
+            page(before)!=p.page || !seek.claimBoundedScroll(request,before,t)){
+            pending=null;return false
+        }
+        p.approvedAt=t;return true
     }
     /** Consumes before dispatch; no implicit retry even after failed, uncertain or cancelled dispatch. */
     @Synchronized fun consume(ticket:String,request:DeviceActionRequest,observation:DeviceObservation):Lease? {

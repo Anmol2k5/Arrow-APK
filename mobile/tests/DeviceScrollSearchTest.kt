@@ -35,6 +35,21 @@ fun main() {
     expect(s.observe("s",page("seen",2100,"B",35,true),2105)==DeviceScrollSearch.Step.Stabilize)
     expect(s.observe("s",page("seen2",2500,"B",35,true),2505)==DeviceScrollSearch.Step.Found)
     expect(s.confirmedScrolls==1 && !s.current(2505))
+    fun verifiedLeg()=start().also { seek->
+        val issued=(seek.observe("s",a,1100) as DeviceScrollSearch.Step.Review).request
+        expect(seek.reply(receipt.copy(actionId=issued.actionId),2005))
+    }
+    val delayed=verifiedLeg()
+    // Even if the old rows satisfy the predicate while loading, no next input/success is issued.
+    expect(delayed.observe("s",page("load",2100,"loading",35,true).copy(loading=true),2101)==DeviceScrollSearch.Step.AwaitList)
+    expect(delayed.observe("s",page("clear",2200,"B",35,true),2201)==DeviceScrollSearch.Step.AwaitList)
+    expect(delayed.observe("s",page("ready",2500,"B",35,true),2501)==DeviceScrollSearch.Step.Stabilize)
+    expect(delayed.observe("s",page("confirmed-goal",2800,"B",35,true),2801)==DeviceScrollSearch.Step.Found)
+    val privateWait=verifiedLeg()
+    expect(privateWait.observe("s",page("private",2200,"loading").copy(loading=true,protected=true),2201) is DeviceScrollSearch.Step.Stop)
+    val timeoutWait=verifiedLeg()
+    expect(timeoutWait.observe("s",page("wait1",2100,"loading").copy(loading=true),2101)==DeviceScrollSearch.Step.AwaitList)
+    expect(timeoutWait.observe("s",page("wait2",5110,"loading").copy(loading=true),5111) is DeviceScrollSearch.Step.Stop)
     val falseProof=start();val f=(falseProof.observe("s",a,1100) as DeviceScrollSearch.Step.Review).request
     expect(!falseProof.reply(receipt.copy(actionId=f.actionId,evidence=listOf("semantic_fingerprint_changed")),1910))
     expect(falseProof.observe("s",page("x",2000,"C"),2001) is DeviceScrollSearch.Step.Stop)
@@ -170,11 +185,118 @@ fun main() {
         expect(newChoice().choose(0,"s",bad,1410)==null)
     }
     expect(DeviceScrollSearch.PaneChoice.offer("s",noFocus,DeviceActionType.TAP,1105)==null)
+    // Real seek controller, policy and verifier on a focusless split-screen fixture.
+    // Library is visible in the right pane; choosing the left must not "find" that sibling.
+    val chooser=newChoice()
+    val leftSeek=checkNotNull(chooser.chooseForSearch(1,"s",second,1410,g))
+    expect(chooser.choose(0,"s",second,1411)==null)
+    val leftRq=(leftSeek.observe("s",second,1410) as DeviceScrollSearch.Step.Review).request
+    expect(leftRq.targetElementId=="j:0")
+    val panePoll=DeviceActionVerifier.Poll(leftRq,second,true,1450,{false})
+    fun shifted(id:String,at:Long)=mutate(panes(id,at,"moved",dy=32)){it.copy(focused=false)}
+    expect(panePoll.sample(shifted("snap1",1520),1525)==null)
+    val proved=checkNotNull(panePoll.sample(shifted("snap2",1810),1814))
+    expect(leftSeek.reply(proved,1815) && leftSeek.confirmedScrolls==1 && !leftSeek.reply(proved,1816))
+    fun foundHere(id:String,at:Long)=mutate(shifted(id,at)){n->if(n.id.endsWith(":1"))
+        n.copy(role="button",className="android.widget.Button",label="Library",clickable=true,actions=setOf("TAP")) else n}.copy(fingerprint="found")
+    expect(leftSeek.observe("s",foundHere("later",1850),1855)==DeviceScrollSearch.Step.Stabilize)
+    expect(leftSeek.observe("s",foundHere("confirmed",2130),2135)==DeviceScrollSearch.Step.Found)
+    expect(!leftSeek.current(2136))
+    // Choice of the other pane yields only a confirmed discovery, never an implicit tap or scroll.
+    val rightSeek=checkNotNull(newChoice().chooseForSearch(0,"s",second,1410,g))
+    expect(rightSeek.observe("s",second,1410)==DeviceScrollSearch.Step.Stabilize)
+    expect(rightSeek.observe("s",blurred("confirmed-right",1750),1755)==DeviceScrollSearch.Step.Found)
+    expect(rightSeek.confirmedScrolls==0)
+    expect(newChoice().chooseForSearch(0,"s",second,1410,g.copy(direction=DeviceActionType.SCROLL_BACKWARD))==null)
+    for(bad in listOf(
+        mutate(blurred("lost",1500)){if(it.id.endsWith(":4"))it.copy(resourceId="different") else it},
+        mutate(blurred("focuschanged",1500)){it.copy(focused=it.id.endsWith(":5"))},
+        mutate(blurred("moved",1500)){if(it.id.endsWith(":0"))it.copy(bounds=it.bounds.copy(right=160)) else it},
+        blurred("dialog",1500).copy(keyboardVisible=true),blurred("window",1500).copy(windowId=7))){
+        val local=checkNotNull(newChoice().chooseForSearch(1,"s",second,1410,g))
+        expect(local.observe("s",bad,1510) is DeviceScrollSearch.Step.Stop && !local.current(1511))
+    }
+    val cancelledSeek=checkNotNull(newChoice().chooseForSearch(1,"s",second,1410,g))
+    cancelledSeek.cancel()
+    expect(cancelledSeek.observe("s",second,1411) is DeviceScrollSearch.Step.Stop)
     // Human pane selection and native action approval are deliberately separate.
     var time=1000L;val freshGate=DeviceActionPolicy{time};expect(freshGate.startFromNativeUser("s",pkg))
     time=1410;val decision=freshGate.stage(selected,second)
     expect(decision.status==DeviceStatus.CONFIRMATION_REQUIRED && decision.ticket!=null)
     expect(freshGate.consume(checkNotNull(decision.ticket),selected,blurred("k",1450))==null)
+    run {
+    // Native risk-based consent is optional and cannot be serialized or reassigned to model output.
+    fun bordered(id:String,t:Long,fp:String,pos:Int=0,title:String="Home"):DeviceObservation {
+        val p=page(id,t,fp,pos)
+        val list=p.elements.first().copy(bounds=p.elements.first().bounds.copy(top=65))
+        val header=DeviceElement("$id:8",pkg,1,"text",DeviceBounds(12,5,180,54),label=title,
+            resourceId="toolbar_title",className="android.widget.TextView")
+        return p.copy(elements=listOf(list)+p.elements.drop(1)+header)
+    }
+    val a=bordered("a",1100,"A")
+    fun boundedTrial()=checkNotNull(DeviceScrollSearch.start("s",a,g,1100)).let{
+        it to (it.observe("s",a,1100) as DeviceScrollSearch.Step.Review).request}
+
+    val (auto,firstScroll)=boundedTrial()
+    expect(auto.offersBoundedScroll(firstScroll,a,1110) && !auto.hasBoundedScroll(firstScroll,a,1110))
+    expect(!auto.claimBoundedScroll(firstScroll,a,1111) && !auto.enableBoundedScrollFromUser(firstScroll.copy(),a,1111))
+    expect(auto.enableBoundedScrollFromUser(firstScroll,a,1112) && !auto.enableBoundedScrollFromUser(firstScroll,a,1113))
+    expect(!auto.hasBoundedScroll(firstScroll,a.copy(loading=true),1113) && !auto.hasBoundedScroll(firstScroll,a.copy(keyboardVisible=true),1113))
+    expect(!auto.hasBoundedScroll(firstScroll.copy(type=DeviceActionType.TAP),a,1113))
+    var asc=1000L;val policy=DeviceActionPolicy{asc}
+    expect(policy.startFromNativeUser("s",pkg));asc=1130
+    val ticket=checkNotNull(policy.stage(firstScroll,a).ticket)
+    val rebound=bordered("refresh",1140,"A");asc=1145
+    expect(policy.approveBoundedScroll(ticket,firstScroll,rebound,a,auto))
+    val lease=checkNotNull(policy.consume(ticket,firstScroll,rebound));expect(policy.isCurrent(lease))
+    expect(!auto.claimBoundedScroll(firstScroll,a,1146) && !policy.approveBoundedScroll(ticket,firstScroll,rebound,a,auto))
+    policy.finish(lease)
+    val vPoll=DeviceActionVerifier.Poll(firstScroll,a,true,1146,{false})
+    expect(vPoll.sample(bordered("v1",1300,"B",35),1301)==null)
+    val vProof=checkNotNull(vPoll.sample(bordered("v2",1560,"B",35),1561))
+    auto.onVerifiedPoll(firstScroll,vProof,vPoll)
+    expect(auto.reply(vProof,1562))
+    val nextFrame=bordered("v3",1600,"B",35)
+    val nextScroll=(auto.observe("s",nextFrame,1602) as DeviceScrollSearch.Step.Review).request
+    expect(auto.hasBoundedScroll(nextScroll,nextFrame,1603) && !auto.hasBoundedScroll(firstScroll,a,1603))
+    var nextTime=1000L;val nextGate=DeviceActionPolicy{nextTime};expect(nextGate.startFromNativeUser("s",pkg))
+    nextTime=1610;val secondTicket=checkNotNull(nextGate.stage(nextScroll,nextFrame).ticket)
+    val changedPane=bordered("changed",1620,"X",35);nextTime=1622
+    expect(!nextGate.approveBoundedScroll(secondTicket,nextScroll,changedPane,nextFrame,auto))
+    expect(nextGate.consume(secondTicket,nextScroll,changedPane)==null)
+    auto.cancel();expect(!auto.boundedScrollEnabled() && !auto.claimBoundedScroll(nextScroll,nextFrame,1630))
+    val (unverified,unknown)=boundedTrial();expect(unverified.enableBoundedScrollFromUser(unknown,a,1120))
+    expect(unverified.claimBoundedScroll(unknown,a,1121))
+    expect(!unverified.reply(vProof.copy(actionId=unknown.actionId,status=DeviceStatus.EXECUTED_UNVERIFIED,verified=false),1562))
+    expect(!unverified.current(1563))
+    // Same package/window/recycler ID/geometry and even a deliberately constant fixture
+    // fingerprint do NOT identify the old fragment when its public page header changes.
+    fun scopedAfterFirst():DeviceScrollSearch{
+        val (seek,req)=boundedTrial()
+        expect(seek.enableBoundedScrollFromUser(req,a,1120) && seek.claimBoundedScroll(req,a,1121))
+        val proof=DeviceActionVerifier.Poll(req,a,true,1146,{false})
+        expect(proof.sample(bordered("p1",1300,"same",35),1301)==null)
+        val result=checkNotNull(proof.sample(bordered("p2",1560,"same",35),1561))
+        seek.onVerifiedPoll(req,result,proof);expect(seek.reply(result,1562))
+        return seek
+    }
+    val replaced=scopedAfterFirst()
+    expect(replaced.observe("s",bordered("different-fragment",1620,"same",35,"Videos"),1621) is DeviceScrollSearch.Step.Stop)
+    expect(!replaced.boundedScrollEnabled())
+    expect(scopedAfterFirst().observe("s",bordered("new-state",1620,"changed",35),1621) is DeviceScrollSearch.Step.Stop)
+    val missingHeader=page("noheader",1100,"A")
+    val seekNoHeader=checkNotNull(DeviceScrollSearch.start("s",missingHeader,g,1100))
+    val manual=(seekNoHeader.observe("s",missingHeader,1100) as DeviceScrollSearch.Step.Review).request
+    expect(!seekNoHeader.offersBoundedScroll(manual,missingHeader,1101))
+    // Signed-looking receipt copies alone must not authorize the next preauthorised step.
+    val (noPoll,unbound)=boundedTrial()
+    expect(noPoll.enableBoundedScrollFromUser(unbound,a,1120) && noPoll.claimBoundedScroll(unbound,a,1121))
+    expect(!noPoll.reply(vProof.copy(actionId=unbound.actionId),1562))
+    val (expired,expReq)=boundedTrial();expect(expired.enableBoundedScrollFromUser(expReq,a,1120))
+    expect(!expired.claimBoundedScroll(expReq,a,46_101))
+    val (fabricated,fakeReq)=boundedTrial();expect(fabricated.enableBoundedScrollFromUser(fakeReq,a,1120))
+    expect(!fabricated.reply(vProof.copy(actionId=fakeReq.actionId),1562)) // never claimed; no linked dispatch
+    }
     // Unknown public catalogue: none of these item names are in Arrow's public
     // control vocabulary. Exercise the actual native Page -> redacted projection
     // -> review proposal -> post-observation movement proof without releasing text.

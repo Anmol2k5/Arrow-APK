@@ -94,6 +94,7 @@ fun main() {
     expect(verify(n=after.copy(rotation=1),b=toggleOld),S.EXECUTED_UNVERIFIED)
     for (q in listOf(A.PLAY_MEDIA,A.PAUSE_MEDIA,A.PREPARE_DIAL,A.PREPARE_SMS,A.PREPARE_SHARE,A.OPEN_CAMERA,A.VISUAL_TAP,A.RECENTS))
         expect(verify(q=base.copy(type=q)),S.EXECUTED_UNVERIFIED)
+    expect(verify(b=toggleOld,n=obs("n",190,"B",button.copy(checked=true)).copy(loading=true)),S.EXECUTED_UNVERIFIED)
     val loading=elem("4","Loading","progress").copy(className="android.widget.ProgressBar",resourceId="progress")
     expect(verify(b=toggleOld,n=obs("n",190,"B",button.copy(checked=true),loading)),S.EXECUTED_UNVERIFIED)
     expect(verify(b=toggleOld,n=obs("n",190,"B",button.copy(checked=true),loading.copy(label=""))),S.VERIFIED)

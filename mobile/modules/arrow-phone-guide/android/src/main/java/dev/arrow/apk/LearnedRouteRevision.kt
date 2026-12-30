@@ -23,6 +23,16 @@ internal object LearnedRouteRevision {
         fun retire(pkg:String){values.entries.removeAll{it.value.pkg==pkg}}
         fun discard(owner:T){values.remove(owner)}
         fun claim(owner:T,pkg:String,revision:String)=values.remove(owner)==Bound(pkg,revision)
+        /** A released run must never even open the store following a late receipt.
+         * Read, compare, claim and persist run on the native owner queue. */
+        fun <S:Any> recordIfCurrent(owner:T,pkg:String,read:()->S?,revision:(S)->String,
+                recordVerified:(S)->Boolean):Boolean {
+            if(!has(owner))return false
+            val state=runCatching(read).getOrNull()
+            if(state==null){discard(owner);return false}
+            if(!claim(owner,pkg,revision(state)))return false
+            return runCatching{recordVerified(state)}.getOrDefault(false)
+        }
     }
     /** Both the revision and the existing guarded operation must match. */
     fun reviewed(operation:String,revision:String):String? {

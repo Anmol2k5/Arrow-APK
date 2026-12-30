@@ -15,11 +15,27 @@ public class BuddySessionTest {
         public void onConfirmation(String session, boolean accepted) { if (accepted) approvals++; }
     }
     public static void main(String[] args) {
+        BuddySession receipt=new BuddySession(new BuddySession.Events(){});
+        long t=receipt.listen();assert receipt.submit(t,"show next");
+        assert receipt.result(receipt.id,t,false);
+        assert !receipt.result(receipt.id,t,true); // dispatch cannot be promoted by a late callback
+        long t2=receipt.listen();assert t2>t&&receipt.submit(t2,"another task");
+        assert !receipt.result(receipt.id,t,true)&&receipt.result(receipt.id,t2,true);
+        assert receipt.listen()>t2;
         assert BuddyAccess.check(false,false,false,true)==BuddyAccess.PERMISSION;
         assert BuddyAccess.check(true,false,false,false)==BuddyAccess.NOTIFICATIONS;
         assert BuddyAccess.check(true,true,false,true)==BuddyAccess.CHANNEL;
         assert BuddyAccess.check(true,true,true,true)==BuddyAccess.MUTED;
         assert BuddyAccess.check(true,true,true,false)==BuddyAccess.READY;
+        WakeHandoff.InputHold muteHold=new WakeHandoff.InputHold();
+        for(BuddyAccess access:BuddyAccess.values()){
+            assert access.mayKeepVisibleIdle()==(access==BuddyAccess.READY||access==BuddyAccess.MUTED);
+        }
+        muteHold.interrupt();
+        assert BuddyAccess.check(true,true,true,true).mayKeepVisibleIdle()&&!muteHold.automatic(true);
+        assert BuddyAccess.check(true,true,true,false)==BuddyAccess.READY&&!muteHold.automatic(true);
+        muteHold.resumeFromControls();assert muteHold.automatic(true);
+        assert !BuddyAccess.check(false,true,true,true).mayKeepVisibleIdle();
         Mock agent = new Mock();
         BuddySession session = new BuddySession(agent);
         long first = session.listen();

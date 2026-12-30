@@ -15,7 +15,7 @@ const fireSceneCue=async(cue,scope=stage,id='cue-'+(++cueSequence))=>{
  assert(scope,'voice scope only exists for a presented scene');allowed=[scope,id,cue].join('/');
  await R.act(async()=>{for(const f of listeners.get('onBuddySceneCue')??[])f({scope,id,cue});});
 };
-const modules={ArrowPhoneGuide:stageNative,ArrowDrawingBoard:{universalNodeBudget:()=>96,moveUniversalCamera:async (raw,action)=>{cameraMoves.push([raw,action]);return true;},captureUniversalPreview:async()=>({bookmark:JSON.stringify({version:1,projection:'orthographic',view:[0,0,0,1,1,.6,.2]}),thumbnail:'/9j/AAAA'}),restoreUniversalCamera:async (_s,c)=>{restoredCamera=JSON.parse(c);return true;},exportUniversalScene:async (s,f)=>{exported.push([s,f]);return true;}},
+const modules={ArrowUniversalAsset:{pickAsset:async()=>({id:'fixture-import',title:'Imported object',bytes:4096}),listAssets:async()=>[]},ArrowPhoneGuide:stageNative,ArrowDrawingBoard:{universalNodeBudget:()=>96,moveUniversalCamera:async (raw,action)=>{cameraMoves.push([raw,action]);return true;},captureUniversalPreview:async()=>({bookmark:JSON.stringify({version:1,projection:'orthographic',view:[0,0,0,1,1,.6,.2]}),thumbnail:'/9j/AAAA'}),restoreUniversalCamera:async (_s,c)=>{restoredCamera=JSON.parse(c);return true;},shareUniversalScene:async(s,f)=>{exported.push([s,'share:'+f]);return true;},exportUniversalScene:async (s,f)=>{exported.push([s,f]);return true;}},
  ArrowUniversalShelf:{load:async()=>raw,save:async s=>{raw=s;writes.push(s);}},ArrowLocalAssistantVoice:{addListener:on,speak:(text,locale,rate,voice,id)=>new Promise(resolve=>spoken.push({text,resolve,id})),stopLessonSpeech:async()=>{},stopRequest:async()=>{}}};
 const load=Module._load;Module._load=function(r,...a){
  if(r==='react')return React;if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
@@ -145,6 +145,19 @@ const all=x=>typeof x==='string'?x:(x.children||[]).map(all).join('');
  assert.equal(saved.scene.nodes.find(n=>n.id==='leftEngine').opacity,packet().nodes.find(n=>n.id==='leftEngine').opacity);
  await tap('Export JSON');assert.equal(exported.at(-1)[1],'json');
  assert.deepEqual(JSON.parse(exported.at(-1)[0]),saved.scene);
+ // A GLB/glTF in view-only mode obscures the previous editable project.
+ // Replaying accessibility callbacks from that former surface must not pass its
+ // private scene to ANY export writer or the share chooser.
+ const outputButtons=()=>ui.root.findAllByType('Pressable').filter(b=>/^(Export|Share) (JSON|GLB|PNG)$/.test(all(b)));
+ const oldOutput=outputButtons().map(b=>b.props.onPress);assert.equal(oldOutput.length,6);
+ const count=exported.length;await tap('Import GLB / glTF');
+ assert.equal(outputButtons().length,0,'editable output controls shown for an unrelated imported asset');
+ await R.act(async()=>{for(const op of oldOutput)await op();});
+ assert.equal(exported.length,count,'stale callback exported the hidden editable project');
+ await tap('Return to editable scene');await R.act(async()=>{for(const op of oldOutput)await op();});
+ assert.equal(exported.length,count,'returning to an identical project revived an obsolete control');
+ await tap('Share JSON');assert.equal(exported.at(-1)[1],'share:json');assert.deepEqual(JSON.parse(exported.at(-1)[0]),saved.scene);
+
  await command('make a 3D wind-powered water pump');
  assert.equal(packet().id,'assembly-wind-pump','novel composed mechanical scene not opened');
  assert(packet().nodes.some(n=>n.spin?.some(v=>v!==0)),'missing animated component');

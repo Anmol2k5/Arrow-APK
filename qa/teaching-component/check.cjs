@@ -4,8 +4,10 @@ const React=require('react'),R=require('react-test-renderer');globalThis.IS_REAC
 for(const ext of ['.tsx','.ts'])require.extensions[ext]=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText,file);
 const listeners=new Map();let sent=0;let videoReply=null;const wrapped=(name,fn)=>{if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(fn);return{remove:()=>listeners.get(name).delete(fn)}};
 const rn={Platform:{OS:'android',Version:35},AppState:{currentState:'active',addEventListener:wrapped},AccessibilityInfo:{isReduceMotionEnabled:async()=>false,addEventListener:wrapped},StyleSheet:{create:a=>a,absoluteFill:{}},View:'View',Text:'Text',Pressable:'Pressable',TextInput:'TextInput'};
+const savedSlots=new Map();
+const lessonStorage={isAvailableAsync:async()=>true,getItemAsync:async(k)=>savedSlots.get(k)??null,setItemAsync:async(k,v)=>{savedSlots.set(k,v);},deleteItemAsync:async(k)=>{savedSlots.delete(k);}};
 const load=Module._load;Module._load=function(r,...a){if(r==='react')return React;if(r==='react/jsx-runtime')return require(path.resolve(__dirname,'node_modules/react/jsx-runtime'));
- if(r==='react-native')return rn;if(r==='expo')return{requireOptionalNativeModule:(name)=>name==='ArrowPhoneGuide'?{reviewLocalVideoFrame:async()=>videoReply}:null,requireNativeView:()=>'SceneCanvas'};if(r==='expo-secure-store')return{};if(r==='expo/fetch'){sent++;throw Error('Unexpected network fetch');}return load.call(this,r,...a);};
+ if(r==='react-native')return rn;if(r==='expo')return{requireOptionalNativeModule:(name)=>name==='ArrowPhoneGuide'?{reviewLocalVideoFrame:async()=>videoReply}:null,requireNativeView:()=>'SceneCanvas'};if(r==='expo-secure-store')return lessonStorage;if(r==='expo/fetch'){sent++;throw Error('Unexpected network fetch');}return load.call(this,r,...a);};
 const C=require(root+'/mobile/src/TeachingWhiteboard.tsx').TeachingWhiteboard;
 const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
 (async()=>{let ui;await R.act(async()=>{ui=R.create(React.createElement(C,{active:true}))});
@@ -17,6 +19,18 @@ const allText=x=>typeof x==='string'?x:(x.children||[]).map(allText).join('');
  await tap('Apply to copy');await tap('Show completed drawing');assert(canvas().props.cursorMs>0);
  await tap('Play silently');assert.equal(getButton('Play silently').props.disabled,true);assert.equal(getButton('Pause lesson').props.disabled,false);await R.act(async()=>new Promise(r=>setTimeout(r,100)));await tap('Pause lesson');assert(canvas().props.cursorMs>0);assert.equal(getButton('Pause lesson').props.disabled,true);assert.equal(getButton('Play silently').props.disabled,false);assert(allText(ui.root).includes('Paused'));await tap('Play silently');await R.act(async()=>require(root+'/mobile/src/ActivityIsland.tsx').stopCurrentIslandActivity());assert(allText(ui.root).includes('Paused'));
  await tap('3. Draw the resultant');await tap('Show completed drawing');assert(canvas().props.cursorMs>2000);
+ // Save a nonzero position through the mounted production shelf, change step/speed,
+ // and then reopen. All persistence is a process-local SecureStore seam in this check.
+ const seek=()=>ui.root.findByProps({accessibilityLabel:'Step drawing position'});
+ await R.act(async()=>seek().props.onAccessibilityAction({nativeEvent:{actionName:'decrement'}}));
+ const savedCursor=canvas().props.cursorMs;assert(savedCursor>0);
+ await tap('0.85×');await tap('Saved lessons');await tap('Name and save current lesson');
+ await R.act(async()=>ui.root.findByProps({accessibilityLabel:'Saved lesson name'}).props.onChangeText('Vector bookmark'));
+ await tap('Save lesson on this device');await tap('Return to lesson');await tap('1×');
+ await tap('Replay entire lesson');await tap('Pause lesson');await tap('Saved lessons');await tap('Open Vector bookmark offline');
+ assert(Math.abs(canvas().props.cursorMs-savedCursor)<1,'bookmark stores whole milliseconds');assert.equal(getButton('Pause lesson').props.disabled,true);
+ assert.equal(getButton('0.85×').props.accessibilityState.selected,true);assert(allText(ui.root).includes('STEP 3 OF'));
+ await tap('Show completed drawing');
  await tap('Read drawing');assert(allText(ui.root).includes('Sum'));await tap('Hide drawing text');
  await tap('At the corner between arrows');assert(allText(ui.root).includes('Not quite.'));
  await tap('At the original tail');assert(allText(ui.root).includes('Correct.'));

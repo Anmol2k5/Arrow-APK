@@ -26,5 +26,29 @@ fun main(){
     pending.bind(old,pkg,r);check(!pending.claim(old,pkg,LearnedRouteRevision.of(pkg,"stamp1",records.reversed())))
     pending.bind(old,pkg,r);check(pending.claim(old,pkg,r) && !pending.claim(old,pkg,r))
     pending.bind(old,pkg,r);pending.discard(old);check(!pending.claim(old,pkg,r))
+    // Real temporary-file backing for a preexisting named shortcut. The same
+    // production recordIfCurrent gate is used by LearnedRoutes.record; no Android
+    // device or Keystore assertion here. Prove late completion does not even read.
+    val file=java.nio.file.Files.createTempFile("arrow-saved-route",".test")
+    try {
+        val named="VL:100:Daily Study"
+        java.nio.file.Files.writeString(file,named)
+        var reads=0;var writes=0
+        fun deliver(owner:Any)=pending.recordIfCurrent(owner,pkg,{
+            reads++;java.nio.file.Files.readString(file)
+        },{entry->LearnedRouteRevision.of(pkg,"stamp",listOf(entry))},{entry->
+            writes++;java.nio.file.Files.writeString(file,entry.replace(":100:",":200:"));true
+        })
+        val stamp=LearnedRouteRevision.of(pkg,"stamp",listOf(named))
+        for(terminal in listOf("stop before first action","stop during verification","unverified destination","permission lost")){
+            val owner=Any();pending.bind(owner,pkg,stamp);pending.discard(owner)
+            check(!deliver(owner)&&!deliver(owner)&&reads==0&&writes==0){terminal}
+            check(java.nio.file.Files.readString(file)==named)
+        }
+        val verified=Any();pending.bind(verified,pkg,stamp)
+        check(deliver(verified)&&!deliver(verified)&&reads==1&&writes==1)
+        check(java.nio.file.Files.readString(file)=="VL:200:Daily Study")
+    } finally {java.nio.file.Files.deleteIfExists(file)}
+    println("PASS interrupted and uncertain shortcut runs preserve the saved named route; late proof makes zero storage calls")
     println("PASS reviewed route snapshot replay, expiry/list/owner and enrollment replacement fences")
 }

@@ -19,6 +19,9 @@ internal class AgentSarvamTurn(private val service:WakeService,private val selec
         override fun requestCurrent()=super.requestCurrent() && valid()
     }
     fun valid()=!closed && epoch==ArrowIslandSessions.stopEpoch() && PhonePlanning.apiSelection()===selection
+    // A local preflight, not a reservation or a paid request. Transport rechecks its
+    // atomic budget at send time; exhaustion must never prompt for needless recording.
+    fun canTranscribe()=valid() && (PhonePlanning.speechUsage(selection)?.available ?: 0)>0
     fun close(){
         closed=true
         http.cancel()
@@ -28,7 +31,7 @@ internal class AgentSarvamTurn(private val service:WakeService,private val selec
         runCatching{mic?.close()}
     }
     fun record(ready:Runnable,finished:Consumer<Boolean>){
-        if(!valid() || started)return finished.accept(false)
+        if(!canTranscribe() || started)return finished.accept(false)
         started=true
         thread(name="Arrow single voice turn",isDaemon=true){
             val clip=runCatching{capture(ready)}.getOrNull()
@@ -42,7 +45,7 @@ internal class AgentSarvamTurn(private val service:WakeService,private val selec
         }
     }
     private fun capture(ready:Runnable):ByteArray?{
-        if(!valid())return null
+        if(!canTranscribe())return null
         val samples=ShortArray(WakeAcoustic.RATE/10)
         val pcm=ByteBuffer.allocate(44+7*WakeAcoustic.RATE*2).order(ByteOrder.LITTLE_ENDIAN)
         try{

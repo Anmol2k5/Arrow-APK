@@ -1,4 +1,4 @@
-import {drawingDurationMs,parseDrawingScene,type DrawingColor,type DrawingScene,type DrawingElement} from './drawingScene.ts';
+import {drawingDurationMs,parseDrawingScene,withoutDrawingMarks,type DrawingColor,type DrawingScene,type DrawingElement} from './drawingScene.ts';
 
 export type Edit = 'left'|'right'|'up'|'down'|'remove'|'larger'|'smaller'|'sync'|{color:DrawingColor}|{text:string};
 
@@ -11,7 +11,7 @@ function transform(e:DrawingElement,edit:Edit):DrawingElement{
     const [ox,oy]=e.points[0];
     return {...e,points:e.points.map(([x,y])=>[ox+(x-ox)*scale+dx,oy+(y-oy)*scale+dy])};
   }
-  if('x1' in e)return {...e,x1:e.x1+dx,y1:e.y1+dy,x2:e.x1+(e.x2-e.x1)*scale+dx,y2:e.y1+(e.y2-e.y1)*scale+dy};
+  if('x1' in e){const {between,...independent}=e;return {...independent,x1:e.x1+dx,y1:e.y1+dy,x2:e.x1+(e.x2-e.x1)*scale+dx,y2:e.y1+(e.y2-e.y1)*scale+dy};}
   const box={x:e.x+dx,y:e.y+dy,w:e.w*scale};
   if(e.kind==='label')return {...e,...box,...(scale===1?{}:{size:(e.size??20)*scale})};
   return {...e,...box,h:e.h*scale};
@@ -39,7 +39,7 @@ export function editScene(scene:DrawingScene,id:string,edit:Edit,caption:string)
       const i=ordered.indexOf(e);
       return {...e,startMs:times[i],durationMs:(times[i+1]??duration)-times[i]};
     });
-  }else if(edit==='remove')elements=elements.filter(e=>e.id!==id);
+  }else if(edit==='remove')elements=withoutDrawingMarks(elements,new Set([id]));
   else elements=elements.map(e=>e.id===id?transform(e,edit):e);
   return parseDrawingScene({...scene,elements});
 }

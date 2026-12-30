@@ -82,7 +82,7 @@ internal object DeviceActionVerifier {
         val old = safe(before); val fresh = safe(after)
         if ((old+fresh).any { it.role == "dialog" }) return result(DeviceStatus.BLOCKED,"Unexpected dialog; user review required")
         // A generic determinate progress bar (volume, seek, battery, etc.) is not a loading signal.
-        val loading = fresh.any { (it.role == "progress" || it.className == "android.widget.ProgressBar") &&
+        val loading = after.loading || fresh.any { (it.role == "progress" || it.className == "android.widget.ProgressBar") &&
             (it.label.equals("Loading",true) || it.description.equals("Loading",true)) }
         if (loading && request.type != DeviceActionType.READ_SCREEN)
             return result(if (executed) DeviceStatus.EXECUTED_UNVERIFIED else DeviceStatus.NO_CHANGE,
@@ -556,6 +556,38 @@ internal object DeviceActionVerifier {
 
     /** Call from an existing event/handler schedule. No sleeping, action callback or retry of input.
      * At most 8 samples; two independently sampled matching semantic states for a stable receipt. */
+    /** Supplemental continuation proof for one public list. The screen can replace a
+     * fragment under an unchanged package/window, often reusing the exact recycler ID and
+     * bounds. Never carry scoped authority solely because the same list shape reappeared. */
+    private data class Landmark(val id:String,val role:String,val word:String,val box:DeviceBounds,val selected:Boolean)
+    private fun landmarks(o:DeviceObservation,list:DeviceElement):Set<Landmark>? {
+        if(o.protected || o.multiWindow || o.keyboardVisible || o.loading || !list.scrollable || !list.bounds.valid)return null
+        val nodes=safe(o)
+        val outside=nodes.filter{n->!n.bounds.overlaps(list.bounds) && n.bounds.valid && n.enabled &&
+            !n.editable && !n.scrollable && n.checked==null && n.resourceId.isNotBlank() &&
+            AgentScreenPolicy.resourceId(n.resourceId)==n.resourceId &&
+            (n.role=="text" && !n.clickable || n.publicTabMember && n.selected)}
+            .mapNotNull{n->n.label.lowercase(java.util.Locale.ROOT).takeIf(DeviceScreenProjection::isPublicCaption)
+                ?.let {Landmark(n.resourceId,n.role,it,n.bounds,n.selected)}}
+        return outside.toSet().takeIf{outside.size in 1..12 && it.size==outside.size}
+    }
+    fun hasListLandmark(o:DeviceObservation,list:DeviceElement)=landmarks(o,list)!=null
+    /** A poll creates this local predicate only for its actual verified result object.
+     * It closes over approved structural words + post-scroll receipt, never the screen or input. */
+    private fun continuationAfter(request:DeviceActionRequest,source:DeviceObservation,after:DeviceObservation):
+        ((DeviceObservation,DeviceElement)->Boolean)? {
+        if(request.type !in setOf(DeviceActionType.SCROLL_FORWARD,DeviceActionType.SCROLL_BACKWARD))return null
+        val prior=safe(source).singleOrNull{it.id==request.targetElementId} ?: return null
+        val next=safe(after).singleOrNull{sameControl(prior,it)} ?: return null
+        val chrome=landmarks(source,prior) ?: return null
+        if(next.bounds!=prior.bounds || landmarks(after,next)!=chrome)return null
+        val owner=after.packageName;val win=after.windowId;val rect=after.bounds;val rot=after.rotation
+        val fingerprint=after.fingerprint;val lastId=after.id;val lastMs=after.createdAtMs
+        val rid=next.resourceId;val box=next.bounds;val klass=next.className
+        return {frame,list->frame.packageName==owner && frame.windowId==win && frame.bounds==rect && frame.rotation==rot &&
+            frame.id!=lastId && frame.createdAtMs>lastMs && frame.fingerprint==fingerprint &&
+            list.resourceId==rid && list.className==klass && list.bounds==box && landmarks(frame,list)==chrome}
+    }
     class Poll(private val request: DeviceActionRequest, private val before: DeviceObservation, private val dispatched: Boolean,
                private val startedAtMs: Long, private val cancelled: () -> Boolean,
                private val matchesResults: ((DeviceObservation,String)->Boolean)? = null,
@@ -574,6 +606,11 @@ internal object DeviceActionVerifier {
             val forward=request.type==DeviceActionType.SCROLL_FORWARD
             scrollSignal=if(first in 0..9999 && last in first..9999 && count>last &&
                 ((forward && deltaY>0) || (!forward && deltaY<0)))ScrollSignal(first,last,nowMs) else null
+        }
+        private var continuation:((DeviceObservation,DeviceElement)->Boolean)?=null
+        fun takeContinuity(r:DeviceActionRequest,result:DeviceActionResult):((DeviceObservation,DeviceElement)->Boolean)? {
+            val proof=continuation;continuation=null
+            return proof.takeIf{request===r && closed===result && result.verified && result.executed && !stopped(cancelled)}
         }
         private var samples = 0
         private var lastTime = startedAtMs
@@ -605,7 +642,10 @@ internal object DeviceActionVerifier {
                 if (prev == null || prev.fingerprint != after.fingerprint || prev.windowId != after.windowId || prev.rotation != after.rotation ||
                     prev.bounds != after.bounds || prev.keyboardVisible != after.keyboardVisible || priorFacts != r.evidence) {
                     candidate=Stable(after.fingerprint,after.windowId,after.rotation,after.bounds,after.keyboardVisible,after.createdAtMs);priorFacts=r.evidence
-                } else if (after.createdAtMs-prev.createdAtMs >= 250L) return close(r.copy(evidence=r.evidence+"confirmed_on_second_sample"))
+                } else if (after.createdAtMs-prev.createdAtMs >= 250L){
+                    continuation=continuationAfter(request,before,after)
+                    return close(r.copy(evidence=r.evidence+"confirmed_on_second_sample"))
+                }
             } else { candidate=null;priorFacts=emptyList() }
             if (samples >= 8 || nowMs-startedAtMs >= cutoff(request)) return close(r.copy(status=DeviceStatus.TIMEOUT,verified=false,
                 evidence=emptyList(),reason="Observation budget ended without stable proof"))

@@ -171,3 +171,21 @@ test('global Stop interrupts foreground 3D operations and context but does not u
  assert.equal((await f.session.invoke(edit())).status,'unavailable');
  f.set({...f.scene,title:'Published'});assert.equal((await f.inspect()).summary.subject,'Published');
 });
+
+test('unresolved component pronouns never give the provider a blanket edit; one visibly unique part can be grounded',async()=>{
+ const {planSceneRequest,SceneGeneration}=await import('../src/universalPlanner.ts');
+ const node=id=>({id,name:id,shape:'box',color:'#44AA99',position:[0,0,0],scale:[1,1,1],rotation:[0,0,0],visible:true,opacity:1});
+ const source={version:1,id:'scope',title:'Unnamed pair',nodes:['upright','axle'].map(node)};
+ let requests=0;const runner=new SceneGeneration(),provider={ask:async()=>{requests++;return '{"edits":[{"ref":0,"finish":"glass"}]}';},stop(){}};
+ for(const idea of ['give it a glass finish','rotate the selected part','isko blue karo']){
+  const result=await runner.run(provider,{source,idea},()=>true);
+  assert.equal(result.kind,'clarify');assert.match(result.message,/Select or name/i);
+ }
+ assert.equal(requests,0);assert.equal(source.nodes[0].finish,undefined);
+ assert.deepEqual(planSceneRequest({idea:'make this whole model blue',source}).permitted,[]);
+ assert.deepEqual(planSceneRequest({idea:'make this whole model blue',source,selectedId:'axle'}).permitted,[0]);
+ const only={...source,nodes:[source.nodes[0],{...source.nodes[1],visible:false}]};
+ assert.deepEqual(planSceneRequest({idea:'give it a glass finish',source:only}).permitted,[0]);
+ const r=await runner.run(provider,{source:only,idea:'give it a glass finish'},()=>true);assert.equal(requests,1);
+ assert.equal(r.scene.nodes[0].finish,'glass');assert.equal(r.scene.nodes[1].finish,undefined);
+});

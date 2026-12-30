@@ -8,6 +8,11 @@ private val frame=P.Box(0,0,900,1200)
 private fun button(label:String,y:Int=0)=P.Node("r/$y","android.widget.Button","item",P.Box(0,y,400,y+80),listOf(label),tap=true)
 private fun heading(label:String)=button(label).copy(tap=false,heading=true,role="android.widget.TextView")
 private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveModel {
+    val phases=mutableListOf<AgentBrain.Phase>()
+    var onPhase:(AgentBrain.Phase)->Unit={}
+    override fun phase(phase:AgentBrain.Phase){phases+=phase;onPhase(phase)}
+    lateinit var runtime:Runtime
+    lateinit var goal:Runtime.Goal
     var memory:Runtime.Hints?=null
     override fun hints()=memory
     var time=10L
@@ -18,6 +23,8 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     var choice=1
     var onReview:()->Unit={}
     var onModel:()->Unit={}
+    var repeatReply=false
+    var delayReview=false
     var onShare:()->Unit={}
     var onLocate:()->Unit={}
     val disclosures=mutableListOf<List<String>>()
@@ -33,7 +40,7 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
     override fun now()=time
     override fun read()=P.Page("io.example.unknown",window,frame,nodes,time)
     override fun later(ms:Long,run:()->Unit){events.add(time+ms to run)}
-    override fun review(label:String,accept:()->Unit){reviews+=label;onReview();callback=accept;accept()}
+    override fun review(label:String,accept:()->Unit){reviews+=label;onReview();callback=accept;if(delayReview)later(30,accept) else accept()}
     val states=ArrayDeque<S>()
     var edits=0
     var editorClosed=false
@@ -54,7 +61,11 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
         onLocate()
         reply(true)
     }
-    override fun plan(work:()->Int,reply:(Int)->Unit){reply(work())}
+    override fun plan(work:()->Int,reply:(Int)->Unit){
+        val answer=work()
+        reply(answer)
+        if(repeatReply)reply(0) // asynchronous duplicate cannot retract a proposed review
+    }
     override fun choose(prompt:String)=error("unexpected")
     override fun chooseStep(prompt:String,recover:Boolean):String{
         recoveries+=recover
@@ -87,7 +98,9 @@ private class World(var nodes:List<P.Node>):Runtime.Port,AgentBrain.AdaptiveMode
         return runGoal(goal,connected)
     }
     fun runGoal(goal:Runtime.Goal,connected:Boolean=false):Boolean {
-        Runtime(goal,this,if(goal.ai || connected && !goal.localOnly)this else null).start()
+        this.goal=goal
+        runtime=Runtime(goal,this,if(goal.ai || connected && !goal.localOnly)this else null)
+        runtime.start()
         while(events.isNotEmpty()){
             val (at,step)=events.remove()
             time=at
@@ -416,10 +429,132 @@ private fun replanningCases(){
     println("Fresh planner replies, bounded offline detours, ambiguous panels and cancellation passed")
 }
 
+private fun livePlanningCases(){
+    val aisle=button("Scorebooks").copy(id="nav_scorebooks",appOwnedId=true)
+    val route=World(listOf(aisle,button("About",110)))
+    route.outcome={step->route.nodes=if(step.label=="Scorebooks")listOf(button("Archived scorebooks")) else listOf(heading("Archived scorebooks"))}
+    check(route.run("go to Archived scorebooks") && route.taps==listOf("Scorebooks","Archived scorebooks") &&
+        route.reviews==route.taps && route.prompts.isEmpty() && route.disclosures.isEmpty()){route.result}
+    for(weak in listOf(aisle.copy(appOwnedId=false),aisle.copy(id="body"),aisle.copy(unsafe=true),
+        aisle.copy(id="nav_scorebooks_settings"),aisle.copy(foreignResource=true))){
+        val denied=World(listOf(weak))
+        check(!denied.run("go to Archived scorebooks") && denied.taps.isEmpty() && denied.reviews.isEmpty())
+    }
+    val ambiguous=World(listOf(aisle,button("Archived",120).copy(id="archived_tab",appOwnedId=true)))
+    check(!ambiguous.run("go to Archived scorebooks") && ambiguous.taps.isEmpty() && ambiguous.result.contains("Several routes"))
+    val substring=World(listOf(aisle))
+    check(!substring.run("go to Scorebookshelf archive") && substring.taps.isEmpty())
+    // Neither a tappable heading nor a result/card subsection proves a destination
+    // already open. They also cannot serve as post-dispatch navigation proof.
+    val container=P.Node("r/collection","androidx.recyclerview.widget.RecyclerView","results",
+        frame,collection=P.CollectionAxis.VERTICAL)
+    val card=heading("Grove").copy(path="r/collection/0",row=0)
+    val clickable=heading("Grove").copy(tap=true)
+    val clickContainer=container.copy(role="android.widget.Button",tap=true,collection=P.CollectionAxis.NONE)
+    for(impostor in listOf(listOf(clickable),listOf(container,card),listOf(card.copy(row=null),container),
+        listOf(clickContainer,card.copy(row=null)))){
+        val noOp=World(impostor)
+        check(!noOp.run("go to Grove") && noOp.taps.isEmpty() && !noOp.runtime.completed(noOp.goal))
+        val falseProof=World(listOf(button("Grove")))
+        falseProof.outcome={falseProof.nodes=impostor}
+        check(!falseProof.run("tap Grove") && falseProof.taps.size==1 && falseProof.runtime.verifiedMilestones().isEmpty())
+    }
+    val progress=button("Loading").copy(role="android.widget.ProgressBar",tap=false,announcesLoading=true)
+    // A changed snapshot supersedes every provider response, even an abstention or
+    // transient failure. Re-observation can finish without a second provider call.
+    for(answer in listOf(0,1,-1)){
+        val w=World(listOf(button("Menu"))).apply{choice=answer}
+        w.onModel={
+            w.nodes=listOf(button("Glacier"))
+            if(answer==-1)throw AgentBrain.ProviderException(AgentBrain.ProviderIssue.NETWORK)
+        }
+        w.outcome={w.nodes=listOf(heading("Glacier"))}
+        check(w.run("go to Glacier",true) && w.prompts.size==1 &&
+            w.reviews==listOf("Glacier") && w.taps==listOf("Glacier")){w.result+w.reviews}
+    }
+    for(issue in listOf(AgentBrain.ProviderIssue.BUDGET,AgentBrain.ProviderIssue.SIGN_IN,AgentBrain.ProviderIssue.RATE_LIMIT)){
+        val denied=World(listOf(button("Menu")))
+        denied.onModel={throw AgentBrain.ProviderException(issue)}
+        check(!denied.run("go to Basin",true) && denied.result==issue.explanation && denied.prompts.size==1 && denied.taps.isEmpty())
+    }
+    check(Runtime.Goal.parse("If I'm on Landing, show me Photos")==null)
+    val queued=World(listOf(button("Menu"))).apply{repeatReply=true;delayReview=true}
+    queued.outcome={s->queued.nodes=if(s.label=="Menu")listOf(button("Glacier")) else listOf(heading("Glacier"))}
+    check(queued.run("go to Glacier",true) && queued.taps==listOf("Menu","Glacier") && queued.reviews==queued.taps)
+    val loading=World(listOf(progress))
+    loading.later(8600){loading.nodes=listOf(button("Grove"))}
+    loading.outcome={loading.nodes=listOf(progress);loading.later(5200){loading.nodes=listOf(heading("Grove"))}}
+    check(loading.run("go to Grove") && loading.taps==listOf("Grove") && loading.prompts.isEmpty())
+    val stuck=World(listOf(progress))
+    check(!stuck.run("go to Grove") && stuck.time in 12_000L..12_500L && stuck.taps.isEmpty() && stuck.result.contains("loading"))
+    val stop=World(listOf(progress))
+    stop.later(700){stop.live=false}
+    check(!stop.run("go to Grove") && stop.taps.isEmpty() && stop.reviews.isEmpty())
+    val wrongApp=World(listOf(button("Menu")))
+    wrongApp.onModel={wrongApp.window++}
+    check(!wrongApp.run("go to Grove",true) && wrongApp.reviews.isEmpty() && wrongApp.taps.isEmpty())
+    println("Live runtime: stale proposals/abstentions/failures, duplicate response, scoped loading budgets, post-action evidence and Stop passed.")
+}
+
+private fun milestoneCases(){
+    val start=listOf(heading("Landing"),button("Orbits",140))
+    for(words in listOf("If I'm on Landing, go to Orbits","agar Landing par hoon toh go to Orbits",
+        "अगर Landing पर हूँ तो Orbits पर जाओ")){
+        val w=World(start); w.outcome={w.nodes=listOf(heading("Orbits"))}
+        check(w.run(words) && w.taps==listOf("Orbits") && w.runtime.completed(w.goal))
+        check(w.runtime.verifiedMilestones()==listOf(Runtime.Milestone(0,Runtime.Proof.STABLE_DESTINATION)))
+        check(w.phases.last()==AgentBrain.Phase.COMPLETED && AgentBrain.Phase.VERIFYING in w.phases)
+    }
+    for(screen in listOf(listOf(button("Landing"),button("Orbits",140)),listOf(heading("Other"),button("Orbits",140)))){
+        val w=World(screen)
+        check(!w.run("If I'm on Landing, go to Orbits") && w.taps.isEmpty() &&
+            !w.runtime.completed(w.goal) && w.runtime.verifiedMilestones().isEmpty())
+    }
+    val swapped=World(start)
+    swapped.onReview={swapped.nodes=listOf(heading("Other"),button("Orbits",140))}
+    check(!swapped.run("If I'm on Landing, go to Orbits") && swapped.taps.isEmpty())
+    check(Runtime.Goal.parse("If I'm on Landing, search Blue Lake")==null)
+    for(next in listOf(listOf(button("Peony").copy(tap=false)),listOf(button("Peony").copy(enabled=false)),
+        listOf(button("Peony"),button("Peony",120)),listOf(button("Peony"),button("Juniper",12)))){
+        val w=World(listOf(button("Larch"))); w.outcome={w.nodes=next}
+        check(!w.run("tap Larch then tap Peony") && w.taps==listOf("Larch") && w.runtime.verifiedMilestones().isEmpty())
+    }
+    val chain=World(listOf(button("Larch"))); chain.outcome={step->
+        chain.nodes=if(step.label=="Larch")listOf(button("Peony")) else listOf(heading("Peony"))
+    }
+    check(chain.run("tap Larch then tap Peony") && chain.runtime.verifiedMilestones().map{it.proof}==
+        listOf(Runtime.Proof.NEW_CONTINUATION,Runtime.Proof.STABLE_DESTINATION))
+    val routes=listOf(button("Library"),button("Explore",120))
+    fun recovery(forged:Boolean):World=World(routes).apply{
+        outcome={step->nodes=when(step.label){
+            "Library"->listOf(heading("Library"),button("Back",100))
+            "Back"->if(forged)listOf(button("Library"),button("Explore",140)) else routes
+            "Explore"->listOf(button("Canyon"))
+            else->listOf(heading("Canyon"))
+        }}
+    }
+    val w=recovery(false)
+    check(w.run("go to Canyon",true) && w.taps==listOf("Library","Back","Explore","Canyon") &&
+        w.reviews.contains("Back · return to the previous screen") && AgentBrain.Phase.RECOVERING in w.phases){w.result+w.taps+w.reviews}
+    val forged=recovery(true)
+    check(!forged.run("go to Canyon",true) && forged.taps==listOf("Library","Back") && !forged.runtime.completed(forged.goal))
+    val stopped=World(listOf(button("Larch")))
+    stopped.onPhase={if(it==AgentBrain.Phase.EXECUTING)stopped.runtime.cancel()}
+    val g=checkNotNull(Runtime.Goal.parse("tap Larch"))
+    stopped.runtime=Runtime(g,stopped);stopped.runtime.start()
+    check(stopped.taps.isEmpty() && stopped.phases.last()==AgentBrain.Phase.CANCELLED && !stopped.runtime.completed(g))
+    // Waiting for OS-exposed loading is not a reasoning turn; repeated start cannot re-arm.
+    val busy=World(listOf(P.Node("p","android.widget.ProgressBar","loading",frame,announcesLoading=true)))
+    busy.later(8000){busy.nodes=listOf(heading("Larch"))}
+    check(busy.run("go to Larch") && busy.taps.isEmpty())
+    println("V12 runtime: guarded multilingual goals, typed verified milestones, dead-end return, loading and Stop checks passed.")
+}
 fun main(){
+    livePlanningCases()
     replanningCases()
     unknownDestinations()
     guideCases()
+    milestoneCases()
     continuationCases()
     searchCases()
     for(s in listOf("tap Delete","tap Buy","tap Pay","tap A then call Bob","tap OTP","select if ready","tap Next and send","tap A\nB","go to open https://example.com"))

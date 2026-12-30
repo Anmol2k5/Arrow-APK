@@ -241,6 +241,12 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
   }
   if((m=/^(?:give|apply to) (.+?) (?:a |an )?(paint|alloy|copper|rubber|glass|matte) finish$/.exec(command))){q=m[1];op='finish';arg=m[2];}
   else if((m=/^set (.+?) to (\d{1,3}) turns$/.exec(command))){q=m[1];op='turnCount';amount=Number(m[2]);}
+  else if((m=/^make (.+?) (wider|narrower|taller|shallower|deeper|longer|shorter)(?: by (\d{1,3}(?:\.\d{1,2})?) ?(?:percent|%))?$/.exec(command))){
+    q=m[1];op='dimension';arg=m[2];
+    const percent=m[3]===undefined?20:Number(m[3]);
+    amount=1+percent/100*(['narrower','shallower','shorter'].includes(arg)?-1:1);
+    if(!Number.isFinite(amount)||percent<=0||amount<.25||amount>4)return out('clarify','Choose a size change between 0.25× and 4× the current dimension.');
+  }
   else if((m=/^(?:make|paint|colour|color) (.+?) (#[0-9a-f]{6}|[a-z\p{L}\p{M}]+)$/u.exec(command))){
     q=m[1];arg=m[2];op=(paints[arg]||/^#[0-9a-f]{6}$/.test(arg))?'paint':arg==='transparent'||arg==='opaque'?'opacity':arg==='bigger'||arg==='larger'||arg==='smaller'?'resize':'';
   } else if((m=/^(?:show me inside|show inside|inspect inside) (.+)$/.exec(command))){q=m[1];op='inside';}
@@ -290,6 +296,10 @@ export function applySceneCommand(h:SceneHistory,raw:string,selectedId?:string):
   }
   if(op==='focus')return {kind:'focus',message:'Focused component.',targetId:res.ids[0],history:{...h,selection:res.ids[0],activeIds:undefined,selectionTrail:trailFor(h,res.ids[0])}};
   if(op==='remove'||op==='delete'||op==='duplicate'||op==='isolate'||op==='inside'||op==='hide'||op==='show'||op==='reveal')return applySceneEdit(h,{type:op==='remove'?'delete':op==='reveal'?'show':op,ids:res.ids});
+  if(op==='dimension'){
+    const dimension=arg==='longer'||arg==='shorter'?'longest':arg==='taller'?'height':arg==='deeper'||arg==='shallower'?'depth':'width';
+    return applySceneEdit(h,{type:'dimension',ids:res.ids,dimension,factor:amount});
+  }
   if(op==='translate'||op==='turn'||op==='rotate'||op==='scaleBy'||op==='resize'){
     const v:Vec3=[0,0,0];v[axis]=op==='rotate'?30:amount;
     if(op==='scaleBy'||op==='resize')v.fill(op==='resize'?(arg==='smaller'?.8:1.25):amount);
@@ -348,6 +358,7 @@ export type SceneEdit =
  | {type:'select';id:string}
  | {type:'group';ids:string[];name:string}|{type:'ungroup';groupId:string}
  | {type:'translate'|'rotate'|'scale';ids:string[];value:Vec3}
+ | {type:'dimension';ids:string[];dimension:'width'|'height'|'depth'|'longest';factor:number}
  | {type:'lock'|'unlock'|'hide'|'show'|'duplicate'|'delete'|'isolate'|'inside'|'section'|'unsection';ids:string[]}
  | {type:'color';ids:string[];value:string}|{type:'material';ids:string[];finish:UniversalFinish}|{type:'opacity';ids:string[];value:number}
  | {type:'undo'|'redo'|'explode'|'reassemble'|'unisolate'};
@@ -383,6 +394,27 @@ export function applySceneEdit(h:SceneHistory,a:SceneEdit):EditResult{
    if(a.ids.every(id=>locked.has(id)===(a.type==='lock')))return fail(a.type==='lock'?'Already locked.':'Already unlocked.');
    for(const id of ids){if(a.type==='lock')locked.add(id);else locked.delete(id);}
    return transact(h,{...scene,lockedIds:[...locked]},a.ids,a.type==='lock'?'Locked selected parts.':'Unlocked selected parts.');
+ }
+ // Change a specific local mesh dimension, not a group transform. Mesh scales do
+ // not propagate to descendant translations. Refuse parent resizes rather than
+ // implying attached geometry was stretched or its attachment point re-anchored.
+ if(a.type==='dimension'){
+   if(!['width','height','depth','longest'].includes(a.dimension)||!Number.isFinite(a.factor)||a.factor===1||a.factor<.25||a.factor>4)
+     return fail('Choose a supported local dimension and a size change between 0.25× and 4×.');
+   if(nodes.some(n=>n.parentId&&ids.has(n.parentId)))return fail('Choose a leaf component; resizing an assembly would require re-anchoring its attached parts.');
+   const changed:UniversalNode[]=[];
+   for(const n of nodes){
+     if(!ids.has(n.id)){changed.push(n);continue;}
+     const order=[0,1,2].sort((i,j)=>n.scale[j]-n.scale[i]);
+     // Similar long dimensions make an unqualified "longer" ambiguous. Ask
+     // instead of arbitrarily picking X or changing all axes.
+     if(a.dimension==='longest'&&n.scale[order[1]]>=.97*n.scale[order[0]])return fail('Length is ambiguous on '+n.name+'. Choose wider, taller or deeper.');
+     const axis=a.dimension==='longest'?order[0]:a.dimension==='width'?0:a.dimension==='height'?1:2;
+     const scale=[...n.scale] as Vec3;scale[axis]*=a.factor;
+     if(scale[axis]<.001||scale[axis]>1000)return fail('This change exceeds the scene dimension limits. Nothing changed.');
+     changed.push({...n,scale});
+   }
+   return commit(changed,'Updated the local '+(a.dimension==='longest'?'length':a.dimension)+' of '+ids.size+' component'+(ids.size===1?'':'s')+'.');
  }
  if(a.type==='translate'||a.type==='rotate'||a.type==='scale'){
    if(!Array.isArray(a.value)||a.value.length!==3||!a.value.every(x=>typeof x==='number'&&Number.isFinite(x)&&(a.type==='rotate'?Math.abs(x)<=360:a.type==='scale'?x>=.01&&x<=100:Math.abs(x)<=1000)))return fail('Transform is outside the supported range.');

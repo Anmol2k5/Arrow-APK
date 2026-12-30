@@ -41,6 +41,19 @@ internal object AgentScreenPolicy {
         !invalid.containsMatchIn(s) && !privateText.containsMatchIn(normalized(s)) && !sensitive(s)
     fun clean(s: String): String? = s.trim().takeIf { it.length in 1..80 && safeText(s) }
     fun permittedLabel(s: String) = clean(s) == s && !restrictedAction.containsMatchIn(words(s))
+    /** Compose and custom Android widgets can attach an independent label to
+     * ACTION_CLICK (e.g. a row named "Overview" whose actual action is "Delete").
+     * This untrusted string is only a veto. Never use it to nominate a target or
+     * send it to a provider, nor trust an arbitrary untranslated action label. */
+    fun compatibleClickEffect(effect:CharSequence?,ownLabels:List<String>):Boolean {
+        if(effect==null || effect.isEmpty())return true // ordinary framework click
+        if(effect.length>80)return false
+        val raw=effect.toString()
+        if(!permittedLabel(raw))return false
+        val value=normalized(raw)
+        return value in setOf("tap","click","activate","टैप","क्लिक") ||
+            ownLabels.isNotEmpty() && ownLabels.all{normalized(it)==value}
+    }
     fun permittedQuery(s: String) = query.matches(s) && clean(s) == s &&
         !Regex("""\p{L}+\.\p{L}{2,}""").containsMatchIn(s)
 
@@ -124,6 +137,11 @@ internal object AgentScreenPolicy {
         // Native collection/item metadata (including virtualized Compose accessibility nodes).
         // A reported tab alone is NOT evidence of membership, a target or an action.
         val tabSemantic:Boolean=false,val stripItemCount:Int?=null,val itemSelected:Boolean?=null,
+        // Never borrow a name from a node with independent context/long-click/custom actions.
+        // Keep only an affordance bit, not action labels (which may contain private data).
+        val indirectAction:Boolean=false,
+        // Framework action availability only. These read-only cues DO NOT create tap/gesture tools.
+        val expands:Boolean=false,val collapses:Boolean=false,
     ) {
         val kind:Role = run {
             val klass=role.substringAfterLast('.').lowercase(Locale.ROOT)
@@ -152,9 +170,9 @@ internal object AgentScreenPolicy {
         val visibleText:String?,val description:String?,val parentId:ElementId?=null,
         val collectionRow:Int?=null,val collectionColumn:Int?=null)
     enum class ScreenRole { UNKNOWN, HOME, SEARCH, SEARCH_RESULTS, SEARCHABLE_LIST, CHANNEL, MEDIA_PLAYER, PROFILE,
-        LIST, DETAILS, SETTINGS, MAP, CAMERA, GALLERY, DIALOG, LOADING, ERROR }
+        LIST, DETAILS, SETTINGS, MAP, CAMERA, GALLERY, DIALOG, LOADING, ERROR, EMPTY }
     enum class Basis { OPAQUE, ANNOUNCED_PROGRESS, OWNED_LANDMARK, STRUCTURAL_COMPANION, ORDERED_COLLECTION,
-        SEARCH_EDITOR, NATIVE_SEARCH_CONTAINER, SELECTED_TAB, TRANSPORT, RETRY_CONTROL, AMBIGUOUS, RESTRICTED }
+        SEARCH_EDITOR, NATIVE_SEARCH_CONTAINER, SELECTED_TAB, TRANSPORT, RETRY_CONTROL, EMPTY_STATUS, AMBIGUOUS, RESTRICTED }
     enum class Confidence { NONE, STRUCTURAL, CORROBORATED, DIRECT }
     enum class HeadingRelation { BUTTON_BESIDE, SEARCH_BELOW }
     data class Scene(val role:ScreenRole, val confidence:Confidence, val evidence:Set<Basis>)
@@ -244,7 +262,8 @@ internal object AgentScreenPolicy {
                     it.box!=oldNode.box || it.clippedAtWindow!=oldNode.clippedAtWindow})return Change.GEOMETRY
                 if(nodes.any{val n=previous.nodes.getValueAt(old,it.path)
                     it.selected!=n.selected || it.checked!=n.checked || it.enabled!=n.enabled ||
-                    it.tap!=n.tap || it.forward!=n.forward || it.backward!=n.backward})return Change.STATE
+                    it.tap!=n.tap || it.forward!=n.forward || it.backward!=n.backward ||
+                    it.expands!=n.expands || it.collapses!=n.collapses})return Change.STATE
             }
             return Change.CONTENT
         }
@@ -265,12 +284,43 @@ internal object AgentScreenPolicy {
         val labels:Set<String> = java.util.Collections.unmodifiableSet(this.nodes.filter(::readable).flatMap { it.labels }.map(::normalized).toSet())
         fun findText(text: String) = clean(text) == text && normalized(text) in labels
 
+        /** Separately reported platform disclosure action, not the shape of a chevron
+         * or the string "Expand". Return a revision-bound, non-executable guide handle. */
+        fun disclosure(expand:Boolean):ElementId?{
+            if(!allowedPackage(pkg) || window<0 || dialogVisible || loading || context.multiWindow ||
+                context.keyboardVisible || nodes.size !in 1..220 || nodes.any{it.unsafe || it.foreignResource ||
+                    it.edit || it.kind in setOf(Role.WEB_CONTENT,Role.OTHER_FIELD)} ||
+                byPath.size!=nodes.size)return null
+            val (index,owner)=nodes.withIndex().singleOrNull{if(expand)it.value.expands else it.value.collapses} ?: return null
+            fun holds(a:Box,b:Box)=b.left>=a.left && b.right<=a.right && b.top>=a.top && b.bottom<=a.bottom &&
+                b.left<b.right && b.top<b.bottom
+            if(owner.expands==owner.collapses || owner.indirectAction || owner.clippedAtWindow ||
+                !owner.enabled || !readable(owner) || !holds(frame,owner.box) || owner.scrollable ||
+                owner.checked!=null || owner.labels.any{!permittedLabel(it)})return null
+            // Invisible, unowned, nested actionable, overlapping sibling or missing ancestry:
+            // a direction alone cannot distinguish what the user should touch.
+            var child=owner
+            while('/' in child.path){
+                val parent=byPath[child.path.substringBeforeLast('/')]?.let(nodes::get) ?: return null
+                if(!readable(parent) || !parent.enabled || parent.tap || parent.indirectAction ||
+                    parent.clippedAtWindow || !holds(parent.box,child.box))return null
+                child=parent
+            }
+            if(nodes.any { o->o!==owner && o.box.overlaps(owner.box) &&
+                !owner.path.startsWith(o.path+"/") && !(o.path.startsWith(owner.path+"/") &&
+                    o.kind in setOf(Role.OTHER,Role.TEXT) && !o.tap && !o.scrollable && !o.expands &&
+                    !o.collapses && !o.indirectAction && !o.clippedAtWindow && holds(owner.box,o.box)) })return null
+            return ElementId(revision,index)
+        }
+
         /** A passive static caption can name exactly one native clickable control; tree
          * path alone is not ownership. Shared by legacy reviewed actions and device DTOs.
          * The caller supplies its existing allowed name matcher; this cannot widen it. */
-        fun staticCaption(owner:Int,equivalent:(String)->Boolean):Int? {
+        fun staticCaption(owner:Int,selectedWitness:Boolean=false,equivalent:(String)->Boolean):Int? {
             val n=nodes.getOrNull(owner) ?: return null
-            if(!n.tap || n.kind!=Role.BUTTON || n.checked!=null || n.foreignResource || !n.enabled ||
+            val passive=selectedWitness && !n.tap && n.tabSemantic && n.selected && n.itemSelected==true &&
+                !n.heading && n.kind==Role.OTHER
+            if(!(passive || n.tap && n.kind==Role.BUTTON) || n.checked!=null || n.foreignResource || !n.enabled ||
                 !readable(n) || n.clippedAtWindow || n.edit || n.scrollable)return null
             fun contains(a:Box,b:Box)=b.left>=a.left && b.right<=a.right && b.top>=a.top && b.bottom<=a.bottom &&
                 b.left<b.right && b.top<b.bottom
@@ -278,29 +328,51 @@ internal object AgentScreenPolicy {
             val prefix=n.path+"/"
             val descendants=nodes.withIndex().filter{it.value.path.startsWith(prefix)}
             if(descendants.size !in 1..12 || descendants.any { (_,c)->!readable(c) || !c.enabled || c.clippedAtWindow ||
-                c.foreignResource || c.edit || c.tap || c.checked!=null || c.selected || c.scrollable ||
+                c.foreignResource || c.indirectAction || c.edit || c.tap || c.checked!=null || c.selected || c.scrollable ||
                 c.heading || c.row!=null || c.column!=null || !contains(n.box,c.box) })return null
             val donor=descendants.singleOrNull{(_,c)->c.labels.isNotEmpty()} ?: return null
             val d=donor.value
             // The native policy already accepts simple framework class names
             // alongside qualified names. Do not accept arbitrary class suffixes.
-            if(d.role !in setOf("TextView","android.widget.TextView") || d.kind!=Role.TEXT || !d.labels.all(equivalent) ||
+            val frameworkText=d.role in setOf("TextView","android.widget.TextView")
+            // Unmerged semantics can expose Text as a plain framework View. A
+            // description-only icon is not a text donor: require displayed text from
+            // THIS leaf, no resource indirection and agreement on the exact words.
+            val semanticText=d.role=="android.view.View" && d.id.isEmpty() &&
+                d.visibleText?.let { value->d.labels.any{it==value} && equivalent(value) }==true
+            if(!(frameworkText || semanticText) || d.kind!=Role.TEXT || !d.labels.all(equivalent) ||
                 descendants.any{it.value.path.startsWith(d.path+"/")})return null
             val wrappers=setOf("android.widget.FrameLayout","android.widget.LinearLayout","android.view.ViewGroup",
                 "android.widget.RelativeLayout","androidx.constraintlayout.widget.ConstraintLayout")
+            fun wrapper(c:Node)=c.role in wrappers ||
+                c.role=="android.view.View" && c.id.isEmpty() && c.labels.isEmpty() &&
+                    c.kind==Role.OTHER && c.collection==CollectionAxis.NONE && !c.tabSemantic
             val byPath=descendants.associateBy{it.value.path}
             if(byPath.size!=descendants.size || nodes.count{it.path==n.path}!=1)return null
             for((_,c) in descendants){
                 val parent=c.path.substringBeforeLast('/',"")
                 if(parent!=n.path){
                     val pr=byPath[parent]?.value ?: return null
-                    if(pr.role !in wrappers || !contains(pr.box,c.box))return null
+                    if(!wrapper(pr) || !contains(pr.box,c.box))return null
                 }
-                if(c!==d && (c.kind!=Role.OTHER || c.role !in wrappers && c.role!="android.widget.ImageView"))return null
+                if(c!==d && (c.kind!=Role.OTHER || !wrapper(c) && c.role!="android.widget.ImageView"))return null
             }
             if(nodes.any { o->o!==n && !o.path.startsWith(prefix) && !n.path.startsWith(o.path+"/") &&
                 o.box.overlaps(n.box) })return null
             return donor.index
+        }
+
+        /** Native performAction's final owner refresh. The Page was already independently
+         * rescanned in full. Refresh every observed ancestor (roles/privacy context),
+         * the owner, and all child labels which could have named a tap. Do not swap a
+         * hidden/ambiguous claimant for a different node or dispatch over a huge subtree. */
+        fun dispatchWitnesses(index:Int,verb:String):List<Int>? {
+            val owner=nodes.getOrNull(index) ?: return null
+            if(!readable(owner) || !owner.enabled || nodes.any{it.path.isEmpty()} ||
+                byPath.size!=nodes.size || verb !in setOf("tap","type","forward","backward"))return null
+            val hits=nodes.indices.filter{j->val n=nodes[j]; j==index || owner.path.startsWith(n.path+"/") ||
+                verb=="tap" && n.path.startsWith(owner.path+"/")}
+            return hits.takeIf { it.size in 1..32 && it.all{j->readable(nodes[j]) && !nodes[j].foreignResource} }
         }
 
         private val candidates: List<Target> = buildList {
@@ -702,11 +774,42 @@ internal object AgentScreenPolicy {
                 // An indexed list + same-pane editor are independent evidence only
                 // if two visible adjacent native rows corroborate the collection.
                 val anchor=nativeEditor ?: editor
-                val pane=byPublicPath[scope(anchor)]
+                val directPane=byPublicPath[scope(anchor)]
+                val direct=directPane!=null && scope(anchor)==scope(list) && directPane.role in transparentClasses &&
+                    !directPane.tap && !directPane.edit && !directPane.foreignResource && !directPane.clippedAtWindow &&
+                    !directPane.indirectAction && peers(anchor,list) &&
+                    contained(directPane.box,anchor.box) && contained(directPane.box,list.box)
+                // Unmerged layouts may put just the editor and list in separate, inert
+                // wrapper chains. Establish the FIRST branching ancestor on both chains;
+                // containment in the same full-screen rectangle is not sufficient.
+                fun nestedPane():Boolean {
+                    if(anchor.box.bottom>list.box.top || maxOf(anchor.box.left,list.box.left)>=minOf(anchor.box.right,list.box.right))
+                        return false
+                    val children=p.nodes.groupBy(::scope)
+                    fun branch(leaf:Node):Pair<String,String>? {
+                        var child=leaf
+                        repeat(8) {
+                            val wrapper=byPublicPath[scope(child)] ?: return null
+                            if(wrapper.role !in transparentClasses || wrapper.kind!=Role.OTHER ||
+                                wrapper.id.isNotEmpty() || wrapper.labels.isNotEmpty() || wrapper.indirectAction ||
+                                wrapper.edit || wrapper.tap || wrapper.foreignResource || wrapper.clippedAtWindow ||
+                                wrapper.selected || wrapper.tabSemantic || wrapper.checked!=null ||
+                                wrapper.heading || wrapper.row!=null || wrapper.column!=null ||
+                                !contained(p.frame,wrapper.box) || !contained(wrapper.box,child.box))return null
+                            val peers=children[wrapper.path] ?: return null
+                            if(peers.size==2)return wrapper.path to child.path
+                            if(peers.size!=1)return null
+                            child=wrapper
+                        }
+                        return null
+                    }
+                    val a=branch(anchor) ?: return false
+                    val b=branch(list) ?: return false
+                    return a.first==b.first && a.second!=b.second
+                }
                 if(list.foreignResource || list.clippedAtWindow || list.collection!=CollectionAxis.VERTICAL ||
-                    pane==null || pane.role !in transparentClasses || pane.tap || pane.edit ||
-                    scope(anchor)!=scope(list) || !peers(anchor,list) || anchor.box.overlaps(list.box) ||
-                    !contained(pane.box,anchor.box) || !contained(pane.box,list.box))false else {
+                    anchor.clippedAtWindow || anchor.foreignResource || anchor.box.overlaps(list.box) ||
+                    (!direct && !nestedPane()))false else {
                     val entries=visible.filter { it.path.substringBeforeLast('/',"")==list.path && it.row!=null }
                     val indices=entries.mapNotNull{it.row}
                     entries.size in 2..120 && entries.all{!it.clippedAtWindow && !it.foreignResource && !it.edit &&
@@ -741,6 +844,30 @@ internal object AgentScreenPolicy {
             named(it,setOf("something went wrong","couldn’t load","couldn't load","can't load","no connection",
                 "no internet connection","connection error","offline","लोड नहीं हो सका","कोई कनेक्शन नहीं"))},
             key("retry","retry button","button retry").filter{it.tap && named(it,setOf("retry","try again","फिर कोशिश करें"))},Basis.RETRY_CONTROL)
+        // No rows on their own prove nothing: they could be loading, virtualized,
+        // filtered by privacy policy, or from a different pane. Require a single
+        // owned empty-state container with a visible passive, literal status inside
+        // it. This is descriptive evidence only, never proof of the user's query.
+        val empty=key("empty state","empty view","empty results","no results container").singleOrNull()
+        if(empty!=null && empty.role in transparentClasses && empty.kind==Role.OTHER &&
+            !empty.tap && !empty.foreignResource && !empty.clippedAtWindow && contained(p.frame,empty.box) &&
+            rows.isEmpty() && surface.none{it.kind==Role.LIST || it.role=="android.widget.ProgressBar"} &&
+            p.nodes.none{it.unsafe || it.foreignResource}){
+            val subtree=p.nodes.filter{it.path.startsWith(empty.path+"/")}
+            val caption=subtree.singleOrNull{it.labels.isNotEmpty()}
+            val vocabulary=setOf("no results","no results found","no matches","no matches found",
+                "कोई परिणाम नहीं","कोई परिणाम नहीं मिला","कोई नतीजे नहीं मिले")
+            if(caption!=null && caption.role in setOf("android.widget.TextView","android.view.View") &&
+                caption.visibleText?.let{normalized(it) in vocabulary}==true &&
+                named(caption,vocabulary) && p.readable(caption) && caption.enabled &&
+                subtree.size in 1..8 && subtree.all{n->p.readable(n) && n.enabled && !n.tap && !n.edit &&
+                    !n.indirectAction && n.checked==null && !n.clippedAtWindow && !n.scrollable &&
+                    contained(empty.box,n.box) && (n===caption || n.role in transparentClasses && n.kind==Role.OTHER) &&
+                    (n.path.substringBeforeLast('/')==empty.path || subtree.any{parent->
+                        parent!==caption && parent.path==n.path.substringBeforeLast('/') && contained(parent.box,n.box)})}){
+                mark(ScreenRole.EMPTY,Basis.OWNED_LANDMARK,Basis.EMPTY_STATUS)
+            }
+        }
         if(candidates.size>1)return unknown(Basis.AMBIGUOUS)
         if(candidates.size==1)return candidates.values.single()
         if(lists.size==1)return scene(ScreenRole.LIST,Confidence.STRUCTURAL,Basis.ORDERED_COLLECTION)
@@ -801,8 +928,53 @@ internal object AgentScreenPolicy {
     }
 
     private fun moved(before: Page, after: Page, old: Node, fresh: Node, forward: Boolean): Boolean {
-        fun rows(page: Page) = page.nodes.filter { it.path.startsWith(old.path + "/") && it.labels.isNotEmpty() }
-            .groupBy { it.labels }.mapNotNull { (labels,group) -> group.singleOrNull()?.let { labels to it.box } }.toMap()
+        val horizontal=old.collection==CollectionAxis.HORIZONTAL || old.role=="android.widget.HorizontalScrollView"
+        if(old.collection!=fresh.collection || old.clippedAtWindow || fresh.clippedAtWindow ||
+            old.foreignResource || fresh.foreignResource || !before.readable(old) || !after.readable(fresh))return false
+        if(horizontal){
+            // ACTION_SCROLL_FORWARD is LOGICAL forward, not a hardcoded swipe left. Infer
+            // layout direction from a visible indexed row; require progress along that axis
+            // and an independently recognized common item translating, including in RTL.
+            fun strip(p:Page,n:Node):List<Node>?{
+                val direct=p.nodes.filter{it.path.substringBeforeLast('/',"")==n.path}
+                if(direct.size !in 2..64 || direct.any { c->c.row!=0 || c.column==null || c.column !in 0..9999 ||
+                    !p.readable(c) || !c.enabled || c.edit || c.checked!=null || c.scrollable ||
+                    c.collection!=CollectionAxis.NONE || c.clippedAtWindow || c.foreignResource || c.labels.isEmpty() ||
+                    c.labels.any{!permittedLabel(it)} || c.box.left<n.box.left || c.box.right>n.box.right ||
+                    c.box.top<n.box.top || c.box.bottom>n.box.bottom || c.box.left>=c.box.right || c.box.top>=c.box.bottom } ||
+                    direct.map{it.path}.toSet().size!=direct.size ||
+                    direct.map{it.labels}.toSet().size!=direct.size)return null
+                val cells=direct.sortedBy{it.column}
+                return cells.takeIf { runs->runs.zipWithNext().all{(a,b)->b.column==a.column!!+1 &&
+                    maxOf(a.box.top,b.box.top)<minOf(a.box.bottom,b.box.bottom)} &&
+                    (runs.zipWithNext().all{(a,b)->a.box.right<=b.box.left} ||
+                     runs.zipWithNext().all{(a,b)->b.box.right<=a.box.left}) }
+            }
+            val a=strip(before,old) ?: return false
+            val b=strip(after,fresh) ?: return false
+            val ltr=a.first().box.left<a.last().box.left
+            if((b.first().box.left<b.last().box.left)!=ltr)return false
+            val sign=if(forward)1 else -1
+            val start=(b.first().column!!-a.first().column!!)*sign
+            val end=(b.last().column!!-a.last().column!!)*sign
+            if(start<0 || end<0 || start+end==0)return false
+            val oldByColumn=a.associateBy{it.column}
+            val common=b.mapNotNull{now->oldByColumn[now.column]?.let{prior->prior to now}}
+            return common.isNotEmpty() && common.all{(prior,now)->
+                val dx=prior.box.left.toLong()-now.box.left
+                prior.labels==now.labels && prior.role==now.role && prior.id==now.id &&
+                    prior.box.top==now.box.top && prior.box.bottom==now.box.bottom &&
+                    prior.box.right.toLong()-now.box.right==dx && dx*(if(ltr)sign else -sign)>0 }
+        }
+        fun rows(page:Page):Map<List<String>,Box>{
+            val prefix=old.path+"/"
+            val nested=page.nodes.filter{it.path.startsWith(prefix) && (it.scrollable || it.kind==Role.LIST)}
+                .map{it.path}
+            // A playout carousel moving within a stationary parent is NOT a scroll receipt.
+            return page.nodes.filter { n->n.path.startsWith(prefix) && n.labels.isNotEmpty() && page.readable(n) &&
+                n.enabled && !n.edit && !n.foreignResource && nested.none{parent->n.path==parent || n.path.startsWith(parent+"/")} }
+                .groupBy { it.labels }.mapNotNull { (labels,group) -> group.singleOrNull()?.let { labels to it.box } }.toMap()
+        }
         val a=rows(before)
         val b=rows(after)
         if (a.isEmpty() || b.isEmpty()) return false

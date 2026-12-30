@@ -94,3 +94,26 @@ test('off-origin concentric parts actually separate under explode',()=>{
  const e=act(h,{type:'explode'});assert.equal(new Set(e.scene.nodes.map(n=>JSON.stringify(n.position))).size,3);
  assert.deepEqual(act(e,{type:'reassemble'}).scene,h.scene);
 });
+
+test('dimension speech edits stretch selected leaves in local coordinates, independently of pose and siblings',()=>{
+ const h=make([part('fixture',{rotation:[0,0,70]}),part('A',{name:'left rail',rotation:[14,28,32],scale:[4,1,1],parentId:'fixture',spin:[0,5,0]}),part('B',{name:'right rail',scale:[1,1,5],position:[0,0,4],parentId:'fixture'}),part('untouched')]);
+ const grown=talk(h,'make both rails longer by 25 percent');
+ near(get(grown,'A').scale,[5,1,1]);near(get(grown,'B').scale,[1,1,6.25]);
+ for (const n of h.scene.nodes){const next=get(grown,n.id);assert.deepEqual({...next,scale:n.scale},n);}
+ assert.deepEqual(act(grown,{type:'undo'}).scene,h.scene);
+ const narrowed=talk(grown,'make left rail narrower by 10%');near(get(narrowed,'A').scale,[4.5,1,1]);
+ assert.deepEqual(validateScene(JSON.parse(JSON.stringify(narrowed.scene))),narrowed.scene);
+ const pinned=applySceneEdit(narrowed,{type:'select',id:'B'}).history;
+ near(get(talk(pinned,'make it taller'),'B').scale,[1,1.2,6.25]);
+});
+test('dimension operation refuses tied axes, assemblies, ambiguous names, locks and out-of-bounds without partial edits',()=>{
+ const h=make([part('A',{name:'first rod',scale:[3,1,1]}),part('B',{name:'second rod',scale:[1,1,1]}),part('mount'),part('child',{parentId:'mount'}),part('maxed',{scale:[1000,1,1]})]);
+ for(const s of ['make both rods longer','make rod wider','make mount taller','make maxed longer','make first rod shorter by 100%','make first rod wider by 0%']){
+  const result=applySceneCommand(h,s);assert.equal(result.kind,'clarify',s);assert.equal(result.history,h);
+ }
+ const frozen=act(h,{type:'lock',ids:['B']});
+ assert.equal(applySceneCommand(frozen,'make both rods wider').history,frozen);
+ const saved=JSON.stringify(h.scene);for(const factor of [Infinity,NaN,-.4,0,4.5,1]){
+   assert.equal(applySceneEdit(h,{type:'dimension',ids:['A'],dimension:'width',factor}).history,h);
+ }assert.equal(JSON.stringify(h.scene),saved);
+});

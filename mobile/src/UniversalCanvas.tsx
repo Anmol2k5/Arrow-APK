@@ -277,7 +277,7 @@ export function UniversalCanvas({request,active,close,localScene}:{request:strin
       }
     }
     if(requested){pause();openAI(subject);return;}
-    setNotice('Try “make it blue”, “focus left engine”, “undo”, or name another 3D model.');
+    setNotice('Try “make it blue”, “make it wider by 20%”, “focus a part”, or “undo”.');
   }
   function updateProjectData(next:SceneShelf,onCommitted?:()=>void){
     if(!shelfModule||!fg.owns()||io.current||!shelfRef.current)return;
@@ -326,12 +326,18 @@ export function UniversalCanvas({request,active,close,localScene}:{request:strin
     catch{if(mounted.current)setNotice('Could not clear imported assets.');}
     finally{io.current=false;if(mounted.current)setIoBusy(false);}
   }
+  // An imported asset is view-only. Its backing model is a *different*
+  // document kept solely for Return. A stale control must not send that JSON,
+  // including when the user returns and the model bytes are identical again.
+  function ownsEditableOutput(){return !!model&&!asset&&!liveAsset.current&&mounted.current&&activeRef.current&&
+    owner.current===documentOwner&&stage.current.stamp===stamp&&modelRef.current===model;}
   async function exportScene(format:'json'|'glb'|'png'){
-    if(!model||!drawing?.exportUniversalScene||!fg.owns()||io.current)return;
+    if(!model||!ownsEditableOutput()||!drawing?.exportUniversalScene||!fg.owns()||io.current)return;
+    const cancel=ioCancel.current;
     io.current=true;setIoBusy(true);pause();
     try{const ok=await drawing.exportUniversalScene(JSON.stringify(model),format);
-      if(mounted.current)setNotice(ok?format.toUpperCase()+' exported to your selected file.':'Export canceled.');}
-    catch{if(mounted.current)setNotice('Export not completed; no verified file was produced.');}
+      if(ownsEditableOutput()&&ioCancel.current===cancel)setNotice(ok?format.toUpperCase()+' exported to your selected file.':'Export canceled.');}
+    catch{if(ownsEditableOutput()&&ioCancel.current===cancel)setNotice('Export not completed; no verified file was produced.');}
     finally{io.current=false;if(mounted.current)setIoBusy(false);}
   }
   async function saveCurrent(copy:boolean,bookmarkOnly=false){
@@ -356,9 +362,10 @@ export function UniversalCanvas({request,active,close,localScene}:{request:strin
     catch(e){setNotice(e instanceof Error?e.message:'Unable to save.');}
   }
   async function shareScene(format:'json'|'glb'|'png'){
-    if(!model||!drawing?.shareUniversalScene||!fg.owns()||io.current)return;io.current=true;setIoBusy(true);pause();
-    try{const ok=await drawing.shareUniversalScene(JSON.stringify(model),format);if(mounted.current)setNotice(ok?'Android share chooser opened. Choose the recipient there.':'Share canceled.');}
-    catch{if(mounted.current)setNotice('Share not completed. No recipient was selected by Arrow.');}
+    if(!model||!ownsEditableOutput()||!drawing?.shareUniversalScene||!fg.owns()||io.current)return;
+    const cancel=ioCancel.current;io.current=true;setIoBusy(true);pause();
+    try{const ok=await drawing.shareUniversalScene(JSON.stringify(model),format);if(ownsEditableOutput()&&ioCancel.current===cancel)setNotice(ok?'Android share chooser opened. Choose the recipient there.':'Share canceled.');}
+    catch{if(ownsEditableOutput()&&ioCancel.current===cancel)setNotice('Share not completed. No recipient was selected by Arrow.');}
     finally{io.current=false;if(mounted.current)setIoBusy(false);}
   }
   async function adjustView(action:SceneCameraAction){
@@ -487,7 +494,7 @@ export function UniversalCanvas({request,active,close,localScene}:{request:strin
     </View>}
     {request.startsWith('topic|')&&<Text style={{color:c.muted,fontSize:12}}>Topic-based explanation from the visible video title; not the current video frame.</Text>}
     {(!!model||!!asset)&&<Text accessibilityLiveRegion="polite" style={{fontSize:12,color:c.muted}}>{statusText}{selectedNode?' · '+selectedNode.name:''}</Text>}
-    {asset&&<View style={row}><Text style={{color:c.muted}}>Local asset · {Math.round(asset.bytes/1024)} KiB. Orbit, pan and zoom.</Text><TeachButton label={playing?'Pause clip':'Play supported clip'} onPress={()=>playing?setPlaying(false):speakCommand('play')}/><TeachButton label="Stop" onPress={stop}/><TeachButton label="Return to editable scene"  onPress={()=>{pause();setAsset(null);setReset(x=>x+1);}}/></View>}
+    {asset&&<View style={row}><Text style={{color:c.muted}}>Local asset · {Math.round(asset.bytes/1024)} KiB. View only. Return to the editable scene to export or share it.</Text><TeachButton label={playing?'Pause clip':'Play supported clip'} onPress={()=>playing?setPlaying(false):speakCommand('play')}/><TeachButton label="Stop" onPress={stop}/><TeachButton label="Return to editable scene"  onPress={()=>{pause();setAsset(null);setReset(x=>x+1);}}/></View>}
     {!asset&&!!caption&&<Text style={{color:c.text,fontSize:17,lineHeight:26}}>{model?.steps?.length?`${step+1} / ${model.steps.length} · `:''}{tokenRange?<>{caption.slice(0,tokenRange[0])}<Text testID="spoken-caption-token" style={{fontWeight:'bold',textDecorationLine:'underline'}}>{caption.slice(...tokenRange)}</Text>{caption.slice(tokenRange[1])}</>:caption}</Text>}
     {!asset&&model&&<View style={row}>
       {model.steps?.length?<TeachButton primary label={teaching?'Pause explanation':'Explain'} onPress={()=>teaching?pause():speakCommand('start lesson')}/>:null}
@@ -586,8 +593,8 @@ export function UniversalCanvas({request,active,close,localScene}:{request:strin
           {assets&&<TeachButton label="Import GLB / glTF"  disabled={ioBusy} onPress={()=>void importAsset()}/>}
           {assets&&<TeachButton label="Clear imported assets" disabled={ioBusy} onPress={()=>Alert.alert('Clear imported asset cache?','Your original files and saved scenes remain.',[{text:'Cancel',style:'cancel'},{text:'Clear',style:'destructive',onPress:()=>void clearAssetCache()}])}/>}
           <TeachButton label="Import scene JSON" disabled={ioBusy} onPress={()=>void importScene()}/>
-          {model&&(['json','glb','png'] as const).map(f=><TeachButton key={f} label={'Export '+f.toUpperCase()} disabled={ioBusy||!drawing?.exportUniversalScene} onPress={()=>void exportScene(f)}/>)}
-          {model&&drawing?.shareUniversalScene&&(['json','glb','png'] as const).map(f=><TeachButton key={'share-'+f} label={'Share '+f.toUpperCase()} disabled={ioBusy} onPress={()=>void shareScene(f)}/>)}
+          {model&&!asset&&(['json','glb','png'] as const).map(f=><TeachButton key={f} label={'Export '+f.toUpperCase()} disabled={ioBusy||!drawing?.exportUniversalScene} onPress={()=>void exportScene(f)}/>)}
+          {model&&!asset&&drawing?.shareUniversalScene&&(['json','glb','png'] as const).map(f=><TeachButton key={'share-'+f} label={'Share '+f.toUpperCase()} disabled={ioBusy} onPress={()=>void shareScene(f)}/>)}
         </View>
         {assetList.map(a=><View key={a.id} style={row}><Text style={{color:c.muted,flex:1}}>Cached model · {Math.round(a.bytes/1024)} KiB</Text><TeachButton label="Open cached asset" onPress={()=>{pause();closeAI();setAsset(a);setStatus('preparing');setReset(x=>x+1);}}/></View>)}
         {imported&&<View style={row}><Text style={{color:c.text}}>Open {imported.title}? Your named projects stay saved.</Text><TeachButton label="Open imported scene" onPress={()=>{if(fg.owns())loadModel(imported);}}/><TeachButton label="Cancel import" onPress={()=>setImported(null)}/></View>}

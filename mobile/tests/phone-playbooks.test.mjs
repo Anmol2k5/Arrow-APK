@@ -109,3 +109,15 @@ test('targeted learned-route edits require the exact native-reviewed snapshot',a
  assert.equal(reviewedRouteMutation({...view,revision:undefined},'delete:VL'),null);
  assert.equal(learnedState({...view,revision:'not-sha256'}),null);
 });
+
+
+test('unreliable route is visible for repair or deletion, but not available to draft or as a repair target',()=>{
+  const evidence={VL:{verified:2,missed:2,paused:true},LV:{verified:1,missed:0,paused:false}};
+  const s={enabled:true,publicTabs:true,routes:['VL','LV'],names:{VL:'Morning Study'},evidence};
+  assert.equal(learnedState(s).evidence.VL.paused,true);
+  assert.equal(draftRoute(packageName,s,'VL',''),null);
+  assert.ok(draftRoute(packageName,s,'LV',''));
+  assert.deepEqual(repairAlternatives(s,'VL'),['LV']);
+  assert.deepEqual(repairAlternatives({...s,names:{LV:'Morning Study'}},'LV'),[]);
+  assert.equal(learnedState({...s,evidence:{VL:{verified:1,missed:0,paused:true}}}),null);
+});

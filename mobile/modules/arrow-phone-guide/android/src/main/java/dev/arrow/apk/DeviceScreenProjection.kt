@@ -47,6 +47,21 @@ internal object DeviceScreenProjection {
         return p.staticCaption(owner){label(it)==name}
     }
 
+    /** One passive semantic child can supply a local tab name. A selected Compose
+     * tab may no longer expose ACTION_CLICK: it is evidence only, never a target.
+     * Any candidate/descendant with a different name, another action, another owner,
+     * a duplicate or geometry outside the tab makes staticCaption refuse.
+     */
+    private fun splitCaption(p:P.Page,index:Int,allowed:(String)->Boolean):Int? {
+        val n=p.nodes[index]
+        if(n.labels.isNotEmpty() || (!n.tap && !(n.tabSemantic && n.selected && n.itemSelected==true)))return null
+        val prefix=n.path+"/"
+        val words=p.nodes.asSequence().filter{it.path.startsWith(prefix)}.flatMap{it.labels.asSequence()}
+            .map{it.lowercase(Locale.ROOT)}.distinct().take(2).toList().singleOrNull() ?: return null
+        if(!allowed(words))return null
+        return p.staticCaption(index,selectedWitness=true){it.lowercase(Locale.ROOT)==words}
+    }
+
     /** Native TabWidget or complete one-dimensional accessibility collection with independently
      * reported Tab roles, ordinal spans and matching item selection. No ID or label suffix. Only
      * existing canonical public TAP candidates are considered. The observation
@@ -73,12 +88,13 @@ internal object DeviceScreenProjection {
         if(semantic){
             val horizontal=group.collection==P.CollectionAxis.HORIZONTAL
             if(group.stripItemCount!=children.size || semanticMembers.size!=children.size ||
-                children.any { (_,n)->!n.tabSemantic || n.itemSelected!=n.selected || n.heading ||
+                children.any { (i,n)->!n.tabSemantic || n.itemSelected!=n.selected || n.heading ||
                     n.scrollable || n.edit || n.checked!=null || n.role !in setOf("android.view.View",
                         "android.widget.TextView","android.widget.Button","android.app.ActionBar\$Tab") ||
                     (if(horizontal)n.row else n.column)!=0 ||
-                    // No caption borrowed for an inactive semantic field/owner.
-                    n.labels.isEmpty() || page.nodes.any { it.path.startsWith(n.path+"/") } } ||
+                    // Direct semantics must remain unambiguous; a split name needs a
+                    // separately proven passive caption, never a nested actionable control.
+                    (if(n.labels.isEmpty()) i !in captions else page.nodes.any { it.path.startsWith(n.path+"/") }) } ||
                 children.map { (_,n)->if(horizontal)n.column else n.row }.toSet()!=(0 until children.size).toSet())return emptySet()
         }
         val prefix=group.path+"/"
@@ -105,7 +121,7 @@ internal object DeviceScreenProjection {
                 if(!passive && t?.label?.lowercase(Locale.ROOT)!=exact)return emptySet()
                 exact
             } else {
-                val closed=if(passive)n.labels.map(::label).distinct().singleOrNull() ?: return emptySet()
+                val closed=if(passive)page.nodes[captions[index] ?: index].labels.map(::label).distinct().singleOrNull() ?: return emptySet()
                     else label(t?.label) ?: return emptySet()
                 if(index !in captions && (n.labels.isEmpty() || !n.labels.all{label(it)==closed}))return emptySet()
                 DevicePublicNavigation.meaning(closed)
@@ -142,13 +158,8 @@ internal object DeviceScreenProjection {
                 n.labels.any{!P.permittedLabel(it)} || n.id.isNotEmpty() && !P.permittedLabel(n.id) })return null
         val base=snapshot(page,extra,detailed,receipt) ?: return null
         val targets=page.targets.associateBy{it.index}
-        val captions=targets.mapNotNull{(index,t)->
-            if(page.nodes[index].labels.isNotEmpty() || !localCaption(t.label))return@mapNotNull null
-            val donor=page.staticCaption(index){it.equals(t.label,true)} ?: return@mapNotNull null
-            val child=page.nodes[donor]
-            if(child.path.substringBeforeLast('/')!=page.nodes[index].path ||
-                page.nodes.count{it.path.startsWith(page.nodes[index].path+"/")}!=1)return@mapNotNull null
-            index to donor
+        val captions=page.nodes.indices.mapNotNull{i->
+            splitCaption(page,i,::localCaption)?.let { donor -> i to donor }
         }.toMap()
         val members=publicTabGroup(page,targets,captions,userNamed=true)
         val name=authored.label.lowercase(Locale.ROOT)
@@ -200,8 +211,12 @@ internal object DeviceScreenProjection {
         val parent=indices.associateWith { i -> byPath[page.nodes[i].path.substringBeforeLast('/',"")] }
         val children=indices.groupBy { parent[it] }
         val targets=page.targets.associateBy {it.index}
-        val captions=targets.mapNotNull { (i,t)->verifiedCaption(page,i,t,children)?.let{i to it} }.toMap()
-        val publicTabs=publicTabGroup(page,targets,captions)
+        val actionCaptions=targets.mapNotNull { (i,t)->verifiedCaption(page,i,t,children)?.let{i to it} }.toMap()
+        val possibleWitnesses=indices.asSequence().filter{page.nodes[it].tabSemantic && page.nodes[it].selected && !page.nodes[it].tap}
+            .mapNotNull { i->splitCaption(page,i){label(it)!=null}?.let{i to it} }.toMap()
+        val publicTabs=publicTabGroup(page,targets,actionCaptions+possibleWitnesses)
+        // An invalid strip must not steal an unrelated passive child's caption.
+        val captions=actionCaptions+possibleWitnesses.filterKeys{it in publicTabs}
         val donorIndices=captions.values.toSet()
         // Page.targets deliberately withholds the ambiguous spoken label "Scroll"
         // when two containers expose it. Keep that rule for generic targets.
@@ -222,6 +237,8 @@ internal object DeviceScreenProjection {
             val direct=n.labels.mapNotNull(::label).distinct().singleOrNull()
             val name=when {
                 i in donorIndices -> ""
+                i in publicTabs && i in captions && n.selected && !n.tap ->
+                    page.nodes[captions.getValue(i)].labels.map(::label).distinct().singleOrNull().orEmpty()
                 n.kind==P.Role.SEARCH_FIELD -> "Search"
                 t!=null && "tap" in t.verbs -> label(t.label)?.takeIf { public->i in captions ||
                     direct==public && n.labels.all{label(it)==public} }.orEmpty()
@@ -293,7 +310,7 @@ internal object DeviceScreenProjection {
             val publicComparison=if(retained[i] && !n.edit && !n.unsafe)n.labels.filter(P::permittedLabel) else emptyList()
             add(publicComparison.size.toString());publicComparison.forEach(::add);add(n.selected.toString());add(n.checked.toString())
             add(n.enabled.toString());add(n.tap.toString());add(n.forward.toString());add(n.backward.toString())
-            add(n.announcesLoading.toString());add(n.foreignResource.toString());add(n.clippedAtWindow.toString());add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString());add(n.tabSemantic.toString());add(n.stripItemCount.toString());add(n.itemSelected.toString())
+            add(n.expands.toString());add(n.collapses.toString());add(n.indirectAction.toString());add(n.appOwnedId.toString());add(n.announcesLoading.toString());add(n.foreignResource.toString());add(n.clippedAtWindow.toString());add(n.heading.toString());add(n.collection.name);add(n.row.toString());add(n.column.toString());add(n.tabSemantic.toString());add(n.stripItemCount.toString());add(n.itemSelected.toString())
         }
         for ((i,n) in indices.zip(nodes)){ add(i.toString());add(n.actions.sorted().joinToString(","));add(n.focused.toString())
             add(n.longClickable.toString());add(n.publicTabMember.toString());add(n.label);add(n.hint);add(n.description) }
@@ -304,7 +321,7 @@ internal object DeviceScreenProjection {
         } }.concatToString()
         return DeviceObservation(receipt,page.pkg,page.window,frame,page.time,fingerprint,Collections.unmodifiableList(nodes),
             page.context.rotation?:0,page.context.screenWidth?:0,page.context.screenHeight?:0,page.context.keyboardVisible,false,
-            summary=page.compactSummary())
+            summary=page.compactSummary(),loading=page.loading)
     }
     /** Equality proof only, never for dispatch. The legacy page hides TYPE on occupied search
      * fields; the privacy-preserving scanner intentionally never reads occupancy. Reproduce just

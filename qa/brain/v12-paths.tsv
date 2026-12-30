@@ -1,0 +1,24 @@
+# V12 production bytecode edges. No synthetic method calls; lambda edges never assert delivery.
+v12-progress	AgentRuntime	stage	AgentRuntime$Port	phase	1
+v12-ledger	AgentRuntime	advance	AgentRuntime	record	1
+v12-proof	AgentRuntime	@ktlambda:verify	AgentRuntime	continuation	1
+v12-conditional-reread	AgentRuntime	@ktlambda:observe	AgentRuntime	read	1
+v12-tab-borrow	DeviceScreenProjection	snapshotAuthoredTab	DeviceScreenProjection	splitCaption	1
+v12-tab-predicate	DeviceScreenProjection	splitCaption	AgentScreenPolicy$Page	staticCaption	1
+v12-voice-renew	WakeBuddy	finishRuntimeTurn	PhoneAgentService$Companion$RuntimeOffer	followupWindow	1
+v12-voice-listen	WakeBuddy	finishRuntimeTurn	WakeBuddy	continueAfterTurn	1
+v12-mic-gate	PhoneAgentService$Companion$RuntimeOffer	followupWindow	BuddySession$MicContinuation	<init>	1
+v12-transfer-review	WakeBuddy	routeTask	BuddyTaskContext	reviewTransfer	1
+v12-transfer-claim	WakeBuddy	@lambda:routeTask	BuddyTaskContext	consumeTransfer	1
+v12-route-restore	LearnedRoutes	read	VerifiedRoute	restore	1
+v12-route-open	LearnedRoutes	@ktlambda:read	LearnedRouteEnvelope	open	1
+v12-route-seal	LearnedRoutes	write	LearnedRouteEnvelope	seal	1
+v12-editor-lease	PhoneAgentService	checkSearchFocus	SearchWindowLease	event	1
+v12-editor-revoke	PhoneAgentService	releaseSearch	SearchWindowLease	revoke	1
+v12-row-evidence	DeviceScreenObservation	@ktlambda:resultEvidence	AgentSearchResultCheck$Companion	witness	1
+v12-local-stop	@BuddyRecognition	onResults	BuddyNavStop	finishInput	2
+v12-voice-correct	@BuddyRecognition	onResults	WakeBuddy	interruptRuntime	2
+v12-correction-proposal	WakeBuddy	interruptRuntime	PhoneAgentService$Companion$RuntimeOffer	correctionOffer	1
+v12-correction-restart	WakeBuddy	interruptRuntime	WakeBuddy	startRuntime	2
+v12-memory-revoke-runtime	WakeBuddy	revokePersonalMemory	WakeBuddy	clearRead	1
+v12-memory-revoke-mic	WakeBuddy	revokePersonalMemory	WakeBuddy	release	1

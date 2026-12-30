@@ -2,7 +2,7 @@ import {parseProviderJSON} from './providerJSON.ts';
 // A sketch provider proposes inert marks only. Edit commands are local, bounded,
 // and operate on a uniquely identified mark; spoken text is never provider input.
 import { ASSISTANT_PROVIDERS, assistantChatEndpoint, streamAssistantChat, type AssistantProvider } from './assistantTransport.ts';
-import { BOARD_H, BOARD_W, drawingDurationMs, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
+import { BOARD_H, BOARD_W, drawingDurationMs, parseDrawingScene, connectorPath, withoutDrawingMarks, type NodeShape, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 
 import { makeMark, sketchScene, translateMark } from "./sketchEditor.ts";
 import { addCarSketch, addCarWheel, moveCarSketch } from './sketchObjects.ts';
@@ -125,22 +125,6 @@ function resolveMark(elements:DrawingElement[],ref:string){
   return matches[index<0?matches.length-1:index];
 }
 
-type NodeShape=Extract<DrawingElement,{kind:'rect'|'ellipse'}>;
-// Clip the center ray to each shape in board coordinates. Padding is measured
-// in design pixels so vertical, horizontal and diagonal arrows have equal clearance.
-function connectorPath(a:NodeShape,b:NodeShape):Point[]{
-  const x=a.x+a.w/2,y=a.y+a.h/2,dx=b.x+b.w/2-x,dy=b.y+b.h/2-y;
-  const length=Math.hypot(dx*BOARD_W,dy*BOARD_H);
-  if(!length)throw Error('Move the shapes apart first.');
-  function boundary(e:NodeShape){
-    const u=Math.abs(2*dx/e.w),v=Math.abs(2*dy/e.h);
-    return 1/(e.kind==='rect'?Math.max(u,v):Math.hypot(u,v))+(5+(e.width??3)/2)/length;
-  }
-  const start=boundary(a),end=1-boundary(b);
-  if((end-start)*length<16)throw Error('Move the shapes apart first.');
-  return [[x+dx*start,y+dy*start],[x+dx*end,y+dy*end]];
-}
-
 function newConnector(source:DrawingScene,command:string){
   if(!command||command.length>120||INVALID_TEXT.test(command))return null;
   const phrase=normalize(command);
@@ -158,7 +142,7 @@ function newConnector(source:DrawingScene,command:string){
   const arrow=makeMark(source,'arrow',connectorPath(a,b),'ink',3);
   if(!arrow)throw Error('No more room for an arrow.');
   const result=parseDrawingScene({...source,elements:[...source.elements,
-    {...arrow,startMs:drawingDurationMs(source),durationMs:800}]});
+    {...arrow,between:[a.id,b.id],startMs:drawingDurationMs(source),durationMs:800}]});
   if(!result)throw Error('This sketch is too long for another arrow.');
   return {result,nextId:arrow.id,summary:'Draw an arrow from '+a.id+' to '+b.id+'?'};
 }
@@ -202,7 +186,7 @@ function transform(mark:DrawingElement,op:Extract<SketchOperation,{kind:'resize'
   });
   if(mark.kind==='stroke')return {...mark,points:changed};
   const [[x1,y1],[x2,y2]]=changed;
-  if('x1' in mark)return {...mark,x1,y1,x2,y2};
+  if('x1' in mark){const {between,...independent}=mark;return {...independent,x1,y1,x2,y2};}
   return {...mark,x:Math.min(x1,x2),y:Math.min(y1,y2),w:Math.abs(x1-x2),h:Math.abs(y1-y2)};
 }
 /** Voice and typed commands share one preview. A location names a cell of
@@ -289,7 +273,7 @@ export function prepareSketchEdit(scene:DrawingScene,id:string|null,command:stri
     elements=[...elements,{...copy,id:nextId,startMs:drawingDurationMs(source)}];
     summary='Duplicate '+target+'?';
   }else if(op.kind==='delete'){
-    elements=elements.filter(e=>e.id!==mark.id);nextId=null;summary='Delete '+target+'?';
+    elements=withoutDrawingMarks(elements,new Set([mark.id]));nextId=null;summary='Delete '+target+'?';
   }else{
     const change=op.kind==='recolor'?{...mark,color:op.color}:op.kind==='move'?move(mark,op):transform(mark,op);
     if(change===mark||(op.kind==='recolor'&&mark.color===op.color))throw Error('That mark is already there or already using that color.');

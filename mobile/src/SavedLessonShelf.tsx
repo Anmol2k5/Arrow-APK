@@ -6,6 +6,8 @@ import { savedLessonRepository, MAX_SAVED_LESSONS, type LessonOrigin, type Lesso
 import type { LessonLocale, TeachingLesson } from './teachingLesson';
 import { TeachButton } from './TeachingControls';
 
+import type {TeachingBookmark} from './teachingBookmark';
+
 const key=(id:number)=>'arrow.saved-lesson.v1.'+id;
 const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
 const repository=savedLessonRepository({
@@ -13,7 +15,8 @@ const repository=savedLessonRepository({
   put:(id,raw)=>SecureStore.setItemAsync(key(id),raw,options),
   remove:id=>SecureStore.deleteItemAsync(key(id),options),
 });
-type Current={origin:LessonOrigin;locale:LessonLocale;lesson:TeachingLesson};
+
+type Current={origin:LessonOrigin;locale:LessonLocale;lesson:TeachingLesson;bookmark?:TeachingBookmark};
 const originName={demo:'Offline demo',ai:'AI lesson',diagram:'Offline diagram'};
 
 export function SavedLessonShelf({current,foreground,onLoad,onRename}:{current:Current;foreground():boolean;onLoad(current:Current,name:string,id:number,savedAt:number):void;onRename(id:number,savedAt:number,name:string):void}){
@@ -36,7 +39,7 @@ export function SavedLessonShelf({current,foreground,onLoad,onRename}:{current:C
     if(name===null)return;
     const snapshot={...current,name},row=renaming;
     void run(async next=>{
-      if(row===null)await repository.save(snapshot.name,snapshot.origin,snapshot.locale,snapshot.lesson,Date.now());
+      if(row===null)await repository.save(snapshot.name,snapshot.origin,snapshot.locale,snapshot.lesson,Date.now(),snapshot.bookmark);
       else {
         const renamed=await repository.rename(row.id,snapshot.name);
         if(owns(next))onRename(row.id,row.savedAt,renamed);
@@ -66,7 +69,7 @@ export function SavedLessonShelf({current,foreground,onLoad,onRename}:{current:C
   }
   return <View style={{gap:8}}>
     <Text accessibilityRole="header" style={{color:c.text,fontWeight:'700'}}>Saved lessons</Text>
-    <Text style={{color:c.muted}}>Only lessons you name and save stay encrypted on this device. Reopen without a relay, internet, or login. Your marks, quiz responses, and credentials aren’t saved.</Text>
+    <Text style={{color:c.muted}}>Only lessons you name and save stay encrypted on this device. Reopen offline, paused at your saved place and speed. Your marks, quiz responses, and credentials aren’t saved.</Text>
     {rows&&<Text style={{color:c.muted}}>{rows.length} of {MAX_SAVED_LESSONS} slots used</Text>}
     {busy&&<Text accessibilityLiveRegion="polite" style={{color:c.muted}}>Updating saved lessons…</Text>}
     {!busy&&!rows&&<TeachButton label="Reload saved lessons" onPress={()=>void run(async next=>{const list=await repository.list();if(owns(next))setRows(list);})}/>}

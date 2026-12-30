@@ -42,7 +42,7 @@ public-detail-native-review	WakeBuddy	inspectPublicResult	PhoneAgentService	revi
 public-detail-reviewed-dispatch	WakeBuddy	@lambda:inspectPublicResult	PhoneAgentService$PublicReview	approve	1
 spoken-owned-search-submit-guard	@BuddyRecognition	onResults	DeviceOwnedSearch	submitRequested	1
 owned-search-submit-proposal	PhoneAgentService	reviewOwnedEdit	DeviceOwnedSearch	submitProposal	1
-owned-search-native-claim	DeviceEngine	nativeReviewAccepted	DeviceOwnedSearch	claim	1
+owned-search-native-claim	DeviceEngine	nativeReviewAccepted	DeviceOwnedSearch	claim	2
 application-picker-native-owner	DeviceIntentReview	pickApp	NativePickerReturn	<init>	1
 application-picker-focus-return	DeviceIntentReview$pickApp$1$deliver$1	run	NativePickerReturn	poll	1
 application-picker-terminal-close	DeviceIntentReview	endChooser	NativePickerReturn	cancel	1

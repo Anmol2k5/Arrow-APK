@@ -6,7 +6,7 @@ import java.util.UUID;
 /** Voice-owned, main-thread boundary. No executor reference or persisted speech.
  * Adapted from Freedive's bounded FollowUpVoice stages (MIT, Larry Wang 2026). */
 final class BuddySession {
-    enum State { IDLE, LISTENING, THINKING, EXECUTING, AWAITING_CONFIRMATION, SUCCESS, ERROR, STOPPED }
+    enum State { IDLE, LISTENING, THINKING, EXECUTING, AWAITING_CONFIRMATION, RESULT, SUCCESS, ERROR, STOPPED }
     interface Events {
         default void onVoiceCommand(String sessionId, String transcript) {}
         default void onCancel(String sessionId) {}
@@ -32,14 +32,14 @@ final class BuddySession {
     BuddySession(Events events) { this.events = events; }
 
     long listen() {
-        if (paused || closing || !(state == State.IDLE || state == State.SUCCESS || state == State.ERROR)) return -1;
+        if (paused || closing || !(state == State.IDLE || state == State.SUCCESS || state == State.RESULT || state == State.ERROR)) return -1;
         state = State.LISTENING;
         return ++turn;
     }
 
     /** A visible external route offer is a new reviewed task, never simulated ASR. */
     long beginReviewedRequest(){
-        if(paused||closing||!(state==State.IDLE||state==State.SUCCESS||state==State.ERROR))return -1;
+        if(paused||closing||!(state==State.IDLE||state==State.SUCCESS||state==State.RESULT||state==State.ERROR))return -1;
         state=State.THINKING;
         return ++turn;
     }
@@ -65,11 +65,17 @@ final class BuddySession {
 
     boolean update(String session, long ticket, State next) {
         if(!owns(session,ticket)||!(state==State.THINKING||state==State.EXECUTING)||
-            !(next==State.EXECUTING||next==State.SUCCESS||next==State.ERROR))return false;
+            !(next==State.EXECUTING||next==State.RESULT||next==State.SUCCESS||next==State.ERROR))return false;
         // A progress callback cannot restart speech on the captured ASR ticket,
         // bypass a displayed review, or reactivate an idle/cancelled owner.
         state=next;
         return true;
+    }
+
+    /** Dispatches, explanations and clarification are valid follow-up turns but not successes.
+     * The execution path supplies the observed flag; captions are never evidence. */
+    boolean result(String session,long ticket,boolean independentlyObserved){
+        return update(session,ticket,independentlyObserved?State.SUCCESS:State.RESULT);
     }
 
     Review beginReview(String session,long ticket,long now){
@@ -78,6 +84,24 @@ final class BuddySession {
         review=new Review(turn,now);
         return review;
     }
+
+    /** This one-use receipt grants no device action and never renews a task/session. */
+    static final class MicContinuation {
+        private final long created;
+        private String fingerprint;
+        MicContinuation(long created,String fingerprint){this.created=created;this.fingerprint=fingerprint;}
+        boolean consume(long now,java.util.function.Supplier<String> readPublicWindow){
+            String expected=fingerprint;
+            fingerprint=null;
+            if(created<0 || now<created || now-created>=3500 || expected==null || expected.isEmpty() ||
+                    readPublicWindow==null)return false; // Dead lease cannot even request a second screen read.
+            try{return expected.equals(readPublicWindow.get());}
+            catch(RuntimeException revoked){return false;}
+        }
+    }
+
+    Review currentReview(){return ownsReview(review)?review:null;}
+    boolean waitingForReview(){return state==State.AWAITING_CONFIRMATION;}
 
     boolean ownsReview(Review offered){
         return !paused&&!closing&&state==State.AWAITING_CONFIRMATION&&offered!=null&&
@@ -151,6 +175,9 @@ final class BuddySession {
 
     /** Transport backoff alone is not microphone authorization. A reported competing
      * microphone or audio-focus owner requires a fresh tap even before any transcript. */
+    static boolean micNeedsUser(int code){
+        return code==3 || code==8 || code==9 || code==11; // AUDIO, BUSY, PERMISSION, SERVER_DISCONNECTED
+    }
     static int recognizerRetry(int attempt,boolean local,boolean speechOrReady,int error){
         return error==11&&!speechOrReady?retry(attempt,local,false,error):-1;
     }

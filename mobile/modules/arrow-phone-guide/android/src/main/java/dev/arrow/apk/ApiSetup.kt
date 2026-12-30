@@ -47,7 +47,7 @@ internal object ApiSetup {
         val cipher=Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,b.copyOfRange(0,12)))
         val data=JSONObject(String(cipher.doFinal(b,12,b.size-12),Charsets.UTF_8))
-        return AgentApi(data.getString("provider"),data.getString("model"),data.getString("key"),data.getString("origin"),data.optString("recovery",""))
+        return AgentApi(data.getString("provider"),data.getString("model"),data.getString("key"),data.getString("origin"),data.optString("recovery",""),data.optInt("requestLimit",24))
     }
     fun show(a:Activity,finished:()->Unit):AlertDialog {
         check(a.hasWindowFocus() && !a.isFinishing && !a.isDestroyed)
@@ -87,7 +87,7 @@ internal object ApiSetup {
             val active=PhonePlanning.apiSelection()
             val saved=if(file(a).exists())runCatching{load(a)}.getOrNull() else null
             status.text=when {
-                active!=null -> "Active for phone navigation · ${active.recipient} / ${active.reviewModels}"
+                active!=null -> "Active for phone navigation · ${active.recipient} / ${active.reviewModels}\n${PhonePlanning.apiUsage(active)?.summary().orEmpty()}"
                 PhonePlanning.selection()!=null -> "Turn off ChatGPT navigation before enabling an API key."
                 else -> "No API key active. Each AI goal requires your review. Provider charges may apply."
             }
@@ -110,18 +110,21 @@ internal object ApiSetup {
                         a.runOnUiThread{
                             if(probe===model){
                                 closeProbe()
-                                if(current() && PhonePlanning.apiSelection()===active)status.text=result
+                                if(current() && PhonePlanning.apiSelection()===active)status.text=result+"\n"+PhonePlanning.apiUsage(active)?.summary().orEmpty()
                             }
                         }
                     }
                 }
                 if(active.recipient=="Sarvam"){
+                    val speech=PhonePlanning.speechUsage(active)
+                    note((speech?.summary() ?: "Speech unavailable")+" · separate from text reasoning. A voice turn costs one attempt; the hint set needs six available. Provider charges may apply.")
+
                     note("Say “Sarvam voice” to Buddy for one navigation command. Tap to record, then approve before sending.")
                     if(PhonePlanning.guideCue(active,AgentRuntime.Cue.TAP)!=null){
                         button("Use offline guide voice"){PhonePlanning.forgetCues();render()}
                     }else{
                         note("Optional Bulbul voice for Show Me. Six billable requests send only fixed English, Hindi and Hinglish tap and scroll hints. Audio stays in memory until you disable it or restart.")
-                        button("Generate six Sarvam voice hints"){
+                        if((speech?.available ?: 0)>=AgentRuntime.Cue.values().size)button("Generate six Sarvam voice hints"){
                             if(audio!=null || probe!=null)return@button
                             val call=PlanningHttp()
                             audio=call
@@ -144,7 +147,7 @@ internal object ApiSetup {
                 button("Turn off API navigation"){closeProbe();PhonePlanning.disableApi();render()}
             }
             if(file(a).exists()){
-                if(saved!=null && PhonePlanning.selection()==null)
+                if(saved!=null && active==null && PhonePlanning.selection()==null)
                     button("Use saved ${saved.recipient} / ${saved.model}${saved.recovery?.let{" + ${it.model}"}.orEmpty()}"){PhonePlanning.activate(saved);dialog.dismiss()}
                 button("Forget saved key and disable"){
                     closeProbe();PhonePlanning.disableApi()
@@ -164,19 +167,21 @@ internal object ApiSetup {
                 if(vendor=="Sarvam")model.setText("sarvam-105b")
                 val recovery=field("Optional stronger model ID")
                 note("After a failed step or a return to an earlier screen, one planning request can use this model on the same provider. It may cost more.")
+                val limit=field("Request attempts per activation (1–60)").apply{inputType=InputType.TYPE_CLASS_NUMBER;setText("24")}
+                note("Planning, connection tests and reviewed document explanations share this limit. Failed attempts count. Sarvam speech has a separate limit of 18 attempts per activation. Token counts are not a price estimate. Disable and enable again to renew.")
                 val secret=field("API key").apply{
                     inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 }
                 val remember=CheckBox(a).apply{text="Save encrypted on this device";panel.addView(this)}
-                note("Only reviewed planning requests use this key. Enabling it sends nothing. Realtime voice is separate.")
+                note("Only reviewed planning and document explanations use this key; separately approved speech uses it only on Sarvam. Enabling it sends nothing. Realtime voice is separate.")
                 button("Enable $vendor for navigation"){
                     check(PhonePlanning.selection()==null)
                     val host=origin?.text?.toString()?.trim().orEmpty()
                     val name=model.text.toString().trim()
                     val token=secret.text.toString().trim()
-                    val api=AgentApi(vendor,name,token,host,recovery.text.toString().trim())
+                    val api=AgentApi(vendor,name,token,host,recovery.text.toString().trim(),limit.text.toString().toInt())
                     if(remember.isChecked)save(a,JSONObject().put("provider",vendor).put("model",name)
-                        .put("recovery",api.recovery?.model.orEmpty()).put("origin",host).put("key",token))
+                        .put("recovery",api.recovery?.model.orEmpty()).put("origin",host).put("key",token).put("requestLimit",api.requestLimit))
                     secret.text.clear()
                     PhonePlanning.activate(api)
                     dialog.dismiss()

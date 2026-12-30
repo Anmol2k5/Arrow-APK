@@ -11,7 +11,7 @@ public final class EditorPixelReceipt {
  public static void main(String[] args)throws Exception{
   Path work=Path.of(args[0]),out=Path.of(args[1]);Map<String,Frame> images=new LinkedHashMap<>();JSONObject report=new JSONObject();
   UniversalOrbit cam=new UniversalOrbit();cam.frame(.55,0,0,3.1,false);
-  for(String state:List.of("original","section","isolate","restored","rotated","grouped")){
+  for(String state:List.of("original","section","isolate","restored","rotated","grouped","dimension","dimensionUndo")){
    String json=Files.readString(work.resolve(state+".json"));UniversalPrepared scene=new UniversalPrepared(json,1);
    var buffer=UniversalPixelsSelfTest.render(scene,cam,false,0);Map<String,Integer> hits=new TreeMap<>();
    for(int h:buffer.hits)if(h>=0)hits.merge(scene.nodes[h].id,1,Integer::sum);
@@ -26,8 +26,11 @@ public final class EditorPixelReceipt {
   check(base.hits.getOrDefault("core",0)==0&&base.hits.getOrDefault("marker",0)>10,"enclosed core/external marker");
   check(section.hits.getOrDefault("core",0)>20,"quarter section did not visibly expose internal core");
   check(isolated.hits.getOrDefault("core",0)>20&&isolated.hits.size()==1,"isolation did not change pick targets");
-  for(String k:List.of("restored","grouped"))check(Arrays.equals(base.pixels,images.get(k).pixels),k+" changed original image");
+  for(String k:List.of("restored","grouped","dimensionUndo"))check(Arrays.equals(base.pixels,images.get(k).pixels),k+" changed original image");
   check(!Arrays.equals(base.pixels,images.get("rotated").pixels),"rigid group rotation did not move geometry");
+  var stretched=images.get("dimension");
+  check(stretched.hits.getOrDefault("marker",0)>base.hits.get("marker"),"widened mesh must cover additional actual CPU pick pixels");
+  check(stretched.triangles==base.triangles,"scale-only edit must not allocate extra geometry");
   report.put("evidenceScope","Desktop JVM, production CPU fallback and guarded GLB round-trip; not Android GPU or touch verification");
   Files.writeString(out.resolve("edit-receipt.json"),report.toString(2));System.out.println(report.toString(2));
  }

@@ -224,10 +224,47 @@ class PhoneAgentService : AccessibilityService() {
     private data class MemoryWindowReview(val pkg:String,val window:Int,val epoch:Long,val stop:Long,
         val gate:BuddyTaskContext.WindowReviewFence)
     private var memoryReview:MemoryWindowReview?=null
+    private var searchLease:SearchWindowLease?=null
+    private var searchEpoch=-1L
+    private var searchStop=-1L
+    // AppSearch may wait at a visible review while normal result polling is paused. Keep a
+    // short-lived focus-only observer then too; never change the XML event filter to all apps.
+    private val searchFocus=Handler(Looper.getMainLooper())
+    private fun releaseSearch(lease:SearchWindowLease?){
+        if(lease==null)return
+        lease.revoke()
+        if(searchLease===lease){searchLease=null;searchFocus.removeCallbacksAndMessages(null)}
+    }
+    private fun checkSearchFocus(lease:SearchWindowLease,transition:Boolean=false,eventWindow:Int=-1,
+                                 source:String?=null):Boolean=runCatching {
+        if(!allowed() || !lease.valid(now()) || searchLease!==lease || live!==this ||
+            plan!=null || searchEpoch!=readEpoch || searchStop!=ArrowIslandSessions.stopEpoch())return false
+        // Inspect window IDs/types only, never unrelated app roots, event text or IME contents.
+        val apps=windows.filter{it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+            it.displayId==android.view.Display.DEFAULT_DISPLAY}
+        lease.event(now(),apps.singleOrNull{it.isFocused && it.isActive}?.id,transition,
+            apps.any{it.id==eventWindow},eventWindow,source)
+    }.getOrDefault(false)
+    private fun armSearch(pkg:String,window:Int):SearchWindowLease {
+        releaseSearch(searchLease)
+        val grant=SearchWindowLease(pkg,window,now());searchLease=grant
+        searchEpoch=readEpoch;searchStop=ArrowIslandSessions.stopEpoch()
+        fun tick(){
+            if(!checkSearchFocus(grant)){releaseSearch(grant);return}
+            searchFocus.postDelayed({tick()},200)
+        }
+        tick()
+        return grant
+    }
     private var launchWindowRevision=0L
     override fun onAccessibilityEvent(event:AccessibilityEvent?) {
         if(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             event.packageName?.toString()!=packageName)launchWindowRevision++
+        val editing=searchLease
+        if(editing!=null && event!=null && (event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED) &&
+            !checkSearchFocus(editing,event.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                event.windowId,event.packageName?.toString()))releaseSearch(editing)
         if(titleFence!=null&&(event?.eventType==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event?.eventType==AccessibilityEvent.TYPE_WINDOWS_CHANGED))titleFence=null
         val review=memoryReview
@@ -274,6 +311,7 @@ class PhoneAgentService : AccessibilityService() {
         serviceInfo=info
     }
     private fun end(reason:String){
+        releaseSearch(searchLease)
         reviewLatency?.close();reviewLatency=null
         clearProofRead()
         forgetOwned();stopScrollSearch()
@@ -286,7 +324,7 @@ class PhoneAgentService : AccessibilityService() {
         val receipt = if(inFlight) " Result unverified; check the app before trying again." else ""
         report="$reason · $count verified actions, $navigationCount observed navigation changes.$receipt"
         stopTutor();marker.resetMotion();marker.clear();heading=null;assistOnly()
-        if(inFlight)LearnedRoutes.invalidate(this,pkg,plan!!)
+        plan?.let(LearnedRoutes::abandon)
         routeClient?.cancel();routeClient=null;routeHistory.clear()
         resultReceipt=null
         plan=null
@@ -1248,7 +1286,7 @@ class PhoneAgentService : AccessibilityService() {
                         // advertise success, learn it or move to another app action.
                         if(advance && run.current!=null && run.index+1==run.steps.size){
                             run.observe(false)
-                            LearnedRoutes.invalidate(this,pkg,run)
+                            LearnedRoutes.abandon(run)
                             end("The screen changed, but the requested destination was not verified. Check the app")
                             return@guard
                         }
@@ -1871,6 +1909,7 @@ class PhoneAgentService : AccessibilityService() {
                     if(destinationMemory.accepts(memoryWriter))destinations.verified(session,selection,destination,now(),adapter.verifiedWindow(),pkg,
                         if(selection===offlineSelection)nomination ?: route?.structuralScope else null)
                     if(route.status==NavigationJourney.Status.COMPLETE){
+                        LearnedRoutes.noteReplay(this,pkg,route.source,true)
                         recordMemory(BuddyTaskContext.TaskLedger.Outcome.VERIFIED);finish("Workflow verified.",verified=true);return@post
                     }
                     recordMemory(BuddyTaskContext.TaskLedger.Outcome.PARTIAL)
@@ -1889,6 +1928,10 @@ class PhoneAgentService : AccessibilityService() {
                     result==AgentBrain.Result.UNVERIFIED -> BuddyTaskContext.TaskLedger.Outcome.UNVERIFIED
                     else -> BuddyTaskContext.TaskLedger.Outcome.FAILED
                 }
+                if(route?.source!=null && current() && routeLive() && result==AgentBrain.Result.LIMIT &&
+                    brain.progress()?.nativeDispatches==0 && !inFlight &&
+                    brain.lastTool?.status==AgentBrain.Outcome.TARGET_NOT_FOUND)
+                    LearnedRoutes.noteReplay(this,pkg,route.source,false)
                 recordMemory(memoryOutcome)
                 val stalledBeforeInput=result==AgentBrain.Result.LIMIT && route==null && conditional==null &&
                     nomination==null && brain.progress()?.nativeDispatches==0 && !inFlight &&
@@ -2064,14 +2107,30 @@ class PhoneAgentService : AccessibilityService() {
             navigation==null && journey==null && demonstration==null && pendingDeviceOffer==null && !inFlight && epoch==windowRevision
         if(!scoped())return false
         val direction=if(goal.direction==DeviceActionType.SCROLL_FORWARD)"down" else "up"
-        val id=page("Look $direction the current list for ${goal.name}? Up to three individually reviewed scrolls in $pkg. Finding the control will not press it.")
+        val id=page("Look $direction the current list for ${goal.name}? Up to three scrolls in $pkg. You can review each one or allow the displayed list and direction for this search. Finding the control will not press it.")
         option("Start looking locally"){
             if(!scoped())return@option
             val first=deviceEngine.observe()
-            val seek=DeviceScrollSearch.start(owner,first,goal,now())
-            if(seek==null){discover("No eligible public list. ");return@option}
-            scrollSearch=seek;scrollEpoch=epoch
-            runScrollSearch(seek,first)
+            fun begin(seek:DeviceScrollSearch?,frame:DeviceObservation?){
+                if(seek==null || frame==null || !scoped()){
+                    discover("The list changed or is unavailable. Nothing was sent. ");return
+                }
+                scrollSearch=seek;scrollEpoch=epoch
+                runScrollSearch(seek,frame)
+            }
+            if(first!=null && first.elements.count{it.scrollable}>1 &&
+                DeviceScrollSearch.single(owner,first,goal.direction,now())==null){
+                val choice=DeviceScrollSearch.PaneChoice.offer(owner,first,goal.direction,now())
+                if(choice==null){discover("No clearly identifiable list to search. ");return@option}
+                val card=page("Which list should Arrow look in for ${goal.name}? Choose a pane, then review the first scroll.")
+                choice.labels.forEachIndexed{index,label->option(label) pane@{
+                    if(generation!=card || !scoped())return@pane
+                    val fresh=deviceEngine.observe()
+                    begin(choice.chooseForSearch(index,owner,fresh,now(),goal),fresh)
+                }}
+                option("Cancel"){if(generation==card)discover("No list selected. ")}
+                main.postDelayed({if(generation==card)guard{discover("List choice expired. Nothing was sent. ")}},8000)
+            }else begin(DeviceScrollSearch.start(owner,first,goal,now()),first)
         }
         option("Cancel"){discover()}
         main.postDelayed({if(generation==id)guard {discover("Scroll search preview expired. ")}},12_000)
@@ -2088,15 +2147,16 @@ class PhoneAgentService : AccessibilityService() {
         when(val step=seek.observe(deviceEngine.session(),first ?: deviceEngine.observe(),now())){
             is DeviceScrollSearch.Step.Stop -> finish(step.why)
             DeviceScrollSearch.Step.Found -> finish("${seek.goal} visible on two fresh observations. ${seek.confirmedScrolls} verified scroll(s). It was not pressed.")
-            DeviceScrollSearch.Step.Stabilize -> {
-                val id=page("Checking whether ${seek.goal} stays visible; no tap.",ArrowIslandSessions.Phase.READING_SCREEN)
+            DeviceScrollSearch.Step.Stabilize,DeviceScrollSearch.Step.AwaitList -> {
+                val id=page(if(step===DeviceScrollSearch.Step.AwaitList)"Waiting for the reviewed list to settle. No scroll is being repeated."
+                    else "Checking whether ${seek.goal} stays visible; no tap.",ArrowIslandSessions.Phase.READING_SCREEN)
                 option("Stop looking"){stopScrollSearch();discover("Stopped locating the control. ")}
                 main.postDelayed({if(scrollSearch===seek && generation==id)guard{runScrollSearch(seek)}},350)
             }
             is DeviceScrollSearch.Step.Review -> {
                 if(!presentDeviceReview(step.request,{result->
                     if(scrollSearch===seek && !seek.reply(result,now()))stopScrollSearch()
-                },::valid))finish("No safe scroll review available. No further action sent.")
+                },::valid,seek=seek))finish("No safe scroll review available. No further action sent.")
             }
         }
     }
@@ -2165,7 +2225,7 @@ class PhoneAgentService : AccessibilityService() {
 
     private fun presentDeviceReview(request:DeviceActionRequest,done:(DeviceActionResult)->Unit,stillActive:()->Boolean,
                                     edit:DeviceOwnedSearch?=null,editEpoch:Long=-1,
-                                    verifyScope:()->Boolean=stillActive):Boolean {
+                                    verifyScope:()->Boolean=stillActive,seek:DeviceScrollSearch?=null):Boolean {
         val run=plan ?: return false
         if(inFlight || pendingDeviceOffer!=null || !stillActive())return false
         if(request.type !in setOf(DeviceActionType.TAP,DeviceActionType.TYPE_TEXT,DeviceActionType.SCROLL_FORWARD,
@@ -2184,7 +2244,15 @@ class PhoneAgentService : AccessibilityService() {
         val objective=scrollSearch?.let{"Find ${it.goal} · ${it.confirmedScrolls}/3 verified scrolls.\n"}.orEmpty()+journey?.let{it.progress+"\n"}.orEmpty()+navigationGoal?.let{"Goal: $it · $navigationProofs verified steps.\n"}.orEmpty()
         // Native review is staged above. A proposal alone has neither user approval nor input.
         reviewCounts?.let { publishReviews(it.proposed()) }
-        val id=page(if(edit!=null){
+        val scopedSeek=seek?.takeIf{it===scrollSearch && edit==null}
+        val continuing=scopedSeek?.hasBoundedScroll(request,review.before,now())==true
+        if(scopedSeek?.boundedScrollEnabled()==true && !continuing){deviceEngine.abandon(request);return false}
+        val enroll=scopedSeek?.offersBoundedScroll(request,review.before,now())==true
+        val direction=if(request.type==DeviceActionType.SCROLL_FORWARD)"down" else "up"
+        val pane=element?.resourceId?.replace('_',' ').orEmpty()
+        val id=page(if(continuing){
+            objective+"Scrolling $direction in $pane in 1.5 seconds. Stop cancels all remaining scrolls. Nothing will be tapped."
+        }else if(edit!=null){
             val previous=request.arguments.getValue("previous")
             if(request.type==DeviceActionType.SUBMIT_SEARCH)
                 "Submit just your previously verified search “$previous” in $pkg using Android’s focused Search action? Matching visible results will be checked locally; no result will be opened."
@@ -2192,16 +2260,18 @@ class PhoneAgentService : AccessibilityService() {
             else "Replace your verified search “$previous” with “${request.arguments.getValue("text")}” in $pkg? No search will be submitted."
         } else if(request.type==DeviceActionType.DISMISS_KEYBOARD)
             "Hide the visible keyboard in $pkg using Android Back? No text is submitted. The original step stays pending."
-            else objective+"Review "+request.type.name.lowercase(java.util.Locale.ROOT)+" · "+target+text+". Approve only this action.",
+            else objective+"Review "+request.type.name.lowercase(java.util.Locale.ROOT)+" · "+target+text+
+                (if(enroll)". Approve once, or allow at most 3 verified $direction scrolls in $pane for this search only (up to 45 seconds). No taps."
+                 else ". Approve only this action."),
             activeReceipt=true)
         reviewWindow=DeviceActionVerifier.ReviewWindow.forAction(request,review.before,SystemClock.uptimeMillis())
         pendingDeviceOffer=request;deviceOfferCallback=done;deviceOfferDispatched=false
-        option("Approve device action once"){
-            if(id!=generation || pendingDeviceOffer!==request)return@option
+        fun dispatch(scrollScope:DeviceScrollSearch?,buttonPress:Boolean){
+            if(id!=generation || pendingDeviceOffer!==request || !stillActive())return
             if(edit!=null && (edit!==ownedSearch || ownedHandler==null || searchHandler()!=ownedHandler)){
-                cancelDeviceOffer("The selected search handler changed");discover("Search identity changed. Nothing edited. ");return@option
+                cancelDeviceOffer("The selected search handler changed");discover("Search identity changed. Nothing edited. ");return
             }
-            reviewCounts?.let { publishReviews(it.approved()) } // actual single-use native button press
+            if(buttonPress)reviewCounts?.let { publishReviews(it.approved()) } // count taps, not preauthorized continuations
             navigation?.nativeApproved(request.actionId)
             val verification=page("Approval received. Checking whether Android accepts the reviewed step…",
                 ArrowIslandSessions.Phase.EXECUTING,activeReceipt=true)
@@ -2214,14 +2284,15 @@ class PhoneAgentService : AccessibilityService() {
             // events on this service's main thread. No collector or verifier exists
             // until the actual native dispatch acknowledges the action.
             val collectScrollProof=scrollEvents.begin(valid() && DeviceActionVerifier.scrollSignalTarget(request,review.before)!=null)
-            val dispatched=deviceEngine.nativeReviewAccepted(review,::valid)
+            val dispatched=if(scrollScope==null)deviceEngine.nativeReviewAccepted(review,::valid)
+                else deviceEngine.boundedScrollAccepted(review,scrollScope){valid() && scrollSearch===scrollScope}
             deviceOfferDispatched=dispatched.executed
             if(dispatched.executed){
                 reviewLatency?.acknowledged(now())
                 navigation?.nativeDispatched(request.actionId)
                 reviewCounts?.let { publishReviews(it.dispatched()) }
             }
-            if(dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED){finishDeviceOffer(dispatched);discover(dispatched.reason+" ");return@option}
+            if(dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED){finishDeviceOffer(dispatched);discover(dispatched.reason+" ");return}
             inFlight=true
             updateTaskPhase("verifying")
             val poll=deviceEngine.poll(review,started)
@@ -2263,6 +2334,7 @@ class PhoneAgentService : AccessibilityService() {
                         count++
                         reviewCounts?.let { publishReviews(it.verified()) }
                     }
+                    if(scopedSeek!=null && scrollSearch===scopedSeek)scopedSeek.onVerifiedPoll(request,result,poll)
                     finishDeviceOffer(result)
                     discover(if(edit!=null && DeviceOwnedSearch.edited(request.type) && result.executed && result.verified)
                         "Edited search field verified. Arrow did not press Submit. " else result.reason+" ")
@@ -2279,6 +2351,19 @@ class PhoneAgentService : AccessibilityService() {
                 }
             }
             scheduleProof(400L)
+        }
+        if(continuing && scopedSeek!=null){
+            // Expose a cancellable countdown between verified steps; it cannot outlive this card,
+            // session or task. The engine independently consumes a fresh, narrowly typed lease.
+            main.postDelayed({if(generation==id && pendingDeviceOffer===request && scrollSearch===scopedSeek)
+                guard{dispatch(scopedSeek,false)}},1500)
+        }else{
+            option("Approve device action once"){dispatch(null,true)}
+            if(enroll && scopedSeek!=null)option("Allow up to 3 scrolls for this search"){
+                if(scrollSearch===scopedSeek && stillActive() &&
+                    scopedSeek.enableBoundedScrollFromUser(request,review.before,now()))dispatch(scopedSeek,true)
+                else {cancelDeviceOffer("Scoped consent expired");discover("Review the current list again. ")}
+            }
         }
         option("Cancel device action"){cancelDeviceOffer("Review cancelled");discover()}
         main.postDelayed({if(generation==id && pendingDeviceOffer===request){cancelDeviceOffer("Review expired");discover()}},12000)
@@ -2337,9 +2422,16 @@ class PhoneAgentService : AccessibilityService() {
         private val window:Int,private val stop:Long,private val epoch:Long,
         private val pkg:String=checkNotNull(plan).target.app.packageName,
         private val input:VoiceAppSearch=checkNotNull(plan).input,
-        private val scoped:()->Boolean={true}):AgentRuntime.Editor {
+        private val scoped:()->Boolean={true}):AgentRuntime.Editor,NativeSearchExit {
+        private var reason:SearchExit?=null
+        override fun failure()=reason
+        private fun stop(why:SearchExit):EditorState { reason=why;return EditorState.STOP }
+
         private val engine=DeviceEngine(owner)
         private val start=owner.now()
+        private val lease=owner.armSearch(pkg,window)
+        private var lastWitness:AgentSearchResultCheck.Witness?=null
+        private val readiness=SearchReadiness()
         private var review:DeviceEngine.Review?=null
         private var poll:DeviceActionVerifier.Poll?=null
         private var revision=owner.launchWindowRevision
@@ -2351,8 +2443,8 @@ class PhoneAgentService : AccessibilityService() {
         private var submitted=false
         private var submitFrame:DeviceObservation?=null
         private var receipt:DeviceOwnedSearch?=null
-        override fun close(){ended=true;review=null;poll=null;previous=null;submitFrame=null;receipt?.clear();receipt=null;engine.stop()}
-        private fun active()=!ended && live===owner && owner.plan==null && owner.readEpoch==epoch &&
+        override fun close(){owner.releaseSearch(lease);lastWitness=null;ended=true;review=null;poll=null;previous=null;submitFrame=null;receipt?.clear();receipt=null;engine.stop()}
+        private fun active()=!ended && owner.searchLease===lease && lease.valid(owner.now()) && live===owner && owner.plan==null && owner.readEpoch==epoch &&
             owner.now()-start in 0L until 40_000L && stop==ArrowIslandSessions.stopEpoch() && owner.allowed()
         private fun current()=active() && scoped() && (plan==null || DeviceVoiceLaunch.installedGuide(owner,plan.target)!=null) &&
             AgentScreen.focused(owner,pkg)?.windowId==window && AgentScreen.windowContext(owner,pkg)?.multiWindow==false
@@ -2375,48 +2467,57 @@ class PhoneAgentService : AccessibilityService() {
         override fun confirm():Boolean=runCatching {
             val item=review ?: return false
             review=null
-            if(!current() || revision!=owner.launchWindowRevision)return false
+            if(!current() || revision!=owner.launchWindowRevision){reason=SearchExit.FOCUS;return false}
             val submit=submitFrame
             submitFrame=null
             if(submit!=null && (!typed || submitted || input.draft || !unchanged(submit)))return false
             val started=owner.now()
             val dispatched=engine.nativeReviewAccepted(item){ active() && revision==owner.launchWindowRevision }
-            if(!dispatched.executed || dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED)return false
+            if(!dispatched.executed || dispatched.status!=DeviceStatus.EXECUTED_UNVERIFIED){reason=SearchExit.REVIEW;return false}
             when {
                 submit!=null->submitted=true
                 item.request.type==DeviceActionType.TAP->opened=true
                 else->poll=engine.poll(item,started)
             }
-            attempts=0;previous=null
+            attempts=0;previous=null;lastWitness=null;readiness.reset()
             true
         }.getOrDefault(false)
         private fun advance():EditorState {
-            if(!current() || review!=null || ++attempts>9)return EditorState.STOP
+            if(!current())return stop(SearchExit.FOCUS)
+            if(review!=null)return stop(SearchExit.REVIEW)
+            if(++attempts>32)return stop(SearchExit.TIME)
             if(engine.session()==null && !engine.startFromNativeUser(pkg,::active))return EditorState.STOP
             val frame=engine.observe()?.takeIf(::matches) ?: return EditorState.STOP
             val verifier=poll
+            // Some UIs publish a loading indicator while keeping the old result tree and search
+            // button alive. Wait passively; never submit again because a request is slow.
+            if(!readiness.ready(frame.loading,frame.createdAtMs)){
+                previous=null;lastWitness=null
+                return EditorState.WAIT
+            }
             if(verifier!=null){
                 val proof=verifier.sample(frame,owner.now()) ?: return EditorState.WAIT
                 if(!proof.verified || "approved_field_value_matches" !in proof.evidence ||
-                    "confirmed_on_second_sample" !in proof.evidence)return EditorState.STOP
+                    "confirmed_on_second_sample" !in proof.evidence)return stop(SearchExit.PROOF)
                 poll=null
                 typed=true
-                attempts=0
+                attempts=0;readiness.reset()
                 if(input.draft)return EditorState.TYPED
                 revision=owner.launchWindowRevision
                 val page=AgentScreen.scan(owner,pkg,strictResourceOwner=true)
-                if(page!=null && page.window==window && current())
+                if(page!=null && !page.loading && page.window==window && current())
                     receipt=DeviceOwnedSearch.verified(engine.session(),page,input.words,revision,owner.now(),submitOnly=true)
                 return EditorState.WAIT
             }
             if(typed){
                 val hit=DeviceScreenObservation.inlineResult(owner,pkg,frame,input.words,::active)
                 val old=previous
-                previous=if(hit)frame else null
-                if(hit && old!=null && old.id!=frame.id && old.fingerprint==frame.fingerprint &&
+                val priorWitness=lastWitness
+                lastWitness=hit;previous=if(hit!=null)frame else null
+                if(hit!=null && hit==priorWitness && old!=null && old.id!=frame.id && old.fingerprint==frame.fingerprint &&
                     old.bounds==frame.bounds && old.rotation==frame.rotation && frame.createdAtMs-old.createdAtMs>=250L)
-                    return EditorState.RESULTS
-                if(!submitted && !hit && attempts>=2){
+                    return if(hit.empty)stop(SearchExit.EMPTY) else EditorState.RESULTS
+                if(!submitted && hit==null && readiness.clearSamples>=2){
                     val req=input.submitButton(engine.session() ?: return EditorState.STOP,frame)
                     if(req!=null && unchanged(frame) && matches(frame)){
                         revision=owner.launchWindowRevision
@@ -2433,23 +2534,26 @@ class PhoneAgentService : AccessibilityService() {
                             return EditorState.SUBMIT
                         }
                     }
-                    if(attempts>=7)return if(unchanged(frame))EditorState.TYPED else EditorState.STOP
+                    if(readiness.clearSamples>=7)return if(unchanged(frame))EditorState.TYPED else EditorState.STOP
                 }
                 return EditorState.WAIT
             }
             val results=plan?.handler!=null
             if(!results && !opened)return stage(frame)
-            val match=if(results)DeviceScreenObservation.matchesSearchHandoff(owner,checkNotNull(plan),frame,::active)
+            val witness=if(results)DeviceScreenObservation.matchesSearchHandoff(owner,checkNotNull(plan),frame,::active) else null
+            val priorWitness=lastWitness
+            lastWitness=witness
+            val match=if(results)witness!=null
                 else input.request(engine.session() ?: return EditorState.STOP,frame,false)!=null
             val last=previous
             previous=if(match)frame else null
-            if(!match || last==null || last.id==frame.id || last.fingerprint!=frame.fingerprint ||
+            if(!match || (results && witness!=priorWitness) || last==null || last.id==frame.id || last.fingerprint!=frame.fingerprint ||
                 last.bounds!=frame.bounds || last.rotation!=frame.rotation || frame.createdAtMs-last.createdAtMs<250L)return EditorState.WAIT
-            return if(results)EditorState.RESULTS else stage(frame)
+            return if(results && witness?.empty==true)stop(SearchExit.EMPTY) else if(results)EditorState.RESULTS else stage(frame)
         }
         override fun sample():EditorState {
             val state=runCatching{advance()}.getOrDefault(EditorState.STOP)
-            if(state in setOf(EditorState.STOP,EditorState.RESULTS,EditorState.TYPED)){ended=true;engine.stop()}
+            if(state in setOf(EditorState.STOP,EditorState.RESULTS,EditorState.TYPED))close()
             return state
         }
     }
@@ -3014,6 +3118,7 @@ class PhoneAgentService : AccessibilityService() {
             fun current():Boolean
             fun ask(prompt:String,accept:Runnable)
             fun status(message:String)
+            fun phase(state:AgentBrain.Phase)
             fun end(message:String)
         }
         internal class RuntimeOffer(private val owner:PhoneAgentService,val goal:AgentRuntime.Goal,
@@ -3036,6 +3141,43 @@ class PhoneAgentService : AccessibilityService() {
             }
             val preview="$pkg · ${goal.summary}\n$instructions" +
                 (selection?.let{"\nShare goals + public routes with ${it.recipient} (${it.reviewModels}) · ≤3 calls"} ?: " · local")
+            /** This DOES NOT dispatch anything. The previous card cannot approve the new goal.
+             * Bind a fresh local-only offer to exactly the original app/window; refuse after a
+             * transition, foreground departure, package change, expired task or provider revocation. */
+            fun correctionOffer(replacement:AgentRuntime.Goal):RuntimeOffer?=runCatching {
+                if(!used || Looper.myLooper()!=Looper.getMainLooper() || live!==owner || !owner.allowed() ||
+                    owner.plan!=null || owner.readEpoch!=serial || owner.launchWindowRevision!=revision ||
+                    owner.now()-created !in 0L until 75_000L || ArrowIslandSessions.stopEpoch()!=stop ||
+                    selection!=null && PhonePlanning.selection()!==selection || buddyForegroundWindow(pkg)!=window ||
+                    owner.packageManager.getPackageInfo(pkg,0).lastUpdateTime!=version ||
+                    replacement.ai || replacement.intent || replacement.search!=null || replacement.resultIndex>=0 ||
+                    replacement.labels.size!=1)return null
+                val page=AgentScreen.scan(owner,pkg,strictResourceOwner=true) ?: return null
+                if(page.window!=window || page.loading || page.dialogVisible || page.context.keyboardVisible ||
+                    page.context.multiWindow || page.nodes.any{it.unsafe || it.edit || it.foreignResource} ||
+                    DeviceScreenProjection.snapshot(page)==null || buddyForegroundWindow(pkg)!=window)return null
+                RuntimeOffer(owner,replacement,pkg,window,version,stop,null,revision)
+            }.getOrNull()
+            /** Microphone continuation only, never an execution grant. A fresh, unchanged,
+             * public foreground must still be present after the success cue. No labels retained. */
+            fun followupWindow():java.util.function.BooleanSupplier? {
+                val at=owner.now()
+                val screen=owner.launchWindowRevision
+                fun fingerprint():String?=runCatching {
+                    if(!used || Looper.myLooper()!=Looper.getMainLooper() || live!==owner ||
+                        owner.plan!=null || owner.readEpoch!=serial || owner.launchWindowRevision!=screen ||
+                        !owner.allowed() || ArrowIslandSessions.stopEpoch()!=stop ||
+                        selection!=null && PhonePlanning.selection()!==selection ||
+                        buddyForegroundWindow(pkg)!=window)return null
+                    val page=AgentScreen.scan(owner,pkg,strictResourceOwner=true) ?: return null
+                    if(page.window!=window || page.loading || page.dialogVisible || page.context.keyboardVisible ||
+                        page.context.multiWindow || page.nodes.any{it.unsafe || it.edit || it.foreignResource})return null
+                    DeviceScreenProjection.snapshot(page)?.fingerprint
+                }.getOrNull()
+                val initial=fingerprint() ?: return null
+                val grant=BuddySession.MicContinuation(at,initial)
+                return java.util.function.BooleanSupplier { grant.consume(owner.now()) { fingerprint() } }
+            }
             fun begin(ui:RuntimeUi):AgentRuntime? {
                 if(used || owner.now()-created !in 0L until 12_000L)return null
                 used=true
@@ -3054,7 +3196,7 @@ class PhoneAgentService : AccessibilityService() {
                     }
                     override fun now()=owner.now()
                     override fun active()=runCatching {
-                        !disposed && live===owner && ui.current() && owner.plan==null && owner.readEpoch==serial &&
+                        !disposed && live===owner && owner.allowed() && ui.current() && owner.plan==null && owner.readEpoch==serial &&
                             (editing || owner.launchWindowRevision==screenRevision) && ArrowIslandSessions.stopEpoch()==stop &&
                             owner.now()-created in 0L until 87_000L &&
                             (if(editing || goal.startsWithSearch)searchWindow(pkg) else buddyForegroundWindow(pkg))==window &&
@@ -3144,6 +3286,7 @@ class PhoneAgentService : AccessibilityService() {
                         }
                     }
                     override fun clear(){disposed=true;hideSpotlight();handler.removeCallbacksAndMessages(null)}
+                    override fun phase(phase:AgentBrain.Phase){ui.phase(phase)}
                     override fun finish(message:String){ui.end(message)}
                 }
                 if(!port.active())return null

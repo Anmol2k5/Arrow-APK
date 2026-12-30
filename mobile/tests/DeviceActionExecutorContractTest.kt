@@ -119,5 +119,20 @@ fun main() {
     }
     check(!DeviceActionExecutor.sameEditor(editor,editor,"other.app",7));cases++
     check(!DeviceActionExecutor.sameEditor(editor,editor,pkg,8));cases++
+    // A native handle can be rebound while the rest of an unfamiliar screen is being scanned.
+    // An action's semantics and role matter even if the center point and resource ID stay put.
+    val nativeAnchor=DeviceActionExecutor.ControlAnchor(pkg,7,"android.widget.Button","tab",frame,true,false,false,false,
+        listOf("","Photos",""),16,"")
+    check(DeviceActionExecutor.sameControlAnchor(nativeAnchor,nativeAnchor,pkg,7));cases++
+    for(other in listOf(null,nativeAnchor.copy(owner="other.app"),nativeAnchor.copy(window=9),nativeAnchor.copy(klass="other.View"),
+        nativeAnchor.copy(resource="recycled"),nativeAnchor.copy(box=DeviceBounds(1,2,14,24)),nativeAnchor.copy(clickable=false),
+        nativeAnchor.copy(scrollable=true),nativeAnchor.copy(selected=true),nativeAnchor.copy(focused=true),
+        nativeAnchor.copy(captions=listOf("","Videos","")),nativeAnchor.copy(action=64),nativeAnchor.copy(effect="Other"))){
+        check(!DeviceActionExecutor.sameControlAnchor(nativeAnchor,other,pkg,7));cases++
+    }
+    for(value in listOf("Delete", "PIN code", "OTP", "a".repeat(81))){
+        check(DeviceActionExecutor.safeNativeCaption(value)==null);cases++
+    }
+    check(DeviceActionExecutor.safeNativeCaption(null)=="" && DeviceActionExecutor.safeNativeCaption(" Photos ")=="Photos");cases++
     println("Reviewed device executor: $cases production-gate cases passed (native callback fixture, not a device)")
 }

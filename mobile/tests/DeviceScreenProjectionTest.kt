@@ -229,6 +229,37 @@ fun main(){
     expect(!mapper.matches(pre,checkNotNull(mapper.snapshot(page(host,strip,sa,sb.copy(itemSelected=true),time=20),receipt=pre.id)),20))
     expect(P.reportedTab("Tab") && P.reportedTab("टैब") && !P.reportedTab("tab: allow") && !P.reportedTab("Tab\u200d"))
     expect(P.stripSize(1,2)==2 && P.stripSize(9,1)==9 && P.stripSize(2,2)==null && P.stripSize(-1,1)==null)
+    // Non-merged Compose: prove both the clickable owner before selection and the passive
+    // owner after selection. Never advertise the child or the already selected tab as actions.
+    val emptyA=sa.copy(labels=emptyList()); val emptyB=library.copy(labels=emptyList())
+    val booksText=tc.copy(path=emptyA.path+"/0",box=emptyA.box,labels=listOf("Books"))
+    val libraryText=tc.copy(path=emptyB.path+"/0",box=emptyB.box,labels=listOf("Library"))
+    val splitPre=sem(strip,emptyA,booksText,emptyB,libraryText)
+    val splitTarget=checkNotNull(LaunchTab.target(splitPre,pkg,win,"library"))
+    expect(splitTarget.clickable && splitTarget.actions==setOf("TAP"))
+    expect(splitPre.elements.single{it.label=="Books"}.let{it.selected && !it.clickable && it.actions.isEmpty()})
+    expect(splitPre.elements.count{it.publicTabMember}==2 && splitPre.elements.count{it.label=="Library"}==1)
+    val invalidGroup=sem(strip.copy(stripItemCount=3),emptyA,booksText,emptyB,libraryText)
+    expect(invalidGroup.elements.none{it.publicTabMember} && invalidGroup.elements.any{it.label=="Books" && !it.clickable})
+    expect(sem(strip,sa,library,libraryText).elements.none{it.publicTabMember})
+    expect(!mapper.matches(splitPre,checkNotNull(mapper.snapshot(page(host,strip,emptyA,
+        booksText,emptyB.copy(indirectAction=true),libraryText,time=25),receipt=splitPre.id)),25))
+    expect(!mapper.matches(splitPre,checkNotNull(mapper.snapshot(page(host,strip,emptyA,
+        booksText,emptyB.copy(appOwnedId=!emptyB.appOwnedId),libraryText,time=25),receipt=splitPre.id)),25))
+    val splitAction=action.copy(observationId=splitPre.id,targetElementId=splitTarget.id)
+    fun splitPost(at:Long)=sem(strip,emptyA.copy(tap=true,selected=false,itemSelected=false),booksText,
+        emptyB.copy(tap=false,selected=true,itemSelected=true),libraryText,at=at)
+    val splitPoll=DeviceActionVerifier.Poll(splitAction,splitPre,true,32L,{false})
+    expect(splitPoll.sample(splitPost(380L),381L)==null)
+    expect(splitPoll.sample(splitPost(740L),741L)?.verified==true)
+    expect(none(strip,emptyA,booksText.copy(tap=true),emptyB,libraryText))
+    expect(none(strip,emptyA,booksText.copy(foreignResource=true),emptyB,libraryText))
+    expect(none(strip,emptyA,booksText.copy(box=emptyB.box),emptyB,libraryText))
+    expect(none(strip,emptyA,booksText,emptyB,libraryText,libraryText.copy(path=emptyB.path+"/1")))
+    expect(none(strip,emptyA,booksText.copy(labels=listOf("Unpublished project")),emptyB,libraryText))
+    expect(none(strip,sa,booksText,emptyB,libraryText))
+    expect(!mapper.matches(splitPre,checkNotNull(mapper.snapshot(page(host,strip,emptyA,booksText,emptyB,
+        libraryText.copy(box=libraryText.box.copy(left=libraryText.box.left+1)),time=25),receipt=splitPre.id)),25))
     // Exact words supplied independently of the screen, within one local reviewed session.
     val asked=checkNotNull(LocalTabWords.reviewed("World Atlas",owner,pre.packageName,pre.windowId,1,2,11))
     val atlas=sb.copy(labels=listOf("world atlas"))
@@ -244,6 +275,53 @@ fun main(){
     expect(named(widget,first,ownerTab,donor.copy(tap=true))==null)
     expect(named(widget,first,ownerTab,donor,donor.copy(path="r/9"))==null)
     expect(named(widget,first,ownerTab,donor.copy(box=first.box))==null)
+    val namedBefore=checkNotNull(named(strip,emptyA,booksText.copy(labels=listOf("Continents")),emptyB,donor))
+    val namedAfter=checkNotNull(named(strip,emptyA.copy(tap=true,selected=false,itemSelected=false),
+        booksText.copy(labels=listOf("Continents")),emptyB.copy(tap=false,selected=true,itemSelected=true),donor,at=39L))
+    expect(namedBefore.localTabShape==namedAfter.localTabShape)
+    expect(namedAfter.elements.single{it.publicTabMember}.let{it.label==asked.label && it.selected && it.actions.isEmpty()})
+    expect(namedBefore.elements.none{it.label=="Continents"} && namedAfter.elements.none{it.label=="Continents"})
+    expect(named(strip,emptyA,booksText.copy(labels=listOf("Continents")),emptyB,donor.copy(clippedAtWindow=true))==null)
+    // Virtual controls on an unseen Compose strip. The click owner, the passive
+    // wrapper, and the actual visible text are separate accessibility nodes.
+    val bareA=sa.copy(labels=emptyList(),id="")
+    val bareB=sb.copy(labels=emptyList(),id="")
+    fun chain(n:P.Node,words:String):List<P.Node> {
+        val holder=P.Node(n.path+"/0","android.view.View","",n.box)
+        val textNode=P.Node(holder.path+"/0","android.view.View","",n.box.copy(left=n.box.left+2),
+            listOf(words),visibleText=words)
+        return listOf(holder,textNode)
+    }
+    val ac=chain(bareA,"Books")
+    val bc=chain(bareB,"Library")
+    fun split(a:P.Node=bareA,b:P.Node=bareB,kids:List<P.Node> =ac+bc,at:Long=15L)=
+        sem(strip,a,b,*kids.toTypedArray(),at=at)
+    val composed=split()
+    val passive=composed.elements.single { it.label=="Books" }
+    val actionable=composed.elements.single { it.label=="Library" }
+    expect(passive.selected && passive.publicTabMember && passive.actions.isEmpty())
+    expect(actionable.publicTabMember && actionable.actions==setOf("TAP") && actionable.clickable)
+    val composeTarget=checkNotNull(LaunchTab.target(composed,pkg,win,"library"))
+    expect(composeTarget.id==actionable.id)
+    val nextA=bareA.copy(selected=false,itemSelected=false,tap=true)
+    val nextB=bareB.copy(selected=true,itemSelected=true,tap=false)
+    expect(LaunchTab.alreadySelected(split(nextA,nextB,at=380),split(nextA,nextB,at=740),pkg,win,"library"))
+    val authoredKids=chain(bareB,"World Atlas")
+    val unseen=checkNotNull(named(strip,bareA,bareB,*(ac+authoredKids).toTypedArray()))
+    expect(unseen.elements.single{it.actions.isNotEmpty()}.label=="World Atlas")
+    expect(unseen.localTabShape==named(strip,nextA,nextB,*(ac+authoredKids).toTypedArray())?.localTabShape)
+    // Content-description-only, cross-owner, custom-action, look-alike class,
+    // competing or clipped virtual children cannot nominate an action.
+    val leaf=bc.last()
+    for(bad in listOf(leaf.copy(visibleText=null,description="Library"),leaf.copy(indirectAction=true),
+        leaf.copy(foreignResource=true),leaf.copy(role="com.untrusted.View"),leaf.copy(clippedAtWindow=true),
+        leaf.copy(visibleText="Other"),leaf.copy(box=bareA.box),leaf.copy(tap=true))){
+        val observation=split(kids=ac+bc.first()+bad)
+        expect(observation.elements.none{it.publicTabMember})
+        expect(LaunchTab.target(observation,pkg,win,"library")==null)
+    }
+    expect(split(kids=ac+bc+leaf.copy(path=bareB.path+"/1")).elements.none{it.publicTabMember})
+    expect(split(kids=ac+bc.first().copy(indirectAction=true)+leaf).elements.none{it.publicTabMember})
     val askedBefore=checkNotNull(named(strip,maps,atlas))
     val askedAfter=checkNotNull(named(strip,maps.copy(tap=true,selected=false,itemSelected=false),
         atlas.copy(tap=false,selected=true,itemSelected=true),at=39L,receipt="n-authored-fresh"))

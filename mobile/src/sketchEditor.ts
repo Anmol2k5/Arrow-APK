@@ -1,4 +1,4 @@
-import { BOARD_H, BOARD_W, DRAWING_COLORS, drawingDurationMs, drawingPaths, parseDrawingScene, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
+import { BOARD_H, BOARD_W, DRAWING_COLORS, drawingDurationMs, drawingPaths, parseDrawingScene, withoutDrawingMarks, type DrawingColor, type DrawingElement, type DrawingScene, type Point } from './drawingScene.ts';
 export type SketchTool='pen'|'line'|'arrow'|'rect'|'ellipse'|'label'|'erase';
 export type SketchState={scene:DrawingScene;past:DrawingScene[];future:DrawingScene[]};
 const bounded = (v:number)=>Math.max(0,Math.min(1,v));
@@ -79,7 +79,7 @@ export function eraseSketch(scene:DrawingScene,path:Point[]):DrawingScene{
     });
     if(mark)erased.add(mark.id);
   }
-  return erased.size?{...scene,elements:scene.elements.filter(m=>!erased.has(m.id))}:scene;
+  return erased.size?{...scene,elements:withoutDrawingMarks(scene.elements,erased)}:scene;
 }
 export const brushColors=Object.keys(DRAWING_COLORS) as DrawingColor[];
 
@@ -145,7 +145,9 @@ export function translateMark(e:DrawingElement, deltaX:number, deltaY:number):Dr
   const dy=offsetClamp(deltaY,-top,Math.max(0,1-bottom));
   if(dx===0&&dy===0)return e;
   if(e.kind==='stroke')return {...e,points:e.points.map(p=>[bounded(p[0]+dx),bounded(p[1]+dy)] as Point)};
-  if(e.kind==='line'||e.kind==='arrow')return {...e,x1:bounded(e.x1+dx),x2:bounded(e.x2+dx),y1:bounded(e.y1+dy),y2:bounded(e.y2+dy)};
+  if(e.kind==='line'||e.kind==='arrow'){
+    const {between,...independent}=e;return {...independent,x1:bounded(e.x1+dx),x2:bounded(e.x2+dx),y1:bounded(e.y1+dy),y2:bounded(e.y2+dy)};
+  }
   if(e.kind==='rect'||e.kind==='ellipse'||e.kind==='label')return {...e,x:bounded(e.x+dx),y:bounded(e.y+dy)};
   return e;
 }
@@ -157,5 +159,7 @@ export function dragSketch(scene:DrawingScene,id:string|null,points:Point[],zoom
   const mark=scene.elements.find(e=>e.id===id);
   if(!mark)return scene;
   const moved=translateMark(mark,to[0]-from[0],to[1]-from[1]);
-  return moved===mark?scene:{...scene,elements:scene.elements.map(e=>e===mark?moved:e)};
+  if(moved===mark)return scene;
+  const next={...scene,elements:scene.elements.map(e=>e===mark?moved:e)};
+  return scene.elements.some(e=>e.kind==='arrow'&&e.between)?parseDrawingScene(next)??scene:next;
 }

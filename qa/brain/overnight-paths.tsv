@@ -1,0 +1,11 @@
+# Actual production bytecode paths for the new bounded-scroll consent. The checker
+# proves invocation instructions only, not Android lifecycle/device delivery.
+overnight-scroll-consent	PhoneAgentService	presentDeviceReview$dispatch	DeviceEngine	boundedScrollAccepted	2
+overnight-scroll-policy	DeviceEngine	performReviewed	DeviceActionPolicy	approveBoundedScroll	2
+overnight-scroll-budget	DeviceActionPolicy	approveBoundedScroll	DeviceScrollSearch	claimBoundedScroll	1
+overnight-claim-helper	DeviceEngine	performReviewed	DeviceOwnedSearch	claim	1
+overnight-claim-entry	DeviceEngine	nativeReviewAccepted	DeviceEngine	performReviewed	1
+overnight-latency-helper	PhoneAgentService	presentDeviceReview$dispatch	DeviceActionVerifier$ReviewLatency	acknowledged	1
+overnight-latency-entry	PhoneAgentService	@ktlambda:presentDeviceReview	PhoneAgentService	presentDeviceReview$dispatch	1
+overnight-api-send-default-entry	PlanningHttp	infer	PlanningHttp	send$default	1
+overnight-api-send-default-body	PlanningHttp	send$default	PlanningHttp	send	1

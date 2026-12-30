@@ -158,7 +158,7 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
       <Pressable accessibilityRole="switch" accessibilityState={{checked:nextTurn}} disabled={busy}
         onPress={()=>setNextTurn(!nextTurn)} style={s.link}>
         <Text style={{color:c.accent}}>Keep talking · {nextTurn?'On':'Off'}</Text>
-        {nextTurn&&<Text style={[s.hint,{color:c.muted}]}>Up to 6 turns or 3 minutes. Silence ends the conversation. Say “Stop” to turn Buddy off.</Text>}
+        {nextTurn&&<Text style={[s.hint,{color:c.muted}]}>Normally up to 6 turns or 3 minutes. For longer on-device conversations, enable the option in Buddy speech settings. Silence ends the conversation. Say “Stop” to turn Buddy off.</Text>}
       </Pressable>
     </>}
     {options&&running&&!info.usingSystemSpeech&&<Pressable accessibilityRole="switch" accessibilityState={{checked:!!info.followUp}}

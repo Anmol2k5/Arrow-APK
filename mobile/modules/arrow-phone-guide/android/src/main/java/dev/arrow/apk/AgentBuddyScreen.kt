@@ -25,7 +25,7 @@ internal object AgentBuddyScreen {
         "Home" to setOf("home","होम"),
         "Back" to setOf("back","navigate up","वापस","बैक"),
         "Settings" to setOf("settings","सेटिंग","सेटिंग्स"),
-        "Profile" to setOf("profile","प्रोफाइल","प्रोफ़ाइल"),
+        "Profile" to setOf("profile","profile button","प्रोफाइल","प्रोफ़ाइल","प्रोफ़ाइल बटन"),
         "Download" to setOf("download","download icon","download button","डाउनलोड"),
         "Filters" to setOf("filter","filters","फिल्टर"),
         "Next" to setOf("next","आगे"),
@@ -81,7 +81,7 @@ internal object AgentBuddyScreen {
         return name.takeIf { (id.isEmpty() || ids[idKey(id)]==name) &&
             raw.all { Policy.clean(it.trim())!=null && category(clean(it))==name } }
     }
-    enum class Detail { HEADING_BUTTON, HEADING_SEARCH, VISIBLE_RESULT,VISIBLE_VIDEO,LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT, SCREEN_KIND, PREVIOUS_TAB, NEXT_TAB, BELOW_SELECTED }
+    enum class Detail { HEADING_BUTTON, HEADING_SEARCH, VISIBLE_RESULT,VISIBLE_VIDEO,LOADING, SELECTED_TAB, SCROLL_REGION, FIRST_RESULT, SECOND_RESULT, FIRST_VIDEO, SECOND_VIDEO, LATEST_VIDEO, DIAGNOSE, NEXT_HINT, SCREEN_KIND, PREVIOUS_TAB, NEXT_TAB, BELOW_SELECTED, EXPAND_SECTION, COLLAPSE_SECTION }
     data class Question(val target:String?,val shape:InkShape=InkShape.POINT,val region:String?=null,
                         val detail:Detail?=null,val hindi:Boolean=false,val ordinal:Int?=null,val headingName:String?=null)
     // Commands are user input only, never read from the observed screen.
@@ -105,6 +105,10 @@ internal object AgentBuddyScreen {
         phrases(Detail.LOADING,true,"kya ye load ho raha hai","abhi load ho raha hai","अभी लोड हो रहा है","क्या यह लोड हो रहा है")
         phrases(Detail.SELECTED_TAB,false,"which tab is selected","what tab am i on","which tab is active")
         phrases(Detail.SELECTED_TAB,true,"kaunsa tab selected hai","konsa tab khula hai","कौन सा टैब खुला है","कौन सा टैब चुना है")
+        phrases(Detail.EXPAND_SECTION,false,"what can i expand","where is the expand control","show me the expand button")
+        phrases(Detail.EXPAND_SECTION,true,"kya expand kar sakta hu","expand button kahan hai","विस्तार बटन कहाँ है")
+        phrases(Detail.COLLAPSE_SECTION,false,"what can i collapse","where is the collapse control","show me the collapse button")
+        phrases(Detail.COLLAPSE_SECTION,true,"collapse button kahan hai","कौन सा भाग समेट सकता हूँ","समेटने का बटन कहाँ है")
         phrases(Detail.SCROLL_REGION,false,"where can i scroll","what can i scroll","show me the scrolling area")
         phrases(Detail.SCROLL_REGION,true,"kahan scroll kar sakta hu","scroll kahan karu","स्क्रॉल कहाँ करूँ","कहाँ स्क्रॉल कर सकता हूँ")
     }
@@ -152,6 +156,16 @@ internal object AgentBuddyScreen {
         val nodes=page.nodes.filter { page.readable(it) && it.enabled && it.box.overlaps(page.frame) }
         fun say(en:String,hi:String,box:Policy.Box?=null)=Answer(if(q.hindi)hi else en,box)
         return when(type) {
+            Detail.EXPAND_SECTION,Detail.COLLAPSE_SECTION -> {
+                val expand=type==Detail.EXPAND_SECTION
+                val hit=page.disclosure(expand)?.let(page::element)
+                if(hit==null)say("I can't identify a single section with that control. Nothing marked.",
+                    "एक ही स्पष्ट नियंत्रण नहीं मिला। कुछ चिह्नित नहीं किया।")
+                else if(expand)say("This section reports an Expand control. Nothing opened.",
+                    "यहाँ विस्तार का नियंत्रण है। कुछ खोला नहीं।",hit.region)
+                else say("This section reports a Collapse control. Nothing changed.",
+                    "यहाँ समेटने का नियंत्रण है। कोई बदलाव नहीं किया।",hit.region)
+            }
             Detail.HEADING_BUTTON,Detail.HEADING_SEARCH -> {
                 val relation=if(type==Detail.HEADING_BUTTON)Policy.HeadingRelation.BUTTON_BESIDE else Policy.HeadingRelation.SEARCH_BELOW
                 val hit=page.atHeading(relation,q.headingName)?.let(page::element)
@@ -206,6 +220,8 @@ internal object AgentBuddyScreen {
                         "एक ही हिस्से में खोज फ़ील्ड और क्रमबद्ध सूची हैं। ये आपकी खोज के नतीजे हैं या नहीं, इसकी पुष्टि नहीं हुई।")
                     label!=null -> say("The visible controls suggest a ${label.first} screen.",
                         "दिख रहे नियंत्रणों के अनुसार यह ${label.second} स्क्रीन लगती है।")
+                    s.role==Policy.ScreenRole.EMPTY -> say("The app reports no results. I can't verify which search produced that state.",
+                        "ऐप कोई नतीजे नहीं दिखा रहा। यह किस खोज का नतीजा है, इसकी पुष्टि नहीं हुई।")
                     s.role==Policy.ScreenRole.LOADING -> say("The app marks this screen as loading.","ऐप लोडिंग दिखा रहा है।")
                     s.role==Policy.ScreenRole.LIST -> say("I can identify an indexed list, but not the type of page.",
                         "क्रमबद्ध सूची दिख रही है, पर पेज का प्रकार स्पष्ट नहीं है।")
@@ -368,7 +384,7 @@ internal object AgentBuddyScreen {
 
     // Only these public locator names can enter the one-window visual fallback.
     private val visualNames=setOf("Search","Menu","More options","Home","Back","Settings","Next","Play","Pause",
-        "Camera","Gallery","Microphone","Refresh","Fullscreen")
+        "Camera","Gallery","Microphone","Refresh","Fullscreen","Profile")
     fun visualName(question:Question):String? {
         if(question.region!=null)return null
         if(question.target=="Blue button")return "Blue button"
@@ -393,12 +409,18 @@ internal object AgentBuddyScreen {
         if(page.context.multiWindow || page.context.keyboardVisible || page.loading || !Policy.allowedPackage(page.pkg) ||
             page.nodes.any { it.unsafe || it.kind in setOf(Policy.Role.DIALOG,Policy.Role.WEB_CONTENT,Policy.Role.OTHER_FIELD) })
             return emptyList()
-        return page.nodes.filter { n ->
+        val candidates=page.nodes.filter { n ->
             n.tap && n.enabled && n.kind==Policy.Role.BUTTON && n.labels.isEmpty() && n.guideOnlyName==null &&
                 ids[idKey(n.id)]==null && glyphName(n)==null && n.box.overlaps(page.frame) &&
                 page.nodes.none { child -> child.path.startsWith(n.path+"/") &&
                     (child.edit || child.tap || child.labels.isNotEmpty() || glyphName(child)!=null) }
-        }.takeIf { it.size in 1..12 }.orEmpty()
+        }
+        if(candidates.size !in 1..12 || candidates.any { n->
+            n.clippedAtWindow || n.foreignResource || n.indirectAction ||
+                !page.readable(n) || page.nodes.any{other->other!==n && other.box.overlaps(n.box) &&
+                    (other.tap || other.edit || other.checked!=null || other.indirectAction)}
+        })return emptyList()
+        return candidates
     }
 
     /** An affordance for a one-shot *review*, not an executable action list.
@@ -410,7 +432,8 @@ internal object AgentBuddyScreen {
                 it.kind==Policy.Role.WEB_CONTENT})return emptyList()
         val taps=page.nodes.filter{it.tap && it.enabled && it.box.overlaps(page.frame)}
         if(taps.size !in 1..12 || taps.any{n->!page.readable(n) || n.kind!=Policy.Role.BUTTON ||
-            n.role.substringAfterLast('.') !in setOf("Button","ImageButton") ||
+            n.role !in setOf("Button","ImageButton","android.widget.Button","android.widget.ImageButton","android.view.View") ||
+            n.clippedAtWindow || n.foreignResource || n.indirectAction ||
             taps.any{o->o!==n && (o.path.startsWith(n.path+"/") || o.box.overlaps(n.box))}})return emptyList()
         return taps
     }
