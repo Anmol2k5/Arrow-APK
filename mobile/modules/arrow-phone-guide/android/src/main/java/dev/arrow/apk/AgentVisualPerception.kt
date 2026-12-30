@@ -25,6 +25,7 @@ internal object AgentVisualPerception {
         "more","more options","overflow","और विकल्प" -> IconPerception.Glyph.MORE
         "check mark","checkmark","टिक" -> IconPerception.Glyph.CHECK
         "microphone","mic","माइक्रोफ़ोन","माइक" -> IconPerception.Glyph.MICROPHONE
+        "profile","प्रोफाइल","प्रोफ़ाइल" -> IconPerception.Glyph.PROFILE
         "home","होम" -> IconPerception.Glyph.HOME
         "camera","कैमरा" -> IconPerception.Glyph.CAMERA
         "shutter","camera shutter","aperture","शटर" -> IconPerception.Glyph.SHUTTER
@@ -47,7 +48,7 @@ internal object AgentVisualPerception {
         else -> null
     }
 
-    fun locate(bitmap: Bitmap, query:String, page:AgentScreenPolicy.Page, current:()->Boolean, done:(AgentVisualHint.Evidence)->Unit) {
+    fun locate(bitmap: Bitmap, query:String, page:AgentScreenPolicy.Page, mapping:DeviceVisualGuard.Frame, current:()->Boolean, done:(AgentVisualHint.Evidence)->Unit) {
         if (!current()) {bitmap.recycle(); return}
         // Keep the lease through OCR as well as icon inference. Cancelling discards
         // the result, but ML Kit may still be reading the bitmap asynchronously.
@@ -79,7 +80,7 @@ internal object AgentVisualPerception {
         val main = Handler(Looper.getMainLooper())
         try {
             Thread({
-                val hint = try { if(colour)colorHint(bitmap,page) else pixelHint(bitmap, page, checkNotNull(wanted)) }
+                val hint = try { if(colour)colorHint(bitmap,page,mapping) else pixelHint(bitmap,page,mapping,checkNotNull(wanted)) }
                 catch (_: RuntimeException) { null }
                 catch (_: OutOfMemoryError) { null }
                 if (!main.post {
@@ -98,12 +99,11 @@ internal object AgentVisualPerception {
         }
     }
 
-    private fun colorHint(bmp:Bitmap,page:AgentScreenPolicy.Page):AgentVisualHint.Evidence? {
-        val frame=page.frame
-        if(bmp.width!=frame.right-frame.left || bmp.height!=frame.bottom-frame.top)return null
+    private fun colorHint(bmp:Bitmap,page:AgentScreenPolicy.Page,mapping:DeviceVisualGuard.Frame):AgentVisualHint.Evidence? {
         var match:AgentVisualHint.Evidence?=null
         for(n in AgentBuddyScreen.colorButtons(page)){
-            val b=n.box;val x=b.left-frame.left;val y=b.top-frame.top;val w=b.right-b.left;val h=b.bottom-b.top
+            val b=mapping.sample(n.box,bmp.width,bmp.height) ?: return null
+            val x=b.left;val y=b.top;val w=b.right-b.left;val h=b.bottom-b.top
             if(w !in 12..512 || h !in 12..256 || x<2 || y<2 || x+w+2>bmp.width || y+h+2>bmp.height)return null
             val patch=IntArray((w+4)*(h+4))
             val score=try{bmp.getPixels(patch,0,w+4,x-2,y-2,w+4,h+4);IconPerception.blueButtonFace(patch,w+4,h+4)}
@@ -117,14 +117,14 @@ internal object AgentVisualPerception {
         return match
     }
 
-    private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,want:IconPerception.Glyph):AgentVisualHint.Evidence? {
+    private fun pixelHint(bmp:Bitmap,page:AgentScreenPolicy.Page,mapping:DeviceVisualGuard.Frame,want:IconPerception.Glyph):AgentVisualHint.Evidence? {
         val frame=page.frame
-        if(bmp.width!=frame.right-frame.left||bmp.height!=frame.bottom-frame.top)return null
         val nodes=AgentBuddyScreen.iconNodes(page)
         if(nodes.isEmpty())return null
         var match:AgentVisualHint.Evidence?=null
         for(n in nodes){
-            val b=n.box;val x=b.left-frame.left;val y=b.top-frame.top
+            val b=mapping.sample(n.box,bmp.width,bmp.height) ?: return null
+            val x=b.left;val y=b.top
             val w=b.right-b.left;val h=b.bottom-b.top
             if(w !in 10..256||h !in 10..256||x<0||y<0||x+w>bmp.width||y+h>bmp.height)return null
             val pixels=IntArray(w*h)
@@ -132,10 +132,10 @@ internal object AgentVisualPerception {
                 finally{pixels.fill(0)}
             if(classification.glyph!=want)continue
             if(match!=null)return AgentVisualHint.Evidence("Several icons match. No mark shown.",null,0,0)
-            val row=arrayOf("upper","middle","lower")[(y*2+h)*3/(2*bmp.height)]
-            val col=arrayOf("left","center","right")[(x*2+w)*3/(2*bmp.width)]
+            val row=arrayOf("upper","middle","lower")[((n.box.top-frame.top)+(n.box.bottom-frame.top))*3/(2*(frame.bottom-frame.top))]
+            val col=arrayOf("left","center","right")[((n.box.left-frame.left)+(n.box.right-frame.left))*3/(2*(frame.right-frame.left))]
             match=AgentVisualHint.Evidence(
-                "Possible "+(if(want==IconPerception.Glyph.MORE)"three-dot (overflow-style)" else want.name.lowercase(Locale.ROOT).replace('_',' '))+
+                "Possible "+(if(want==IconPerception.Glyph.MORE)"three-dot (overflow-style)" else if(want==IconPerception.Glyph.PROFILE)"profile-style person" else want.name.lowercase(Locale.ROOT).replace('_',' '))+
                     " icon in the "+row+" "+col+" of this window. Its function is not verified. No tap was sent.",
                 AgentVisualHint.Bounds(x,y,x+w,y+h),bmp.width,bmp.height,
                 AgentVisualHint.Basis.SHAPE,classification.similarity)

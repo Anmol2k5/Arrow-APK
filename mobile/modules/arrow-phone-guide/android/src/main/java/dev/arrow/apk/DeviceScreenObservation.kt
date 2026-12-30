@@ -151,25 +151,26 @@ internal object DeviceScreenObservation {
     fun matchesSubmittedResult(service:AccessibilityService,selectedPackage:String,after:DeviceObservation,
                                expected:String,stillAuthorized:()->Boolean):Boolean {
         if(selectedPackage !in AgentSearchResultCheck.supported)return false
-        return resultEvidence(service,selectedPackage,after,expected,false,stillAuthorized)
+        return resultEvidence(service,selectedPackage,after,expected,false,stillAuthorized)!=null
     }
     fun matchesSearchHandoff(service:AccessibilityService,plan:VoiceAppSearch.Plan,after:DeviceObservation,
-                             stillAuthorized:()->Boolean):Boolean {
+                             stillAuthorized:()->Boolean):AgentSearchResultCheck.Witness? {
         val pkg=plan.target.app.packageName
-        if(plan.handler?.packageName!=pkg || plan.input.draft)return false
+        if(plan.handler?.packageName!=pkg || plan.input.draft)return null
         return resultEvidence(service,pkg,after,plan.input.words,true,stillAuthorized)
     }
     fun inlineResult(service:AccessibilityService,pkg:String,after:DeviceObservation,query:String,active:()->Boolean)=
         resultEvidence(service,pkg,after,query,true,active)
 
     private fun resultEvidence(service:AccessibilityService,selectedPackage:String,after:DeviceObservation,
-        expected:String,handoff:Boolean,stillAuthorized:()->Boolean):Boolean {
-        if(!P.permittedQuery(expected) || after.keyboardVisible || after.packageName!=selectedPackage)return false
+        expected:String,handoff:Boolean,stillAuthorized:()->Boolean):AgentSearchResultCheck.Witness? {
+        if(!P.permittedQuery(expected) || after.keyboardVisible || after.packageName!=selectedPackage ||
+            (!handoff && selectedPackage !in AgentSearchResultCheck.supported))return null
         val field=after.elements.filter{it.editable}.singleOrNull()?.takeIf {
             it.role=="search_field" && (if(handoff)P.searchField(listOf(it.resourceId)) else DeviceOwnedSearch.eligibleId(selectedPackage,it.resourceId))
-        } ?: return false
-        val index=indexForId(after,field.id) ?: return false
-        var matched=false
+        } ?: return null
+        val index=indexForId(after,field.id) ?: return null
+        var matched:AgentSearchResultCheck.Witness?=null
         scan(service,selectedPackage,stillAuthorized){page,nodes->
             if(page.loading || page.context.keyboardVisible || !stillAuthorized() || page.nodes.count{it.edit}!=1)return@scan
             val fresh=DeviceScreenProjection.snapshot(page,extra(nodes),true,after.id) ?: return@scan
@@ -184,10 +185,11 @@ internal object DeviceScreenObservation {
             val bound=page.nodes.toMutableList()
             bound[index]=bound[index].copy(value=expected)
             val checked=P.Page(page.pkg,page.window,page.frame,bound,page.time,page.context)
-            val row=(if(handoff)AgentSearchResultCheck.handoffRow(checked,expected)
-                else AgentSearchResultCheck.matchingRow(checked,expected)) ?: return@scan
-            matched=uncovered(service,after.windowId,DeviceBounds(row.left,row.top,row.right,row.bottom)) &&
-                stillAuthorized() && DeviceScreenProjection.currentRead(page.time,SystemClock.elapsedRealtime())
+            val proof=AgentSearchResultCheck.witness(checked,expected)
+                ?: (if(handoff)AgentSearchResultCheck.emptyState(checked,expected) else null) ?: return@scan
+            val row=proof.geometry
+            if(uncovered(service,after.windowId,DeviceBounds(row.left,row.top,row.right,row.bottom)) &&
+                stillAuthorized() && DeviceScreenProjection.currentRead(page.time,SystemClock.elapsedRealtime()))matched=proof
         }
         return matched
     }

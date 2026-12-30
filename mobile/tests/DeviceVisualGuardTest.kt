@@ -51,5 +51,26 @@ fun main(){
         val b=checkNotNull(full.screen(checkNotNull(full.local(a))))
         check(b.left<=a.left && b.top<=a.top && b.right>=a.right && b.bottom>=a.bottom)
     }
+    check(DeviceVisualGuard.captureFresh(10,20,2020))
+    check(!DeviceVisualGuard.captureFresh(10,20,2021))
+    check(!DeviceVisualGuard.captureFresh(21,20,20))
+    check(!DeviceVisualGuard.captureFresh(10,21,20))
+    // Real screens are commonly downsampled to <=1024px; a window-sized lookup
+    // must not assume bitmap pixels are original screen pixels. Every classifier
+    // patch round-trips *inside* its own control even with offsets and rotations.
+    for(rotation in 0..3){
+        for(maxSide in listOf(512,719,1024)){
+            val area=DeviceBounds(110,130,810,1117)
+            val mapping=checkNotNull(DeviceVisualGuard.frame(r.copy(crop=area,maximumSide=maxSide),o.copy(rotation=rotation),105))
+            for(i in 0..37){
+                val n=AgentScreenPolicy.Box(170+i,430+i,264+i,524+i)
+                val patch=checkNotNull(mapping.sample(n,mapping.width,mapping.height))
+                val actual=checkNotNull(mapping.screen(patch))
+                check(actual.left>=n.left && actual.top>=n.top && actual.right<=n.right && actual.bottom<=n.bottom)
+                check(mapping.sample(n,mapping.width-1,mapping.height)==null)
+            }
+            check(mapping.sample(AgentScreenPolicy.Box(102,155,143,205),mapping.width,mapping.height)==null)
+        }
+    }
     println("DeviceVisualGuard: fresh scope, privacy, bounded crop, mapping and inert evidence passed")
 }

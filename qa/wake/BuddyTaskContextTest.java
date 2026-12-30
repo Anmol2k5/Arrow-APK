@@ -390,6 +390,14 @@ public class BuddyTaskContextTest {
         var r=BuddyTaskContext.Readback.SearchKind.CURRENT;var prev=BuddyTaskContext.Readback.SearchKind.PREVIOUS;
         assert BuddyTaskContext.Readback.replayRequested("repeat my previous verified search")==prev;
         assert BuddyTaskContext.Readback.replayRequested("पिछली सर्च फिर करो")==prev;
+        for(String phrase:new String[]{"Actually, I meant my previous search","nahi, meri pichli search","नहीं, मेरी पिछली सर्च"})
+            {
+                assert BuddyTaskContext.Readback.replayRequested(phrase)==prev;
+                assert !BuddyTaskContext.correctionRequested(phrase);
+                var activeQuery=new BuddyTaskContext();
+                activeQuery.verified(WakeCommand.search(maps,"Coffee"),9,100,false);
+                assert activeQuery.correct(phrase,9,101)==null;
+            }
         assert BuddyTaskContext.Readback.replayRequested("previous search then send")==BuddyTaskContext.Readback.SearchKind.NONE;
         m.search(WakeCommand.search(maps,"Mumbai"),false,100);
         m.search(WakeCommand.search(maps,"Navi Mumbai"),false,102);
@@ -484,7 +492,76 @@ public class BuddyTaskContextTest {
         assert !t.suspendContinuation(22,2,410)&&t.continueContinuation(yt,7,23,2,411)==null;
         System.out.println("Interrupted task continuation: verified-search/channel-only checkpoint, safe interruption, one new owner, stale/wrong/expired/replaced/attempted and privacy revocation checks passed.");
     }
+    private static void anchoredSearchMemory(){
+        var m=new BuddyTaskContext.Readback();var yt=WakeCommand.Target.YOUTUBE;
+        var sp=WakeCommand.Target.SPOTIFY;var maps=WakeCommand.Target.MAPS;
+        var ok=BuddyTaskContext.Readback.Resolution.OK;
+        m.search(WakeCommand.search(yt,"Red Kites"),false,11,1);
+        m.search(WakeCommand.search(maps,"Wild Gardens"),false,16,2);
+        m.search(WakeCommand.search(yt,"Paper Planes"),false,11,3);
+        m.search(WakeCommand.search(yt,"paper planes"),false,11,4); // ASR duplicate
+        assert m.answer("what was my previous search",5,true).endsWith("Wild Gardens");
+        String question="What did I search for on YouTube before Paper Planes?";
+        for(String ask:new String[]{question,"Maine YouTube pe Paper Planes se pehle kya search kiya tha?",
+                "मैंने यूट्यूब पर Paper Planes से पहले क्या सर्च किया था?"}){
+            assert m.wordOwner(ask,5).equals(yt.pkg)&&m.titleWindowMatches(ask,11)&&!m.titleWindowMatches(ask,12):ask;
+            assert m.answer(ask,5,true).endsWith(": Red Kites")&&m.answer(ask,5,false).equals("Verified YouTube search."):ask;
+        }
+        for(String offer:new String[]{"Find my YouTube search before Paper Planes on Spotify",
+                "YouTube pe Paper Planes se pehle wali search Spotify pe search karo",
+                "यूट्यूब पर Paper Planes से पहले वाली सर्च स्पॉटिफाई पर खोजो"}){
+            var request=BuddyTaskContext.Readback.entityRequest(offer);
+            assert request!=null&&m.resolve(request,5).state()==ok:offer;
+            assert m.reviewEntity(request,sp,11,5)==null&&m.reviewEntity(request,yt,12,5)==null;
+            var receipt=m.reviewEntity(request,yt,11,5);
+            assert receipt.command.target==sp&&receipt.command.query.equals("Red Kites");
+            assert m.consumeEntity(receipt,yt,11,6)==receipt.command&&m.consumeEntity(receipt,yt,11,7)==null;
+        }
+        var old=BuddyTaskContext.Readback.entityRequest("Find my YouTube search before Paper Planes on Spotify");
+        var revoked=m.reviewEntity(old,yt,11,8);m.clear();assert m.consumeEntity(revoked,yt,11,9)==null;
+        for(String name:new String[]{"Search Trail","Paper Planes"})m.search(WakeCommand.search(yt,name),false,name.startsWith("Search")?11:12,12);
+        assert m.resolve(old,13).state()!=ok; // relative subjects are not joined across different windows
+        for(String bad:new String[]{"Find my YouTube search before Paper Planes on a banking app",
+            "Find my Chrome search before Paper Planes on Spotify","Find my YouTube search before 1234 on Spotify"}){
+            assert m.resolve(BuddyTaskContext.Readback.entityRequest(bad),13).state()!=ok:bad;
+        }
+        assert m.answer("What did I search on YouTube before Unknown?",13,true).startsWith("No matching");
+        var timeline=new BuddyTaskContext.Readback();long t=0;
+        for(String word:new String[]{"Poppies","Hyacinths","Marigolds","Hyacinths"})
+            timeline.search(WakeCommand.search(yt,word),false,21,++t);
+        assert timeline.answer("What did I search on YouTube before Marigolds?",5,true).endsWith(": Hyacinths");
+        assert timeline.answer("What did I search on YouTube before Hyacinths?",5,true).endsWith(": Marigolds");
+        timeline.search(WakeCommand.search(yt,"Crocus"),false,-1,6);
+        assert timeline.resolve(BuddyTaskContext.Readback.entityRequest("Find my YouTube search before Marigolds on Spotify"),7).state()!=ok;
+        var task=new BuddyTaskContext();task.verified(WakeCommand.search(yt,"Birdsong"),11,14,false);
+        for(String wrong:new String[]{"Actually the second one","No, I meant it","Nahi mera matlab doosra wala","मेरा मतलब दूसरा वाला"})
+            assert BuddyTaskContext.correctionRequested(wrong)&&task.correct(wrong,11,15)==null:wrong;
+        for(String replay:new String[]{"Actually, I meant my previous search","मेरा मतलब पिछली वाली सर्च","Nahi mera matlab pichli wali search"}){
+            assert !BuddyTaskContext.correctionRequested(replay)&&task.correct(replay,11,15)==null;
+            assert BuddyTaskContext.Readback.replayRequested(replay)==BuddyTaskContext.Readback.SearchKind.PREVIOUS;
+        }
+        var speech=new WakeConversation();speech.start(0);
+        for(String w:new String[]{"Jasmine","Lotus","lotus"})speech.advance(WakeCommand.search(yt,w),1);
+        assert speech.resolve("previous search",false).query.equals("Jasmine");
+        m.clear();m.search(WakeCommand.search(sp,"Wild Gardens"),false,11,20);
+        m.witnessed(BuddyTaskContext.Readback.Kind.ARTIST,sp,"Wild Gardens",21,21);
+        var req=BuddyTaskContext.Readback.entityRequest("Search for that artist on YouTube");
+        assert m.resolve(req,22).state()!=ok;
+        m.witnessed(BuddyTaskContext.Readback.Kind.ARTIST,sp,"wild gardens",11,23);
+        assert m.reviewEntity(req,sp,11,24).command.query.equals("Wild Gardens");
+        var outstanding=m.reviewEntity(req,sp,11,24);
+        m.witnessed(BuddyTaskContext.Readback.Kind.ARTIST,sp,"An unmatched screen",11,25);
+        assert m.resolve(req,26).state()!=ok&&m.consumeEntity(outstanding,sp,11,26)==null;
+        assert m.answer("Which artist did I open?",26,true).startsWith("No recent");
+        var historic=BuddyTaskContext.Readback.entityRequest("Search for the latest artist on YouTube");
+        assert m.reviewEntity(historic,sp,11,27).command.query.equals("Wild Gardens");
+        m.witnessed(BuddyTaskContext.Readback.Kind.ARTIST,sp,"wild gardens",11,28);
+        assert m.resolve(req,29).state()==ok; // only fresh matching subject proof re-enables "that"
+        assert m.resolve(req,60_028).state()!=ok;
+        System.out.println("Anchored EN/HI/Hinglish search memory: preceding verified subject, disclosure fencing, invalidation, corrections and ASR duplicate tests passed.");
+    }
     public static void main(String[] args){
+        anchoredSearchMemory();
         nativeDestinationPrivacy();
         scopedSearchSubjects();typedEntityTransfer();taskLedger();
         historyAndCorrections();preferredMusic();sustainedTrace();priorAppAndVerifiedReplay();memoryReviewWindowFence();interruptedDetailContinuation();
@@ -557,6 +634,39 @@ public class BuddyTaskContextTest {
         assert task.previousLaunch(88,1500).target==WakeCommand.Target.SPOTIFY;
         assert task.previousLaunch(88,1500).query.isEmpty(); // never silently replay the previous search
         assert task.resultQuery(WakeCommand.Target.MAPS,88,1501).equals("jazz");
+        for(String privatePhrase:new String[]{"look up one two three four please","yaad ek do teen chaar now","खोजो एक दो तीन चार आज","value one २ तीन 4 please"})
+            assert !WakeConversation.retainableQuery(privatePhrase):privatePhrase;
+        assert WakeConversation.retainableQuery("Track number one by the quartet");
+        for(String ref:new String[]{"Do the same in the other app","search it on the previous app","ab dusri app mein wahi search karo","दूसरी ऐप पर वही सर्च करो"}){
+            assert BuddyTaskContext.repeats(ref);
+            var proposed=task.forward(ref,1500);
+            assert proposed!=null&&proposed.target==WakeCommand.Target.SPOTIFY&&proposed.query.equals("jazz");
+            assert BuddyTaskContext.transfer(ref,maps)==null; // no inferred origin from speech alone
+        }
+        for(String ref:new String[]{"actually, I meant the other one","actually, the second result","nahi, mera matlab doosra wala"})
+            assert task.correct(ref,88,1500)==null:ref;
+        assert task.correct("actually, I meant Blue Danube",88,1500)!=null;
+        BuddyTaskContext unrelated=new BuddyTaskContext();unrelated.verified(maps,88,1450,false);
+        assert unrelated.forward("Do the same in the other app",1500)==null;
+        var evidence=new BuddyTaskContext();evidence.verifiedTransfer(maps,88,1450,WakeCommand.Target.SPOTIFY);
+        final String same="Do the same in the other app";
+        var firstReview=evidence.reviewTransfer(same,88,1500);
+        assert firstReview!=null&&firstReview.command.query.equals("jazz");
+        evidence.verifiedTransfer(WakeCommand.search(WakeCommand.Target.MAPS,"sunlight"),88,1501,WakeCommand.Target.SPOTIFY);
+        assert evidence.consumeTransfer(firstReview,WakeCommand.Target.MAPS,88,1502)==null; // identical window, changed query
+        var old=evidence.reviewTransfer(same,88,1510);var active=evidence.reviewTransfer(same,88,1511);
+        assert evidence.consumeTransfer(old,WakeCommand.Target.MAPS,88,1512)==null;
+        assert evidence.consumeTransfer(active,WakeCommand.Target.MAPS,88,1512).query.equals("sunlight");
+        assert evidence.consumeTransfer(active,WakeCommand.Target.MAPS,88,1513)==null; // duplicate consent
+        var stale=evidence.reviewTransfer(same,88,1520);
+        assert evidence.consumeTransfer(stale,WakeCommand.Target.MAPS,88,13520)==null;
+        var wrongWindow=evidence.reviewTransfer(same,88,1521);
+        assert evidence.consumeTransfer(wrongWindow,WakeCommand.Target.MAPS,89,1522)==null;
+        assert evidence.consumeTransfer(wrongWindow,WakeCommand.Target.MAPS,88,1523)==null;
+        var stopped=evidence.reviewTransfer(same,88,1530);evidence.clear();
+        assert evidence.consumeTransfer(stopped,WakeCommand.Target.MAPS,88,1531)==null;
+        assert task.forward("Do the same in the other app then send",1500)==null;
+        assert task.forward("Do the same in the other app",61450)==null;
         assert task.resultQuery(WakeCommand.Target.MAPS,88,61450)==null;
         assert task.previousLaunch(88,61450)==null;
         for(String phrase:new String[]{"go back to the previous application","return to the last app","pichli app kholo","पिछली ऐप पर वापस जाओ"})

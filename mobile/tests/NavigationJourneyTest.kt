@@ -58,6 +58,14 @@ fun main(){
     check(NavigationJourney.requestedName("Run my Morning Music workflow")=="Morning Music")
     check(NavigationJourney.requestedName("Morning Study workflow chalao")=="Morning Study")
     check(NavigationJourney.requestedName("run My Study")=="My Study")
+    for(p in listOf("run my subah sangeet workflow","meri subah संगीत workflow chalao",
+            "मेरा सुबह music वर्कफ़्लो चलाओ","run सुबह music")) {
+        val spoken=NavigationJourney.requestedName(p)
+        check(VerifiedRoute.nameKey(spoken)==VerifiedRoute.nameKey("सुबह संगीत")){p}
+    }
+    check(NavigationJourney.requestedName("mera shodh workflow chalao")=="My Research")
+    check(NavigationJourney.requestedName("mera subah something private workflow chalao")==null)
+    check(NavigationJourney.requestedName("run subah sangeet then send")==null)
     check(NavigationJourney.requestedName("run Unknown Code")==null)
     check(NavigationJourney.requestedName("सुबह संगीत वर्कफ़्लो चलाओ")=="सुबह संगीत")
     check(NavigationJourney.requestedName("दैनिक पढ़ाई वर्कफ्लो चलाओ")=="दैनिक पढ़ाई")

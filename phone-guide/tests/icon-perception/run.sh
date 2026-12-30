@@ -8,7 +8,7 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/classes" "$work/images"
 fixtures=(
- 'SEARCH actions/system-search' 'BACK actions/go-previous' 'CLOSE ui/window-close'
+ 'PROFILE status/avatar-default' 'SEARCH actions/system-search' 'BACK actions/go-previous' 'CLOSE ui/window-close'
  'ADD actions/list-add' 'PAUSE actions/media-playback-pause' 'PLAY actions/media-playback-start'
  'SAVE actions/document-save' 'DELETE actions/edit-delete' 'UNKNOWN actions/edit-copy'
  'SEND actions/mail-send' 'HOME actions/go-home' 'MENU actions/open-menu'

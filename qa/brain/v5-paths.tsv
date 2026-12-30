@@ -18,7 +18,7 @@ v5-live-scroll-entry	PhoneAgentService$Companion	liveNavigation	PhoneAgentServic
 v5-live-scroll-review	PhoneAgentService	beginLiveScroll	PhoneAgentService	presentDeviceReview	2
 v5-live-scroll-proof	PhoneAgentService	@ktlambda:beginLiveScroll	DeviceScrollSearch$Companion	confirmedScroll	1
 v5-live-itinerary-grounding	PhoneAgentService$Companion	liveNavigation	NavigationJourney$Companion	observedTabOrder	1
-v5-native-latency-start	PhoneAgentService	@ktlambda:presentDeviceReview	DeviceActionVerifier$ReviewLatency	acknowledged	1
+v5-native-latency-start	PhoneAgentService	@ktlambda:presentDeviceReview	DeviceActionVerifier$ReviewLatency	acknowledged	2
 v5-native-latency-settle	PhoneAgentService	finishDeviceOffer	DeviceActionVerifier$ReviewLatency	terminal	1
 v5-web-outline-source	AgentBuddyRead	@ktlocal:start:refresh	AgentScreen	webOutline	1
 v5-virtual-tab-check	AgentScreen	scan$project	AgentScreenPolicy	reportedTab	1

@@ -103,14 +103,18 @@ internal class NavigationJourney private constructor(private val destinations:Li
             val s=words(phrase) ?: return null
             val name=when {
                 s.startsWith("run ") -> s.removePrefix("run ").removeSuffix(" workflow")
-                s.endsWith(" workflow chalao") -> s.removeSuffix(" workflow chalao").removePrefix("mera ").removePrefix("meri ")
+                s.endsWith(" workflow chalao") -> s.removeSuffix(" workflow chalao")
                 s.endsWith(" वर्कफ़्लो चलाओ") -> s.removeSuffix(" वर्कफ़्लो चलाओ")
                 s.endsWith(" वर्कफ्लो चलाओ") -> s.removeSuffix(" वर्कफ्लो चलाओ")
                 else -> return null
             }
             fun canonical(value:String)=value.split(' ').joinToString(" "){ it.replaceFirstChar(Char::uppercaseChar) }
-                .takeIf(VerifiedRoute::validName)
-            return canonical(name) ?: name.takeIf { it.startsWith("my ") }?.removePrefix("my ")?.let(::canonical)
+                .takeIf(VerifiedRoute::validName) ?: VerifiedRoute.spokenName(value)
+            canonical(name)?.let{return it}
+            // Only strip an ownership prefix when the full phrase isn't itself a
+            // confirmed two-word nickname (e.g. "my study" / "मेरा शोध").
+            val owner=listOf("my ","mera ","meri ","मेरा ","मेरी ").singleOrNull{name.startsWith(it)} ?:return null
+            return canonical(name.removePrefix(owner))
         }
         fun permitted(goals:List<String>,structural:VoiceChoiceCohort.Binding?=null)=goals.size in 2..6 &&
             goals.all { it in DeviceBrain.goals || structural?.structuralName(it)==true } &&

@@ -225,4 +225,72 @@ object DeviceLauncherCheck {
         } finally { active.set(false);policy.stop() }
         } finally {info.flags=originalFlags;ui.serviceInfo=info}
     }
+
+    /** Disposable x86 probe. Uses real fixture nodes and Android input, not microphone or bound service evidence. */
+    @JvmStatic fun runRuntimeV12(inst:Instrumentation, arrow:Activity):android.os.Bundle {
+        val pkg="org.arrowqa.holdout.f539"; val ui=inst.uiAutomation
+        check(arrow.packageName=="com.arrowcompanion.apk" && android.os.Build.SUPPORTED_ABIS.any{it=="x86_64"})
+        check(arrow.packageManager.checkSignatures(arrow.packageName,pkg)==android.content.pm.PackageManager.SIGNATURE_MATCH)
+        var total=0
+        for(mode in 0..2){
+            val intent=android.content.Intent("dev.arrow.qa.holdout.RUNTIME_V12").setClassName(pkg,"dev.arrow.qa.holdout.BoardActivity")
+                .putExtra("variation",mode).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            main(inst){arrow.startActivity(intent)}
+            fun root()=ui.rootInActiveWindow?.takeIf{it.packageName?.toString()==pkg}
+            fun visible(label:String)=root()?.findAccessibilityNodeInfosByText(label)?.count{it.isVisibleToUser && it.text?.toString()==label} ?: 0
+            check(waitUntil(5000){visible("Rock collection")==1 && visible("Basalt")==if(mode==1)2 else 1})
+            val window=checkNotNull(root()).windowId
+            var active=true
+            val ref={root()?.takeIf{active && it.windowId==window}}
+            val uid=checkNotNull(AgentRuntime.Goal.parse("go to Basalt"))
+            val callbacks=java.util.PriorityQueue<Pair<Long,()->Unit>>(compareBy{it.first})
+            var dispatches=0;var end:String?=null
+            val port=object:AgentRuntime.Port {
+                override fun active()=active && foreground(ui,pkg)
+                override fun now()=SystemClock.elapsedRealtime()
+                override fun read()=AgentScreen.scan(ref,pkg,guideActive={active()})
+                override fun later(ms:Long,run:()->Unit){callbacks.add(now()+ms to run)}
+                override fun review(label:String,accept:()->Unit){if(label=="Basalt" && active())accept()}
+                override fun share(labels:List<String>,accept:()->Unit)=error("external processing not authorized")
+                override fun locate(page:AgentScreenPolicy.Page,label:String,reply:(Boolean)->Unit){reply(false)}
+                override fun editor(input:VoiceAppSearch):AgentRuntime.Editor?=null
+                override fun reviewSearch(prompt:String,accept:()->Unit)=error("unexpected edit")
+                override fun plan(work:()->Int,reply:(Int)->Unit)=error("offline test")
+                override fun perform(page:AgentScreenPolicy.Page,index:Int,step:AgentStep):Boolean {
+                    var dispatched=false
+                    AgentScreen.scan(ref,pkg,guideActive={active()}){fresh,refs->
+                        if(active() && fresh.window==window && step.verb=="tap" && step.label=="Basalt"
+                            && AgentScreenPolicy.authorized(page,fresh,index,step.verb,step.text)){
+                            val target=fresh.targets.getOrNull(index)
+                            val n=target?.let{refs.getOrNull(it.index)}
+                            if(n!=null && n.packageName?.toString()==pkg && n.windowId==window && n.className=="android.widget.Button"
+                                && n.isVisibleToUser && n.isEnabled && n.isClickable && !n.isEditable && !n.isPassword && n.text?.toString()=="Basalt"){
+                                check(++dispatches==1);dispatched=n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            }
+                        }
+                    }
+                    return dispatched
+                }
+                override fun clear(){callbacks.clear()}
+                override fun finish(message:String){check(end==null);end=message}
+            }
+            val runtime=AgentRuntime(uid,port); val deadline=SystemClock.elapsedRealtime()+12_000L
+            try{
+                runtime.start()
+                while(end==null && SystemClock.elapsedRealtime()<deadline){
+                    val event=callbacks.peek() ?: break
+                    if(event.first<=SystemClock.elapsedRealtime())callbacks.remove().second()
+                    else SystemClock.sleep(minOf(40L,event.first-SystemClock.elapsedRealtime()).coerceAtLeast(1))
+                }
+                check(end!=null && runtime.completed(uid)==(mode==0))
+                when(mode){
+                    0->check(visible("Record 0 / activations 1")==1 && dispatches==1)
+                    1->check(visible("Rock collection")==1 && dispatches==0)
+                    2->check(visible("Rock collection")==1 && dispatches==1)
+                }
+                total+=dispatches
+            }finally{active=false;runtime.cancel();callbacks.clear()}
+        }
+        return android.os.Bundle().apply{putInt("v12_fixture_variations",3);putInt("v12_os_inputs",total)}
+    }
 }

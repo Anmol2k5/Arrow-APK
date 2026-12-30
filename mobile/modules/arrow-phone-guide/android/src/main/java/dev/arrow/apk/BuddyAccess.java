@@ -10,6 +10,9 @@ enum BuddyAccess {
 
     final String message;
     BuddyAccess(String message){this.message=message;}
+    // Keeping an already visible tap target during global mic mute never grants recording.
+    // Permission/channel loss still tears down the foreground owner.
+    boolean mayKeepVisibleIdle(){return this==READY||this==MUTED;}
     static BuddyAccess check(boolean permissions,boolean notifications,boolean channel,boolean muted){
         if(!permissions)return PERMISSION;
         if(!notifications)return NOTIFICATIONS;

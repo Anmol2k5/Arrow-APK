@@ -13,18 +13,20 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     }
     class Goal private constructor(val labels:List<String>,val ai:Boolean,val tabs:Set<Int>,val taps:Set<Int>,val search:VoiceAppSearch?=null,
         val searchIndex:Int=if(search==null)-1 else labels.lastIndex, val resultIndex:Int=-1, val intent:Boolean=false,
-        val mode:Mode=Mode.REVIEW,private val style:String="en") {
+        val mode:Mode=Mode.REVIEW,private val style:String="en",val guard:String?=null) {
         fun cue(scroll:Boolean)=when(style){
             "hi"->if(scroll)Cue.SCROLL_HI else Cue.TAP_HI
             "mix"->if(scroll)Cue.SCROLL_MIX else Cue.TAP_MIX
             else->if(scroll)Cue.SCROLL else Cue.TAP
         }
-        val summary=labels.mapIndexed { i,label -> if(i==searchIndex)"$label “${search?.words}”" else label }.joinToString(" → ")
-        val localOnly get()=search!=null || resultIndex>=0
+        val summary=(guard?.let { "Only from “$it”: " } ?: "")+labels.mapIndexed { i,label -> if(i==searchIndex)"$label “${search?.words}”" else label }.joinToString(" → ")
+        val localOnly get()=search!=null || resultIndex>=0 || guard!=null
         val startsWithSearch get()=searchIndex==0
         companion object {
             private val first=Regex("""(?iu)(?:please )?(?:navigate to|go to|take me to|switch to|select|tap(?: on)?|open(?: the)?(?= .+ (?:tab|button)$)) (.+)""")
             private val suffix=Regex("""(?iu)(?:mujhe |मुझे )?(.+?) (?:par tap karo|pe tap karo|tab kholo|पर टैप करो|टैब खोलो|par jao|pe jao|पर जाओ)""")
+            // An authored condition is a precondition, never a destination inferred by the model.
+            private val conditional=Regex("""(?iu)(?:if (?:i am|i'm|we are|we're) on (.+?),\s*|(?:agar|अगर) (.+?) (?:par hu|pe hu|par hoon|पर हूँ|पर हूं)[, ]+?(?:to|toh|तो)\s+)(.+)""")
             private val split=Regex("""(?iu) *,? (?:and then|then|aur phir|phir|फिर) """)
             private val unsafe=Regex("""(?iu)(?:^| )(?:not|don't|instead|except|unless|if|or|and|aur|mat|nahi|नहीं|या|और|अगर|stop|cancel|type|search|launch|play|scroll|swipe)(?: |$)""")
             private val meaning=Regex("""(?iu)(?:in this app |here )?(?:i want to see|show me where to find|take me where i can see|help me find|mujhe dikhao|मुझे दिखाओ) (.+)""")
@@ -37,6 +39,18 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             @JvmStatic fun parse(raw:String):Goal? {
                 if(raw.length !in 4..140 || !P.safeText(raw))return null
                 val s=raw.trim().trimEnd('.','।')
+                conditional.matchEntire(s)?.let { m ->
+                    val guard=m.groupValues[1].ifEmpty{m.groupValues[2]}.trim()
+                    if(guard.length !in 2..36 || !P.permittedLabel(guard) || unsafe.containsMatchIn(guard) ||
+                        !guard.matches(Regex("""[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+){0,4}""")))return null
+                    // Guarded navigation does not open an editor or transmit a private screen label.
+                    val body=m.groupValues[3]
+                    if(conditional.matches(body))return null
+                    if(modeRequest(body))return null
+                    val plan=parse(body) ?: return null
+                    if(plan.localOnly || plan.intent || plan.ai || plan.guard!=null)return null
+                    return Goal(plan.labels,false,plan.tabs,plan.taps,guard=guard)
+                }
                 if(!modeRequest(s))return parseSteps(s)
                 val guide=show.containsMatchIn(s)
                 val body=(if(guide)show else run).replaceFirst(s,"")
@@ -126,6 +140,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         }
     }
     interface Port {
+        fun phase(phase:AgentBrain.Phase){}
         fun hints():Hints?=null
         fun endEditing(){}
         fun spotlight(page:P.Page,index:Int,cue:Cue):Boolean=false
@@ -145,20 +160,44 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         fun finish(message:String)
     }
     private data class Choice(val index:Int,val step:AgentStep,val direct:Boolean,val auto:Boolean)
+    // Evidence never contains page text, model output, search contents or replayable action handles.
+    internal enum class Proof { STABLE_DESTINATION, NEW_CONTINUATION, EXACT_RESULT_DETAIL, USER_SELECTION,
+        EDITOR_DRAFT, EDITOR_RESULTS }
+    internal data class Milestone(val ordinal:Int,val proof:Proof)
+    internal val taskId=java.util.UUID.randomUUID().toString()
+    private val ledger=mutableListOf<Milestone>()
+    internal fun verifiedMilestones():List<Milestone> = ledger.toList()
+    private data class Limits(val inputs:Int,val turns:Int)
+    // No increase of the reviewed per-leg input/time/provider ceilings. Polling a loading
+    // screen is not a planning turn. Separate cap prevents an unbounded wait.
+    private val limit=Limits((5+2*goal.labels.size+(if(goal.search!=null)2 else 0)).coerceAtMost(10),
+        (8+2*goal.labels.size).coerceAtMost(18))
+    private var guardPage:P.Page?=null
+    private var guardHeld=false
+    private var returnPage:P.Page?=null
+    private var retreated=false
+    private var terminal=AgentBrain.Phase.IDLE
+    private var phase=AgentBrain.Phase.IDLE
+    private fun stage(value:AgentBrain.Phase):Boolean{
+        if(!closed && phase!=value){phase=value;port.phase(value)}
+        return !closed && phase==value
+    }
     private data class Attempt(val goal:Int,val verb:String,val label:String,val layout:List<String>)
     private val attempts=linkedSetOf<Attempt>()
     private val history=mutableListOf<String>()
     private val screens=mutableListOf<List<String>>()
     private var next=0
-    fun completed(request:Goal)=request===goal && closed && next==goal.labels.size
+    fun completed(request:Goal)=request===goal && closed && terminal==AgentBrain.Phase.COMPLETED && ledger.isNotEmpty() && ledger.size==goal.labels.size && next==ledger.size
+    private var loadingSince:Long?=null
+    private var loadingSamples=0
     private var turns=0
     private var inputs=0
     private var failures=0
     private var calls=0
     private var rescued=false
     private var visualUsed=false
-    private var generation=0
-    private var closed=false
+    @Volatile private var generation=0
+    @Volatile private var closed=false
     private val start=port.now()
     private var initial:P.Page?=null
     private var editing:Editor?=null
@@ -172,17 +211,28 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     private var nominated:String?=null
     private val wanted get()=nominated ?: goal.labels[next]
 
-    fun cancel(){
+    fun cancel(){close(AgentBrain.Phase.CANCELLED)}
+    private fun close(end:AgentBrain.Phase){
         if(closed)return
         closed=true
+        terminal=end
+        // Terminal first: if a UI listener calls Stop, stale callbacks already fail.
+        port.phase(end)
+        returnPage=null
+        guardPage=null
+        initial=null
+        learned=null
+        screens.clear()
+        attempts.clear()
+        history.clear()
         generation++
         editing?.close();editing=null
         port.clear()
         model?.cancel()
     }
-    private fun finish(message:String){
+    private fun finish(message:String,success:Boolean=false){
         if(closed)return
-        cancel()
+        close(if(success)AgentBrain.Phase.COMPLETED else AgentBrain.Phase.FAILED)
         port.finish(message)
     }
     private fun current(token:Int):Boolean {
@@ -194,7 +244,9 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         return true
     }
     private fun read():P.Page? {
+        if(closed)return null
         val p=port.read() ?: return null
+        if(closed)return null
         val origin=initial
         if(origin!=null && (p.pkg!=origin.pkg || p.window!=origin.window || p.frame!=origin.frame || p.context!=origin.context))return null
         if(!P.allowedPackage(p.pkg) || p.window<0 || p.context.multiWindow || p.context.keyboardVisible ||
@@ -212,8 +264,16 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
                 else DeviceScreenProjection.snapshotAuthoredTab(p,emptyMap(),false,"local",local)
             return o?.elements?.singleOrNull{it.label.equals(label,true) && it.publicTabMember}?.selected==true
         }
+        // A clickable collection header or a heading inside a row denotes content,
+        // not the destination currently open. Do not let accessibility decoration
+        // become a no-op completion or a verified post-action destination.
+        val title=node.heading && !node.tap && !node.edit && !node.scrollable &&
+            p.nodes.none{ancestor->(ancestor===node || node.path.startsWith(ancestor.path+"/")) &&
+                (ancestor.row!=null || ancestor.column!=null || ancestor.collection!=P.CollectionAxis.NONE ||
+                    ancestor.tap || ancestor.edit || ancestor.checked!=null ||
+                    ancestor.role.substringAfterLast('.').lowercase(java.util.Locale.ROOT) in setOf("listview","recyclerview"))}
         return p.readable(node) && node.enabled && !node.clippedAtWindow && node.checked==null &&
-            (node.heading || node.selected && node.kind==P.Role.BUTTON)
+            (title || node.selected && node.kind==P.Role.BUTTON)
     }
     private fun structural(p:P.Page,t:P.Target):Boolean {
         val receipt=LocalTabWords.reviewed(t.label,"local",p.pkg,p.window,0,0,p.time)
@@ -261,6 +321,40 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         return p.nodes.none{(it===title || title.path.startsWith(it.path+"/")) &&
             (it.row!=null || it.collection!=P.CollectionAxis.NONE)}
     }
+    // Local route discovery is deliberately narrower than model reasoning. A segment
+    // of the user's own destination may name a top-level navigation container. Require
+    // independent tab structure or a package-owned navigation identifier; plain body
+    // text, a generic button, and fuzzy similarity are not sufficient evidence.
+    private fun scopedContainers(p:P.Page):List<Choice>{
+        if(goal.intent || p.nodes.any{it.unsafe || it.edit})return emptyList()
+        fun words(value:String)=value.lowercase(java.util.Locale.ROOT).split(Regex("[^\\p{L}\\p{M}\\p{N}]+")).filter{it.isNotBlank()}
+        val goalWords=words(wanted)
+        if(goalWords.size !in 2..6)return emptyList()
+        return p.targets.mapIndexedNotNull { i,t->
+            val node=p.nodes[t.index]
+            val part=words(t.label)
+            if(part.isEmpty() || part.size>=goalWords.size ||
+                part.none{it.length>=3 && it !in setOf("the","and","for","with","from","that","this","का","की","के")} ||
+                goalWords.windowed(part.size).none{it==part} || !LocalTabWords.eligibleLabel(t.label))return@mapIndexedNotNull null
+            val id=part.joinToString("_")
+            val owned=node.appOwnedId && node.id.lowercase(java.util.Locale.ROOT) in
+                setOf("nav_"+id,id+"_tab","tab_"+id)
+            if(!owned && !structural(p,t))return@mapIndexedNotNull null
+            control(p,i,false)?.takeIf{key(p,it) !in attempts}
+        }
+    }
+    /** Only a newly available, unique, actionable *next authored control* is evidence
+     * that a tap exposed that step. A label in help text, a disabled button or an
+     * overlapping target is not. Search/result milestones use their dedicated proofs. */
+    private fun continuation(p:P.Page,previous:P.Page):Boolean {
+        val i=next+1
+        if(i !in goal.labels.indices || i==goal.searchIndex || i==goal.resultIndex)return false
+        val name=goal.labels[i]
+        if(previous.findText(name))return false
+        val j=p.resolveLabel("tap",name) ?: return false
+        val hit=control(p,j,false) ?: return false
+        return hit.step.label.equals(name,true) && (i !in goal.tabs || structural(p,p.targets[j]))
+    }
     private fun choices(p:P.Page):List<Choice> {
         if(next==goal.resultIndex)return listOfNotNull(resultChoice(p))
         val exact=p.targets.indices.filter{p.targets[it].label.equals(wanted,true) && "tap" in p.targets[it].verbs}
@@ -272,21 +366,30 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             ?.let{Choice(it,AgentStep("forward","",""),false,true)}
         val options=p.targets.indices.mapNotNull { i ->
             val t=p.targets[i]
-            if(t.label in DevicePublicNavigation.intermediate || model!=null && DeviceScreenProjection.isPublicCaption(t.label.lowercase()))
+            if(!t.label.equals("Back",true) && (t.label in DevicePublicNavigation.intermediate || model!=null && DeviceScreenProjection.isPublicCaption(t.label.lowercase())))
                 control(p,i,false) else null
         }
         val routes=(listOfNotNull(scroll)+options).filter{key(p,it) !in attempts}
-        if(!goal.intent && routes.isNotEmpty() || model==null || p.nodes.any{it.unsafe || it.edit})return routes
+        if(model==null){
+            // Present a reviewed, user-grounded container before generic menus/scroll.
+            // More than one matching container is intentionally left for clarification.
+            val containers=scopedContainers(p)
+            return containers.ifEmpty{routes}
+        }
+        if(!goal.intent && routes.isNotEmpty() || p.nodes.any{it.unsafe || it.edit})return routes
         val named=p.targets.indices.mapNotNull { i ->
             val t=p.targets[i]
-            if(!LocalTabWords.eligibleLabel(t.label) || guideLabel(t.label)==null || "tap" !in t.verbs)null
+            if(t.label.equals("Back",true) || !LocalTabWords.eligibleLabel(t.label) || guideLabel(t.label)==null || "tap" !in t.verbs)null
             else control(p,i,false)
         }.filter{key(p,it) !in attempts}
         val additional=named.filter{it !in routes}
         return routes+additional.takeIf{it.size<=5}.orEmpty()
     }
+    private var started=false
     fun start(){
-        if(turns!=0 || closed)return
+        if(started || closed)return
+        started=true
+        if(!stage(AgentBrain.Phase.UNDERSTANDING))return
         if(goal.ai && model==null || goal.localOnly && model!=null)return finish("Planner unavailable")
         port.later(75_000){finish("Navigation timed out")}
         observe()
@@ -295,25 +398,53 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         earlier.size >= 2 && earlier.last() != screen && screen in earlier.dropLast(1)
 
     private fun nextTurn(): Boolean {
-        if (turns == 18) return false
+        if (turns >= limit.turns) return false
         turns++
         return true
+    }
+
+    // Passive loading does not consume planning turns or justify dispatching a second
+    // action. Cap both a single uninterrupted load and total polling across the task.
+    private fun waitForLoad(token:Int,continueWith:()->Unit){
+        val now=port.now()
+        val first=loadingSince ?: now.also{loadingSince=it}
+        if(now-first !in 0L until 12_000L || ++loadingSamples>50)
+            return finish("Screen still loading · check the app")
+        port.later(400){if(current(token))continueWith()}
     }
 
     private fun observe(){
         val token=++generation
         if(!current(token))return
-        if(!nextTurn())return finish("Navigation limit reached")
+        if(!stage(AgentBrain.Phase.OBSERVING))return
         if(goal.search!=null && next==goal.searchIndex){
+            if(!nextTurn())return finish("Navigation limit reached")
             val editor=port.editor(goal.search) ?: return finish("Search unavailable here")
             editing=editor
             return searchStep(editor,goal.search,token)
         }
         val page=read() ?: return finish("Screen unavailable or private")
-        if(page.loading)return port.later(400){if(current(token))observe()}
+        if(page.loading)return waitForLoad(token,::observe)
+        loadingSince=null
+        if(!nextTurn())return finish("Navigation limit reached")
+        if(goal.guard!=null && !guardHeld){
+            if(!at(page,goal.guard))return finish("Starting screen not verified · no action sent")
+            return port.later(300){
+                if(current(token)){
+                    val fresh=read()
+                    if(fresh!=null && fresh.changeSince(page)==P.Change.STABLE && at(fresh,goal.guard)){
+                        guardHeld=true
+                        guardPage=fresh
+                        observe()
+                    }else finish("Starting screen changed · no action sent")
+                }
+            }
+        }
+        if(guardPage?.let{page.changeSince(it)!=P.Change.STABLE}==true)
+            return finish("Starting screen changed · no action sent")
         if(next==goal.resultIndex){
             val match=resultChoice(page) ?: return finish("No unique exact result · choose in the app")
-            if(inputs>=10)return finish("Action limit reached")
+            if(inputs>=limit.inputs)return finish("Action limit reached")
             return offer(page,match,token)
         }
         val reached=at(page,wanted)
@@ -321,11 +452,11 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         if(reached)return port.later(300){
             if(current(token)){
                 val after=read()
-                if(after!=null && after.changeSince(page)==P.Change.STABLE && at(after,wanted))advance()
+                if(after!=null && after.changeSince(page)==P.Change.STABLE && at(after,wanted))advance(Proof.STABLE_DESTINATION)
                 else retry()
             }
         }
-        if(inputs>=10)return finish("Action limit reached")
+        if(inputs>=limit.inputs)return finish("Action limit reached")
         if(next in goal.taps && page.findText(wanted) && !page.targets.any{it.label.equals(wanted,true) && "tap" in it.verbs})
             return finish("No unique tappable control")
         val options=choices(page)
@@ -333,8 +464,11 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         val returned=cameBack(screen,screens)
         screens.add(screen)
         if(options.isEmpty()){
+            val anchor=returnPage
+            if(anchor!=null && !retreated && choices(anchor).isNotEmpty() && recoverBack(page,anchor,token))return
             if(!visualUsed && !page.findText(wanted) && AgentBuddyScreen.iconNodes(page).isNotEmpty()){
                 visualUsed=true
+                if(!stage(AgentBrain.Phase.WAITING_FOR_USER))return
                 port.locate(page,wanted){found->
                     if(current(token)){
                         if(found)watchManual(++generation,0) else finish("No verified visual match")
@@ -355,6 +489,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         }
         val extra=options.map{it.step.label}.filter{it.isNotBlank() && !DeviceScreenProjection.isPublicCaption(it.lowercase())}
         if(extra.isEmpty())return plan(page,options,token,returned)
+        if(!stage(AgentBrain.Phase.WAITING_FOR_USER))return
         port.share(extra){
             if(current(token)){
                 if(read()?.changeSince(page)!=P.Change.STABLE)retry()
@@ -369,37 +504,41 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
     private fun searchStep(editor:Editor,input:VoiceAppSearch,token:Int){
         if(!current(token))return
         if(++samples>36)return finish("Search timed out")
+        if(!stage(AgentBrain.Phase.VERIFYING))return
         val state=editor.sample()
         if(!current(token))return
         val prompt=when(state){
-            SearchState.STOP->return finish("Search unverified · check the app")
+            SearchState.STOP->return finish((editor as? NativeSearchExit)?.failure()?.message ?: "Search unverified · check the app")
             SearchState.WAIT->return port.later(350){searchStep(editor,input,token)}
             SearchState.TYPED->{
                 if(!typed || submitted)return finish("Edit unverified")
                 if(!input.draft)return finish("Text verified · submit in app if needed")
-                next++
-                return finish("Verified · search draft")
+                record(Proof.EDITOR_DRAFT)
+                return finish("Verified · search draft",true)
             }
             SearchState.RESULTS->{
                 if(!typed || input.draft)return finish("Unexpected results")
                 editor.close()
                 editing=null
                 port.endEditing()
-                if(goal.resultIndex==next+1)return advance()
-                next++
-                return finish("Verified · matching search results")
+                if(goal.resultIndex==next+1)return advance(Proof.EDITOR_RESULTS)
+                record(Proof.EDITOR_RESULTS)
+                return finish("Verified · matching search results",true)
             }
             SearchState.OPEN->if(opened || typed)null else "Open Search?"
             SearchState.TYPE->if(typed)null else "Type “${input.words}”? App may search as you type."
             SearchState.SUBMIT->if(!typed || submitted || input.draft)null else "Submit “${input.words}” with Search?"
         }
-        if(prompt==null || inputs>=10)return finish("Search stopped · no repeat")
+        if(prompt==null || inputs>=limit.inputs)return finish("Search stopped · no repeat")
         val review=++generation
+        if(!stage(AgentBrain.Phase.WAITING_FOR_USER))return
         port.reviewSearch(prompt){
             if(current(review)){
                 val lease=++generation
                 inputs++
-                if(!editor.confirm())finish("Search changed · check the app")
+                stage(AgentBrain.Phase.EXECUTING)
+                if(!current(lease))return@reviewSearch
+                if(!editor.confirm())finish((editor as? NativeSearchExit)?.failure()?.message ?: "Search changed · check the app")
                 else {
                     when(state){
                         SearchState.OPEN->opened=true
@@ -421,7 +560,7 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
                 port.later(300){
                     if(current(token)){
                         val fresh=read()
-                        if(fresh!=null && fresh.changeSince(p)==P.Change.STABLE && at(fresh,wanted))advance()
+                        if(fresh!=null && fresh.changeSince(p)==P.Change.STABLE && at(fresh,wanted))advance(Proof.USER_SELECTION)
                         else watchManual(token,count+1)
                     }
                 }
@@ -432,34 +571,47 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
         if(++calls>3)return finish("Planning limit reached")
         val recovery=!rescued && (returned || failures>0)
         rescued=rescued || recovery
-        val prompt=JSONObject().put("goal",wanted).put("verified",JSONArray(history.takeLast(6)))
+        val prompt=JSONObject().put("goal",wanted).put("milestone",next+1).put("milestones",goal.labels.size)
+            .put("remainingActions",limit.inputs-inputs).put("verified",JSONArray(history.takeLast(6)))
             .put("choices",JSONArray().apply{ options.forEachIndexed{i,c->
                 put(JSONObject().put("choice",i+1).put("action",c.step.verb).put("label",c.step.label))
             }}).toString()
-        port.plan({
+        if(!stage(if(recovery)AgentBrain.Phase.RECOVERING else AgentBrain.Phase.PLANNING))return
+        port.plan(work@{
+            if(closed || token!=generation)return@work 0
             try {
                 AgentBrain.parse(checkNotNull(model).chooseStep(prompt,recovery),options.size) ?: 0
             } catch(e:AgentBrain.ProviderException) {
-                if(e.issue in setOf(AgentBrain.ProviderIssue.TEMPORARY,AgentBrain.ProviderIssue.TIMEOUT,AgentBrain.ProviderIssue.NETWORK)) -1 else 0
+                // Only native exceptions can produce negative values. The model parser
+                // accepts bounded option IDs and cannot synthesize diagnostic messages.
+                -(1+e.issue.ordinal)
             } catch(_:Exception){0}
         }) response@{n->
             if(current(token)){
+                // A provider choice is an observation-bound proposal, not a reusable
+                // action. Consume it even if it abstains or fails. A later response must
+                // neither overwrite an outstanding review nor dispatch against new UI.
+                val decision=++generation
+                val fresh=read() ?: return@response finish("Screen unavailable or private")
+                if(fresh.changeSince(page)!=P.Change.STABLE)return@response retry()
+                val issue=if(n<0)AgentBrain.ProviderIssue.entries.getOrNull(-(n+1)) else null
+                val transient=issue in setOf(AgentBrain.ProviderIssue.TEMPORARY,AgentBrain.ProviderIssue.TIMEOUT,AgentBrain.ProviderIssue.NETWORK)
                 val c=options.getOrNull(n-1)
                 if(c!=null && goal.intent && c.step.verb=="tap" &&
                     DevicePublicNavigation.meaning(c.step.label) !in setOf("Menu","More options")){
-                    if(read()?.changeSince(page)!=P.Change.STABLE)return@response retry()
                     nominated=c.step.label
-                    val chosen=control(page,c.index,true) ?: return@response finish("Destination unavailable")
-                    offer(page,chosen.copy(auto=false),++generation)
-                } else if(c!=null)offer(page,c,token)
-                else if(n==-1 && !rescued && calls<3 && options.all{it.step.label.isBlank() ||
-                    DeviceScreenProjection.isPublicCaption(it.step.label.lowercase())} && read()?.changeSince(page)==P.Change.STABLE)
-                    plan(page,options,++generation,true)
-                else finish("No confident route")
+                    val chosen=control(fresh,c.index,true) ?: return@response finish("Destination unavailable")
+                    offer(fresh,chosen.copy(auto=false),decision)
+                } else if(c!=null)offer(fresh,c,decision)
+                else if(transient && !rescued && calls<3 && options.all{it.step.label.isBlank() ||
+                    DeviceScreenProjection.isPublicCaption(it.step.label.lowercase())})
+                    plan(fresh,options,decision,true)
+                else finish(issue?.explanation ?: "No confident route")
             }
         }
     }
     private fun retry(){
+        if(!stage(AgentBrain.Phase.RECOVERING))return
         nominated=null
         if(++failures>2)return finish("Screen kept changing · stopped")
         val token=++generation
@@ -484,6 +636,10 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(!current(token) || !attempts.add(action))return
             val lease=++generation
             inputs++
+            stage(AgentBrain.Phase.EXECUTING)
+            if(!current(lease))return
+            guardPage=null
+            returnPage=null
             if(!port.perform(fresh,c.index,c.step))return finish("Action unverified · check the app")
             verify(fresh,c,lease,null,0)
         }
@@ -493,22 +649,29 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             DevicePublicNavigation.goal(c.step.label) in setOf("Photos","Albums","Library","Videos","Explore","Music","Trending") &&
             node.id.lowercase() in setOf(c.step.label.lowercase(),"nav_"+c.step.label.lowercase(),c.step.label.lowercase()+"_tab") &&
             page.nodes.none{it.unsafe || it.edit || it.path.startsWith(node.path+"/")}
+        if(!c.auto && !routine && !stage(AgentBrain.Phase.WAITING_FOR_USER))return
         if(c.auto || routine)dispatch()
         else if(page.iconCaption==c.step.label)port.review("${c.step.label} · inferred from navigation ID",::dispatch)
         else port.review(c.step.label,::dispatch)
     }
     private fun verify(before:P.Page,c:Choice,token:Int,prior:P.Page?,count:Int){
+        if(!stage(AgentBrain.Phase.VERIFYING))return
         val guide=goal.mode==Mode.SHOW
         if(count>=(if(guide)45 else 9))return finish("Could not verify · check the app")
         port.later(320){
             if(!current(token))return@later
             val after=read() ?: return@later finish("Screen changed · check the app")
+            if(after.loading){
+                if(guide)port.hideSpotlight()
+                return@later waitForLoad(token){verify(before,c,token,null,count)}
+            }
+            loadingSince=null
             val moved=c.step.verb=="forward"
-            val label=goal.labels.getOrNull(next+1)
+            val continued=c.direct && next!=goal.resultIndex && continuation(after,before)
             val proof=after.revision>before.revision && !after.loading && after.time>before.time && when {
                 next==goal.resultIndex->detail(after,c.step.label)
                 moved->P.verified(before,after,c.index,"forward","")
-                c.direct->at(after,wanted) || label!=null && !before.findText(label) && after.findText(label)
+                c.direct->at(after,wanted) || continued
                 else->after.findText(wanted) || goal.intent && after.targets.any{
                     "tap" in it.verbs && !before.findText(it.label) && P.permittedLabel(it.label)
                 } || at(after,c.step.label) && !at(before,c.step.label) ||
@@ -530,13 +693,70 @@ internal class AgentRuntime(private val goal:Goal,private val port:Port,private 
             if(!c.direct && !moved && c.step.label in DevicePublicNavigation.intermediate && after.findText(wanted))
                 learned=routeKey(before)?.let{it to c.step.label}
             failures=0
-            if(c.direct)advance() else observe()
+            if(!c.direct && !moved && !goal.localOnly && !goal.intent && before.nodes.none{it.edit || it.unsafe} &&
+                at(after,c.step.label) && !at(before,c.step.label))returnPage=before
+            if(c.direct)advance(when{
+                next==goal.resultIndex->Proof.EXACT_RESULT_DETAIL
+                at(after,wanted)->Proof.STABLE_DESTINATION
+                else->Proof.NEW_CONTINUATION
+            }) else observe()
         }
     }
-    private fun advance(){
-        if(++next==goal.labels.size){
+    /**
+     * A verified exploratory detour ended in a dead end. Return only through a visible,
+     * unambiguous, reviewed native Back button, not a global gesture. A negative API
+     * response or missing evidence stops; this recovery never blindly sends Back twice.
+     */
+    private fun recoverBack(page:P.Page,anchor:P.Page,token:Int):Boolean {
+        if(goal.mode==Mode.SHOW || page.nodes.any{it.edit || it.unsafe} || inputs>=limit.inputs)return false
+        val index=page.resolveLabel("tap","Back") ?: return false
+        val c=control(page,index,false) ?: return false
+        retreated=true
+        if(!stage(AgentBrain.Phase.WAITING_FOR_USER))return true
+        port.review("Back · return to the previous screen",review@{
+            if(!current(token))return@review
+            val fresh=read()
+            if(fresh==null || fresh.changeSince(page)!=P.Change.STABLE ||
+                fresh.resolveLabel("tap","Back")!=index || control(fresh,index,false)!=c ||
+                !P.authorized(page,fresh,index,"tap","") || !attempts.add(key(page,c)))
+                return@review finish("Return control changed · stopped")
+            val lease=++generation
+            inputs++
+            returnPage=null
+            stage(AgentBrain.Phase.EXECUTING)
+            if(!current(lease))return@review
+            if(!port.perform(fresh,index,c.step))return@review finish("Return unverified · check the app")
+            fun sample(prior:P.Page?,n:Int){
+                if(!stage(AgentBrain.Phase.VERIFYING))return
+                port.later(320){
+                    if(!current(lease))return@later
+                    val p=read() ?: return@later finish("Return unverified · check the app")
+                    val same=!p.loading && p.time>fresh.time && p.changeSince(anchor)==P.Change.STABLE
+                    if(same && prior!=null && p.time-prior.time>=250 && p.changeSince(prior)==P.Change.STABLE){
+                        history.add("Verified return · choose a different route")
+                        if(!stage(AgentBrain.Phase.RECOVERING))return@later
+                        observe()
+                    }else if(n>=8)finish("Previous screen not verified · stopped")
+                    else sample(p.takeIf{same},n+1)
+                }
+            }
+            sample(null,0)
+        })
+        return true
+    }
+    private fun record(proof:Proof){
+        check(next==ledger.size && next in goal.labels.indices)
+        ledger.add(Milestone(next,proof))
+        next++
+    }
+    private fun advance(proof:Proof){
+        record(proof)
+        guardPage=null
+        returnPage=null
+        retreated=false
+        if(next==goal.labels.size){
             learned?.let{(key,label)->port.hints()?.save(key,label,port.now())}
-            finish("Verified · "+(nominated ?: goal.labels.last()))
+            finish("Verified · "+(nominated ?: goal.labels.last()),true)
         } else observe()
     }
 }

@@ -9,7 +9,7 @@ import org.json.JSONObject
 
 /** Phone inference only. Neither OAuth tokens nor a destination supplied by a model
  * can enter this adapter. A key belongs to one immutable endpoint for its lifetime. */
-internal class AgentApi(val vendor:String,val model:String,private val secret:String,origin:String="",recoveryModel:String="") {
+internal class AgentApi(val vendor:String,val model:String,private val secret:String,origin:String="",recoveryModel:String="",val requestLimit:Int=24) {
     companion object {
         val endpoints=mapOf(
             "OpenAI" to "https://api.openai.com/v1/chat/completions",
@@ -35,6 +35,7 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
     val recipient=if(vendor==CUSTOM)URI(endpoint).host else vendor
     init {
         require(vendor==CUSTOM || origin.isEmpty())
+        require(requestLimit in 1..60)
         require(secret.length in 8..512 && secret.all{it.code in 33..126})
         require(model.matches(Regex("[A-Za-z0-9][A-Za-z0-9_./:-]{0,109}")) &&
             !model.contains("..") && !model.contains("//") && !model.contains(secret) &&
@@ -42,7 +43,47 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
     }
     val recovery:AgentApi? = recoveryModel.takeIf { it.isNotEmpty() }?.let {
         require(it != model)
-        AgentApi(vendor,it,secret,origin)
+        AgentApi(vendor,it,secret,origin,requestLimit=requestLimit)
+    }
+    /** In-memory, per explicit activation; primary and optional recovery share one ceiling.
+     * Count attempts before network even on errors. Token figures are reported by the
+     * provider, not a billing estimate; invalid/missing counters remain unknown. */
+    class Usage(private val limit:Int) {
+        init { require(limit in 1..60) }
+        private var attempts=0
+        private var finished=0
+        private var measured=0
+        private var input=0L
+        private var output=0L
+        data class Snapshot(val limit:Int,val attempts:Int,val finished:Int,val measured:Int,val inputTokens:Long,val outputTokens:Long) {
+            val remaining get()=limit-attempts
+            fun summary()="$attempts/$limit request attempts · $measured/$finished successful responses reported token usage"+
+                if(measured>0)" · $inputTokens input, $outputTokens output tokens" else ""
+        }
+        @Synchronized fun claim(){
+            if(attempts>=limit)throw AgentBrain.ProviderException(AgentBrain.ProviderIssue.BUDGET)
+            attempts++
+        }
+        @Synchronized fun record(counts:Pair<Long,Long>?){
+            if(finished>=attempts)return
+            finished++
+            if(counts!=null){measured++;input+=counts.first;output+=counts.second}
+        }
+        @Synchronized fun snapshot()=Snapshot(limit,attempts,finished,measured,input,output)
+    }
+    fun usage()=Usage(requestLimit)
+    private fun tokenUsage(response:JSONObject):Pair<Long,Long>? {
+        val usage=response.optJSONObject("usage") ?: return null
+        fun count(name:String):Long? {
+            val raw=usage.opt(name)
+            if(raw !is Number)return null
+            val n=raw.toLong()
+            return n.takeIf{it in 0L..100_000_000L && raw.toDouble()==n.toDouble()}
+        }
+        val input=count(if(vendor=="Anthropic")"input_tokens" else "prompt_tokens") ?: return null
+        val output=count(if(vendor=="Anthropic")"output_tokens" else "completion_tokens") ?: return null
+        if(vendor!="Anthropic" && usage.has("total_tokens") && count("total_tokens")!=input+output)return null
+        return input to output
     }
     fun authorize(http:HttpsURLConnection) {
         require(http.url.toExternalForm()==endpoint && !http.instanceFollowRedirects)
@@ -69,7 +110,8 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
         messages.put(spec.getJSONArray("input").getJSONObject(0))
         return request.put(if(vendor=="OpenAI")"max_completion_tokens" else "max_tokens",512).toString()
     }
-    fun answer(stream:InputStream):String {
+    fun answer(stream:InputStream):String = answer(stream,null)
+    fun answer(stream:InputStream,usage:Usage?):String {
         val bytes=ByteArrayOutputStream()
         val chunk=ByteArray(4096)
         while(true){
@@ -98,6 +140,7 @@ internal class AgentApi(val vendor:String,val model:String,private val secret:St
         }
         require(text is String && text.length in 1..2048)
         ChatGptProtocol.strictObject(text)
+        usage?.record(tokenUsage(response))
         return text
     }
 }

@@ -93,8 +93,14 @@ internal class DeviceEngine(private val service: AccessibilityService) {
         if(decision.status!=DeviceStatus.CONFIRMATION_REQUIRED)return null
         return Review(request,before,ticket,epoch,detailedObservation,edit,editEpoch)
     }
-    /** Must only be invoked from the native visible, exact-request Approve button. */
-    fun nativeReviewAccepted(review:Review, stillReviewed:()->Boolean):DeviceActionResult {
+    /** Invoked only from the native visible, exact-request Approve button. */
+    fun nativeReviewAccepted(review:Review, stillReviewed:()->Boolean):DeviceActionResult =
+        performReviewed(review,stillReviewed,null)
+    /** Narrow capability, never a generic model-callable approval. The original same-list
+     * direction/goal was consented to on screen and each previous step must be verified. */
+    fun boundedScrollAccepted(review:Review,seek:DeviceScrollSearch,stillReviewed:()->Boolean):DeviceActionResult =
+        performReviewed(review,stillReviewed,seek)
+    private fun performReviewed(review:Review,stillReviewed:()->Boolean,seek:DeviceScrollSearch?):DeviceActionResult {
         val request=review.request
         fun remains()=active() && review.epoch==epoch && stillReviewed()
         fun rejected(status:DeviceStatus,why:String)=DeviceActionResult(request.sessionId,request.actionId,status,reason=why)
@@ -103,8 +109,10 @@ internal class DeviceEngine(private val service: AccessibilityService) {
         val fresh=(if(authored!=null)DeviceScreenObservation.observeAuthoredTab(service,request.targetPackage,authored,::remains,review.detailed)
             else DeviceScreenObservation.observe(service,request.targetPackage,{remains()},detailed=review.detailed))
             ?: return rejected(DeviceStatus.STALE_OBSERVATION,"Approved screen is unavailable")
-        if(!remains() || !policy.approveFromNativeUser(review.ticket,request,fresh))
-            return rejected(DeviceStatus.STALE_OBSERVATION,"Approved screen changed or expired")
+        if(!remains())return rejected(DeviceStatus.CANCELLED,"Consent ended during native observation")
+        val approved=if(seek==null)policy.approveFromNativeUser(review.ticket,request,fresh)
+            else policy.approveBoundedScroll(review.ticket,request,fresh,review.before,seek)
+        if(!approved)return rejected(DeviceStatus.STALE_OBSERVATION,"Approved screen or bounded scroll scope changed or expired")
         val lease=policy.consume(review.ticket,request,fresh) ?: return rejected(DeviceStatus.BLOCKED,"Approval rejected")
         return try {
             val editing=DeviceOwnedSearch.requiresGrant(request.type)

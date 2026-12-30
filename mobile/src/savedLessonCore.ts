@@ -1,12 +1,14 @@
 import { parseTeachingLesson, type LessonLocale, type TeachingLesson } from './teachingLesson.ts';
 
+import {parseTeachingBookmark,type TeachingBookmark} from './teachingBookmark.ts';
+
 export const MAX_SAVED_LESSONS=8;
 const MAX_BYTES=32*1024;
 const MAX_NAME=60;
 const origins=['ai','demo','diagram'] as const;
 export type LessonOrigin=typeof origins[number];
 type Details={name:string;origin:LessonOrigin;locale:LessonLocale;savedAt:number};
-type Entry=Details&{lesson:TeachingLesson;version:1};
+type Entry=Details&{lesson:TeachingLesson;version:1|2;bookmark?:TeachingBookmark};
 export type LessonRow=(Details&{kind:'lesson';id:number})|{kind:'damaged';id:number;};
 export type SavedLessonStore={
   get(id:number):Promise<string|null>;
@@ -24,10 +26,12 @@ const validID=(id:number)=>Number.isInteger(id)&&id>=0&&id<MAX_SAVED_LESSONS;
 function unpack(raw:string):Entry {
   if(typeof raw!=='string'||!raw.length||raw.length>MAX_BYTES||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw unavailable();
   const e=JSON.parse(raw);
-  if(!e||typeof e!=='object'||Array.isArray(e)||Object.keys(e).length!==6||Object.keys(e).some(k=>!['version','name','origin','locale','savedAt','lesson'].includes(k))
-      ||e.version!==1||!origins.includes(e.origin)||!['en-IN','hi-IN'].includes(e.locale)
+  if(!e||typeof e!=='object'||Array.isArray(e)||Object.keys(e).length!==(e.version===2?7:6)||Object.keys(e).some(k=>!['version','name','origin','locale','savedAt','lesson',...(e.version===2?['bookmark']:[])].includes(k))
+      ||(e.version!==1&&e.version!==2)||!origins.includes(e.origin)||!['en-IN','hi-IN'].includes(e.locale)
       ||!Number.isSafeInteger(e.savedAt)||e.savedAt<0||e.savedAt>8_640_000_000_000_000)throw unavailable();
-  return {version:1,name:label(e.name),origin:e.origin,locale:e.locale,savedAt:e.savedAt,lesson:parseTeachingLesson(e.lesson)};
+  const lesson=parseTeachingLesson(e.lesson);
+  return {version:e.version,name:label(e.name),origin:e.origin,locale:e.locale,savedAt:e.savedAt,lesson,
+    ...(e.version===2?{bookmark:parseTeachingBookmark(e.bookmark,lesson)}:{})};
 }
 
 /** Per-slot atomic saves, no backup keys/index to leave behind on deletion.
@@ -54,8 +58,8 @@ export function savedLessonRepository(storage:SavedLessonStore){
       }
       return results.sort((a,b)=>(b.kind==='lesson'?b.savedAt:-1)-(a.kind==='lesson'?a.savedAt:-1)||a.id-b.id);
     }),
-    save:(name:string,origin:LessonOrigin,locale:LessonLocale,lesson:TeachingLesson,now:number)=>queued(async()=>{
-      const raw=JSON.stringify(unpack(JSON.stringify({version:1,name:label(name),origin,locale,savedAt:now,lesson:parseTeachingLesson(lesson)})));
+    save:(name:string,origin:LessonOrigin,locale:LessonLocale,lesson:TeachingLesson,now:number,bookmark?:TeachingBookmark)=>queued(async()=>{
+      const raw=JSON.stringify(unpack(JSON.stringify({version:bookmark===undefined?1:2,name:label(name),origin,locale,savedAt:now,lesson:parseTeachingLesson(lesson),bookmark})));
       for(let id=0;id<MAX_SAVED_LESSONS;id++){
         if(await storage.get(id)!==null)continue;
         await storage.put(id,raw);

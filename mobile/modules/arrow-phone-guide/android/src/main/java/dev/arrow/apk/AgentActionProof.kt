@@ -143,13 +143,69 @@ internal class AgentLoadingWait(source:Policy.Page,private val start:Long) {
     }
 }
 
+/** Closed, local-only stop reports. No exception string, provider output, or third-party screen
+ * text can become Buddy status; no member implies an action was undone or a goal completed. */
+internal enum class SearchExit(val message:String){
+    FOCUS("Search stopped · app or permission changed"),
+    TIME("Search stopped · no stable result before timeout"),
+    EMPTY("The app shows no matching results"),
+    REVIEW("Search changed · review it in the app"),
+    PROOF("Search input unverified · check the app")
+}
+internal interface NativeSearchExit { fun failure():SearchExit? }
+
+/** A settle decision does not issue inputs. The editor owns separate wall-clock, sample and
+ * operation budgets; repeated loading/quiet transitions never reset those budgets. */
+internal class SearchReadiness {
+    private var settling=false
+    private var quietSince=-1L
+    private var last=-1L
+    var clearSamples=0;private set
+    fun reset(){settling=false;quietSince=-1L;last=-1L;clearSamples=0}
+    fun ready(loading:Boolean,now:Long):Boolean {
+        if(now<0L || now<=last)return false
+        last=now
+        if(loading){settling=true;quietSince=-1L;clearSamples=0;return false}
+        if(settling){
+            if(quietSince<0L){quietSince=now;return false}
+            if(now-quietSince<250L)return false
+            settling=false
+        }
+        clearSamples++
+        return true
+    }
+}
+
+/** Read-only observation fence. Android delivers editor/IME transitions that do not move the
+ * original application window. An intervening foreign application window, even briefly, invalidates
+ * the entire editing leg; observing the old window again does not resurrect an earlier receipt. */
+internal class SearchWindowLease(val pkg:String,val window:Int,private val start:Long) {
+    private var alive=window>=0 && start>=0L
+    fun valid(now:Long):Boolean {
+        if(now<start || now-start>=40_000L)alive=false
+        return alive
+    }
+    fun event(now:Long,foreground:Int?,transition:Boolean,eventIsApplication:Boolean,eventWindow:Int,
+        eventPackage:String?):Boolean{
+        if(!valid(now))return false
+        if(foreground!=window || (transition && eventIsApplication && (eventWindow!=window || eventPackage!=pkg)))alive=false
+        return alive
+    }
+    fun revoke(){alive=false}
+}
+
 /** One separately requested local check, after the exact query has been verified. No
  * action, remote payload, result title or query is ever part of the receipt. Not a
  * claim of web origin, playback, ranking, or third-party app compatibility. */
 internal class AgentSearchResultCheck(private val app:String,private val window:Int,private val frame:Policy.Box,
     private val query:String,private val start:Long){
     enum class Result{WAIT,MATCH,UNVERIFIED}
-    private data class Witness(val field:String,val list:String,val row:String,val rowIndex:Int,val geometry:Policy.Box)
+    // Ephemeral comparison only; do not retain a result title, raw query, view handle or tap authority.
+    // Salt is regenerated for each process. The digest is not logged, serialized or exposed to a model.
+    internal data class Witness(val field:String,val list:String,val row:String,val rowIndex:Int,
+        val column:Int?,val geometry:Policy.Box,private val labelDigest:List<Byte>,val empty:Boolean=false){
+        override fun toString()="Search result observation"
+    }
     private var previous:Witness?=null
     private var since=0L
     private var last=start
@@ -176,9 +232,19 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
         val field=page.nodes.filter{it.edit}.singleOrNull()?.takeIf {
             page.readable(it) && it.enabled && it.kind==Policy.Role.SEARCH_FIELD && it.value==query && it.box.overlaps(page.frame)
         } ?: return null
-        val list=page.nodes.singleOrNull{n->n.enabled && page.readable(n) && n.box.overlaps(page.frame) &&
-            n.kind==Policy.Role.LIST && n.collection in setOf(Policy.CollectionAxis.VERTICAL,Policy.CollectionAxis.GRID) &&
-            n.labels.any { label->resultLabels.any{it.equals(label,true)} } && n.box.top >= field.box.bottom
+        fun header(label:String)=resultLabels.any{it.equals(label,true)}
+        val lists=page.nodes.filter{n->n.enabled && page.readable(n) && !n.foreignResource &&
+            !n.clippedAtWindow && n.box.overlaps(page.frame) && n.kind==Policy.Role.LIST &&
+            n.collection in setOf(Policy.CollectionAxis.VERTICAL,Policy.CollectionAxis.GRID) && n.box.top>=field.box.bottom}
+        val list=lists.singleOrNull{n->
+            n.labels.any(::header) || (lists.size==1 && n.labels.isEmpty() && page.nodes.singleOrNull{h->
+                val parent=n.path.substringBeforeLast('/',"")
+                parent.isNotBlank() && h.path.substringBeforeLast('/',"")==parent && h.heading &&
+                    h.path.substringAfterLast('/').toIntOrNull()?.let{it+1==n.path.substringAfterLast('/').toIntOrNull()}==true &&
+                    h.enabled && !h.foreignResource && !h.clippedAtWindow && !h.tap && !h.edit && page.readable(h) &&
+                    h.box.left<h.box.right && h.box.top<h.box.bottom && h.box.bottom<=n.box.top && h.box.top>=field.box.bottom &&
+                    h.box.left<n.box.right && n.box.left<h.box.right && h.labels.any(::header)
+            }!=null)
         } ?: return null
         val rows=page.nodes.filter{n->n.path.startsWith(list.path+"/") && n.row!=null &&
             n.enabled && page.readable(n) && !n.edit && n.box.overlaps(list.box) && n.box.overlaps(page.frame)}
@@ -188,16 +254,23 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
         fun words(text:String)=tokens.findAll(text.lowercase(java.util.Locale.ROOT)).map{it.value}.toList()
         val wanted=words(query)
         if(wanted.isEmpty())return null
-        val row=rows.sortedBy{it.row}.firstOrNull{r->
-            rows.count{it.row==r.row && it.column==r.column}==1 && page.nodes.any{n->
-                !n.edit && page.readable(n) && n.enabled && n.box.overlaps(r.box) && n.box.overlaps(page.frame) &&
-                    (n.path==r.path || n.path.startsWith(r.path+"/")) &&
-                    n.visibleText?.let{t->Policy.permittedLabel(t) && words(t).windowed(wanted.size).any{it==wanted}}==true
-            }
-        } ?: return null
-        return Witness(field.path,list.path,row.path,row.row!!,row.box)
+        for(r in rows.sortedBy{it.row}){
+            if(rows.count{it.row==r.row && it.column==r.column}!=1)continue
+            val title=page.nodes.firstNotNullOfOrNull{n->
+                if(n.edit || !page.readable(n) || !n.enabled || n.foreignResource || !n.box.overlaps(r.box) ||
+                    !n.box.overlaps(page.frame) || !(n.path==r.path || n.path.startsWith(r.path+"/")))null
+                else n.visibleText?.takeIf{t->Policy.permittedLabel(t) && words(t).windowed(wanted.size).any{it==wanted}}
+            } ?: continue
+            val digest=java.security.MessageDigest.getInstance("SHA-256").run{update(salt);digest(title.toByteArray(Charsets.UTF_8))}
+            return Witness(field.path,list.path,r.path,r.row!!,r.column,r.box,digest.toList())
+        }
+        return null
     }
     companion object {
+        private val salt=ByteArray(32).also(java.security.SecureRandom()::nextBytes)
+        fun witness(page:Policy.Page,query:String):Witness? =
+            if(!Policy.allowedPackage(page.pkg) || !Policy.permittedQuery(query))null
+            else AgentSearchResultCheck(page.pkg,page.window,page.frame,query,page.time).evidence(page)
         val supported=setOf("com.spotify.music","com.google.android.apps.maps")
         /** A single independent local result predicate after the exact native field
          * value was compared. The caller owns observation age and stable two-read proof. */
@@ -207,6 +280,26 @@ internal class AgentSearchResultCheck(private val app:String,private val window:
         fun handoffRow(page:Policy.Page,query:String):Policy.Box? =
             if(!Policy.allowedPackage(page.pkg) || !Policy.permittedQuery(query))null
             else AgentSearchResultCheck(page.pkg,page.window,page.frame,query,page.time).evidence(page)?.geometry
+        // Never a click target or success receipt. Report only what the inspected native app
+        // visibly says, with exact verified editor contents and no competing result/list.
+        fun emptyState(page:Policy.Page,query:String):Witness? {
+            if(!Policy.allowedPackage(page.pkg) || !Policy.permittedQuery(query) || page.context.keyboardVisible ||
+                page.context.multiWindow || page.dialogVisible || page.loading || page.nodes.any{
+                    it.unsafe || it.kind in setOf(Policy.Role.OTHER_FIELD,Policy.Role.WEB_CONTENT) ||
+                    it.collection!=Policy.CollectionAxis.NONE || it.row!=null || it.id.contains("suggest",true)
+                })return null
+            val field=page.nodes.filter{it.edit}.singleOrNull()?.takeIf{it.kind==Policy.Role.SEARCH_FIELD &&
+                it.enabled && page.readable(it) && !it.clippedAtWindow && !it.foreignResource && it.value==query} ?: return null
+            val label=page.nodes.singleOrNull{n-> n.heading && !n.edit && !n.tap && n.enabled && !n.foreignResource &&
+                !n.clippedAtWindow && page.readable(n) && n.path.substringBeforeLast('/',"")==field.path.substringBeforeLast('/',"") &&
+                n.box.top>=field.box.bottom && n.box.left<field.box.right && n.box.right>field.box.left &&
+                n.box.left>=page.frame.left && n.box.right<=page.frame.right && n.box.bottom<=page.frame.bottom &&
+                n.box.bottom>n.box.top && n.box.right>n.box.left && n.labels.size==1 && n.labels[0]==n.visibleText &&
+                n.visibleText?.lowercase(java.util.Locale.ROOT) in emptyLabels
+            } ?: return null
+            return Witness(field.path,"",label.path,-1,null,label.box,emptyList(),true)
+        }
+        private val emptyLabels=setOf("no results","no results found","no matches","कोई परिणाम नहीं","कोई नतीजे नहीं")
         fun matchesOne(page:Policy.Page,query:String)=matchingRow(page,query)!=null
         private val resultLabels=setOf("Search results","Top results","Results","खोज परिणाम","खोज के नतीजे")
     }

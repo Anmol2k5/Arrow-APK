@@ -363,9 +363,10 @@ final class BuddyTaskContext {
             media=new Ref(state==1?Kind.PLAYING:Kind.PAUSED,WakeCommand.Target.YOUTUBE,null,now);
             approvedTitle=candidate;titleWindow=window;
         }
-        void clear(){clarification=null;ledger.clear();entities.clear();searches.clear();entityEpoch++;replayEpoch++;currentSearch=priorSearch=media=detail=currentApp=priorApp=null;forgetTitle();}
+        void clear(){clarification=null;ledger.clear();entities.clear();searches.clear();unidentified.clear();entityEpoch++;replayEpoch++;currentSearch=priorSearch=media=detail=currentApp=priorApp=null;forgetTitle();}
         private static Ref recent(Ref r,long now){return r!=null&&now>=r.at&&now-r.at<TTL?r:null;}
         void expire(long now){
+            unidentified.values().removeIf(at->now<at||now-at>=TTL);
             entities.removeIf(e->now<e.at||now-e.at>=TTL);searches.removeIf(e->now<e.at||now-e.at>=TTL);ledger.expire(now);currentSearch=recent(currentSearch,now);priorSearch=recent(priorSearch,now);
             media=recent(media,now);if(media==null)forgetTitle();detail=recent(detail,now);
             currentApp=recent(currentApp,now);priorApp=recent(priorApp,now);
@@ -386,10 +387,11 @@ final class BuddyTaskContext {
             entityEpoch++;forgetTitle();foreground(c.target,now);
             if(!channel){
                 replayEpoch++; // even a freshly verified same query supersedes a pending review
-                if(currentSearch!=null&&(!currentSearch.userQuery.equals(c.query)||currentSearch.app!=c.target))
+                if(currentSearch!=null&&(!currentSearch.userQuery.equalsIgnoreCase(c.query)||currentSearch.app!=c.target))
                     priorSearch=currentSearch;
                 currentSearch=new Ref(Kind.RESULTS,c.target,c.query,now,window);
-                if(window>=0)put(searches,new Entity(Kind.RESULTS,c.target,c.query,window,now));
+                if(window>=0)recordSearch(new Entity(Kind.RESULTS,c.target,c.query,window,now));
+                else searches.removeIf(e->e.app==c.target); // unknown provenance breaks chronology
                 detail=null;
             }else if(c.target==WakeCommand.Target.YOUTUBE){
                 detail=new Ref(Kind.CHANNEL,c.target,c.query,now,window);recordEntity(Kind.CHANNEL,c.target,c.query,window,now);
@@ -404,18 +406,40 @@ final class BuddyTaskContext {
             if(!player&&!details)return;
             // Only associate a detail with words from a separately witnessed user search.
             // A player can be verified independently. A search does not prove the video's title.
-            String q=currentSearch!=null&&app==currentSearch.app&&currentSearch.userQuery.equals(userQuery)?userQuery:null;
+            // Do not join an independently observed detail in window B to words
+            // supplied for a search in window A, even inside the same package.
+            String q=currentSearch!=null&&app==currentSearch.app&&currentSearch.window==window&&
+                    currentSearch.userQuery.equalsIgnoreCase(userQuery)?currentSearch.userQuery:null;
             Ref ref=new Ref(k,app,q,now,window);
-            if(player){forgetTitle();media=ref;}else if(q!=null){detail=ref;recordEntity(k,app,q,window,now);}
+            if(player){forgetTitle();media=ref;}
+            else if(q!=null){detail=ref;recordEntity(k,app,q,window,now);}
+            else {
+                // The current detail is real but not identified by verified user words.
+                // "That artist" no longer means an older artist in the very same window.
+                // Historical "latest verified artist" remains available after explicit review.
+                detail=null;entityEpoch++;unidentified.put(k,now);
+            }
         }
         /** Historical entity references are names the user supplied and the local verifier
          * matched, not screen contents or live element handles. A new disclosure of a name
          * requires its own labelled review in the verified source window. */
         private record Entity(Kind kind,WakeCommand.Target app,String words,int window,long at){}
         private final java.util.ArrayDeque<Entity> entities=new java.util.ArrayDeque<>(4);
+        // Closed role enum and monotonic timestamp only; no contents from an unverified screen.
+        private final java.util.EnumMap<Kind,Long> unidentified=new java.util.EnumMap<>(Kind.class);
         // Kept separate so verified searches never evict a verified artist/place/channel.
-        // Maximum four distinct, user-supplied search subjects over all apps; no raw screens.
+        // Maximum four recent scoped search receipts across all apps. Consecutive ASR repeats
+        // coalesce per app and window; do NOT deduplicate older nonconsecutive events.
         private final java.util.ArrayDeque<Entity> searches=new java.util.ArrayDeque<>(4);
+        private void recordSearch(Entity item){
+            for(var it=searches.iterator();it.hasNext();){
+                Entity newest=it.next();if(newest.app!=item.app)continue;
+                if(newest.window==item.window&&newest.words.equalsIgnoreCase(item.words))it.remove();
+                break;
+            }
+            if(searches.size()==4)searches.removeLast();
+            searches.addFirst(item);
+        }
         private static void put(java.util.ArrayDeque<Entity> list,Entity item){
             list.removeIf(e->e.kind==item.kind&&e.app==item.app&&e.words.equalsIgnoreCase(item.words));
             if(list.size()==4)list.removeLast();
@@ -428,10 +452,12 @@ final class BuddyTaskContext {
                   kind==Kind.PLACE&&app==WakeCommand.Target.MAPS||
                   (kind==Kind.ARTIST||kind==Kind.ALBUM)&&app==WakeCommand.Target.SPOTIFY))return;
             entityEpoch++;
+            unidentified.remove(kind);
             put(entities,new Entity(kind,app,words,window,now));
         }
         enum Order { UNIQUE,LATEST,PREVIOUS }
-        record EntityRequest(Kind kind,Order order,WakeCommand.Target destination,WakeCommand.Target source){
+        record EntityRequest(Kind kind,Order order,WakeCommand.Target destination,WakeCommand.Target source,String beforeSubject){
+            EntityRequest(Kind kind,Order order,WakeCommand.Target destination,WakeCommand.Target source){this(kind,order,destination,source,null);}
             EntityRequest(Kind kind,Order order,WakeCommand.Target destination){this(kind,order,destination,null);}
         }
         private static Kind entityType(String word){
@@ -451,6 +477,22 @@ final class BuddyTaskContext {
         // propose; the original screen/window and a fresh human review still gate disclosure.
         private static final Pattern QUERY_TRANSFER=Pattern.compile("(?iu)(?:search|find) (?:for )?(?:my |the )?(last|latest|previous|earlier) (.+?) (?:search|query) (?:on|in) (.+)");
         private static final Pattern HI_QUERY_TRANSFER=Pattern.compile("(?iu)(.+?) (?:ki|की) (latest|last|pichli|पिछली|आखिरी) (?:search|सर्च) (.+?) (?:pe|par|पर|में) (?:search karo|dhundo|सर्च करो|खोजो)");
+        // A user can name a verified subject as a conversational anchor, instead of
+        // guessing how many searches ago it was. Only the last four scoped receipts
+        // already in RAM participate. No screen text, new retention, or target handle.
+        private static final Pattern TRANSFER_BEFORE=Pattern.compile("(?iu)(?:find|search for) (?:my |the )?(.+?) (?:search|query) before (.+?) (?:on|in) (.+)");
+        private static final Pattern ASK_BEFORE=Pattern.compile("(?iu)what did i search(?: for)? (?:on|in) (.+?) before (.+)");
+        private static final Pattern HINDI_TRANSFER_BEFORE=Pattern.compile("(?iu)(.+?) (?:pe|par|पर|पे) (.+?) (?:se pehle|se pahle|से पहले) (?:wali|vaali|वाली) (?:search|सर्च|खोज) (.+?) (?:pe|par|पर|पे) (?:search karo|dhundo|सर्च करो|खोजो)");
+        private static final Pattern HINDI_ASK_BEFORE=Pattern.compile("(?iu)(?:maine |मैंने )?(.+?) (?:pe|par|पर|पे) (.+?) (?:se pehle|se pahle|से पहले) (?:kya search kiya(?: tha)?|क्या सर्च किया(?: था)?|क्या खोजा(?: था)?)");
+        private static EntityRequest before(String phrase,boolean transfer){
+            Matcher m=(transfer?TRANSFER_BEFORE:ASK_BEFORE).matcher(phrase);
+            if(!m.matches()){m=(transfer?HINDI_TRANSFER_BEFORE:HINDI_ASK_BEFORE).matcher(phrase);if(!m.matches())return null;}
+            var app=namedApp(m.group(1));String subject=m.group(2);
+            // Keep an invalid match in the read/review path; never execute literal
+            // pronouns or send an invalid anchor to another app as a fallback query.
+            boolean safe=WakeConversation.retainableQuery(subject)&&!BuddyRoute.compound(subject)&&!WakeConversation.stop(subject);
+            return new EntityRequest(Kind.RESULTS,Order.PREVIOUS,transfer?namedApp(m.group(3)):null,safe?app:null,safe?subject:"");
+        }
         private static WakeCommand.Target namedApp(String app){
             for(WakeCommand.Target t:WakeCommand.Target.values())if(WakeCommand.searchable(t))
                 for(String name:t.names)if(name.equalsIgnoreCase(app))return t;
@@ -459,6 +501,7 @@ final class BuddyTaskContext {
         static EntityRequest entityRequest(String raw){
             if(!validSpeech(raw)||BuddyRoute.compound(raw))return null;
             String p=WakeCommand.normalize(raw).toLowerCase(java.util.Locale.ROOT);
+            var relative=before(p,true);if(relative!=null)return relative;
             Matcher qm=QUERY_TRANSFER.matcher(p);
             boolean english=qm.matches();
             if(!english)qm=HI_QUERY_TRANSFER.matcher(p);
@@ -510,9 +553,18 @@ final class BuddyTaskContext {
         enum Resolution { OK,MISSING,AMBIGUOUS,UNSUPPORTED }
         record EntityResolution(Resolution state,WakeCommand.Target source,int sourceWindow){}
         private Entity selected(EntityRequest r){
+            if(r.beforeSubject!=null){
+                if(r.kind!=Kind.RESULTS||!supportsProof(r.source)||r.beforeSubject.isEmpty())return null;
+                Entity anchor=null;
+                for(Entity e:searches)if(e.app==r.source){
+                    if(anchor!=null)return e.window==anchor.window?e:null;
+                    if(e.words.equalsIgnoreCase(r.beforeSubject))anchor=e;
+                }
+                return null;
+            }
             Entity first=null,second=null;
             for(Entity e:r.kind==Kind.RESULTS?searches:entities)if(e.kind==r.kind&&(r.source==null||r.source==e.app)){
-                if(first==null)first=e;else {second=e;break;}
+                if(first==null)first=e;else if(r.kind!=Kind.RESULTS||!first.words.equalsIgnoreCase(e.words)){second=e;break;}
             }
             return switch(r.order){
                 case PREVIOUS -> second;
@@ -524,6 +576,7 @@ final class BuddyTaskContext {
             expire(now);
             if(r==null||r.destination==null||r.kind==null||r.order==null||r.kind==Kind.RESULTS&&!supportsProof(r.source))
                 return new EntityResolution(Resolution.UNSUPPORTED,null,-1);
+            if(r.order==Order.UNIQUE&&unidentified.containsKey(r.kind))return new EntityResolution(Resolution.MISSING,null,-1);
             var e=selected(r);
             if(e==null){
                 boolean ambiguous=r.order==Order.UNIQUE&&entities.stream().filter(x->x.kind==r.kind).count()>1;
@@ -554,9 +607,15 @@ final class BuddyTaskContext {
         enum SearchKind { NONE, CURRENT, PREVIOUS }
         static SearchKind replayRequested(String phrase){
             String s=WakeCommand.normalize(phrase).toLowerCase(java.util.Locale.ROOT);
+            // Route a corrected reference to a verified search receipt, never a literal
+            // "previous search" query. Keep ordinary arbitrary names out of this grammar.
+            s=s.replaceFirst("^(?:actually(?:[, ]+i meant)?|no[, ]+i meant|i meant|nahi[, ]+mera matlab|मेरा मतलब(?: था)?)[, :]+","")
+                .replaceFirst("^(?:the|my) ","");
             return switch(s){
-                case "repeat search","repeat my verified search","repeat my last verified search","same search","phir se","फिर से","phir se search karo","फिर से सर्च करो" -> SearchKind.CURRENT;
-                case "previous search","repeat my previous search","repeat my previous verified search","pichli search","pichli search phir karo",
+                case "last search again","last verified search","wahi wali search","वही वाली सर्च",
+                     "repeat search","repeat my verified search","repeat my last verified search","same search","phir se","फिर से","phir se search karo","फिर से सर्च करो" -> SearchKind.CURRENT;
+                case "no, use my previous search","nahi, meri pichli search","नहीं, मेरी पिछली सर्च","search before that","search before this","pichli wali search","पिछली वाली सर्च",
+                    "previous search","repeat my previous search","repeat my previous verified search","pichli search","pichli search phir karo",
                     "पिछली सर्च","पिछली सर्च फिर करो" -> SearchKind.PREVIOUS;
                 default -> SearchKind.NONE;
             };
@@ -605,6 +664,7 @@ final class BuddyTaskContext {
         private static final Pattern ASK_HI_QUERY=Pattern.compile("(?iu)(.+?) (?:ki|की) (last|latest|pichli|पिछली|आखिरी) (?:search|सर्च) (?:kya thi|क्या थी)");
         private static EntityRequest searchQuestion(String p){
             if(LAST.matcher(p).matches() || PRIOR.matcher(p).matches())return null;
+            var relative=before(p,false);if(relative!=null)return relative;
             Matcher m=ASK_QUERY.matcher(p);boolean en=m.matches();
             if(!en){m=ASK_HI_QUERY.matcher(p);if(!m.matches())return null;}
             String order=m.group(en?1:2).toLowerCase(java.util.Locale.ROOT);
@@ -682,12 +742,17 @@ final class BuddyTaskContext {
     private static final Pattern CORRECTION=Pattern.compile("(?iu)(?:(?:actually(?:[, ]+i meant)?|no[, ]+i meant|i meant|nahi[, ]+(?:mera matlab|maine kaha)|मेरा मतलब(?: था)?)\\s*[, :]+)(.{1,100})");
     private long correctionTicket;
     static boolean correctionRequested(String phrase){String p=WakeCommand.normalize(phrase);
-        return CORRECTION.matcher(p).matches()&&revisedDestination(p)==null;}
+        return CORRECTION.matcher(p).matches()&&revisedDestination(p)==null&&
+            Readback.replayRequested(p)==Readback.SearchKind.NONE;}
     Correction correct(String phrase,int currentWindow,long now){
         long ticket=++correctionTicket; // a new correction supersedes even a pending invalid correction
         Matcher m=CORRECTION.matcher(WakeCommand.normalize(phrase));
         if(!matches(currentWindow,now)||!m.matches())return null;
         String q=m.group(1).trim();
+        // An unresolved deictic reference is not literal replacement query text.
+        // The caller can ask for actual words instead of searching for "the second one".
+        if(Readback.replayRequested(phrase)!=Readback.SearchKind.NONE||
+            q.matches("(?iu)(?:(?:the |that )?(?:first|second|third|other|previous|same|last|next)(?: one| result| video| tab| channel| search)?|it|that|this|something else|somewhere else|(?:pehla|pahla|doosra|dusra|doosri|dusri|teesra|pichla|wahi|woh|पहला|दूसरा|दूसरी|तीसरा|पिछला|पिछली|वही|वो)(?: wala| wali| वाला| वाली)?)"))return null;
         if(BuddyRoute.compound(q)||WakeCommand.resolve(q,null,false)!=null||WakeConversation.stop(q)||WakeConversation.pauseInput(q)||
             q.matches("(?iu).*(?:^| )(?:send|pay|delete|call|open|share|grant|buy|then|खोलो|भेजो|मिटाओ)(?: |$).*"))return null;
         WakeCommand r=WakeCommand.search(search.target,q);
@@ -798,11 +863,43 @@ final class BuddyTaskContext {
         if(!m.matches())return null;
         return m.group(1)!=null?m.group(1):m.group(2)!=null?m.group(2):m.group(3);
     }
+    // An unnamed destination is never the last app the device happened to display.
+    // Only the origin of this verified cross-app search is eligible; a first search,
+    // a manual app switch or an unrelated two-app history supplies no destination.
+    private static final Pattern OTHER_APP=Pattern.compile("(?iu)(?:(?:do (?:the )?same|(?:search|find) (?:for )?(?:it|that|the same(?: thing)?)) (?:in|on) (?:the )?(?:other|previous) app|(?:ab )?(?:doosri|dusri|pichli) app (?:mein|pe|par) wahi (?:search karo|dhundo)|(?:अब )?(?:दूसरी|पिछली) ऐप (?:में|पर) वही (?:सर्च करो|खोजो))");
     static boolean repeats(String phrase){
-        return validSpeech(phrase)&&(SAME.matcher(phrase).matches()||revisedDestination(phrase)!=null);
+        return validSpeech(phrase)&&(OTHER_APP.matcher(phrase).matches()||SAME.matcher(phrase).matches()||revisedDestination(phrase)!=null);
     }
     WakeCommand forward(String phrase,long now){
-        return fresh(now)?transfer(phrase,search):null;
+        if(!fresh(now)||!validSpeech(phrase))return null;
+        if(OTHER_APP.matcher(phrase).matches())return previous==null?null:WakeCommand.search(previous,search.query);
+        return transfer(phrase,search);
+    }
+    /** Single-use disclosure proposal. The user is shown the exact words/destination
+     * before this ticket is consumed alongside the native window-departure fence. */
+    static final class TransferReview {
+        final WakeCommand command;
+        private final BuddyTaskContext owner;
+        private final long at,generation,serial;
+        private final int window;
+        private boolean spent;
+        private TransferReview(BuddyTaskContext owner,WakeCommand command,long at,long generation,long serial,int window){
+            this.owner=owner;this.command=command;this.at=at;this.generation=generation;this.serial=serial;this.window=window;
+        }
+    }
+    private long transferSerial;
+    TransferReview reviewTransfer(String phrase,int observedWindow,long now){
+        long serial=++transferSerial;
+        if(!matches(observedWindow,now))return null;
+        WakeCommand cmd=forward(phrase,now);
+        return cmd==null?null:new TransferReview(this,cmd,now,generation,serial,observedWindow);
+    }
+    WakeCommand consumeTransfer(TransferReview r,WakeCommand.Target liveApp,int liveWindow,long now){
+        if(r==null||r.owner!=this||r.spent)return null;
+        r.spent=true;
+        if(r.serial!=transferSerial||r.generation!=generation||now<r.at||now-r.at>=12_000L||
+            liveWindow!=r.window||!matches(liveWindow,now)||search.target!=liveApp)return null;
+        return r.command;
     }
     static WakeCommand transfer(String phrase,WakeCommand previous){
         if(!validSpeech(phrase))return null;

@@ -10,6 +10,20 @@ export function teachingDrawingTime(timeMs:number,beatDuration:number,drawingDur
   if (![timeMs,beatDuration,drawingDuration].every(Number.isFinite)||beatDuration<=0||drawingDuration<=0)return 0;
   return Math.max(0,Math.min(1,timeMs/beatDuration))*drawingDuration;
 }
+// Android TTS starts a new utterance rather than seeking into an old one.
+// Start at the word containing the selected ink time and translate native
+// UTF-16 ranges back into the ORIGINAL caption. Never split a surrogate pair
+// or a combining mark by slicing at an arbitrary code unit.
+function startOfSpokenWord(caption:string, duration:number, offset:number):number {
+  if(offset<=0)return 0;
+  const position=Math.min(caption.length-1,Math.floor(caption.length*offset/duration+1e-8));
+  let last=0;
+  for(const word of caption.matchAll(/\S+/gu)){
+    last=word.index!;
+    if(last+word[0].length>position)break;
+  }
+  return last;
+}
 export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Speech, emit:(f:TeachingFrame)=>void,
   time:()=>number=()=>performance.now()) {
   if (!beats.length || beats.length>64 || beats.some(s=>!Number.isFinite(s.durationMs)||s.durationMs<0||s.durationMs>180_000||!s.caption.trim()))
@@ -36,21 +50,25 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
   }
   function begin(index:number, mode:boolean, offset:number) {
     invalidate();
-    const g=epoch;voiceMode=mode;startedAt=time();origin=startedAt-offset/speed;utteranceDone=!mode;
-    update({index,timeMs:offset,status:mode?'startingVoice':'playing'});
+    const caption=beats[index].caption, span=Math.max(600,beats[index].durationMs);
+    const first=mode?startOfSpokenWord(caption,span,offset):0;
+    const cursor=mode?span*first/caption.length:offset;
+    const g=epoch;voiceMode=mode;startedAt=time();origin=startedAt-cursor/speed;utteranceDone=!mode;
+    update({index,timeMs:cursor,status:mode?'startingVoice':'playing'});
     if(!mode)return;
     const reject=()=>{if(!closed&&epoch===g){invalidate();update({status:'voiceError'});}};
     if(!speech.available){reject();return;}
     // Calling native speech inside this gesture (or preceding explicit play sequence)
     // never requests microphone permission. Lack of a local voice is explicit.
-    try {void speech.speak(beats[index].caption,lang,()=>{
+    try {void speech.speak(caption.slice(first),lang,()=>{
       if(closed||epoch!==g||frame.status!=='startingVoice')return;
-      origin=time();update({timeMs:0,status:'playing'});
+      origin=time()-cursor/speed;update({timeMs:cursor,status:'playing'});
     },(start,end)=>{
       if(closed||epoch!==g||!['playing','waitingVoice'].includes(frame.status)||utteranceDone)return;
-      const length=beats[index].caption.length;
-      if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>length||
-         (frame.word && start<frame.word[0]))return;
+      const length=caption.length;
+      if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end<=start||end>length-first)return;
+      start+=first;end+=first;
+      if(frame.word && start<frame.word[0])return;
       // Track the word the OS actually speaks. Between word events, ink may
       // advance to that word's end, but never run ahead into the next phrase.
       wordCeiling=Math.max(frame.timeMs,duration()*end/length);
@@ -75,9 +93,7 @@ export function createTeachingPlayback(beats:readonly TeachingBeat[], speech:Spe
     if(closed||['startingVoice','waitingVoice','playing'].includes(frame.status))return;
     lang=language;stepOnly=onlyCurrent;speed=[0.85,1,1.2].includes(rate)?rate:1;
     const index=frame.status==='finished'?0:frame.index;
-    // Android TTS has no portable seek-to-word; restart this sentence and its ink
-    // together when resuming narration rather than drawing the wrong explanation.
-    begin(index,mode,mode||frame.status==='finished'||frame.timeMs>=duration()?0:frame.timeMs);
+    begin(index,mode,frame.status==='finished'||frame.timeMs>=duration()?0:frame.timeMs);
   }
   function tick() {
     if(closed)return;

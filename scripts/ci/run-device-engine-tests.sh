@@ -28,7 +28,7 @@ javac -source 17 -target 17 -d "$work/java" "$native/ArrowIslandSessions.java"
 "$k" -jvm-target 17 -cp "$work/android-json.jar:$android:$work/java" -include-runtime -d "$work/device-tests.jar" \
   "$native"/{AgentPlan,AgentActionProof,AgentMapsRoute,AgentScreenPolicy,AgentScreen,AgentBuddyProof,AgentBuddyScreen,AgentGuideLabels,AgentRoute,AgentRouteClient,AgentBrain,AgentRuntime,DeviceBrain,BuddyVoiceChoice,NavigationJourney,AgentPlanning,AgentDocument,AgentApi,ChatGptProtocol,DeviceEngineTypes,DeviceScreenProjection,DeviceScreenObservation,DeviceActionExecutor,DeviceScrollSearch,DeviceActionPolicy,DeviceActionVerifier,DeviceAppTools,DeviceVoiceLaunch,DeviceIntentReview,NativePickerReturn,DeviceVisualGuard}.kt \
   mobile/tests/{DeviceScreenProjectionTest,DeviceActionExecutorContractTest,DeviceScrollSearchTest,DeviceOwnedSearchTest,AgentMapsRouteTest,DeviceAppToolsTest,NativePickerReturnTest,DeviceActionVerifierTest,DeviceEngineSafetyTest,DeviceEngineSafetyIntegratedTest,DeviceVisualGuardTest,PhonePlanningConsentTest,AgentRuntimeTest,AgentApiTest}.kt \
-  qa/brain-v4/{HeldOutNavigation,HeldOutProposals}.kt qa/brain-v5/HeldOutLive.kt
+  qa/brain-v4/{HeldOutNavigation,HeldOutProposals}.kt qa/brain-v5/HeldOutLive.kt qa/brain-v12/{RuntimeBoundaries,RuntimeStopEpoch}.kt
 for t in DeviceScreenProjectionTest DeviceActionExecutorContractTest DeviceScrollSearchTest DeviceOwnedSearchTest AgentMapsRouteTest DeviceAppToolsTest NativePickerReturnTest DeviceActionVerifierTest DeviceEngineSafetyTest DeviceEngineSafetyIntegratedTest DeviceVisualGuardTest PhonePlanningConsentTest AgentRuntimeTest AgentApiTest; do
   java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" "dev.arrow.apk.${t}Kt"
 done 2>&1 | tee "$report/device-engine-native.log"
@@ -49,3 +49,11 @@ java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java"
   dev.arrow.apk.HeldOutLiveKt | tee "$report/v5-live-continuation.log"
 
 python3 -B -m unittest discover -s qa/brain-v5 -p "test_*.py" -v 2>&1 | tee "$report/v5-evidence-checks.log"
+
+# Separate production runtime boundary corpus. Never merge these cases into older benchmark denominators.
+java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" \
+  dev.arrow.apk.RuntimeBoundariesKt | tee "$report/v12-runtime-boundaries.tsv"
+python3 qa/brain-v12/report.py "$report/v12-runtime-boundaries.tsv" | tee "$report/v12-runtime-summary.json"
+python3 -B -m unittest discover -s qa/brain-v12 -p 'test_*.py' -v 2>&1 | tee "$report/v12-evidence-checks.log"
+java -ea -cp "$work/device-tests.jar:$work/android-json.jar:$android:$work/java" \
+  dev.arrow.apk.RuntimeStopEpochKt | tee "$report/v12-stop.log"

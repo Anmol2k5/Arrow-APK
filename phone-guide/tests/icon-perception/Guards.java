@@ -116,6 +116,21 @@ public final class Guards {
         if(revision.active(10)||!revision.fresh(11))throw new AssertionError("Wrong generation");
         revision.changed(11,-1,true);
         if(revision.fresh(11))throw new AssertionError("Transition with no window identity");
+        // Two disconnected parts alone do not make a person icon. Use independent
+        // raster primitives: reversed head/body order, a shifted head, a lone head, and
+        // a third component. A person silhouette must never resolve the user's identity.
+        for(int mode=0;mode<4;mode++){
+            int bustSide=56;int[] near=new int[bustSide*bustSide];Arrays.fill(near,0xffffffff);
+            for(int y=0;y<bustSide;y++)for(int x=0;x<bustSide;x++){
+                int yy=mode==0?bustSide-1-y:y;double cx=mode==1?12:28;
+                boolean circle=Math.hypot(x-cx,yy-14)<=6;
+                boolean shoulders=yy>=28 && yy<=45 && Math.pow((x-28)/17.0,2)+Math.pow((yy-45)/17.0,2)<=1;
+                if(circle || (shoulders && mode!=2) || mode==3 && x>=45 && x<=49 && yy>=8 && yy<=12)
+                    near[y*bustSide+x]=0xff141414;
+            }
+            if(IconPerception.classify(near,bustSide,bustSide).glyph==IconPerception.Glyph.PROFILE)
+                throw new AssertionError("Ambiguous profile near-neighbour: "+mode);
+        }
         System.out.println("Icon bounds, transparency, border, low contrast, blank input and immutability: passed");
     }
 }

@@ -6,7 +6,7 @@ import {TeachButton} from './TeachingControls';
 import {useIslandActivity} from './ActivityIsland';
 import {useSketchForeground} from './SketchForeground';
 import {planNotice} from './plan3d';
-import {SceneGeneration,planSceneRequest,proceduralSceneForPrompt} from './universalPlanner';
+import {SceneGeneration,SceneTargetClarification,planSceneRequest,proceduralSceneForPrompt} from './universalPlanner';
 import type {UniversalScene} from './universalScene';
 
 type NativePlan={available():Promise<boolean>;sceneModels():Promise<string[]>;loginScene(handle:string):Promise<string[]>;
@@ -125,7 +125,7 @@ export function UniversalAIRequest({active,initial,source,selectedId,budget,acce
   function request(){
     if(!fg.owns()||locking.current)return;
     const local=source?null:proceduralSceneForPrompt(idea,budget);if(local){accept(local);return;}
-    try{const payload=planSceneRequest({idea,source,selectedId,budget}).prompt;if(oneShot){const r={prompt:payload,time:performance.now()};currentReview.current=r;setReviewed(r);setReview(true);return;}}catch{say('Use a short subject without private details, links or credentials.');return;}
+    try{const payload=planSceneRequest({idea,source,selectedId,budget}).prompt;if(oneShot){const r={prompt:payload,time:performance.now()};currentReview.current=r;setReviewed(r);setReview(true);return;}}catch(error){say(error instanceof SceneTargetClarification?error.message:'Use a short subject without private details, links or credentials.');return;}
     if(enabled&&cached&&cached.until>Date.now()&&cached.model===model)void generate(cached);
     else {drop(cached);setEnabled(false);setReview(true);say('');}
   }

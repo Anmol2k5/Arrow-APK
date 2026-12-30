@@ -8,6 +8,7 @@ import {composeEngineeringScene} from './universalMechanisms.ts';
 export type RecipeMode='create'|'edit';
 type SceneProvider={ask(prompt:string):Promise<string>;stop():void};
 type PlanInput={idea:string;source?:UniversalScene;selectedId?:string;budget?:number};
+export class SceneTargetClarification extends Error {}
 const invalid=():never=>{throw Error('Invalid 3D plan.');};
 const own=(o:object,k:string)=>Object.prototype.hasOwnProperty.call(o,k);
 const obj=(v:unknown,keys:string[],mandatory:string[])=>{
@@ -40,7 +41,12 @@ export function planSceneRequest(input:PlanInput){
   if(input.selectedId&&!selected)throw Error('Selected component is no longer visible.');
   const explicitlyNamed=visible.filter(n=>[words(n.name),words(n.id)].some(w=>w.length>2&&phrase.includes(' '+w+' ')));
   const deictic=/(?:\b(?:it|this|that|selected|isko)\b|इसे|इसको)/iu.test(idea);
-  const scope=explicitlyNamed.length?explicitlyNamed:deictic&&selected?[selected]:[];
+  const whole=/(?:\b(?:whole|entire|this|that) (?:scene|model|assembly)\b|\b(?:all (?:components|parts|objects)|everything)\b)/iu.test(idea);
+  // An empty permitted list traditionally means "all exposed refs", NOT no
+  // authority. Never convert an unresolved pronoun into the whole document.
+  if(source&&deictic&&!whole&&!explicitlyNamed.length&&!selected&&visible.length!==1)
+    throw new SceneTargetClarification('Which component do you mean? Select or name one, or explicitly ask to change the whole model.');
+  const scope=explicitlyNamed.length?explicitlyNamed:deictic&&selected?[selected]:deictic&&!whole&&visible.length===1?visible:[];
   if(scope.length>48)throw Error('Choose fewer components for this edit.');
   const prioritized=[...scope,...(selected?[selected]:[]),...visible];
   const seen=new Set<string>();const exposed=prioritized.filter(n=>!seen.has(n.id)&&!!seen.add(n.id)).slice(0,48);
@@ -147,7 +153,12 @@ export class SceneGeneration {
   stop(){this.epoch++;const p=this.provider;this.provider=null;p?.stop();}
   async run(provider:SceneProvider,input:PlanInput,stillOwns:()=>boolean,maxAttempts:1|2=2):Promise<PlanResult>{
     if(this.provider)throw Error('A scene request is already running.');
-    const request=planSceneRequest(input);const ticket=++this.epoch;
+    let request:ReturnType<typeof planSceneRequest>;
+    try{request=planSceneRequest(input);}catch(e){
+      if(e instanceof SceneTargetClarification&&stillOwns())return {kind:'clarify',message:e.message};
+      throw e;
+    }
+    const ticket=++this.epoch;
     const check=()=>{if(ticket!==this.epoch||!stillOwns())throw Error('Scene request stopped.');};
     check();this.provider=provider;
     try{

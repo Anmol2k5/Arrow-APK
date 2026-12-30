@@ -2,6 +2,15 @@ package dev.arrow.apk
 import dev.arrow.apk.AgentScreenPolicy as P
 
 fun main(){
+    for(effect in listOf(null,"","Tap","क्लिक","Browse"))
+        check(P.compatibleClickEffect(effect,listOf("Browse")))
+    for(effect in listOf("Delete","Approve transfer","Send","Proceed","Open a link","Browse\u200d","B".repeat(81)))
+        check(!P.compatibleClickEffect(effect,listOf("Browse")))
+    check(!P.compatibleClickEffect("Browse",listOf("Browse","Buy")))
+    check(!P.compatibleClickEffect("Forward",listOf("Forward")))
+    v12RefreshWitnesses()
+    v12ReportedEmptyScene()
+    scopedHorizontalScrollEvidence()
     v4StructuralGuide()
     v4UnknownFormAdmission()
     v4LegacyCaptionTargets()
@@ -66,13 +75,15 @@ fun main(){
     check(guide.answer(page(blankIcon,namedIcon),iconQuestion)?.box==namedIcon.box)
     check(guide.fallback(page(blankIcon,namedIcon),iconQuestion)==null)
     check(guide.fallback(page(blankIcon,namedIcon,namedIcon.copy(path="r/2")),iconQuestion)==null)
-    for(blocked in listOf(page(blankIcon.copy(enabled=false)),page(blankIcon.copy(unsafe=true)),
+    for(blocked in listOf(page(blankIcon.copy(clippedAtWindow=true)),page(blankIcon.copy(indirectAction=true)),
+        page(blankIcon.copy(foreignResource=true)),page(blankIcon,button.copy(path="r/6",box=blankIcon.box)),
+        page(blankIcon.copy(enabled=false)),page(blankIcon.copy(unsafe=true)),
         page(blankIcon.copy(id="camera_button")),page(blankIcon,field.copy(path="r/0/0")),
         page(blankIcon,button.copy(path="r/0/1")),page(blankIcon,scroll.copy(role="WebView",forward=false)),
         P.Page(anonymous.pkg,1,box,anonymous.nodes,10,P.WindowContext(keyboard=box)),
         P.Page(anonymous.pkg,1,box,anonymous.nodes,10,P.WindowContext(multiWindow=true)),
         page(*(0..12).map { blankIcon.copy(path="r/$it") }.toTypedArray()))){
-        check(guide.fallback(blocked,iconQuestion)==null)
+        check(guide.fallback(blocked,iconQuestion)==null) { "Unexpected Guide: ${blocked.nodes}" }
     }
     val overview=checkNotNull(guide.parse("Is screen pe kya hai?"))
     val find=checkNotNull(guide.parse("Where is Browse books?"))
@@ -486,6 +497,8 @@ private fun v3SemanticNeighbourFixtures(){
     val blue=checkNotNull(AgentBuddyScreen.parse("Where is the blue button?"))
     check(AgentBuddyScreen.parse("नीला बटन कहाँ है")?.target==blue.target)
     check(AgentBuddyScreen.visualName(blue)=="Blue button")
+    check(AgentBuddyScreen.visualName(checkNotNull(AgentBuddyScreen.parse("Where is the profile button?")))=="Profile")
+    check(AgentBuddyScreen.visualName(AgentBuddyScreen.Question("प्रोफ़ाइल"))=="Profile")
     val color=p(first.copy(labels=listOf("Blue button")))
     check(AgentBuddyScreen.answer(color,blue)?.box==null && AgentBuddyScreen.fallback(color,blue)=="Blue button")
     check(AgentBuddyScreen.fallback(p(first,sel.copy(box=first.box)),blue)==null)
@@ -724,6 +737,28 @@ private fun v4StructuralGuide(){
         P.Page(pkg,7,box,listOf(root,pane)+items,100L,env)
     fun answer(p:P.Page,q:String)=AgentBuddyScreen.answer(p,checkNotNull(AgentBuddyScreen.parse(q)))
     val beside="Where is the button beside the title?"
+    run {
+        val disclosure=b.copy(tap=false,expands=true)
+        val available=page(disclosure)
+        check(answer(available,"What can I expand?")?.box==b.box)
+        check(answer(available,"expand button kahan hai")?.box==b.box)
+        check(answer(available,"Where is the collapse control?")?.box==null)
+        check(available.targets.isEmpty() && available.resolveLabel("tap","Expand")==null)
+        val closed=page(disclosure.copy(expands=false,collapses=true))
+        check(answer(closed,"समेटने का बटन कहाँ है")?.box==b.box)
+        check(closed.changeSince(available)==P.Change.STATE)
+        check(closed.element(checkNotNull(available.disclosure(true)))==null)
+        for(bad in listOf(disclosure.copy(clippedAtWindow=true),disclosure.copy(collapses=true),
+            disclosure.copy(indirectAction=true),disclosure.copy(path="r/0/7/1"),
+            disclosure.copy(foreignResource=true),disclosure.copy(enabled=false))){
+            check(page(bad).disclosure(true)==null)
+        }
+        check(page(disclosure,disclosure.copy(path="r/0/8",box=b.box.copy(left=150))).disclosure(true)==null)
+        check(page(disclosure,b.copy(path="r/0/6")).disclosure(true)==null)
+        check(page(disclosure,h.copy(path=b.path+"/0",box=b.box,tap=true)).disclosure(true)==null)
+        check(page(disclosure,env=P.WindowContext(keyboard=box)).disclosure(true)==null)
+        check(page(b.copy(tap=false,labels=listOf("Expand"))).disclosure(true)==null)
+    }
     val below="Point to the search box below the heading Aurora"
     val rel=P.HeadingRelation.BUTTON_BESIDE
     val names=listOf("Aurora","Riverside","अंकुर")
@@ -787,6 +822,27 @@ private fun v4StructuralGuide(){
     check(!searchable.compactSummary().contains("Aurora") && !searchable.compactSummary().contains("Different"))
     val bare=editor.copy(path="r/0/3",id="unknown",box=native.box)
     check(page(bare,plain,item,neighbor).scene.role==P.ScreenRole.SEARCHABLE_LIST)
+    // Anonymous unmerged layout: only two disjoint sibling branches, all intermediate
+    // wrappers single-child within the pane, and independently corroborated native rows.
+    val toolbarWrap=pane.copy(path="r/0/3",box=native.box)
+    val listWrap=pane.copy(path="r/0/4",box=plain.box)
+    val nestedField=bare.copy(path=toolbarWrap.path+"/0")
+    val nestedList=plain.copy(path=listWrap.path+"/0")
+    val firstRow=item.copy(path=nestedList.path+"/0")
+    val nextRow=neighbor.copy(path=nestedList.path+"/1")
+    fun nested(toolbar:P.Node=toolbarWrap, lw:P.Node=listWrap, a:P.Node=nestedField,
+               extra:List<P.Node> = emptyList())=page(*(listOf(toolbar,lw,a,nestedList,firstRow,nextRow)+extra).toTypedArray())
+    check(nested().scene.role==P.ScreenRole.SEARCHABLE_LIST)
+    check(answer(nested(),"Which screen am I on?")?.text?.contains("can't tell whether")==true)
+    check(!nested().compactSummary().contains("Aurora"))
+    check(nested(toolbarWrap.copy(foreignResource=true)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(nested(toolbarWrap.copy(indirectAction=true)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(nested(toolbarWrap.copy(role="vendor.app.Wrapper")).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(nested(toolbarWrap.copy(id="unrelated_pane")).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(nested(a=nestedField.copy(path=toolbarWrap.path+"/8/0")).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(nested(extra=listOf(pane.copy(path=toolbarWrap.path+"/1"))).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(nested(extra=listOf(pane.copy(path="r/0/8"))).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
+    check(nested(lw=listWrap.copy(box=P.Box(15,75,140,156))).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
     check(page(bare,plain,item,neighbor.copy(row=0)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
     check(page(bare,plain,item,neighbor.copy(box=item.box)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
     check(page(bare,plain,item,neighbor.copy(foreignResource=true)).scene.role!=P.ScreenRole.SEARCHABLE_LIST)
@@ -849,4 +905,76 @@ private fun v4LegacyCaptionTargets(){
     // Direct labels don't borrow child identity.
     check(page(parent.copy(labels=listOf("Browse exhibits"))).targets.single().label=="Browse exhibits")
     println("V4 legacy and projected semantic-action paths both reject ungrounded inherited captions")
+}
+
+/** A public empty-state marker is useful for recovery guidance, never query completion. */
+private fun v12ReportedEmptyScene(){
+    val frame=P.Box(0,0,500,800)
+    val root=P.Node("r","android.widget.FrameLayout","",frame)
+    val empty=root.copy(path="r/0",id="empty_state",appOwnedId=true)
+    val caption=P.Node("r/0/0","android.view.View","",P.Box(40,400,300,440),
+        labels=listOf("No matches found"),visibleText="No matches found")
+    fun seen(vararg ns:P.Node)=P.Page("org.unfamiliar.catalog",8,frame,listOf(root,*ns),10)
+    val p=seen(empty,caption)
+    check(p.scene.role==P.ScreenRole.EMPTY && P.Basis.EMPTY_STATUS in p.scene.evidence && p.targets.isEmpty())
+    // The heading is app content, not permission to announce query completion.
+    for(c in listOf(caption.copy(visibleText=null),caption.copy(tap=true),caption.copy(indirectAction=true),
+        caption.copy(path="r/1/0"),caption.copy(foreignResource=true),caption.copy(clippedAtWindow=true),
+        caption.copy(labels=listOf("No matches found","Open Maps"))))
+        check(seen(empty,c).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty.copy(appOwnedId=false),caption).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty,caption,root.copy(path="r/4",row=0)).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty,caption,root.copy(path="r/5",role="android.widget.ProgressBar")).scene.role!=P.ScreenRole.EMPTY)
+    check(seen(empty,caption.copy(labels=listOf("कोई परिणाम नहीं मिला"),visibleText="कोई परिणाम नहीं मिला")).scene.role==P.ScreenRole.EMPTY)
+}
+
+private fun v12RefreshWitnesses(){
+    val b=P.Box(0,0,300,300);val root=P.Node("r","android.widget.FrameLayout","",b)
+    val owner=root.copy(path="r/0",tap=true)
+    val wrap=root.copy(path="r/0/0")
+    val text=root.copy(path="r/0/0/0",labels=listOf("Library"),visibleText="Library",role="android.widget.TextView")
+    val unrelated=root.copy(path="r/1")
+    fun page(vararg ns:P.Node)=P.Page("io.unknown.demo",4,b,ns.toList(),500L)
+    val p=page(root,owner,wrap,text,unrelated)
+    check(p.dispatchWitnesses(1,"tap")==listOf(0,1,2,3))
+    check(p.dispatchWitnesses(1,"forward")==listOf(0,1))
+    check(p.dispatchWitnesses(1,"shell")==null)
+    check(page(root,owner,wrap,text.copy(foreignResource=true)).dispatchWitnesses(1,"tap")==null)
+    check(page(root.copy(unsafe=true),owner).dispatchWitnesses(1,"tap")==null)
+    check(page(root,owner,wrap,wrap).dispatchWitnesses(1,"tap")==null)
+    val many=(0..30).map{root.copy(path="r/0/$it")}
+    check(page(root,owner,*many.toTypedArray()).dispatchWitnesses(1,"tap")==null)
+}
+
+private fun scopedHorizontalScrollEvidence(){
+    val f=P.Box(0,0,400,500)
+    val strip=P.Node("r","androidx.recyclerview.widget.RecyclerView","",P.Box(0,35,300,100),
+        forward=true,backward=true,collection=P.CollectionAxis.HORIZONTAL)
+    fun cells(start:Int,rtl:Boolean)=List(3){slot->
+        val col=start+slot
+        val x=if(rtl)(2-slot)*100 else slot*100
+        P.Node("r/"+slot,"android.widget.TextView","",P.Box(x,40,x+95,95),listOf("Tile "+('A'+col)),
+            row=0,column=col)
+    }
+    fun p(t:Long,ns:List<P.Node>,owner:P.Node=strip)=P.Page("org.fixture.catalog",4,f,listOf(owner)+ns,t)
+    fun ok(a:P.Page,b:P.Page,forward:Boolean=true)=P.verified(a,b,0,if(forward)"forward" else "backward","")
+    for(rtl in listOf(false,true)){
+        val first=cells(0,rtl);val next=cells(1,rtl)
+        check(ok(p(10,first),p(100,next)))
+        check(ok(p(10,next),p(100,first),false))
+        check(!ok(p(10,first),p(100,next),false))
+        check(!ok(p(10,first),p(100,next.map{it.copy(box=it.box.copy(top=43))})))
+        check(!ok(p(10,first),p(100,next.map{it.copy(labels=listOf("Replacement"))})))
+        check(!ok(p(10,first),p(100,cells(3,rtl)))) // no independently re-identified item
+        check(!ok(p(10,first),p(100,cells(1,!rtl)))) // orientation of strip changed
+        check(!ok(p(10,first),p(100,next.map{it.copy(clippedAtWindow=true)})))
+        check(!ok(p(10,first),p(100,next.map{it.copy(column=1)})))
+        check(!ok(p(10,first),p(100,first.map{it.copy(box=it.box.copy(top=it.box.top-3))})))
+    }
+    val outer=strip.copy(collection=P.CollectionAxis.VERTICAL)
+    val inner=strip.copy(path="r/1",forward=false,backward=false)
+    val row=P.Node("r/1/0","android.widget.TextView","",P.Box(20,50,60,65),listOf("Tile A"))
+    // A nested independently scrollable collection moves, outer list remains stationary.
+    check(!ok(p(10,listOf(inner,row),outer),p(100,listOf(inner,row.copy(box=P.Box(20,40,60,55))),outer)))
+    println("Scoped scroll receipts: RTL/LTR indexed movement, cross-axis motion, nested collection, stale and ambiguous refusals")
 }

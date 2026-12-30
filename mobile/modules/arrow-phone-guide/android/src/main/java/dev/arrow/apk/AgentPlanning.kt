@@ -21,12 +21,17 @@ internal open class PlanningHttp {
 
     fun <T> request(endpoint:String,body:String?=null,session:P.Session?=null,read:(InputStream)->T):T {
         check(requestCurrent())
-        return send(endpoint,body,session,null,read)
+        return send(endpoint,body,session,null,read=read)
     }
 
-    fun infer(api:AgentApi,planning:String)=send(api.endpoint,api.body(planning),null,api,api::answer)
+    fun infer(api:AgentApi,planning:String,usage:AgentApi.Usage):String {
+        val body=api.body(planning)
+        check(requestCurrent())
+        usage.claim()
+        return send(api.endpoint,body,null,api){api.answer(it,usage)}
+    }
 
-    fun transcribe(api:AgentApi,wav:ByteArray):String{
+    fun transcribe(api:AgentApi,wav:ByteArray,beforeWrite:()->Unit):String{
         require(api.vendor=="Sarvam" && wav.size in 3244..224044 &&
             String(wav,0,4,Charsets.US_ASCII)=="RIFF" && String(wav,8,4,Charsets.US_ASCII)=="WAVE")
         check(requestCurrent())
@@ -47,6 +52,7 @@ internal open class PlanningHttp {
             api.authorizeGuide(http)
             http.setFixedLengthStreamingMode(head.size+wav.size+end.size)
             check(requestCurrent())
+            beforeWrite()
             http.outputStream.use{check(requestCurrent());it.write(head);it.write(wav);it.write(end)}
             check(requestCurrent() && http.responseCode==200)
             val bytes=java.io.ByteArrayOutputStream()
@@ -66,12 +72,12 @@ internal open class PlanningHttp {
         }finally{http.disconnect();connection=null}
     }
 
-    fun guideAudio(api:AgentApi,cue:AgentRuntime.Cue):ByteArray {
+    fun guideAudio(api:AgentApi,cue:AgentRuntime.Cue,beforeWrite:()->Unit):ByteArray {
         require(api.vendor=="Sarvam")
         val body=org.json.JSONObject().put("model","bulbul:v4-flash").put("speaker","shubh_enhi_ads")
             .put("language_code",if(cue.language=="hi")"hi-IN" else "en-IN")
             .put("text",cue.words).put("output_audio_codec","wav").toString()
-        return send(AgentApi.VOICE,body,null,api){stream->
+        return send(AgentApi.VOICE,body,null,api,beforeWrite){stream->
             val bytes=java.io.ByteArrayOutputStream()
             val buffer=ByteArray(4096)
             while(true){
@@ -89,7 +95,7 @@ internal open class PlanningHttp {
         }
     }
 
-    private fun <T> send(endpoint:String,body:String?,session:P.Session?,api:AgentApi?,read:(InputStream)->T):T{
+    private fun <T> send(endpoint:String,body:String?,session:P.Session?,api:AgentApi?,beforeWrite:(()->Unit)?=null,read:(InputStream)->T):T{
         require(api==null || session==null)
         check(requestCurrent())
         // Metadata/catalog access does not grant inference. Recheck before even
@@ -115,6 +121,7 @@ internal open class PlanningHttp {
                 http.doOutput=true
                 http.setFixedLengthStreamingMode(bytes.size)
                 http.setRequestProperty("Content-Type",if(chat || api!=null)"application/json" else "application/x-www-form-urlencoded")
+                beforeWrite?.invoke()
                 http.outputStream.use { check(requestCurrent());it.write(bytes) }
             }
             check(requestCurrent())
@@ -136,8 +143,37 @@ internal object PhonePlanning {
     class NavigationSelection internal constructor(val model:String,val recipient:String="OpenAI",val recovery:String?=null) {
         val reviewModels get()=model + (recovery?.let { " + one recovery step on $it, possibly higher cost" } ?: "")
     }
+    // Reserve the whole reviewed phrase batch, but charge only attempts that reach
+    // transport. Concurrent STT cannot consume a reserved slot. Failed HTTP attempts
+    // count; unstarted requests release their reservation on error, Stop or teardown.
+    internal class SpeechQuota{
+        data class Snapshot(val attempts:Int,val reserved:Int,val limit:Int=18){
+            val available get()=limit-attempts-reserved
+            fun summary()="Speech: $attempts/$limit attempts · $available available"
+        }
+        private var attempts=0
+        private var reserved=0
+        interface Ticket:AutoCloseable{fun charge()}
+        @Synchronized fun reserve(n:Int):Ticket{
+            require(n in 1..18)
+            check(n<=snapshot().available){"Speech request limit reached"}
+            reserved+=n
+            return object:Ticket{
+                private var left=n
+                override fun charge()=synchronized(this@SpeechQuota){
+                    check(left>0)
+                    left--;reserved--;attempts++
+                    Unit
+                }
+                override fun close()=synchronized(this@SpeechQuota){reserved-=left;left=0}
+            }
+        }
+        @Synchronized fun snapshot()=Snapshot(attempts,reserved)
+    }
     private class Access(grant:P.Session?,val model:String,api:AgentApi?=null) {
         val selection=NavigationSelection(model,api?.recipient ?: "OpenAI",api?.recovery?.model)
+        val usage=api?.usage()
+        val speech=if(api?.vendor=="Sarvam")SpeechQuota() else null
         @Volatile var api:AgentApi?=api
         @Volatile var grant: P.Session? = grant
         val pending = mutableSetOf<PlanningHttp>()
@@ -171,7 +207,7 @@ internal object PhonePlanning {
         val account=synchronized(this){checkNotNull(access?.takeIf{it.selection===selected})}
         synchronized(account){check(account.valid() && !call.closed && account.pending.add(call))}
         try {
-            val raw=account.api?.let{call.infer(it,body)}
+            val raw=account.api?.let{call.infer(it,body,checkNotNull(account.usage))}
                 ?: call.request(P.resource+"/responses",body,checkNotNull(account.grant),P::answer)
             check(!call.closed && selection()===selected)
             return AgentDocument.answer(raw)
@@ -184,8 +220,14 @@ internal object PhonePlanning {
             check(api.vendor=="Sarvam" && account.pending.add(call))
             api
         }
+        val epoch=ArrowIslandSessions.stopEpoch()
         try {
-            return call.transcribe(api,wav).also{check(!call.closed && account.api===api)}
+            return checkNotNull(account.speech).reserve(1).use{ticket->
+                call.transcribe(api,wav){
+                    check(!call.closed && account.api===api && ArrowIslandSessions.stopEpoch()==epoch)
+                    ticket.charge()
+                }.also{check(!call.closed && account.api===api && ArrowIslandSessions.stopEpoch()==epoch)}
+            }
         }finally{synchronized(account){account.pending.remove(call)}}
     }
     fun prepareCues(selection:NavigationSelection,call:PlanningHttp,epoch:Long){
@@ -196,9 +238,15 @@ internal object PhonePlanning {
             api
         }
         try {
-            val clips=AgentRuntime.Cue.values().associateWith {
-                check(!call.closed && ArrowIslandSessions.stopEpoch()==epoch && account.api===api)
-                call.guideAudio(api,it)
+            val cues=AgentRuntime.Cue.values()
+            val clips=checkNotNull(account.speech).reserve(cues.size).use{ticket->
+                cues.associateWith {
+                    check(!call.closed && ArrowIslandSessions.stopEpoch()==epoch && account.api===api)
+                    call.guideAudio(api,it){
+                        check(!call.closed && account.api===api && ArrowIslandSessions.stopEpoch()==epoch)
+                        ticket.charge()
+                    }
+                }
             }
             synchronized(this){
                 check(!call.closed && ArrowIslandSessions.stopEpoch()==epoch && access===account)
@@ -206,6 +254,8 @@ internal object PhonePlanning {
             }
         }finally{synchronized(account){account.pending.remove(call)}}
     }
+    @Synchronized fun speechUsage(selection:NavigationSelection)=access?.takeIf{it.selection===selection}?.speech?.snapshot()
+    @Synchronized fun apiUsage(selection:NavigationSelection)=access?.takeIf{it.api!=null && it.selection===selection}?.usage?.snapshot()
     @Synchronized fun disableApi(){
         val current=access ?: return
         if(current.api!=null)invalidate(current)
@@ -249,7 +299,7 @@ internal object PhonePlanning {
         private val call:PlanningHttp=object:PlanningHttp(){
             override fun requestCurrent()=!closed && epoch==ArrowIslandSessions.stopEpoch() && account.valid()
         }
-        override fun active() = !call.closed && account.valid()
+        override fun active() = !call.closed && account.valid() && epoch==ArrowIslandSessions.stopEpoch()
         override fun cancel() = call.cancel()
         override fun choose(prompt: String) = chooseStep(prompt,false)
         override fun chooseStep(prompt:String,recover:Boolean):String {
@@ -265,8 +315,10 @@ internal object PhonePlanning {
                     P.searchDraft(account.model,prompt)
                 }else P.planning(api?.model ?: account.model, prompt, milestones)
                 val answer = try {
-                    if(api!=null)call.infer(api,body)
+                    if(api!=null)call.infer(api,body,checkNotNull(account.usage))
                     else call.request(P.resource+"/responses", body, checkNotNull(account.grant), P::answer)
+                } catch (e:AgentBrain.ProviderException) {
+                    throw e
                 } catch (e:Exception) {
                     // Never surface or retain remote error bodies, payloads or credentials.
                     throw AgentBrain.ProviderException(issue(e))

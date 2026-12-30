@@ -11,13 +11,37 @@ export type Point = [number, number];
 type Base = {id: string; startMs: number; durationMs: number; color: DrawingColor; width?: number};
 export type DrawingElement = Base & (
   | {kind: 'stroke'; points: Point[]}
-  | {kind: 'line' | 'arrow'; x1: number; y1: number; x2: number; y2: number}
+  | {kind: 'line' | 'arrow'; between?:[string,string]; x1: number; y1: number; x2: number; y2: number}
   | {kind: 'rect' | 'ellipse'; x: number; y: number; w: number; h: number}
   | {kind: 'label'; x: number; y: number; w: number; text: string; size?: number}
 );
 export type DrawingScene = {version: 1; title: string; elements: DrawingElement[]};
+export type NodeShape=Extract<DrawingElement,{kind:'rect'|'ellipse'}>;
+// Clip the center ray to each shape in board coordinates. Padding is measured
+// in design pixels so vertical, horizontal and diagonal arrows have equal clearance.
+export function connectorPath(a:NodeShape,b:NodeShape):[Point,Point]{
+  const x=a.x+a.w/2,y=a.y+a.h/2,dx=b.x+b.w/2-x,dy=b.y+b.h/2-y;
+  const length=Math.hypot(dx*BOARD_W,dy*BOARD_H);
+  if(!length)throw Error('Move the shapes apart first.');
+  function boundary(e:NodeShape){
+    const u=Math.abs(2*dx/e.w),v=Math.abs(2*dy/e.h);
+    return 1/(e.kind==='rect'?Math.max(u,v):Math.hypot(u,v))+(5+(e.width??3)/2)/length;
+  }
+  const start=boundary(a),end=1-boundary(b);
+  if((end-start)*length<16)throw Error('Move the shapes apart first.');
+  return [[x+dx*start,y+dy*start],[x+dx*end,y+dy*end]];
+}
+
+// Deleting an endpoint explicitly leaves the existing arrow at its last valid
+// position. An unrelated shape must never take over a deleted endpoint.
+export function withoutDrawingMarks(elements:DrawingElement[],removed:ReadonlySet<string>):DrawingElement[] {
+  return elements.filter(e=>!removed.has(e.id)).map(e=>{
+    if(e.kind!=='arrow'||!e.between?.some(id=>removed.has(id)))return e;
+    const {between,...independent}=e;return independent;
+  });
+}
 const kinds = {
-  stroke: ['points'], arrow: ['x1','y1','x2','y2'], line: ['x1','y1','x2','y2'],
+  stroke: ['points'], arrow: ['x1','y1','x2','y2','between'], line: ['x1','y1','x2','y2'],
   rect: ['x','y','w','h'], ellipse: ['x','y','w','h'], label: ['x','y','w','text','size'],
 } as const;
 const common = ['kind','id','startMs','durationMs','color','width'];
@@ -62,7 +86,10 @@ export function parseDrawingScene(input:unknown): DrawingScene | null {
       elements.push({...base,kind,points});
     } else if (kind === 'arrow' || kind === 'line') {
       if (!coord(item.x1) || !coord(item.y1) || !coord(item.x2) || !coord(item.y2) || (item.x1===item.x2 && item.y1===item.y2)) return null;
-      elements.push({...base,kind,x1:item.x1,y1:item.y1,x2:item.x2,y2:item.y2});
+      const between=item.between;
+      if(between!==undefined&&(!Array.isArray(between)||between.length!==2||between[0]===between[1]||
+          between.some(v=>typeof v!=='string'||!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(v))))return null;
+      elements.push({...base,kind,x1:item.x1,y1:item.y1,x2:item.x2,y2:item.y2,...(Array.isArray(between)?{between:[between[0],between[1]] as [string,string]}:{})});
     } else {
       if (!coord(item.x) || !coord(item.y) || !finite(item.w,0.001,1) || item.x+item.w > 1.000001 || item.y>=1) return null;
       const xyw = {x:item.x,y:item.y,w:item.w};
@@ -73,6 +100,18 @@ export function parseDrawingScene(input:unknown): DrawingScene | null {
         if (!finite(item.h,0.001,1) || item.y+item.h>1.000001) return null;
         elements.push({...base,kind,...xyw,h:item.h});
       }
+    }
+  }
+  // Two passes: order is the drawing's layer order, not the dependency order.
+  // Old coordinate-only arrows stay independent. New links bind by stable ID,
+  // never by proximity or name (so overlap cannot pick a different target).
+  if(elements.some(e=>e.kind==='arrow'&&e.between)){
+    const byId=new Map(elements.map(e=>[e.id,e]));
+    for(const e of elements){
+      if(e.kind!=='arrow'||!e.between)continue;
+      const a=byId.get(e.between[0]),b=byId.get(e.between[1]);
+      if(!a||!b||(a.kind!=='rect'&&a.kind!=='ellipse')||(b.kind!=='rect'&&b.kind!=='ellipse'))return null;
+      try{[[e.x1,e.y1],[e.x2,e.y2]]=connectorPath(a,b);}catch{return null;}
     }
   }
   return {version:1,title:input.title,elements};

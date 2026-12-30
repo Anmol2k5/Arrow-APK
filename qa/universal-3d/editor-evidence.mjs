@@ -24,6 +24,7 @@ try{
  const record=name=>writeFileSync(join(work,name+'.json'),JSON.stringify(h.scene));const edit=cmd=>{const r=applySceneCommand(h,cmd);assert.equal(r.kind,'edited',r.message);h=r.history;};
  record('original');edit('cross section housing');record('section');edit('isolate core');record('isolate');edit('exit isolation');edit('restore solid housing');record('restored');
  edit('group housing and marker as Assembly');edit('rotate Assembly 45 degrees around the y axis');record('rotated');edit('undo');record('grouped');
+ edit('make marker wider by 60%');record('dimension');edit('undo');record('dimensionUndo');
  let air=createSceneHistory(getUniversalLesson('airplane'),96);
  const airRecord=(name,history)=>writeFileSync(join(work,'aircraft-'+name+'.json'),JSON.stringify(history.scene));
  airRecord('original',air);const blue=applySceneCommand(air,'paint whole model blue');assert.equal(blue.kind,'edited');airRecord('blue',blue.history);

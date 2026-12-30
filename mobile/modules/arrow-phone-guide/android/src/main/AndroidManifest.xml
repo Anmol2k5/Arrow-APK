@@ -46,7 +46,7 @@
   </receiver>
   <activity android:name="dev.arrow.phone.VideoStudyActivity" android:exported="false" android:label="Study a local video" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.BuddyContactActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/ArrowPhoneGuideTheme"/>
-  <activity android:name="dev.arrow.apk.AgentScanActivity" android:exported="false" android:label="Scan &amp; Explain" android:theme="@style/ArrowPhoneGuideTheme"/>
+  <activity android:name="dev.arrow.apk.AgentScanActivity" android:exported="false" android:label="@string/arrow_scan_explain_label" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.AgentMediaActivity" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <activity android:name="dev.arrow.apk.ArrowFrontCameraActivity" android:exported="false" android:theme="@style/ArrowPhoneGuideTheme"/>
   <provider android:name="dev.arrow.apk.AgentMediaProvider" android:authorities="${applicationId}.agentmedia" android:exported="false" android:grantUriPermissions="true"/>

@@ -77,3 +77,23 @@ test('a TTS engine that stops sending ranges leaves at most 250 ms of ink after 
  calls[0].done('done');await Promise.resolve();advance(255);
  assert.equal(p.get().index,1);
 });
+
+test('narration resumes with the selected Hindi/English word; native suffix ranges highlight the original caption',async()=>{
+ let t=0,stops=0,calls=[];
+ const cap='बल और गति • two moving wheels', durationMs=2900;
+ const player=createTeachingPlayback([{caption:cap,durationMs}],{available:true,stop(){stops++;},speak(text,_lang,start,range){
+   return new Promise(resolve=>calls.push({text,start,range,resolve}));
+ }},()=>{},()=>t);
+ const ms=(n)=>durationMs*n/cap.length;
+ player.select(0,ms(cap.indexOf('गति')+1));player.play(true,'hi-IN');
+ assert.equal(calls[0].text,'गति • two moving wheels');
+ assert.equal(player.get().timeMs,ms(cap.indexOf('गति')));
+ calls[0].start();calls[0].range(0,3);assert.deepEqual(player.get().word,[cap.indexOf('गति'),cap.indexOf('गति')+3]);
+ player.pause();player.select(0,ms(cap.indexOf('moving')+2));player.play(true);
+ assert.equal(calls[1].text,'moving wheels');const before=player.get();
+ calls[0].range(2,4);calls[0].resolve('done');await Promise.resolve();assert.deepEqual(player.get(),before);
+ calls[1].start();calls[1].range(7,13);assert.deepEqual(player.get().word,[cap.indexOf('wheels'),cap.length]);
+ calls[1].range(-1,3);calls[1].range(0,14);assert.deepEqual(player.get().word,[cap.indexOf('wheels'),cap.length]);
+ calls[1].resolve('done');await Promise.resolve();t+=500;player.tick();assert.equal(player.get().status,'finished');
+ assert.ok(stops>0);player.dispose();
+});

@@ -19,7 +19,10 @@ final class WakeBuddy implements AutoCloseable {
     private final WakeService service;
     private final WindowManager wm;
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private final TextView chip;
+    // Task reviews clear ui callbacks. Mic privacy deadlines must never share that queue.
+    private final Handler micSafety=new Handler(Looper.getMainLooper());
+    private final TextView chip,stopChip;
+    private long stopAttemptTicket=Long.MIN_VALUE;
     private final LinearLayout bar,menu;
     private final TextView floatModel;
     private final WakeFace face;
@@ -36,6 +39,7 @@ final class WakeBuddy implements AutoCloseable {
     private Object focusOwner;
     private SpeechRecognizer stopSpeech;
     private BuddyNavStop stopWindow;
+    private BuddyNavStop.Coverage stopCoverage;
     private boolean audioFocus(long ticket){
         AudioManager audio=service.getSystemService(AudioManager.class);
         if(audio==null)return false;
@@ -59,6 +63,7 @@ final class WakeBuddy implements AutoCloseable {
     private final BroadcastReceiver screenOff=new BroadcastReceiver(){
         @Override public void onReceive(Context context,Intent intent){
             if(Intent.ACTION_SCREEN_OFF.equals(intent.getAction()))WakeService.stopBuddyAndTasks(service);
+            else if(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED.equals(intent.getAction()))service.checkMicrophonePrivacy(WakeBuddy.this);
         }
     };
     private long serial;
@@ -116,6 +121,7 @@ final class WakeBuddy implements AutoCloseable {
     private void forgetDirectionsPlace(){expiry.removeCallbacks(expireDirectionsPlace);directionsPlace=null;}
     private Runnable cancelLiveNavigation;
     private void resetGoal(){
+        closeNavigationCoverage();
         Runnable cancel=cancelLiveNavigation;
         cancelLiveNavigation=null;
         if(cancel!=null)cancel.run();
@@ -153,6 +159,18 @@ final class WakeBuddy implements AutoCloseable {
         forgetHistory();forgetTask();recentApp.clear();conversation.forgetDestination();
         BuddyShortcutShelf.forgetPending();
         if(makePrivate)privateMemory=true;
+    }
+    /** Settings revocation may arrive with a live proposal on another screen. Invalidate all
+     * owners BEFORE releasing them. Unlike done(), this never calls the old wake/listen continuation. */
+    void revokePersonalMemory(){
+        if(closed)return;
+        privateMemory=true;serial++;resume=null;runtimeUiOwner=null;routeTap=null;
+        session.pause();
+        ui.removeCallbacksAndMessages(null);
+        clearRead();release();cues.interrupt();
+        forgetSessionReferences(true);conversation.clear();
+        BuddyOrganizerDraft.clear();BuddySkillRouter.clear();BuddySceneCue.cancel();
+        menu.setVisibility(View.GONE);
     }
     boolean followUp;
     boolean videoTopics;
@@ -274,9 +292,10 @@ final class WakeBuddy implements AutoCloseable {
         menuItem(bottom,"Pause",()->owner.exitBuddyControls(false,true));
         menuItem(bottom,"Settings",()->openArrow());
         menu.setVisibility(View.GONE);bar.addView(menu);
-        TextView stop=new TextView(overlay);
-        stop.setText("Stop");stop.setTextSize(15);stop.setTextColor(0xffffc3bf);
-        stop.setMinHeight(dp(48));stop.setMinWidth(dp(60));stop.setGravity(Gravity.CENTER);
+        TextView stop=stopChip=new TextView(overlay);
+        stop.setText("Stop");stop.setTextSize(15);stop.setLines(2);stop.setTextColor(0xffffc3bf);
+        stop.setMinHeight(dp(48));stop.setMinWidth(Math.max(dp(60),
+            (int)Math.ceil(stop.getPaint().measureText("Mic on"))+dp(18)));stop.setGravity(Gravity.CENTER);
         stop.setPadding(dp(9),0,dp(9),0);
         stop.setContentDescription("Stop Arrow Buddy");
         stop.setOnClickListener(v->WakeService.stopBuddyAndTasks(owner));
@@ -297,7 +316,9 @@ final class WakeBuddy implements AutoCloseable {
         wm.addView(bar,lp);
         cues=new BuddyCues(owner,new Handler(Looper.getMainLooper()),preferences);
         try{
-            service.registerReceiver(screenOff,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);
+            IntentFilter lifecycle=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            lifecycle.addAction(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED);
+            service.registerReceiver(screenOff,lifecycle,Context.RECEIVER_NOT_EXPORTED);
         }catch(RuntimeException failure){
             close();
             throw failure;
@@ -323,8 +344,8 @@ final class WakeBuddy implements AutoCloseable {
         chip.setVisibility(View.GONE);menu.setVisibility(View.VISIBLE);
         ui.postDelayed(()->{if(!closed&&menu.getVisibility()==View.VISIBLE)service.exitBuddyControls(false,false);},15000);
     }
-    /** Changing headphones must not replay a pending turn onto a different audio route. */
-    void interruptForHeadset(){
+    /** A headset change or Android privacy mute invalidates the entire pending turn. */
+    void interruptInput(){
         forgetHistory();
         BuddyOrganizerDraft.clear();BuddySkillRouter.clear();
         if(closed)return;
@@ -355,12 +376,12 @@ final class WakeBuddy implements AutoCloseable {
             service.startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP));
         }catch(RuntimeException unavailable){service.reportBuddy("Open Arrow from home");idle("Open Arrow from home");}
     }
-    void idle(String label){
+    void idle(String label){idle(label,false);}
+    void idle(String label,boolean observed){
         if(closed||resume!=null)return;
         boolean compact="Hey Arrow".equals(label);
-        boolean failed=label.matches("(?is).*(busy|unavailable|timed out|interrupted|blocked|not ready|cannot|unable|no speech|allow mic|install offline).*");
-        boolean success=label.contains(" is open")||label.contains("YouTube results found")||label.contains("Spotify results found")||label.contains("Maps results found");
-        face.phase(failed?WakeFace.Phase.ERROR:success?WakeFace.Phase.SUCCESS:
+        boolean failed=label.matches("(?is).*(busy|unavailable|unverified|timed out|interrupted|blocked|not ready|cannot|could not|unable|no unique|no speech|allow mic|install offline).*");
+        face.phase(observed?WakeFace.Phase.SUCCESS:failed?WakeFace.Phase.ERROR:
             compact||"Tap to talk".equals(label)?WakeFace.Phase.IDLE:label.contains("Paused")||"Mic paused".equals(label)?
             WakeFace.Phase.PAUSED:WakeFace.Phase.RESULT);
         face.setContentDescription("Arrow Buddy. Tap to speak, hold for controls, drag to move");
@@ -374,6 +395,7 @@ final class WakeBuddy implements AutoCloseable {
         chip.setText(text);
     }
     private boolean permitted(){
+        if(!followUp||!preferences.longerConversation())conversation.restrictToDefault();
         return !closed && service.commandActive(this) && chip.isShown() && chip.isAttachedToWindow() && !WakeService.locked(service)
             && service.getSystemService(PowerManager.class).isInteractive()
             && WakeService.allowed(service) && ArrowShortcutOverlayService.allowed(service)
@@ -383,7 +405,14 @@ final class WakeBuddy implements AutoCloseable {
         android.media.AudioManager audio=service.getSystemService(android.media.AudioManager.class);
         return audio==null||audio.isMusicActive();
     }
+    private void micBadge(boolean active){micBadge(active,false);}
+    private void micBadge(boolean active,boolean corrections){
+        stopChip.setText(active?"Stop\nMic on":"Stop");
+        stopChip.setContentDescription(active?(corrections?"Stop Arrow Buddy. Local mic accepts Stop, Wait, or a replacement to review.":"Stop Arrow Buddy. Local microphone listening only for Stop."):"Stop Arrow Buddy");
+    }
     private void release(){
+        micSafety.removeCallbacksAndMessages(null);
+        micBadge(false);
         BuddyNavStop window=stopWindow;stopWindow=null;if(window!=null)window.close();
         SpeechRecognizer interrupt=stopSpeech;stopSpeech=null;
         if(interrupt!=null)try{interrupt.destroy();}catch(RuntimeException ignored){}
@@ -398,11 +427,13 @@ final class WakeBuddy implements AutoCloseable {
     }
     private AgentRuntime runtime;
     private AgentSarvamTurn sarvam;
+    private Object runtimeUiOwner; // A single voice ticket can contain several reviewed app legs.
     private AgentBrain pendingVoice;
     private AgentBrain.Model pendingDraft;
     private VoiceSearchDraft draftTicket;
     private void clearRead(){
         if(sarvam!=null){sarvam.close();sarvam=null;}
+        runtimeUiOwner=null;
         if(runtime!=null){runtime.cancel();runtime=null;}
         if(pendingVoice!=null){pendingVoice.cancel();pendingVoice=null;}
         if(pendingDraft!=null){pendingDraft.cancel();pendingDraft=null;}
@@ -524,7 +555,7 @@ final class WakeBuddy implements AutoCloseable {
                     if(route.spoken){
                         if(!step.query.isEmpty())remember(step,id,false,route.priorSearchAt(index));
                         recentApp.dispatched(step,SystemClock.elapsedRealtime());
-                        continueAfterTurn(step,step.query.isEmpty()?step.target.label+" is open":"Plan verified");
+                        observedTurn(step,step.query.isEmpty()?step.target.label+" is open":"Plan verified");
                     }else done("Plan verified");
                 }
                 break;
@@ -580,9 +611,9 @@ final class WakeBuddy implements AutoCloseable {
         if(proof!=1&&proof!=2){done("Could not verify that exact player title · nothing saved");return;}
         if(finalSave){
             readback.rememberMatchedTitle(words,window,proof,SystemClock.elapsedRealtime());scheduleHistoryExpiry();
-            continueAfterTurn(null,"Matched title kept locally for 60s");return;
+            observedTurn(null,"Matched title kept locally for 60s");return;
         }
-        if(!offerMemory){continueAfterTurn(null,"Exact player title matched · nothing saved");return;}
+        if(!offerMemory){observedTurn(null,"Exact player title matched · nothing saved");return;}
         service.buddyPhase("Review title memory",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
         routePrompt("Keep your matched words for 60s?\n"+words+"\nLocal only · no upload",
             ()->checkSuppliedTitle(words,window,false,true,ticket,null));
@@ -749,7 +780,8 @@ final class WakeBuddy implements AutoCloseable {
         if(!BuddyRoute.compound(phrase)&&BuddyTaskContext.repeats(phrase)){
             WakeCommand.Target origin=task.source(now);
             int source=origin!=null&&acceptsRoute()?PhoneAgentService.buddyForegroundWindow(origin.pkg):-1;
-            WakeCommand forward=task.forward(phrase,now);
+            var transfer=task.reviewTransfer(phrase,source,now);
+            WakeCommand forward=transfer==null?null:transfer.command;
             if(forward==null||!task.matches(source,now)){
                 forgetTask();done("Say the app and search words");return true;
             }
@@ -765,7 +797,9 @@ final class WakeBuddy implements AutoCloseable {
                         !acceptsRoute()||!windowFence.getAsBoolean()||task.source(time)!=origin||PhoneAgentService.buddyForegroundWindow(origin.pkg)!=source){
                     forgetTask();done("Source changed · cancelled");return;
                 }
-                forgetTask();launchNow(forward,ticket,-1,origin);
+                WakeCommand reviewed=task.consumeTransfer(transfer,origin,PhoneAgentService.buddyForegroundWindow(origin.pkg),time);
+                if(reviewed==null){done("Search changed · nothing sent");return;}
+                forgetTask();launchNow(reviewed,ticket,-1,origin);
             });
             return true;
         }
@@ -1037,7 +1071,7 @@ final class WakeBuddy implements AutoCloseable {
                             directionsPlace=review.takeDirectionsSource();
                             if(directionsPlace!=null)expiry.postDelayed(expireDirectionsPlace,AgentMapsRoute.PLACE_TTL);
                         }
-                        continueAfterTurn(null,"Verified "+kind.getNoun()+" details");
+                        observedTurn(null,"Verified "+kind.getNoun()+" details");
                     }
                     else ui.postDelayed(this,450);
             }},350);
@@ -1087,7 +1121,7 @@ final class WakeBuddy implements AutoCloseable {
                         done("Route preview requested · check Maps. Navigation was not requested.");return;
                     }
                     if(review.verified(live)){
-                        continueAfterTurn(null,"Maps route preview verified · check the route. Navigation was not started by Arrow.");return;
+                        observedTurn(null,"Maps route preview verified · check the route. Navigation was not started by Arrow.");return;
                     }
                     ui.postDelayed(this,450);
                 }},350);
@@ -1165,10 +1199,10 @@ final class WakeBuddy implements AutoCloseable {
                         PhoneAgentService.ChannelReview next=review.latestReview();
                         if(next==null)interruptedLatest("Channel opened · cannot identify latest video",ticket);
                         else reviewChannelStep(next,ticket);
-                    }else continueAfterTurn(null,"Channel opened · "+review.getName());
+                    }else observedTurn(null,"Channel opened · "+review.getName());
                 }
-                case BACK_CHANNEL -> continueAfterTurn(null,"Previous channel verified");
-                case BACK_RESULTS -> continueAfterTurn(null,"Previous search results verified");
+                case BACK_CHANNEL -> observedTurn(null,"Previous channel verified");
+                case BACK_RESULTS -> observedTurn(null,"Previous search results verified");
                 case PAUSE -> { rememberResult(BuddyTaskContext.Readback.Kind.PAUSED,WakeCommand.Target.YOUTUBE,null);done("Player shows this video paused"); }
                 case PLAY, RESUME, NEXT, PREVIOUS -> {rememberResult(BuddyTaskContext.Readback.Kind.PLAYING,WakeCommand.Target.YOUTUBE,null);service.holdAutomaticInput();done("Player shows this video playing");}
             }
@@ -1200,7 +1234,8 @@ final class WakeBuddy implements AutoCloseable {
                 done(reason);
             });
     }
-    private void done(String message){
+    private void done(String message){done(message,false);}
+    private void done(String message,boolean observed){
         if(closed||resume==null)return;
         task.finishContinuation(serial,ArrowIslandSessions.stopEpoch(),SystemClock.elapsedRealtime());
         appTrail.abandon();returning=null;PhoneAgentService.invalidateBuddyMemoryReview();
@@ -1211,15 +1246,15 @@ final class WakeBuddy implements AutoCloseable {
         conversation.clear();
         if("Cancelled".equals(message)){task.forgetContinuation();forgetHistory();BuddySceneCue.cancel();session.cancel();}
         else session.finishTurn();
-        service.reportBuddy(message);
-        idle(message);
+        service.reportBuddy(message,observed);
+        idle(message,observed);
         // A visible retry label must accept a tap immediately; never require another wake match.
         next.run();
     }
     void listen(Runnable next){
         BuddyOrganizerDraft.clear();BuddySkillRouter.clear();
         session.resume();cues.interrupt();
-        conversation.start(SystemClock.elapsedRealtime());
+        conversation.start(SystemClock.elapsedRealtime(),provider==null&&followUp&&preferences.longerConversation());
         resume=next;
         show(WakeFace.Phase.PREPARING,"Getting ready…");
         // Start as soon as the new window is attached. Later turns have to
@@ -1239,8 +1274,7 @@ final class WakeBuddy implements AutoCloseable {
         }else ui.postDelayed(()->{if(!closed&&resume==next)recognize(next,null,0);},300);
     }
     private void micFailure(int code){
-        if(code==SpeechRecognizer.ERROR_AUDIO||code==SpeechRecognizer.ERROR_RECOGNIZER_BUSY||code==SpeechRecognizer.ERROR_SERVER_DISCONNECTED)
-            service.holdAutomaticInput();
+        if(BuddySession.micNeedsUser(code))service.holdAutomaticInput();
         done(WakeHandoff.speechError(code));
     }
     private void recover(Runnable next,WakeCommand.TopicPrompt prompt,int attempt,int code){
@@ -1353,7 +1387,7 @@ final class WakeBuddy implements AutoCloseable {
                     ArrayList<String> words=data==null?null:data.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     String wordsHeard=words==null||words.isEmpty()?null:words.get(0);
                     if(WakeConversation.stop(wordsHeard)){WakeService.stopBuddyAndTasks(service);return;}
-                    if(WakeConversation.pauseInput(wordsHeard)){
+                    if(WakeConversation.pauseInput(wordsHeard)||WakeConversation.waitHere(wordsHeard)){
                         // Local explicit mic pause even if a media player has started;
                         // drop ephemeral context and suppress all automatic input.
                         service.holdAutomaticInput();forgetHistory();forgetTask();recentApp.clear();BuddySceneCue.cancel();
@@ -1550,7 +1584,7 @@ final class WakeBuddy implements AutoCloseable {
                         ui.removeCallbacksAndMessages(null);
                         release();
                         show(WakeFace.Phase.RESULT,answer);
-                        ui.postDelayed(()->continueAfterTurn(null,"Ready"),2700);
+                        ui.postDelayed(()->{if(ticket==serial&&!closed&&resume==next)continueAfterTurn(null,"Ready");},2700);
                         return;
                     }
                     WakeCommand saved=topic||privateMemory?null:BuddyShortcutShelf.spoken(service,wordsHeard);
@@ -1630,9 +1664,11 @@ final class WakeBuddy implements AutoCloseable {
         if(origin<0){done("Open one supported app first");return;}
         final var turn=new AgentSarvamTurn(service,selected);
         sarvam=turn;
+        if(!turn.canTranscribe()){done("Sarvam speech unavailable or session limit reached · use local voice");return;}
         service.buddyPhase("Review microphone",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
         routePrompt("Record one navigation command? Up to 7s. Review before sending to Sarvam.",()->{
-            if(!turn.valid()||PhoneAgentService.searchWindow(source)!=origin||!service.ordinaryAudio()||WakeService.muted(service)||!audioFocus(ticket)){
+            if(!turn.canTranscribe()){done("Sarvam speech unavailable or session limit reached · nothing recorded");return;}
+            if(PhoneAgentService.searchWindow(source)!=origin||!service.ordinaryAudio()||WakeService.muted(service)||!audioFocus(ticket)){
                 done("Voice unavailable");return;
             }
             show(WakeFace.Phase.PREPARING,"Getting ready…");
@@ -1647,7 +1683,8 @@ final class WakeBuddy implements AutoCloseable {
                 if(!ok||!permitted()||!turn.valid()||!service.checkHeadsets()){done("No command recorded");return;}
                 service.buddyPhase("Review audio",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
                 routePrompt("Send this recording to Sarvam for transcription? API charges may apply.",()->{
-                    if(!turn.valid()||PhoneAgentService.searchWindow(source)!=origin){done("Voice expired");return;}
+                    if(!turn.canTranscribe()){done("Sarvam speech unavailable or session limit reached · recording not sent");return;}
+                    if(PhoneAgentService.searchWindow(source)!=origin){done("Voice expired");return;}
                     service.buddyPhase("Transcribing",ArrowIslandSessions.Phase.THINKING);
                     show(WakeFace.Phase.THINKING,"Transcribing…");
                     ui.postDelayed(()->{if(sarvam==turn)done("Transcription timed out");},17000);
@@ -1674,27 +1711,63 @@ final class WakeBuddy implements AutoCloseable {
     }
     private void runRuntime(PhoneAgentService.Companion.RuntimeOffer offer,long ticket,Runnable verified){
         if(ticket!=serial||closed)return;
+        final Object leg=new Object();
+        runtimeUiOwner=leg;
         runtime=offer.begin(new PhoneAgentService.Companion.RuntimeUi(){
             public Display display(){return bar.getDisplay();}
-            public boolean current(){return ticket==serial&&!closed&&permitted()&&acceptsRoute()&&service.checkHeadsets();}
-            public void status(String message){show(WakeFace.Phase.EXECUTING,message);}
+            public boolean current(){return runtimeUiOwner==leg&&ticket==serial&&!closed&&permitted()&&acceptsRoute()&&service.checkHeadsets();}
+            public void status(String message){if(current()&&!session.waitingForReview())show(WakeFace.Phase.THINKING,message);}
+            public void phase(AgentBrain.Phase state){
+                // These notification strings are static; never expose spoken goals or private labels.
+                if(runtimeUiOwner!=leg||ticket!=serial||closed||runtime==null)return;
+                switch(state){
+                case OBSERVING: runtimePhase("Looking at controls",WakeFace.Phase.THINKING,ArrowIslandSessions.Phase.READING_SCREEN);break;
+                case PLANNING: runtimePhase("Choosing the next step",WakeFace.Phase.THINKING,ArrowIslandSessions.Phase.PLANNING);break;
+                case EXECUTING: runtimePhase("Running step",WakeFace.Phase.EXECUTING,ArrowIslandSessions.Phase.EXECUTING);break;
+                case VERIFYING: runtimePhase("Checking the result",WakeFace.Phase.THINKING,ArrowIslandSessions.Phase.VERIFYING);break;
+                case RECOVERING: runtimePhase("Checking another route",WakeFace.Phase.THINKING,ArrowIslandSessions.Phase.RECOVERING);break;
+                default: break; // Reviews, completion and errors have their own UI callbacks.
+                }
+            }
             public void ask(String prompt,Runnable accept){
+                if(!current())return;
                 service.buddyPhase("Review control",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
                 routePrompt(prompt,()->{
+                    if(!current()){done("Navigation expired");return;}
                     show(WakeFace.Phase.EXECUTING,"Checking result…");
                     accept.run();
                 });
             }
             public void end(String message){
-                if(ticket!=serial||closed)return;
-                if(verified!=null&&runtime!=null&&runtime.completed(offer.getGoal()))verified.run();
-                else done(message);
+                if(runtimeUiOwner!=leg||ticket!=serial||closed)return;
+                runtimeUiOwner=null; // Consume before callbacks that may open another leg synchronously.
+                boolean proved=runtime!=null&&runtime.completed(offer.getGoal());
+                release();
+                if(!proved){done(message);return;}
+                if(verified!=null){verified.run();return;}
+                finishRuntimeTurn(offer,offer.getGoal().getSearch()!=null?"Search goal verified":"Navigation verified");
             }
         });
         if(runtime==null){done("Screen changed · ask again");return;}
         service.buddyPhase("Navigating",ArrowIslandSessions.Phase.EXECUTING);
         show(WakeFace.Phase.EXECUTING,"Navigating…");
-        runtime.start();
+        AgentRuntime owner=runtime;
+        long epoch=ArrowIslandSessions.stopEpoch();
+        if(preferences.navigationStop())
+            micSafety.postDelayed(()->openStopMic(ticket,epoch,()->runtimeUiOwner==leg&&runtime==owner&&resume!=null,offer),300);
+        owner.start();
+    }
+    private void runtimePhase(String label,WakeFace.Phase face,ArrowIslandSessions.Phase phase){
+        if(session.waitingForReview())return; // Never replace a target-specific approval with progress text.
+        show(face,label);service.buddyPhase(label,phase);
+    }
+    private void finishRuntimeTurn(PhoneAgentService.Companion.RuntimeOffer offer,String result){
+        if(provider!=null||!followUp||privateMemory||!service.canContinueListening()){done(result,true);return;}
+        var fresh=offer.followupWindow();
+        if(fresh==null){done(result,true);return;}
+        // The next utterance starts a NEW task, never a replay of the old goal or its reviews.
+        conversation.forgetDestination();
+        continueAfterTurn(null,result,true,fresh);
     }
     private void searchApp(VoiceAppSearch input,long ticket){
         ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();recentApp.clear();conversation.forgetDestination();
@@ -1770,7 +1843,10 @@ final class WakeBuddy implements AutoCloseable {
         switch(run.sample()){
             case RESULTS: done("Matching search results visible");return;
             case WAIT: ui.postDelayed(()->searchStep(plan,run,ticket,epoch),350);return;
-            default: run.close();done("Search sent · results unverified");
+            default:
+                SearchExit reason=run.failure();
+                run.close();
+                done(reason==null?"Search handed off · results unverified":reason.getMessage());
         }
     }
     private void prepareInstalled(String[] parts,long ticket,String tab){
@@ -1853,7 +1929,7 @@ final class WakeBuddy implements AutoCloseable {
                     PhoneAgentService.buddyForegroundWindow(pkg)!=window||!plan.settle(i,runtime)){
                     done("App changed · workflow stopped");return;
                 }
-                if(i+1==plan.size()){done("Verified all "+plan.size()+" navigation goals");return;}
+                if(i+1==plan.size()){finishRuntimeTurn(offer,"Verified all "+plan.size()+" navigation goals");return;}
                 launchInstalled(parts,plan,i+1,ticket,epoch,SystemClock.elapsedRealtime(),window);
             });
             return;
@@ -2155,7 +2231,7 @@ final class WakeBuddy implements AutoCloseable {
                     readback.foreground(command.target,now);scheduleHistoryExpiry();
                 }
             }
-            continueAfterTurn(command,label+" is open");
+            observedTurn(command,label+" is open");
         }else {
             recentApp.clear();
             done("Couldn’t verify app · Tap to retry");
@@ -2190,7 +2266,7 @@ final class WakeBuddy implements AutoCloseable {
                     }
                     remember(command,window,false,origin);
                     if(expectedDetail!=null)offerPublicResult(expectedDetail.getIntent().getKind(),ticket,expectedDetail);
-                    else continueAfterTurn(command,command.target.label+" results found");
+                    else observedTurn(command,command.target.label+" results found");
                     return;
                 }
                 break;
@@ -2223,7 +2299,7 @@ final class WakeBuddy implements AutoCloseable {
                 openAfterSearch=false;
                 if(!channelGoal.getSearchedVideo())offerChannel(ticket,false);
                 else offerSearchedVideo(ticket,window,channelGoal,command.query);
-            }else continueAfterTurn(command,"YouTube results found");
+            }else observedTurn(command,"YouTube results found");
         }else ui.postDelayed(()->checkSearch(command,ticket,proof,origin,expectedSearch),450);
     }
     private boolean beginLiveNavigation(String phrase,long ticket,VoiceChoiceCohort cohort,
@@ -2232,11 +2308,12 @@ final class WakeBuddy implements AutoCloseable {
         Runnable cancel=PhoneAgentService.liveNavigation(phrase,cohort,milestones,proof->{
             if(ticket!=serial||closed||resume==null||cancelLiveNavigation==null)return;
             cancelLiveNavigation=null;
+            closeNavigationCoverage();
             if(stopWindow!=null)release();
             if(proof==null||stop!=ArrowIslandSessions.stopEpoch()||!permitted()||!followUp||privateMemory){
                 done("Navigation ended · Check the app");return;
             }
-            continueAfterTurn(null,"Navigation verified",proof);
+            continueAfterTurn(null,"Navigation verified",true,proof);
         });
         if(cancel==null)return false;
         cancelLiveNavigation=cancel;
@@ -2246,96 +2323,162 @@ final class WakeBuddy implements AutoCloseable {
         recentApp.clear();conversation.forgetDestination();
         if(!session.update(session.id,voiceTurn,BuddySession.State.EXECUTING)){done("Task ended");return true;}
         show(WakeFace.Phase.THINKING,"Check Phone Agent · Tap Buddy to cancel");
-        if(preferences.navigationStop())ui.postDelayed(()->listenForNavigationStop(ticket,stop,cancel),300);
+        if(preferences.navigationStop())micSafety.postDelayed(()->listenForNavigationStop(ticket,stop,cancel),300);
         ui.postDelayed(()->{
             if(!closed && ticket==serial && cancelLiveNavigation==cancel)done("Navigation timed out");
         },90_000);
         return true;
     }
-    private boolean stopMicAllowed(long ticket,long epoch,Runnable cancel){
-        return !closed&&ticket==serial&&ArrowIslandSessions.stopEpoch()==epoch&&cancelLiveNavigation==cancel
+    private boolean stopMicAllowed(long ticket,long epoch,java.util.function.BooleanSupplier owner){
+        return !closed&&ticket==serial&&ArrowIslandSessions.stopEpoch()==epoch&&owner.getAsBoolean()
             &&resume!=null&&provider==null&&followUp&&!privateMemory&&preferences.navigationStop()
             &&permitted()&&service.canContinueListening()&&conversation.active(SystemClock.elapsedRealtime())
             &&!mediaPlaying()&&!WakeService.muted(service)&&service.ordinaryAudio();
     }
+    private void closeNavigationCoverage(){
+        BuddyNavStop.Coverage old=stopCoverage;stopCoverage=null;if(old!=null)old.close();
+    }
     private void listenForNavigationStop(long ticket,long epoch,Runnable cancel){
-        if(!stopMicAllowed(ticket,epoch,cancel)||!service.checkHeadsets()||speech!=null||stopSpeech!=null
-                ||!SpeechRecognizer.isOnDeviceRecognitionAvailable(service)||!WakeMic.claimExternal(this))return;
-        final BuddyNavStop listener=new BuddyNavStop(SystemClock.elapsedRealtime(),ticket,epoch);
+        openStopMic(ticket,epoch,()->cancelLiveNavigation==cancel,null);
+    }
+    private void openStopMic(long ticket,long epoch,java.util.function.BooleanSupplier owner,
+                             PhoneAgentService.Companion.RuntimeOffer correctable){
+        if(stopAttemptTicket==ticket||!stopMicAllowed(ticket,epoch,owner)||!service.checkHeadsets()||speech!=null||stopSpeech!=null)return;
+        stopAttemptTicket=ticket; // One scoped grant per task, never carry into the next leg.
+        closeNavigationCoverage();
+        var lease=new BuddyNavStop.Coverage(SystemClock.elapsedRealtime(),ticket,epoch,preferences.extendedNavigationStop());
+        stopCoverage=lease;
+        nextStopWindow(ticket,epoch,owner,correctable,lease,true);
+    }
+    private void nextStopWindow(long ticket,long epoch,java.util.function.BooleanSupplier owner,
+                                PhoneAgentService.Companion.RuntimeOffer correctable,BuddyNavStop.Coverage lease,boolean first){
+        if(stopCoverage!=lease)return;
+        if(!stopMicAllowed(ticket,epoch,owner)||!service.checkHeadsets()||speech!=null||stopSpeech!=null
+                ||!lease.consent(preferences.extendedNavigationStop())){closeNavigationCoverage();return;}
+        if(!SpeechRecognizer.isOnDeviceRecognitionAvailable(service)||!WakeMic.claimExternal(this)){closeNavigationCoverage();return;}
+        final BuddyNavStop listener=lease.acquire(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch());
+        if(listener==null){WakeMic.releaseExternal(this);closeNavigationCoverage();return;}
         stopWindow=listener;
-        final Runnable finish=()->{
+        final boolean corrections=first&&correctable!=null&&preferences.navigationCorrections();
+        final java.util.function.Consumer<Boolean> end=quiet->{
             if(stopWindow!=listener)return;
+            boolean again=lease.end(listener,quiet&&preferences.extendedNavigationStop(),SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch());
             release();
-            if(ticket==serial&&!closed&&cancelLiveNavigation==cancel){
-                show(WakeFace.Phase.THINKING,"Check Phone Agent · Tap Buddy to cancel");
-                service.buddyPhase("Phone Agent · Mic off",ArrowIslandSessions.Phase.WAITING_CONFIRMATION);
-            }
+            if(!again){if(stopCoverage==lease)closeNavigationCoverage();return;}
+            micSafety.postDelayed(()->nextStopWindow(ticket,epoch,owner,correctable,lease,false),BuddyNavStop.Coverage.GAP_MS);
         };
+        final Runnable finish=()->end.accept(false);
         try{
-            if(!audioFocus(ticket)){finish.run();return;}
+            if(!stopMicAllowed(ticket,epoch,owner)||!audioFocus(ticket)){service.holdAutomaticInput();finish.run();return;}
             stopSpeech=SpeechRecognizer.createOnDeviceSpeechRecognizer(service);
             stopSpeech.setRecognitionListener(new RecognitionListener(){
-                private boolean current(){return stopWindow==listener&&stopMicAllowed(ticket,epoch,cancel)
+                private BuddySession.Review spokenDuring;
+                private boolean current(){return stopWindow==listener&&lease.consent(preferences.extendedNavigationStop())
+                    &&lease.current(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch())&&stopMicAllowed(ticket,epoch,owner)
                     &&listener.current(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch());}
                 public void onReadyForSpeech(Bundle b){
                     if(!current()){finish.run();return;}
                     listener.ready(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch());
-                    show(WakeFace.Phase.LISTENING,"Review step · Say Stop or tap Buddy");
-                    service.buddyPhase("Listening only for Stop",ArrowIslandSessions.Phase.LISTENING);
+                    // The Stop badge signals mic use separately: an actionable chip must keep its exact review text.
+                    micBadge(true,corrections);
                 }
-                public void onBeginningOfSpeech(){}
+                public void onBeginningOfSpeech(){
+                    if(!current())return;
+                    listener.speech(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch());
+                    if(corrections)spokenDuring=session.currentReview();
+                }
                 public void onRmsChanged(float v){}
                 public void onBufferReceived(byte[] ignored){}
                 public void onEndOfSpeech(){}
                 public void onPartialResults(Bundle ignored){} // Never authorize or even cancel from partial text.
                 public void onEvent(int event,Bundle ignored){}
-                public void onError(int code){finish.run();} // No retries/fallback/network recognition.
+                public void onError(int code){
+                    if(stopWindow==listener&&BuddySession.micNeedsUser(code))service.holdAutomaticInput();
+                    end.accept(code==SpeechRecognizer.ERROR_SPEECH_TIMEOUT&&stopMicAllowed(ticket,epoch,owner));
+                }
                 public void onResults(Bundle b){
                     if(!current()||!service.checkHeadsets()){finish.run();return;}
                     var choices=b==null?null:b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    boolean stop=listener.finish(choices==null||choices.isEmpty()?null:choices.get(0),
-                        SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch());
-                    if(stop)WakeService.stopBuddyAndTasks(service);else finish.run();
+                    var input=listener.finishInput(choices==null||choices.isEmpty()?null:choices.get(0),
+                        SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch(),
+                        corrections&&preferences.navigationCorrections());
+                    switch(input.kind()){
+                    case STOP: WakeService.stopBuddyAndTasks(service);break;
+                    case CORRECT: case HOLD: interruptRuntime(ticket,correctable,spokenDuring,input);break;
+                    default: finish.run();
+                    }
                 }
             });
             Intent request=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,true).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1);
-            preferences.configure(request,true);stopSpeech.startListening(request);
-            ui.postDelayed(new Runnable(){public void run(){
+            preferences.configure(request,true);micBadge(true,corrections);stopSpeech.startListening(request);
+            micSafety.postDelayed(new Runnable(){public void run(){
                 if(stopWindow!=listener)return;
-                if(!stopMicAllowed(ticket,epoch,cancel)||!listener.current(SystemClock.elapsedRealtime(),serial,
-                        ArrowIslandSessions.stopEpoch())){finish.run();return;}
-                ui.postDelayed(this,200);
+                if(!service.ordinaryAudio()||WakeService.muted(service)||mediaPlaying())
+                    service.holdAutomaticInput();
+                if(!stopMicAllowed(ticket,epoch,owner)||!lease.consent(preferences.extendedNavigationStop())||
+                        !lease.current(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch())){finish.run();return;}
+                if(!listener.current(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch())){end.accept(true);return;}
+                micSafety.postDelayed(this,200);
             }},200);
-        }catch(RuntimeException unavailable){finish.run();}
+        }catch(SecurityException revoked){service.holdAutomaticInput();finish.run();}
+        catch(RuntimeException unavailable){finish.run();}
+    }
+    /** An ASR correction cancels the old task; it cannot confirm that task's card,
+     * repeat a previous tap, or borrow provider/screen authorization for the replacement. */
+    private void interruptRuntime(long ticket,PhoneAgentService.Companion.RuntimeOffer offer,
+                                  BuddySession.Review spokenDuring,BuddyNavStop.Input input){
+        if(ticket!=serial||closed||offer==null||runtime==null||runtimeUiOwner==null)return;
+        PhoneAgentService.Companion.RuntimeOffer replacement=null;
+        if(input.kind()==BuddyNavStop.Kind.CORRECT&&session.ownsReview(spokenDuring)){
+            var goal=AgentRuntime.Goal.parse(input.replacement());
+            if(goal!=null)replacement=offer.correctionOffer(goal);
+        }
+        if(replacement==null){
+            // Previous dispatch may already have occurred. Never blindly replay or start a second action.
+            service.holdAutomaticInput();done(input.kind()==BuddyNavStop.Kind.HOLD?
+                "Task stopped · mic paused. Tap when ready":"Task stopped · earlier steps may have happened. Tap to give a new goal");
+            return;
+        }
+        long renewed=++serial;
+        ui.removeCallbacksAndMessages(null);clearRead();release();forgetTask();conversation.forgetDestination();recentApp.clear();
+        session.finishTurn();voiceTurn=session.beginReviewedRequest();
+        if(voiceTurn<0||!permitted()){done("Task stopped · Tap for a new goal");return;}
+        stopAttemptTicket=renewed; // The corrective utterance did not grant another open microphone.
+        startRuntime(replacement,renewed);
     }
     private void continueAfterTurn(WakeCommand command,String result){
-        continueAfterTurn(command,result,null);
+        continueAfterTurn(command,result,false,null);
     }
-    private void continueAfterTurn(WakeCommand command,String result,java.util.function.BooleanSupplier proof){
+    private void observedTurn(WakeCommand command,String result){
+        continueAfterTurn(command,result,true,null);
+    }
+    private void continueAfterTurn(WakeCommand command,String result,boolean verified,java.util.function.BooleanSupplier proof){
         appTrail.abandon();returning=null;
         if(privateMemory){forgetHistory();forgetTask();recentApp.clear();conversation.forgetDestination();command=null;}
-        boolean verified=proof!=null||result.endsWith(" is open")||result.equals("YouTube results found")||result.equals("Spotify results found")||result.equals("Maps results found")||result.equals("Google Maps results found")||result.equals("Plan verified");
-        if(!session.update(session.id,voiceTurn,BuddySession.State.SUCCESS)){done("Task ended");return;}
+        if(!session.result(session.id,voiceTurn,verified)){done("Task ended");return;}
         if(command!=null&&!followUp&&!WakeService.handsFreeEnabled()&&!mediaPlaying()
                 && command.target!=WakeCommand.Target.CAMERA && (verified||result.contains("sent")))
             cues.result(verified);
         if(provider!=null||!followUp||!service.canContinueListening()||!conversation.advance(command,SystemClock.elapsedRealtime())){
-            done(result);return;
+            done(result,verified);return;
         }
         show(verified?WakeFace.Phase.SUCCESS:WakeFace.Phase.RESULT,result+"\nListening again soon · Cancel");
         long sent=SystemClock.elapsedRealtime();
         long owner=serial;
         ui.postDelayed(()->{
             if(owner!=serial||closed||resume==null)return;
-            if(proof!=null&&(privateMemory||!proof.getAsBoolean())){done("Screen changed · Tap to speak");return;}
             if(!followUp||!service.canContinueListening()||!permitted()||!conversation.active(SystemClock.elapsedRealtime())||
-                    SystemClock.elapsedRealtime()-sent>3500){done(result);return;}
+                    SystemClock.elapsedRealtime()-sent>3500){done(result,verified);return;}
             if(mediaPlaying()){
                 service.holdAutomaticInput();done("Media playing · Tap to speak");return;
             }
+            // Check all microphone/session permissions BEFORE requesting another observation.
+            if(!service.checkHeadsets())return;
+            if(WakeService.muted(service)){service.holdAutomaticInput();done(BuddyAccess.MUTED.message);return;}
+            if(proof!=null&&(privateMemory||!proof.getAsBoolean())){done("Screen changed · Tap to speak");return;}
             recognize(resume,null,0);
         },1300);
     }

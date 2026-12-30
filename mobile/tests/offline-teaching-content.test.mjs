@@ -188,3 +188,19 @@ test('solar lesson builds selected editable planet geometry in order, localized 
  assert.ok(!solarLesson('4').scene.elements.some(e=>e.text==='Jupiter'));
  for(const invalid of ['0','9','4.5','1;','-1','1e1','8 '])assert.throws(()=>solarLesson(invalid));
 });
+
+test('an explicitly saved playback bookmark reopens without carrying voice, marks, quiz state or grants',async()=>{
+ const backing=storage(),one=savedLessonRepository(backing.adapter),lesson=demoTeachingLesson();
+ const marker={step:1,timeMs:802,speed:0.85},id=await one.save('Resume vectors','demo','hi-IN',lesson,12,marker);
+ const two=savedLessonRepository(backing.adapter);await two.rename(id,'My revision');
+ assert.deepEqual((await two.load(id)).bookmark,marker);
+ assert.deepEqual(Object.keys(JSON.parse(backing.cache.get(id))).sort(),['bookmark','lesson','locale','name','origin','savedAt','version']);
+ assert.equal((await two.load(id)).version,2);
+ const key=await two.save('Old format','demo','en-IN',lesson,10);
+ assert.equal((await two.load(key)).version,1);assert.equal((await two.load(key)).bookmark,undefined);
+ for(const bad of [{...marker,step:lesson.steps.length},{...marker,timeMs:9000000000},{...marker,speed:3},{...marker,autoPlay:true}]){
+  await assert.rejects(two.save('bad','demo','en-IN',lesson,10,bad));assert.equal(backing.cache.size,2);
+ }
+ const record=JSON.parse(backing.cache.get(id));record.bookmark.step=-1;backing.cache.set(id,JSON.stringify(record));
+ await assert.rejects(two.load(id),/damaged/);assert.ok((await two.list()).some(x=>x.kind==='damaged'&&x.id===id));
+});

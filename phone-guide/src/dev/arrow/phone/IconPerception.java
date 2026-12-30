@@ -15,7 +15,7 @@ public final class IconPerception {
     private static final int SIDE = 256;
     public enum Glyph { UNKNOWN, SEARCH, BACK, CLOSE, ADD, PAUSE, PLAY, MENU, MORE, CHECK, MICROPHONE,
         HOME, CAMERA, SHUTTER, SWITCH_CAMERA, NEXT, PREVIOUS, SETTINGS, ATTACHMENT, GALLERY, SHARE,
-        SEND, DELETE, EDIT, SAVE, DOWNLOAD, REFRESH, TAB, FULLSCREEN, EXIT_FULLSCREEN }
+        SEND, DELETE, EDIT, SAVE, DOWNLOAD, REFRESH, TAB, FULLSCREEN, EXIT_FULLSCREEN, PROFILE }
     public static final class Result {
         public final Glyph glyph;
         public final int similarity;
@@ -119,9 +119,11 @@ public final class IconPerception {
             if(norm==null)return UNKNOWN;
         }
         int pieces=componentCount(mask,w,h);
+        boolean bust=pieces==2 && separatedBust(norm);
         long[] bits=pack(norm);
         double[] scores=new double[Glyph.values().length];
         for(Prototype proto:TEMPLATES){
+            if(proto.glyph==Glyph.PROFILE && !bust)continue;
             if((proto.glyph==Glyph.NEXT||proto.glyph==Glyph.PREVIOUS)&&pieces!=2)continue;
             if(proto.glyph==Glyph.PLAY&&pieces!=1)continue;
             if(proto.glyph==Glyph.PAUSE&&pieces!=2|| (proto.glyph==Glyph.MENU||proto.glyph==Glyph.MORE)&&pieces!=3)continue;
@@ -153,6 +155,7 @@ public final class IconPerception {
         if(winner==0 || sparse && (winner!=Glyph.MORE.ordinal() || dots<.84))return UNKNOWN;
         Glyph glyph=Glyph.values()[winner];
         double floor=(glyph==Glyph.MORE||glyph==Glyph.MENU||glyph==Glyph.MICROPHONE||glyph==Glyph.CHECK)?.72:.69;
+        if(glyph==Glyph.PROFILE)floor=.81; // A person silhouette is guidance, never an identity.
         return scores[winner]>=floor && scores[winner]-second>=(scores[winner]>.86?.055:.10) ? new Result(glyph,scores[winner]) : UNKNOWN;
     }
     /** Match three distinct, compact, nearly equal dots with regular pitch on a
@@ -273,6 +276,27 @@ public final class IconPerception {
         }
         return best;
     }
+    // A small, round, centered head and a separate, wider shoulder silhouette. Reject
+    // near-neighbour shapes (microphones, pins, stacked bars) independently of template IoU.
+    // All measurements are on the normalized local mask; never inspect a person's photo.
+    private static boolean separatedBust(boolean[] mask){
+        int[] left={N,N},right={-1,-1},top={N,N},bottom={-1,-1};
+        int band=0; boolean gap=false;
+        for(int y=0;y<N;y++){
+            int l=N,r=-1;
+            for(int x=0;x<N;x++)if(mask[y*N+x]){l=Math.min(l,x);r=x;}
+            if(r<l){if(bottom[band]>=0)gap=true;continue;}
+            if(gap){if(++band>1)return false;gap=false;}
+            left[band]=Math.min(left[band],l);right[band]=Math.max(right[band],r);
+            top[band]=Math.min(top[band],y);bottom[band]=y;
+        }
+        if(band!=1)return false;
+        int hw=right[0]-left[0]+1, hh=bottom[0]-top[0]+1, sw=right[1]-left[1]+1, sh=bottom[1]-top[1]+1;
+        return hw>=4 && hh>=4 && hw*4>=hh*3 && hh*4>=hw*3 &&
+            5*hw>=2*sw && 5*hw<=4*sw && sh>=hh/2 &&
+            top[1]-bottom[0]<=hh/2+1 &&
+            Math.abs((left[0]+right[0])-(left[1]+right[1]))<=Math.max(2,sw/4);
+    }
     private static int componentCount(boolean[] mask,int w,int h) {
         // Count 8-connected blobs on the original crop. A check inside a solid circle
         // cannot pass as two bars, even when the normalized silhouette overlaps.
@@ -329,6 +353,7 @@ public final class IconPerception {
         shapes.add(Glyph.HOME);
         shapes.add(Glyph.CAMERA);
         shapes.add(Glyph.EDIT);
+        shapes.add(Glyph.PROFILE);
         for(Glyph g:shapes)for(double weight:new double[]{.04,.055,.075,.095,.115,.135})
             for(int style=0;style<3;style++){
                 int side=72;boolean[] mask=new boolean[side*side];
@@ -337,6 +362,18 @@ public final class IconPerception {
                     double pos=style==0?.38:.42,rad=style==0?.27:.31;
                     boolean ink;
                     switch(g){
+                    case PROFILE:
+                        // Original circle + rounded shoulder construction, not a vendor icon.
+                        double head=Math.hypot(x-.5,y-.235);
+                        double horizontal=Math.abs((x-.5)/.39), vertical=(y-.88)/.38;
+                        double torso=horizontal*horizontal+vertical*vertical;
+                        boolean body=y>=.50 && y<=.88 && torso<=1;
+                        if(style==0)ink=head<=.178 || body;
+                        else if(style==1)ink=Math.abs(head-.162)<weight*.6 ||
+                            body && (torso>=1-3*weight || y>=.88-weight);
+                        else ink=head<=.178 || (y>=.50 && y<=.90 &&
+                            Math.abs(x-.5)<=Math.min(.36, .17+Math.sqrt(Math.max(0,y-.50))*.43));
+                        break;
                     case CAMERA:
                         double offset=Math.abs(x-.5), border=weight*1.6;
                         double roof=offset<(style==1?.19:.16)?.10:.18;

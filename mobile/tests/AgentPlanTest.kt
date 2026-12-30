@@ -26,6 +26,14 @@ fun main(){
   val updated=VerifiedRoute.remember(named,"LVQ",12,true)
   check(updated.single().created==12L && updated.single().name=="Quick Study")
   check(VerifiedRoute.rename(VerifiedRoute.remember(updated,"FB",13,true),"FB","Quick Study")==null)
+  val missed=updated.single().outcome(false,101).outcome(false,102)
+  check(missed.suspended && missed.created==12L && missed.successes==2 && missed.misses==2)
+  check(VerifiedRoute.read(listOf(missed.record()),102,true)==listOf(missed))
+  check(VerifiedRoute.read(listOf("LVQ:12::0:2:2","LVQ:12::2:0:2","LVQ:12::2:600:0"),102,true).isEmpty())
+  val repaired=VerifiedRoute.remember(listOf(missed),"LVQ",200,true).single()
+  check(!repaired.suspended&&repaired.created==200L&&repaired.name=="Quick Study"&&repaired.misses==2)
+  var aged=repaired;repeat(128){aged=aged.outcome(it%5!=0,200L+it)}
+  check(aged.successes+aged.misses<=32 && VerifiedRoute.read(listOf(aged.record()),400,true)==listOf(aged))
   check(VerifiedRoute.rename(updated,"LVQ","My bank account")==null)
   for (label in listOf("Send","Buy","Rahul","Delete","Library list","Vídeos"))
     check(VerifiedRoute.shape(listOf(AgentStep("tap",label,""),first),true)==null)
@@ -137,4 +145,20 @@ fun main(){
   repeat(18){val at=it.toLong();check(discovery.consume(discovery.review(at),at));discovery.observe(true)}
   check(discovery.budgetExhausted && runCatching{discovery.review(20)}.isFailure)
   println("Agent plan: review, stale, single-use, verification, detour recovery, replay and budget passed.")
+    // Same production restoration logic; simulated filesystem, no Android Keystore claims.
+    var sealed:ByteArray?=null
+    var oldFile:ByteArray?="1:22:tabs\nVL:5:Daily Study\nINVALID_PRIVATE:8".encodeToByteArray()
+    var legacyReads=0;var writes=0;var erased=0
+    fun restore(version:String="1:",badWrite:Boolean=false)=VerifiedRoute.restore(
+        {sealed?.copyOf()},{legacyReads++;oldFile?.copyOf()},{version},20,
+        {s->check(!badWrite);writes++;sealed=(listOf(s.stamp)+s.routes.map{it.record()}).joinToString("\n").encodeToByteArray()},
+        {sealed=null;oldFile=null;erased++;true},{oldFile=null})
+    check(runCatching{restore(badWrite=true)}.isFailure&&oldFile!=null&&sealed==null)
+    check(restore()!!.routes.single().name=="Daily Study"&&sealed!=null&&oldFile==null&&writes==1)
+    check(restore()!!.routes.single().shape=="VL"&&legacyReads==2&&writes==1)
+    val retained=sealed!!.copyOf()
+    sealed=byteArrayOf(0xff.toByte());oldFile="1:999:tabs".encodeToByteArray()
+    check(runCatching{restore()}.isFailure && legacyReads==2 && oldFile!=null) // no downgrade
+    sealed=retained;check(restore(version="2:")==null && erased==1 && oldFile==null && sealed==null)
+    check(restore()==null&&erased==1)
 }

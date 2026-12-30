@@ -10,6 +10,8 @@ import java.io.File
  * directory. No screenshot, text, element ID or provider credentials.
  * All bridge and service calls run on the main queue.
  */
+private typealias Enrollment=VerifiedRoute.Snapshot
+
 internal object LearnedRoutes {
     val apps=setOf(
         "com.google.android.youtube",
@@ -66,53 +68,71 @@ internal object LearnedRoutes {
         "com.dd.doordash",
     )
 
-    private data class Enrollment(val stamp:String,val routes:List<VerifiedRoute.Entry>) {
-        val publicTabs get()=stamp.endsWith(":tabs")
-    }
     private val bindings=LearnedRouteRevision.Pending<AgentPlan>()
 
-    private fun store(c:Context,pkg:String):AtomicFile {
+    private fun store(c:Context,pkg:String,legacy:Boolean=false):AtomicFile {
         require(pkg in apps && AgentScreenPolicy.allowedPackage(pkg))
-        return AtomicFile(File(c.noBackupFilesDir,"routes-v1-$pkg"))
+        return AtomicFile(File(c.noBackupFilesDir,if(legacy)"routes-v1-$pkg" else "routes-v2-$pkg"))
     }
 
     private fun version(c:Context,pkg:String):String {
         val info=c.packageManager.getPackageInfo(pkg,0)
-        return "${info.longVersionCode}:${info.firstInstallTime}:${info.lastUpdateTime}:"
+        @Suppress("DEPRECATION")
+        val versionCode=if(android.os.Build.VERSION.SDK_INT>=28)info.longVersionCode else info.versionCode.toLong()
+        return "${versionCode}:${info.firstInstallTime}:${info.lastUpdateTime}:"
     }
 
-    private fun read(c:Context,pkg:String):Enrollment? {
-        val file=store(c,pkg)
-        if(!file.baseFile.exists())return null
-        // Do not allocate an unbounded buffer on a damaged private file.
-        val bytes=file.openRead().use { input ->
-            val out=java.io.ByteArrayOutputStream();val chunk=ByteArray(128)
-            while(true){val n=input.read(chunk);if(n<0)break;require(n>0&&out.size()+n<=512);out.write(chunk,0,n)}
-            out.toByteArray()
-        }
-        require(bytes.size in 1..512)
-        val rows=bytes.decodeToString().lines()
-        val prefix=version(c,pkg)
-        val stamp=rows.first()
-        if(!stamp.startsWith(prefix) || stamp.removePrefix(prefix).removeSuffix(":tabs").toLongOrNull()==null){
-            file.delete()
+    private const val KEY_ALIAS="arrow_learned_navigation_v2"
+    private fun key(create:Boolean):javax.crypto.SecretKey {
+        val ks=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+        (ks.getKey(KEY_ALIAS,null) as? javax.crypto.SecretKey)?.let{return it}
+        check(create){"Workflow key unavailable"}
+        val generator=javax.crypto.KeyGenerator.getInstance("AES","AndroidKeyStore")
+        generator.init(android.security.keystore.KeyGenParameterSpec.Builder(KEY_ALIAS,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes("GCM").setEncryptionPaddings("NoPadding").build())
+        return generator.generateKey()
+    }
+    // openRead also recovers an AtomicFile backup after process death.
+    private fun bytes(file:AtomicFile,limit:Int):ByteArray? {
+        val input=try {file.openRead()}catch(missing:java.io.FileNotFoundException){
+            if(file.baseFile.exists()||File(file.baseFile.path+".bak").exists())throw missing
             return null
         }
-        return Enrollment(stamp,VerifiedRoute.read(rows.drop(1),System.currentTimeMillis(),stamp.endsWith(":tabs")))
+        return input.use {
+            val out=java.io.ByteArrayOutputStream();val chunk=ByteArray(128)
+            while(true){val n=it.read(chunk);if(n<0)break;require(n>0&&out.size()+n<=limit);out.write(chunk,0,n)}
+            out.toByteArray()
+        }
+    }
+    private fun eraseFiles(c:Context,pkg:String):Boolean {
+        bindings.retire(pkg)
+        return listOf(store(c,pkg,true),store(c,pkg)).map { f->
+            f.delete()
+            listOf(f.baseFile,File(f.baseFile.path+".bak"),File(f.baseFile.path+".new")).none { it.exists() }
+        }.all{it}
+    }
+    private fun read(c:Context,pkg:String):Enrollment? {
+        val legacy=store(c,pkg,true)
+        return VerifiedRoute.restore(
+            readSealed={bytes(store(c,pkg),LearnedRouteEnvelope.MAX_WIRE)?.let{LearnedRouteEnvelope.open(key(false),pkg,it)}},
+            readLegacy={bytes(legacy,LearnedRouteEnvelope.MAX_PLAIN)},version={version(c,pkg)},now=System.currentTimeMillis(),
+            persist={write(c,pkg,it)},eraseAll={eraseFiles(c,pkg)},eraseLegacy={
+                legacy.delete()
+                check(!legacy.baseFile.exists() && !File(legacy.baseFile.path+".bak").exists()){"Legacy workflow cleanup failed"}
+            })
     }
 
     private fun write(c:Context,pkg:String,state:Enrollment){
-        val data=(listOf(state.stamp)+state.routes.map{it.record()}).joinToString("\n")
+        val data=(listOf(state.stamp)+state.routes.map{it.record()}).joinToString("\n").toByteArray(Charsets.UTF_8)
+        val encrypted=try{LearnedRouteEnvelope.seal(key(true),pkg,data)}finally{data.fill(0)}
         val file=store(c,pkg)
         val stream=file.startWrite()
-        try{
-            stream.write(data.toByteArray())
-            file.finishWrite(stream)
-            bindings.retire(pkg)
-        }catch(e:Exception){
-            file.failWrite(stream)
-            throw e
-        }
+        try{stream.write(encrypted);file.finishWrite(stream)}catch(e:Exception){file.failWrite(stream);throw e}
+        // AtomicFile may log a failed rename rather than throw. Do not remove a legacy
+        // copy or acknowledge learning until the exact committed ciphertext can be read.
+        check(bytes(file,LearnedRouteEnvelope.MAX_WIRE)?.contentEquals(encrypted)==true){"Workflow write not verified"}
+        bindings.retire(pkg)
     }
 
     private fun revision(pkg:String,state:Enrollment?) =
@@ -121,6 +141,7 @@ internal object LearnedRoutes {
     fun settings(c:Context,pkg:String):Map<String,Any> {
         val state=read(c,pkg)
         return mapOf("revision" to revision(pkg,state),"enabled" to (state!=null),"publicTabs" to (state?.publicTabs ?: false),"routes" to (state?.routes?.map{it.shape} ?: emptyList<String>()),
+            "evidence" to state?.routes.orEmpty().associate{ it.shape to mapOf("verified" to it.successes,"missed" to it.misses,"paused" to it.suspended) },
             "names" to state?.routes.orEmpty().mapNotNull { route->route.name?.let { route.shape to it } }.toMap())
     }
 
@@ -165,7 +186,7 @@ internal object LearnedRoutes {
 
     fun change(c:Context,pkg:String,operation:String):Boolean {
         cancelRepair()
-        val file=store(c,pkg)
+        store(c,pkg) // validate the package even for clearAll
         when(operation){
             "enable" -> if(read(c,pkg)==null){
                 write(c,pkg,Enrollment(version(c,pkg)+System.nanoTime(),emptyList()))
@@ -181,12 +202,15 @@ internal object LearnedRoutes {
                 }
             }
             "disable" -> {
-                file.delete();bindings.retire(pkg)
-                return !file.baseFile.exists()
+                return eraseFiles(c,pkg)
             }
             "clearAll" -> {
-                for(app in apps){store(c,app).delete();bindings.retire(app)}
-                return apps.none{store(c,it).baseFile.exists()}
+                val allRemoved=apps.map{eraseFiles(c,it)}.all{it}
+                if(allRemoved){
+                    val ks=java.security.KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+                    if(ks.containsAlias(KEY_ALIAS))ks.deleteEntry(KEY_ALIAS)
+                }
+                return allRemoved
             }
             else -> {
                 val state=read(c,pkg) ?: return false
@@ -218,11 +242,25 @@ internal object LearnedRoutes {
         return runCatching {
             val state=read(c,pkg)?.takeIf { it.publicTabs } ?: return null
             val key=VerifiedRoute.nameKey(name) ?: return null
-            val entry=state.routes.singleOrNull { VerifiedRoute.nameKey(it.name)==key } ?: return null
+            val entry=state.routes.singleOrNull { VerifiedRoute.nameKey(it.name)==key && !it.suspended } ?: return null
             val order=VerifiedRoute.tabOrder(entry.shape) ?: return null
             if(!NavigationJourney.permitted(order))return null
-            NavigationJourney.Source(entry.name ?:return null,entry.shape,state.stamp)
+            NavigationJourney.Source(entry.name ?:return null,entry.shape,revision(pkg,state))
         }.getOrNull()
+    }
+
+    /** Called only at full native verification or bounded no-input target miss for
+     * a named replay. The same revision cannot be counted twice, even in one millisecond. */
+    fun noteReplay(c:Context,pkg:String,source:NavigationJourney.Source?,verified:Boolean){
+        if(source==null||pkg !in apps)return
+        runCatching{
+            val s=read(c,pkg)?.takeIf{it.publicTabs} ?:return
+            if(source.stamp!=revision(pkg,s))return
+            val e=s.routes.singleOrNull{it.shape==source.shape&&it.name==source.name&&!it.suspended} ?:return
+            val updated=e.outcome(verified,System.currentTimeMillis())
+            // Rotate enrollment so deleted/recreated, repeated or late outcome callbacks cannot write.
+            write(c,pkg,Enrollment(version(c,pkg)+System.nanoTime()+":tabs",s.routes.map{if(it===e)updated else it}))
+        }
     }
 
     fun saveDemonstration(c:Context,pkg:String,demo:TabDemonstration,owner:String,epoch:Long,now:Long):Boolean =
@@ -242,20 +280,14 @@ internal object LearnedRoutes {
         bindings.bind(run,pkg,revision(pkg,state))
     }
 
-    private fun finish(c:Context,pkg:String,run:AgentPlan,verified:Boolean):Boolean {
-        if(!bindings.has(run))return false // no enrollment: never read app storage
-        val state=runCatching { read(c,pkg) }.getOrNull()
-        if(state==null){bindings.discard(run);return false}
-        if(!bindings.claim(run,pkg,revision(pkg,state)))return false
-        return runCatching {
-            val shape=(if(verified)run.consumeVerifiedRoute(state.publicTabs) else run.learnedShape(state.publicTabs)) ?: return false
-            val routes=if(verified)VerifiedRoute.remember(state.routes,shape,System.currentTimeMillis(),state.publicTabs)
-                else state.routes.filterNot{it.shape==shape}
-            write(c,pkg,state.copy(routes=routes))
-            true
-        }.getOrDefault(false)
-    }
+    // Stopping, loss of permission, or a layout change with no outcome proof is
+    // not evidence against an already saved demonstration. No disk access here.
+    fun abandon(run:AgentPlan){bindings.discard(run)}
 
-    fun record(c:Context,pkg:String,run:AgentPlan)=finish(c,pkg,run,true)
-    fun invalidate(c:Context,pkg:String,run:AgentPlan)=finish(c,pkg,run,false)
+    fun record(c:Context,pkg:String,run:AgentPlan):Boolean =
+        bindings.recordIfCurrent(run,pkg,{read(c,pkg)},{state->revision(pkg,state)}) { state ->
+            val shape=run.consumeVerifiedRoute(state.publicTabs) ?:return@recordIfCurrent false
+            write(c,pkg,state.copy(routes=VerifiedRoute.remember(state.routes,shape,System.currentTimeMillis(),state.publicTabs)))
+            true
+        }
 }

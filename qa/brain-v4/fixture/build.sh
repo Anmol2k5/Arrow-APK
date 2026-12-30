@@ -26,7 +26,7 @@ cat > "$tmp/AndroidManifest.xml" <<XML
 </manifest>
 XML
 printf 'package dev.arrow.qa.holdout; final class BuildSeed { static final int SEED=%d; }\n' "$seed" > "$tmp/BuildSeed.java"
-javac -source 8 -target 8 -bootclasspath "$tool/core-lambda-stubs.jar:$jar" -d "$tmp/classes" "$here/Board.java" "$here/BoardActivity.java" "$tmp/BuildSeed.java"
+javac -source 8 -target 8 -bootclasspath "$tool/core-lambda-stubs.jar:$jar" -d "$tmp/classes" "$here/Board.java" "$here/BoardActivity.java" "$here/RuntimeFieldBoard.java" "$tmp/BuildSeed.java"
 (cd "$tmp/classes" && zip -q -r "$tmp/classes.jar" .)
 "$tool/d8" --lib "$jar" --min-api 24 --output "$tmp/dex" "$tmp/classes.jar"
 "$tool/aapt2" link -I "$jar" --manifest "$tmp/AndroidManifest.xml" -o "$tmp/raw.apk"

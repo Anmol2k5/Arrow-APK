@@ -194,6 +194,40 @@ internal object DeviceActionExecutor {
         return EditorAnchor(n.packageName?.toString(),n.windowId,n.viewIdResourceName,n.className?.toString(),
             DeviceBounds(box.left,box.top,box.right,box.bottom),n.inputType,n.isFocused)
     }
+    /** Comparing two local snapshots is not an Android atomic transaction. It does prevent
+     * acting on a recycled native node after the full scan and before the final semantic input.
+     * Never read editable node contents or keep labels outside this single dispatch. */
+    internal data class ControlAnchor(val owner:String,val window:Int,val klass:String,val resource:String?,
+        val box:DeviceBounds,val clickable:Boolean,val scrollable:Boolean,val selected:Boolean,val focused:Boolean,
+        val captions:List<String>,val action:Int,val effect:String)
+    internal fun safeNativeCaption(value:CharSequence?):String? {
+        if(value==null || value.isEmpty())return ""
+        if(value.length>80)return null
+        val text=value.toString().trim()
+        return text.takeIf{it.isEmpty() || AgentScreenPolicy.permittedLabel(it)}
+    }
+    internal fun sameControlAnchor(a:ControlAnchor?,b:ControlAnchor?,pkg:String,window:Int)=
+        a!=null && a==b && a.owner==pkg && a.window==window && window>=0 && a.box.valid && a.klass.isNotBlank()
+    private fun controlAnchor(n:Info,pkg:String,window:Int,action:Int,expected:ControlAnchor?=null):ControlAnchor?{
+        if(n.windowId!=window || n.packageName?.toString()!=pkg || !n.isVisibleToUser || !n.isEnabled ||
+            n.isEditable || n.isCheckable || n.isPassword || (Build.VERSION.SDK_INT>=34 && n.isAccessibilityDataSensitive))return null
+        val klass=n.className?.toString().orEmpty()
+        val resource=n.viewIdResourceName
+        if(AgentScreenPolicy.sensitive(resource.orEmpty()) || AgentScreenPolicy.opaqueSurface(klass,resource.orEmpty()) ||
+            n.inputType!=InputType.TYPE_NULL)return null
+        val box=android.graphics.Rect().also(n::getBoundsInScreen)
+        val rect=DeviceBounds(box.left,box.top,box.right,box.bottom)
+        // Do not ask a replacement/recycled widget for labels before verifying its
+        // low-level identity and role. A comparison never needs a new field's value.
+        if(expected!=null && (klass!=expected.klass || resource!=expected.resource || rect!=expected.box ||
+            n.isClickable!=expected.clickable || n.isScrollable!=expected.scrollable ||
+            n.isSelected!=expected.selected || n.isFocused!=expected.focused))return null
+        val op=n.actionList.singleOrNull{it.id==action} ?: return null
+        val labels=listOf(n.hintText,n.contentDescription,n.text).map{safeNativeCaption(it) ?: return null}
+        val effect=safeNativeCaption(op.label) ?: return null
+        if(action==Info.ACTION_CLICK && !AgentScreenPolicy.compatibleClickEffect(op.label,labels.filter{it.isNotBlank()}))return null
+        return ControlAnchor(pkg,window,klass,resource,rect,n.isClickable,n.isScrollable,n.isSelected,n.isFocused,labels,action,effect)
+    }
     private fun operation(n: Info, r: DeviceActionRequest, window: Int): NativeOperation {
         if (n.windowId != window || n.packageName?.toString() != r.targetPackage || !n.isEnabled || !n.isVisibleToUser ||
             n.isPassword || (Build.VERSION.SDK_INT >= 34 && n.isAccessibilityDataSensitive))
@@ -251,6 +285,11 @@ internal object DeviceActionExecutor {
             else -> return NativeOperation(DeviceStatus.UNSUPPORTED)
         }
         if (n.actionList.none { it.id == id }) return NativeOperation(DeviceStatus.UNSUPPORTED)
+        if(r.type!=DeviceActionType.TYPE_TEXT && !DeviceOwnedSearch.requiresGrant(r.type)){
+            val previously=controlAnchor(n,r.targetPackage,window,id)
+            if(previously==null || !n.refresh() || !sameControlAnchor(previously,controlAnchor(n,r.targetPackage,window,id,previously),r.targetPackage,window))
+                return NativeOperation(DeviceStatus.STALE_OBSERVATION)
+        }
         return NativeOperation(send = {
             if(r.type==DeviceActionType.SUBMIT_SEARCH){
                 if(!n.isFocused || !DeviceScreenObservation.singleLineSearchInput(n.inputType) ||

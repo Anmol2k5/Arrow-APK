@@ -21,9 +21,10 @@ import { SavedLessonShelf } from './SavedLessonShelf';
 import type { LessonOrigin } from './savedLessonCore';
 import { keepInk, MAX_INK_LINES, type InkLine } from './teachingInk';
 
+import {stepDuration as pace,type TeachingBookmark} from './teachingBookmark';
+
 const row={flexDirection:'row' as const,flexWrap:'wrap' as const,gap:7};
 const initialFrame:TeachingFrame={index:0,timeMs:0,status:'ready'};
-const pace=(step:TeachingLesson['steps'][number])=>Math.max(1300,drawingDurationMs(step.scene),Math.min(18_000,step.caption.length*55));
 export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
   active:boolean;onClose():void;initial?:TeachingLesson;origin?:LessonOrigin;locale?:TeachingLanguage;
 }){
@@ -44,7 +45,7 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
   const frameRead=useRef(0),frameOpening=useRef(false),mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;frameChoice.current=null;frameRead.current++;};},[]);
   useEffect(()=>{if(!frameLine)return;const t=setTimeout(()=>{if(frameChoice.current?.line===frameLine){frameChoice.current=null;setFrameLine(null);}},60000);return()=>clearTimeout(t);},[frameLine]);
-  const backTo=useRef(0);
+  const backTo=useRef<TeachingBookmark|null>(null);
   const clock=useRef<ReturnType<typeof createTeachingPlayback>|null>(null);
   const routeActive=useRef(active),windowFocused=useRef(AppState.currentState==='active');
   routeActive.current=active;
@@ -86,7 +87,7 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
     const narrator=createTeachingNarrator();
     const engine=createTeachingPlayback(lesson.steps.map(step=>({caption:step.caption,durationMs:pace(step)})),narrator,setFrame);
     clock.current=engine;
-    if(backTo.current){engine.select(backTo.current);backTo.current=0;}else setFrame(engine.get());
+    if(backTo.current){engine.select(backTo.current.step,backTo.current.timeMs);backTo.current=null;}else setFrame(engine.get());
     return ()=>{clock.current=null;engine.dispose();narrator.dispose();};
   },[lesson]);
   const run=['playing','startingVoice','waitingVoice'].includes(frame.status);
@@ -101,10 +102,15 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
   const drawingClock=reduce?drawingDurationMs(step.scene):teachingDrawingTime(frame.timeMs,duration,drawingDurationMs(step.scene));
   const activeColor=c.accent, text={color:c.text}, body={color:c.muted,lineHeight:20};
   function select(index:number,time=0){if(!foreground())return;setInk(false);clock.current?.select(index,time);}
-  function switchTo(next:TeachingLesson,kind:LessonOrigin,idx=0,name:string|null=null,voiceLocale=language,ref:{id:number;savedAt:number}|null=null){
+  function switchTo(next:TeachingLesson,kind:LessonOrigin,idx=0,name:string|null=null,voiceLocale=language,ref:{id:number;savedAt:number}|null=null,bookmark?:TeachingBookmark){
     if(!foreground())return;
-    clock.current?.dispose();backTo.current=idx;
-    setFrame(initialFrame);setInk(false);setAnswers({});setLines({});setForm(null);setLocalPanel(null);setSavedName(name);setSavedRef(ref);setLanguage(voiceLocale);setSource(kind);setLesson(next);
+    const pos=bookmark??{step:idx,timeMs:0,speed};
+    // A previous lesson may refer to the very same document object; React
+    // will not remount its clock in that case. Seek the live clock instead.
+    if(next===lesson){clock.current?.select(pos.step,pos.timeMs);}
+    else {clock.current?.dispose();backTo.current=pos;setFrame(initialFrame);}
+    if(bookmark)setSpeed(bookmark.speed);
+    setInk(false);setAnswers({});setLines({});setForm(null);setLocalPanel(null);setSavedName(name);setSavedRef(ref);setLanguage(voiceLocale);setSource(kind);setLesson(next);
   }
   function applyCaption(){
     if(!foreground()||captionDraft===null)return;
@@ -142,8 +148,8 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
       </View>
     </View>:form?<TeachingRequestPanel key={form} initialTopic={frameTopic} locale={language} diagram={form==='followup'?step.scene:undefined} contextCaption={form==='followup'?step.caption:undefined}
       onClose={()=>setForm(null)} onLesson={(next,kind='ai')=>{if(!foreground())return;remember();switchTo(next,kind);}}/>:localPanel?<>
-      {localPanel==='library'?<SavedLessonShelf current={{lesson,origin:source,locale:language}} foreground={foreground}
-        onLoad={(entry,name,id,savedAt)=>{if(foreground()){remember();switchTo(entry.lesson,entry.origin,0,name,entry.locale,{id,savedAt});}}}
+      {localPanel==='library'?<SavedLessonShelf current={{lesson,origin:source,locale:language,bookmark:{step:i,timeMs:Math.floor(frame.timeMs),speed}}} foreground={foreground}
+        onLoad={(entry,name,id,savedAt)=>{if(foreground()){remember();switchTo(entry.lesson,entry.origin,0,name,entry.locale,{id,savedAt},entry.bookmark);}}}
         onRename={(id,savedAt,name)=>{if(foreground()){
           if(savedRef?.id===id&&savedRef.savedAt===savedAt)setSavedName(name);
           setLast(prev=>prev?.ref?.id===id&&prev.ref.savedAt===savedAt?{...prev,name}:prev);
@@ -198,7 +204,7 @@ export function BoardSession({active,onClose,initial,origin,locale='en-IN'}:{
       <Text style={body}>Drawing and narration speed</Text>
       <View style={row}>{([0.85,1,1.2] as const).map(rate=><TeachButton key={rate} selected={speed===rate} disabled={run}
         label={rate+'×'} onPress={()=>{if(foreground()&&!run)setSpeed(rate);}}/>)}</View>
-      <Text style={body}>Voice selection also sets the language for new AI lessons; it does not translate an existing caption. Narrated playback uses an installed offline voice. After a pause, narration restarts the selected sentence and drawing together.</Text>
+      <Text style={body}>Voice selection also sets the language for new AI lessons; it does not translate an existing caption. Narrated playback uses an installed offline voice. After a pause or seek, narration and drawing resume together from the selected word.</Text>
       <View style={row}>{(['en-IN','hi-IN'] as const).map(l=><TeachButton key={l} label={l==='hi-IN'?'Hindi voice':'English voice'} selected={l===language} disabled={run} onPress={()=>{if(foreground())setLanguage(l);}}/>)}</View>
       <Text accessibilityRole="header" style={{...text,fontWeight:'700'}}>Lesson steps</Text>
       <View style={row}>{lesson.steps.map((s,n)=><TeachButton key={n} selected={i===n} label={(n+1)+'. '+s.scene.title} onPress={()=>select(n)}/>)}</View>

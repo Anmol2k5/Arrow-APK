@@ -38,7 +38,9 @@ internal data class DeviceObservation(
     val summary:String="",
     // Null for ALL normal, provider and exported observations. Only the explicit
     // one-use local authored-tab reader passes this opaque object by identity.
-    val localTabWords:LocalTabWords?=null,val localTabShape:String?=null
+    val localTabWords:LocalTabWords?=null,val localTabShape:String?=null,
+    // Read-only, native semantic loading signal. Never implies a successful action.
+    val loading:Boolean=false
 )
 /** One locally reviewed native-strip lookup. The words came from the user, not
  * the screen; no app caption is learned. A lookup is not an input approval. */
