@@ -34,6 +34,7 @@ final class WakeBuddy implements AutoCloseable {
     private final BuddyPreferences preferences;
     private final BuddyCues cues;
     private SpeechRecognizer speech;
+    private TinyTurn offline;
     private AudioFocusRequest focus;
     // SpeechRecognizer callbacks (including focus loss) can arrive after destroy/abandon.
     // Separate the ordinary recognizer and the Stop-only listener even within the same serial.
@@ -450,6 +451,7 @@ final class WakeBuddy implements AutoCloseable {
         BuddyNavStop window=stopWindow;stopWindow=null;if(window!=null)window.close();
         SpeechRecognizer interrupt=stopSpeech;stopSpeech=null;
         if(interrupt!=null)try{interrupt.destroy();}catch(RuntimeException ignored){}
+        TinyTurn local=offline;offline=null;if(local!=null)local.close();
         SpeechRecognizer old=speech;speech=null;
         if(old!=null)try{old.destroy();}catch(RuntimeException ignored){}
         AudioFocusRequest held=focus;focus=null;focusOwner=null;
@@ -1339,7 +1341,10 @@ final class WakeBuddy implements AutoCloseable {
         }
         if(attempt==0)voiceTurn=topic?session.listenClarification(voiceTurn):session.listen();
         if(voiceTurn<0){done("Paused");return;}
-        if(!WakeMic.claimExternal(this)){micFailure(SpeechRecognizer.ERROR_RECOGNIZER_BUSY);return;}
+        int mode=provider==null?TinyModels.selected(service):TinyModels.OFF;
+        final TinyTurn local=mode==TinyModels.OFF?null:new TinyTurn(service,mode);
+        offline=local;
+        if(!WakeMic.claimExternal(local==null?this:local)){micFailure(SpeechRecognizer.ERROR_RECOGNIZER_BUSY);return;}
         final long ticket=++serial;
         final WakeSpeechTurn turn=new WakeSpeechTurn(ticket);
         final BuddySceneCue.Turn sceneTurn=topic||provider!=null?null:BuddySceneCue.begin(SystemClock.elapsedRealtime());
@@ -1351,18 +1356,19 @@ final class WakeBuddy implements AutoCloseable {
             // Notification failure may synchronously close this session.
             if(closed||resume!=next||ticket!=serial){release();return;}
             if(provider!=null&&!BuddySpeechProvider.available(service,provider)){done("Speech provider changed · restart from Arrow");return;}
-            speech=provider==null?SpeechRecognizer.createOnDeviceSpeechRecognizer(service):SpeechRecognizer.createSpeechRecognizer(service,provider);
-            speech.setRecognitionListener(new RecognitionListener(){
+            if(local==null)speech=provider==null?SpeechRecognizer.createOnDeviceSpeechRecognizer(service):SpeechRecognizer.createSpeechRecognizer(service,provider);
+            RecognitionListener callbacks=new RecognitionListener(){
                 private boolean heard,ready;
                 // Not offered to a separately selected (possibly network-backed) provider.
                 private final BuddyEndpoint natural=provider==null?new BuddyEndpoint():null;
                 private final Runnable endpoint=()->{
                     if(!current()||!turn.listening(serial))return;
+                    if(local!=null){done("Listening limit reached · try again");return;}
                     if(!heard){done("No speech heard");return;}
                     onEndOfSpeech();
                     if(current())try{speech.stopListening();}catch(RuntimeException e){done("Mic interrupted · tap to retry");}
                 };
-                private boolean current(){return ticket==serial&&!closed&&speech!=null;}
+                private boolean current(){return ticket==serial&&!closed&&(local==null?speech!=null:offline==local);}
                 {
                     ui.postDelayed(()->{
                         if(current()&&turn.waiting(serial)){
@@ -1408,6 +1414,9 @@ final class WakeBuddy implements AutoCloseable {
                     if(!current())return;
                     if(!turn.fail(serial))return;
                     if(WakeService.muted(service)){done(BuddyAccess.MUTED.message);return;}
+                    if(local!=null && code==SpeechRecognizer.ERROR_AUDIO){
+                        done("Offline voice unavailable · check mic or choose Android speech");return;
+                    }
                     if(BuddySession.recognizerRetry(attempt,provider==null,heard||ready,code)>=0){
                         recover(next,topicPrompt,attempt,code);
                     }else if(conversation.following()&&(code==SpeechRecognizer.ERROR_SPEECH_TIMEOUT||
@@ -1676,17 +1685,19 @@ final class WakeBuddy implements AutoCloseable {
                         }
                     }
                 }
-            });
+            };
             // Android enforces microphone permissions; proactively end this turn if our
             // visible UI/permission boundary disappears before recognizer callbacks arrive.
             ui.postDelayed(new Runnable(){public void run(){
-                if(closed||serial!=ticket||speech==null)return;
+                if(closed||serial!=ticket||(local==null?speech==null:offline!=local))return;
                 if(!service.ordinaryAudio()){
                     service.holdAutomaticInput();done("Call audio in use · tap afterwards");return;
                 }
                 if(!permitted()){done("Listening stopped · Buddy no longer available");return;}
                 ui.postDelayed(this,250);
             }},250);
+            if(local!=null){local.start(callbacks,preferences.timeout());return;}
+            speech.setRecognitionListener(callbacks);
             Intent request=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,provider==null)
@@ -2451,7 +2462,7 @@ final class WakeBuddy implements AutoCloseable {
     }
     private void openStopMic(long ticket,long epoch,java.util.function.BooleanSupplier owner,
                              PhoneAgentService.Companion.RuntimeOffer correctable){
-        if(stopAttemptTicket==ticket||!stopMicAllowed(ticket,epoch,owner)||!service.checkHeadsets()||speech!=null||stopSpeech!=null)return;
+        if(stopAttemptTicket==ticket||!stopMicAllowed(ticket,epoch,owner)||!service.checkHeadsets()||speech!=null||offline!=null||stopSpeech!=null)return;
         stopAttemptTicket=ticket; // One scoped grant per task, never carry into the next leg.
         closeNavigationCoverage();
         var lease=new BuddyNavStop.Coverage(SystemClock.elapsedRealtime(),ticket,epoch,preferences.extendedNavigationStop());
@@ -2461,7 +2472,7 @@ final class WakeBuddy implements AutoCloseable {
     private void nextStopWindow(long ticket,long epoch,java.util.function.BooleanSupplier owner,
                                 PhoneAgentService.Companion.RuntimeOffer correctable,BuddyNavStop.Coverage lease,boolean first){
         if(stopCoverage!=lease)return;
-        if(!stopMicAllowed(ticket,epoch,owner)||!service.checkHeadsets()||speech!=null||stopSpeech!=null
+        if(!stopMicAllowed(ticket,epoch,owner)||!service.checkHeadsets()||speech!=null||offline!=null||stopSpeech!=null
                 ||!lease.consent(preferences.extendedNavigationStop())){closeNavigationCoverage();return;}
         if(!SpeechRecognizer.isOnDeviceRecognitionAvailable(service)||!WakeMic.claimExternal(this)){closeNavigationCoverage();return;}
         final BuddyNavStop listener=lease.acquire(SystemClock.elapsedRealtime(),serial,ArrowIslandSessions.stopEpoch());

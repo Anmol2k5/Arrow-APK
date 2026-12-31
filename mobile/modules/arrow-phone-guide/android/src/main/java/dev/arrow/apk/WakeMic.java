@@ -24,11 +24,17 @@ final class WakeMic implements AutoCloseable {
   private final AcousticEchoCanceler aec;
   private final boolean bluetoothOnly;
   private final AtomicBoolean closed=new AtomicBoolean();
-  static synchronized WakeMic open(Context c){
+  static synchronized WakeMic openOwned(Context c,Object owner){
+    if(owner==null||external!=owner)throw new IllegalStateException("Expired voice turn");
+    external=null;
+    return open(c,96000);
+  }
+  static synchronized WakeMic open(Context c){return open(c,3200);}
+  private static WakeMic open(Context c,int bufferBytes){
     if(reserved||external!=null)throw new IllegalStateException("Mic already in use");
     int min=AudioRecord.getMinBufferSize(WakeAcoustic.RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
     if(min<=0)throw new IllegalStateException("No supported input");
-    AudioRecord record=new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,WakeAcoustic.RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(min,3200));
+    AudioRecord record=new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,WakeAcoustic.RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(min,bufferBytes));
     AcousticEchoCanceler echo=null;boolean bt=c.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false);
     try{
       if(record.getState()!=AudioRecord.STATE_INITIALIZED)throw new IllegalStateException("Cannot initialize");

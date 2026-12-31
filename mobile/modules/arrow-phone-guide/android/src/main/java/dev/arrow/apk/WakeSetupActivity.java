@@ -16,6 +16,7 @@ public final class WakeSetupActivity extends Activity {
    ScrollView scroll=new ScrollView(this);scroll.setFilterTouchesWhenObscured(true);scroll.addView(layout);setContentView(scroll);setTitle("Hey Arrow · Local wake word");
    TextView title=text(layout,"Hey Arrow");title.setTextSize(24);
    buddy=getIntent().getBooleanExtra("buddy",false);
+   if(!getIntent().getBooleanExtra("chooseSpeechProvider",false))TinyModels.addTo(this,layout);
    new BuddyPreferences(this).addTo(layout);
    if(buddy){
      handsFree=getIntent().getBooleanExtra("handsFree",false);

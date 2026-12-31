@@ -259,7 +259,7 @@ public final class WakeService extends Service {
    return startLocalBuddy(a,verify,followUp,handsFree,false);
  }
  static synchronized boolean startLocalBuddy(Activity a,boolean verify,boolean followUp,boolean handsFree,boolean immediate){
-   if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a)
+   if(Build.VERSION.SDK_INT<33||!ArrowShortcutOverlayService.allowed(a)||(TinyModels.selected(a)==0&&!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(a))
        ||a.getSharedPreferences("wake-local",0).getBoolean("bluetoothOnly",false)||live!=null)return false;
    return requestStart(a,new WakeHandoff.Window(SystemClock.elapsedRealtime(),true,true,verify,followUp,handsFree,immediate));
  }

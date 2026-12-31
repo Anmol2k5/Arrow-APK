@@ -133,6 +133,11 @@ export function BuddyHome({active,voice,tools,toggle,guide,optionsRequest}:{acti
         <Text style={[s.hint,{color:c.text}]}>YouTube titles for 3D · {info.videoTopics?'On':'Off'}</Text>
         <Text style={{color:c.muted,textAlign:'center'}}>When you say “explain this in 3D”, match the visible video title on this phone. Ends when Buddy stops.</Text>
       </Pressable>}
+    {supported&&info&&(options||!info.speech)&&!running&&!other&&!starting&&bridge?.openAssistantWakeSettings&&
+      <Pressable accessibilityRole="button" testID="buddy-offline-packs" disabled={busy} style={s.link}
+        onPress={()=>{if(active&&AppState.currentState==='active')void bridge.openAssistantWakeSettings().catch(()=>setError('Could not open offline voice settings.'));}}>
+        <Text style={{color:c.accent}}>Offline voice packs</Text>
+      </Pressable>}
     {options&&supported&&info?.speech&&info.systemSpeech&&!!bridge?.openBuddySystemSpeechSetup&&!running&&!other&&!starting&&<Pressable accessibilityRole="button"
       testID="buddy-system-speech" disabled={busy} style={s.link} onPress={()=>void reviewSystemSpeech()}>
       <Text style={{color:c.accent,fontWeight:'600',textAlign:'center'}}>Use Android speech for taps…</Text>

@@ -468,7 +468,7 @@ class PhoneGuideModule : Module() {
         "canVerify" to (supported && PhoneAgentService.buddyConnected()),
         "systemSpeech" to (supported && BuddySpeechProvider.choices(c).isNotEmpty()),
         "usingSystemSpeech" to WakeService.usingSystemSpeech(),
-        "speech" to (supported && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c)))
+        "speech" to (supported && (TinyModels.selected(c)!=0 || android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(c))))
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("openBuddySystemSpeechSetup") { verify:Boolean ->
       val a=requireLaunchActivity()
