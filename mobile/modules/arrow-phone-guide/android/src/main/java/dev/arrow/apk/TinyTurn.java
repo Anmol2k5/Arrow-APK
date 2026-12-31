@@ -63,6 +63,11 @@ final class TinyTurn implements AutoCloseable {
                             if(count%32000!=0)continue;
                             int language=TinySpeech.identify(Files.readAllBytes(LID.file(context).toPath()),
                                 Files.readAllBytes(VAD.file(context).toPath()),prefix,count);
+                            if(language==-2){
+                                if(count<64000)continue;
+                                error=SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
+                                break;
+                            }
                             if(language==0 && count<prefix.length)continue;
                             if(language<=0){error=SpeechRecognizer.ERROR_NO_MATCH;break;}
                             if(!active())return;
@@ -87,7 +92,7 @@ final class TinyTurn implements AutoCloseable {
                         speech.feed(null);
                         text=speech.transcript();
                     }
-                    error=SpeechRecognizer.ERROR_NO_MATCH;
+                    if(error!=SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)error=SpeechRecognizer.ERROR_NO_MATCH;
                 }
             }catch(Exception|LinkageError unavailable){
                 text=null;

@@ -83,7 +83,7 @@ final class TinyModels {
                     refresh.run();return;
                 }
                 new AlertDialog.Builder(a).setTitle(modes[mode])
-                    .setMessage("Download missing packs from GitHub. Voice recognition stays on this phone. One language per command. Auto takes a little longer. Android speech remains available.")
+                    .setMessage("Download missing packs from GitHub. Voice recognition stays on this phone. One language per command. For short commands choose English or हिन्दी. Auto may need a longer phrase. Android speech remains available.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Use offline", (d,w)->{
                         if(!busy.compareAndSet(false,true))return;
                         AtomicBoolean cancel=new AtomicBoolean();

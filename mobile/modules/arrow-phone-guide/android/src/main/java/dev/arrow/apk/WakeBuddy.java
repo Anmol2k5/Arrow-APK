@@ -1414,6 +1414,9 @@ final class WakeBuddy implements AutoCloseable {
                     if(!current())return;
                     if(!turn.fail(serial))return;
                     if(WakeService.muted(service)){done(BuddyAccess.MUTED.message);return;}
+                    if(local!=null && code==SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE){
+                        done("Language unclear · try a longer command or choose English or हिन्दी");return;
+                    }
                     if(local!=null && code==SpeechRecognizer.ERROR_AUDIO){
                         done("Offline voice unavailable · check mic or choose Android speech");return;
                     }

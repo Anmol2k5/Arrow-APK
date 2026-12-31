@@ -76,8 +76,11 @@ JNIEXPORT jint JNICALL JNI(identify)(JNIEnv *env, jclass cls, jbyteArray lid, jb
                 for (int i = 0; i < n; i++) x[i] = pcm[i] / 32768.0f;
                 (*env)->ReleaseShortArrayElements(env, input, pcm, JNI_ABORT);
                 char lang[16] = {0};
-                int found = tinylid_detect(id, x, n, "en,hi", lang, sizeof(lang), NULL);
+                float probability = 0;
+                int found = tinylid_detect(id, x, n, "en,hi", lang, sizeof(lang), &probability);
                 if (found == 1) result = !strcmp(lang,"hi") ? 2 : !strcmp(lang,"en") ? 1 : -1;
+                // A forced choice can have little evidence for either candidate.
+                if (found == 1 && !(probability >= 0.5f)) result = -2;
                 if (found == 0) result = 0;
             }
             free(x);
